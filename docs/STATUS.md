@@ -32,8 +32,8 @@ local inference, and never leaves a background service running.
 | Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
 | Review queue | **Working** | Approve/edit AI captions and summaries in one screen |
 | Cross-book catalog / topic index | **Working** | Clustered topics, synthesized overviews, `catalog.json`, `topics.json`, `CATALOG.md` |
-| OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
-| Packaging and installers | **Not started** | Icons and desktop file exist |
+| OCR / scanned PDFs | **Partly done** | Tesseract fallback on low-text pages, `deu+eng` with `eng` fallback |
+| Packaging and installers | **Partly done** | Portable Windows zip, Inno Setup script, Linux/macOS tarball, `lore gc` |
 
 ---
 
@@ -133,8 +133,15 @@ These features exist but are not finished enough to call complete:
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It exposes summaries and captions,
   but not hybrid search.
-- **Extraction** — PyMuPDF handles digital PDFs well. There is no OCR tier for
-  scans, and vector diagrams without a raster image are skipped.
+- **Extraction** — PyMuPDF handles digital PDFs well. Pages with fewer than 40
+  characters fall back to Tesseract OCR through PyMuPDF; the text is tagged
+  `tier: 1` and `tool: "pymupdf ocr"`. OCR needs Tesseract on `PATH` and the
+  matching traineddata (`deu+eng`, falling back to `eng`). Vector diagrams
+  without a raster image are still skipped, and OCR confidence is not scored.
+- **Packaging** — `scripts/package.ps1` builds a portable Windows zip,
+  `packaging/lore.iss` builds an Inno Setup installer, and
+  `scripts/package.sh` builds a Linux/macOS tarball. There is no code signing,
+  auto-update or macOS `.app` bundle. See `docs/PACKAGING.md`.
 - **Cross-platform** — Windows is the tested build machine. CI compiles and
   tests on Ubuntu and Windows; macOS runs on tags/manual. The force-kill
   guarantee is Windows-specific, and `scripts/fetch-llama.ps1` is PowerShell
@@ -146,8 +153,8 @@ These features exist but are not finished enough to call complete:
 
 ## What is not started
 
-- **OCR tier** for scanned books and image-only pages.
-- **Packaging**: installers, code signing, auto-update, `lore gc`.
+- **Signing and distribution**: code signing, auto-update, a macOS `.app`
+  bundle and a first-run wizard.
 - **Polish**: light theme, localization, window position persistence,
   background embedding jobs with progress, incremental re-embedding.
 
@@ -170,7 +177,10 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Embedding speed | 12 chunks in 0.2 s |
 | Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
 | Summaries (fixtures) | 17 summaries in 14.8 s · Qwen3.5 9B on CUDA |
-| Catalog (fixtures) | 2 books · 5 chapters · 3 topics · no model |
+| Catalog (fixtures) | 2 books · 5 chapters · 3 topics · 3 synthesized overviews |
+| OCR (synthetic scan) | 1 page · 67 chars · `tier: 1` · Tesseract 5.4 |
+| Windows package | 11.1 MB zip · app + CLI + sidecar + docs |
+| `lore gc --dry-run` | 156 KB database · 0 orphan embeddings · 0 partial downloads |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
@@ -241,11 +251,12 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
-   scanned books. Nothing above the sidecar should change.
-2. **Packaging.** Installers, signing and a first-run experience.
-3. **Catalog polish.** Embedding-based topic clustering and manual topic
+1. **Distribution.** Code signing, auto-update and a macOS `.app` bundle once
+   there is a release channel.
+2. **Catalog polish.** Embedding-based topic clustering and manual topic
    merges, once a real multi-book vault shows where lexical grouping fails.
+3. **Polish.** Light theme, localization, window position persistence and
+   incremental re-embedding.
 
 ---
 

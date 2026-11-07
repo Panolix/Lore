@@ -2378,9 +2378,10 @@ pub(crate) fn plural(count: usize, singular: &str) -> String {
 pub(crate) fn probe_summary(sidecar: &Sidecar) -> Option<String> {
     match sidecar.probe() {
         Ok(probe) => Some(format!(
-            "Python {} · PyMuPDF {}",
+            "Python {} · PyMuPDF {} · OCR {}",
             probe.python,
-            probe.pymupdf.unwrap_or_else(|| "missing".to_string())
+            probe.pymupdf.unwrap_or_else(|| "missing".to_string()),
+            if probe.ocr { "ready" } else { "not installed" }
         )),
         Err(error) => Some(format!("probe failed: {error}")),
     }

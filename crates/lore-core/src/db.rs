@@ -732,6 +732,29 @@ impl Store {
         Ok(vectors.len())
     }
 
+    /// Drop vectors whose chunk no longer exists. Returns the number removed.
+    pub fn prune_embeddings(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM embeddings
+             WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)",
+            [],
+        )?)
+    }
+
+    pub fn orphan_embedding_count(&self) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM embeddings
+             WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn vacuum(&self) -> Result<()> {
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
     pub fn embedding_count(&self, book_id: i64) -> Result<usize> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM embeddings WHERE book_id = ?1",

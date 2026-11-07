@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -72,6 +73,7 @@ def cmd_probe(_args: argparse.Namespace) -> int:
         python=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         executable=sys.executable,
         pymupdf=None if module is None else pymupdf_version(module),
+        ocr=shutil.which("tesseract") is not None,
     )
     return 0
 
@@ -79,9 +81,9 @@ def cmd_probe(_args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------- text
 
 
-def page_blocks(page) -> tuple[list[dict], list[float]]:
+def page_blocks(page, textpage=None) -> tuple[list[dict], list[float]]:
     """Text blocks with size and bold hints. Returns (blocks, span_sizes)."""
-    data = page.get_text("dict")
+    data = page.get_text("dict", textpage=textpage) if textpage is not None else page.get_text("dict")
     blocks: list[dict] = []
     sizes: list[float] = []
 
@@ -225,9 +227,50 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     pages: list[dict] = []
     all_sizes: list[float] = []
     rendered = 0
+    ocr_pages = 0
+    ocr_available = shutil.which("tesseract") is not None
+    ocr_warned = False
+
+    if args.ocr and not ocr_available:
+        ocr_warned = True
+        emit(
+            event="warn",
+            page=None,
+            code="ocr_unavailable",
+            message="Tesseract is not installed; scanned pages keep their page images only",
+        )
 
     for index, page in enumerate(doc, start=1):
         blocks, sizes = page_blocks(page)
+        ocr_used = False
+
+        if args.ocr and ocr_available and sum(len(b["text"]) for b in blocks) < 40:
+            # Digital text is missing or tiny: try the OCR text layer. PyMuPDF
+            # shells out to Tesseract; if language data is missing we fall back
+            # to English once, then disable OCR for the rest of the book.
+            for language in (args.ocr_language, "eng"):
+                try:
+                    textpage = page.get_textpage_ocr(
+                        language=language, dpi=args.dpi, full=True
+                    )
+                    blocks, sizes = page_blocks(page, textpage)
+                    ocr_used = True
+                    ocr_pages += 1
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if language == args.ocr_language:
+                        log(f"OCR ({language}) failed on page {index}: {exc}")
+                    continue
+            if not ocr_used and not ocr_warned:
+                ocr_warned = True
+                ocr_available = False
+                emit(
+                    event="warn",
+                    page=index,
+                    code="ocr_unavailable",
+                    message="Tesseract is not available; scanned pages keep their page images only",
+                )
+
         all_sizes.extend(sizes)
         pages.append(
             {
@@ -235,6 +278,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(float(page.rect.height), 1),
+                "ocr": ocr_used,
             }
         )
 
@@ -260,6 +304,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
 
     for page in pages:
         index = page["page"]
+        ocr = bool(page.get("ocr"))
+        tier = 1 if ocr else 0
+        tool = "pymupdf ocr" if ocr else f"pymupdf {version}"
         kept: list[dict] = []
         page_chars = 0
         page_parts: list[str] = [f"\n<!-- lore:page {index} -->\n"]
@@ -318,8 +365,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                         "size": block["size"],
                         "bold": block["bold"],
                         "level": block["level"],
-                        "tier": 0,
-                        "tool": f"pymupdf {version}",
+                        "tier": tier,
+                        "tool": tool,
                         "confidence": 1.0,
                     },
                     ensure_ascii=False,
@@ -332,11 +379,12 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                     "page": index,
                     "chars": page_chars,
                     "needs_ocr": page_chars < 40,
+                    "ocr": ocr,
                     "width": page["width"],
                     "height": page["height"],
                     "blocks": len(kept),
-                    "tier": 0,
-                    "tool": f"pymupdf {version}",
+                    "tier": tier,
+                    "tool": tool,
                 },
                 ensure_ascii=False,
             )
@@ -362,6 +410,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "pages": pages_total,
         "chars": total_chars,
         "needs_ocr": needs_ocr,
+        "ocr_pages": ocr_pages,
+        "ocr_backend": "tesseract" if ocr_pages else None,
         "figures": figures,
         "body_size": round(float(body_size), 1),
         "source": pdf.name,
@@ -384,6 +434,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         images=rendered,
         figures=figures,
         needs_ocr=needs_ocr,
+        ocr_pages=ocr_pages,
         title=title,
         markdown="book.md",
         duration_ms=duration_ms,
@@ -476,7 +527,9 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--figure-dpi", type=int, default=170)
     extract.add_argument("--no-page-images", dest="page_images", action="store_false")
     extract.add_argument("--no-figures", dest="figures", action="store_false")
-    extract.set_defaults(page_images=True, figures=True)
+    extract.add_argument("--no-ocr", dest="ocr", action="store_false")
+    extract.add_argument("--ocr-language", default="deu+eng")
+    extract.set_defaults(page_images=True, figures=True, ocr=True)
     extract.set_defaults(func=cmd_extract)
 
     return parser

@@ -181,6 +181,13 @@ enum Command {
 
     /// Show environment, sidecar and vault diagnostics.
     Doctor,
+
+    /// Clean rebuildable caches and incomplete model downloads.
+    Gc {
+        /// Report what would be removed without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1328,6 +1335,74 @@ async fn main() -> CliResult {
             }
         }
 
+        Command::Gc { dry_run } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let models_dir = models::default_models_dir();
+            let db_path = vault.db_path();
+            let before = std::fs::metadata(&db_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+
+            let orphans = store.orphan_embedding_count()?;
+            let partials: Vec<_> = std::fs::read_dir(&models_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("part"))
+                .filter(|path| {
+                    // Leave files that an active download might still be writing.
+                    std::fs::metadata(path)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .map(|age| age.as_secs() > 60)
+                        .unwrap_or(true)
+                })
+                .collect();
+            let partial_bytes: u64 = partials
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|meta| meta.len())
+                .sum();
+
+            println!(
+                "database     {} · {orphans} orphaned embedding(s)",
+                models::human_bytes(before)
+            );
+            println!(
+                "downloads    {} partial file(s) · {}",
+                partials.len(),
+                models::human_bytes(partial_bytes)
+            );
+
+            if dry_run {
+                println!("dry run · nothing removed");
+                return Ok(());
+            }
+
+            let removed = store.prune_embeddings()?;
+            store.vacuum()?;
+            let after = std::fs::metadata(&db_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+
+            for path in &partials {
+                let _ = std::fs::remove_file(path);
+            }
+
+            println!(
+                "removed      {removed} embedding(s) · {} partial file(s)",
+                partials.len()
+            );
+            println!(
+                "database     {} -> {}",
+                models::human_bytes(before),
+                models::human_bytes(after)
+            );
+        }
+
         Command::Doctor => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -1354,6 +1429,14 @@ async fn main() -> CliResult {
                     println!(
                         "pymupdf      {}",
                         probe.pymupdf.unwrap_or_else(|| "missing".into())
+                    );
+                    println!(
+                        "ocr          {}",
+                        if probe.ocr {
+                            "Tesseract available"
+                        } else {
+                            "Tesseract not installed"
+                        }
                     );
                 }
                 Err(error) => println!("probe        {error}"),

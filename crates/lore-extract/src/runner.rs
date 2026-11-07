@@ -53,6 +53,7 @@ pub struct Probe {
     pub python: String,
     pub executable: String,
     pub pymupdf: Option<String>,
+    pub ocr: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -62,6 +63,8 @@ struct ProbePayload {
     executable: String,
     #[serde(default)]
     pymupdf: Option<String>,
+    #[serde(default)]
+    ocr: bool,
 }
 
 /// The Python extraction sidecar.
@@ -142,6 +145,7 @@ impl Sidecar {
             python: payload.python,
             executable: payload.executable,
             pymupdf: payload.pymupdf,
+            ocr: payload.ocr,
         })
     }
 

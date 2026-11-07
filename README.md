@@ -31,7 +31,8 @@ Working end to end on Windows, macOS and Linux:
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
   `get_related`, `get_figure`, `get_summaries`, `get_catalog`. See `docs/MCP.md`.
 
-Not built yet: OCR for scanned books and packaging.
+Not built yet: code signing, auto-update, a macOS `.app` bundle, and
+embedding-based catalog clustering.
 
 ## Requirements
 
@@ -61,8 +62,10 @@ Runtime notes:
   start on a headless or VM setup, force a backend with `WGPU_BACKEND=gl`.
 - "Open folder" uses `xdg-open`.
 
-Packaging files live in `packaging/` (`lore.desktop`, `lore.svg`). A typical
-install is:
+Packaging files live in `packaging/` (`lore.desktop`, `lore.svg`, `lore.iss`).
+A portable build is `scripts/package.sh linux-x64` or, on Windows,
+`powershell -File scripts/package.ps1`; see `docs/PACKAGING.md`. A typical
+system install is:
 
 ```bash
 cargo build --release -p lore-app
@@ -70,6 +73,9 @@ sudo install -Dm755 target/release/lore-app /usr/local/bin/lore-app
 sudo install -Dm644 packaging/lore.desktop /usr/share/applications/lore.desktop
 sudo install -Dm644 packaging/lore.svg /usr/share/icons/hicolor/scalable/apps/lore.svg
 ```
+
+`lore gc` trims rebuildable caches: orphaned embeddings, SQLite vacuum and stale
+model download `.part` files. `lore gc --dry-run` only reports.
 
 CI builds and tests on Ubuntu, Windows and macOS (`.github/workflows/ci.yml`).
 
@@ -354,8 +360,13 @@ The sidecar speaks JSONL on stdout and writes files; it holds no state.
 {"event":"done","pages":312,"chars":482001,"images":312,"figures":42,"markdown":"book.md"}
 ```
 
-Extraction runs PyMuPDF today. PaddleOCR-VL slots in behind the same contract for
-scans; nothing above the sidecar changes.
+Extraction runs PyMuPDF for digital text. Pages with fewer than 40 characters
+fall back to Tesseract OCR through PyMuPDF (`--ocr-language deu+eng`, retrying
+`eng` when German data is missing); those blocks are tagged `tier: 1` and
+`tool: "pymupdf ocr"`, and `meta.json` records `ocr_pages`. Install Tesseract
+and put it on `PATH` to enable this; `lore doctor` and the app Settings screen
+report whether it was found. Another OCR backend can slot in behind the same
+sidecar contract; nothing above the sidecar changes.
 
 ## Interface
 
@@ -403,7 +414,8 @@ scans; nothing above the sidecar changes.
 | 2 ✅ | MCP server, eval set, correction overlay |
 | 3 ✅ | llama.cpp model manager, CUDA embeddings, figure captioning |
 | 4 ✅ | Hybrid retrieval, reranker, summaries, cross-book catalog |
-| 5 | Packaging, signing, on-demand page previews, `lore gc`, OCR tier |
+| 5 ✅ | OCR fallback, portable packaging, installers, `lore gc` |
+| 6 | Signing, auto-update, on-demand page previews, catalog embedding clustering |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture
 review.
