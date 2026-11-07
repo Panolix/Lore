@@ -373,9 +373,10 @@ Extraction runs PyMuPDF for digital text. Pages with fewer than 40 characters
 fall back to Tesseract OCR through PyMuPDF (`--ocr-language deu+eng`, retrying
 `eng` when German data is missing); those blocks are tagged `tier: 1` and
 `tool: "pymupdf ocr"`, and `meta.json` records `ocr_pages`. Install Tesseract
-and put it on `PATH` to enable this; `lore doctor` and the app Settings screen
-report whether it was found. Another OCR backend can slot in behind the same
-sidecar contract; nothing above the sidecar changes.
+to enable this; Lore looks on `PATH` and in the default install folders on
+Windows, macOS and Linux, and `lore doctor` and the app Settings screen report
+whether it was found. Another OCR backend can slot in behind the same sidecar
+contract; nothing above the sidecar changes.
 
 ## Interface
 

@@ -136,9 +136,10 @@ These features exist but are not finished enough to call complete:
   but not hybrid search.
 - **Extraction** — PyMuPDF handles digital PDFs well. Pages with fewer than 40
   characters fall back to Tesseract OCR through PyMuPDF; the text is tagged
-  `tier: 1` and `tool: "pymupdf ocr"`. OCR needs Tesseract on `PATH` and the
-  matching traineddata (`deu+eng`, falling back to `eng`). Vector diagrams
-  without a raster image are still skipped, and OCR confidence is not scored.
+  `tier: 1` and `tool: "pymupdf ocr"`. OCR needs Tesseract on `PATH` or in a
+  default install location and the matching traineddata (`deu+eng`, falling
+  back to `eng`). Vector diagrams without a raster image are still skipped, and
+  OCR confidence is not scored.
 - **Packaging** — `scripts/package.ps1` builds a portable Windows zip,
   `packaging/lore.iss` builds an Inno Setup installer, and
   `scripts/package.sh` builds a Linux/macOS tarball. There is no code signing,

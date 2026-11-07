@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import statistics
@@ -50,6 +51,46 @@ def load_pymupdf():
             return None
 
 
+def find_tesseract() -> str | None:
+    """Return a Tesseract binary and make sure its folder is on PATH.
+
+    GUI launches often start with a smaller PATH than a shell, and the Windows
+    installer does not always add itself to PATH. Looking in the default
+    locations makes OCR work without manual setup.
+    """
+    found = shutil.which("tesseract")
+    if found:
+        return found
+
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        for root in (
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("LOCALAPPDATA"),
+        ):
+            if root:
+                candidates.append(Path(root) / "Tesseract-OCR" / "tesseract.exe")
+    elif sys.platform == "darwin":
+        candidates.extend(
+            [
+                Path("/opt/homebrew/bin/tesseract"),
+                Path("/usr/local/bin/tesseract"),
+                Path("/usr/bin/tesseract"),
+            ]
+        )
+    else:
+        candidates.extend([Path("/usr/bin/tesseract"), Path("/usr/local/bin/tesseract")])
+
+    for candidate in candidates:
+        if candidate.is_file():
+            os.environ["PATH"] = (
+                f"{candidate.parent}{os.pathsep}" + os.environ.get("PATH", "")
+            )
+            return str(candidate)
+    return None
+
+
 def pymupdf_version(module) -> str:
     version = getattr(module, "__version__", None)
     if version:
@@ -73,7 +114,7 @@ def cmd_probe(_args: argparse.Namespace) -> int:
         python=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         executable=sys.executable,
         pymupdf=None if module is None else pymupdf_version(module),
-        ocr=shutil.which("tesseract") is not None,
+        ocr=find_tesseract() is not None,
     )
     return 0
 
@@ -228,7 +269,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     all_sizes: list[float] = []
     rendered = 0
     ocr_pages = 0
-    ocr_available = shutil.which("tesseract") is not None
+    ocr_available = find_tesseract() is not None
     ocr_warned = False
 
     if args.ocr and not ocr_available:

@@ -46,10 +46,11 @@ machine is Windows; macOS CI runs on tags/manual only.
 ## Runtime dependencies
 
 - Python 3.10+ with PyMuPDF (`python -m pip install pymupdf`) for extraction.
-- Optional Tesseract 5 with `deu` and `eng` traineddata for OCR of scans. Put
-  `tesseract` on `PATH`; the sidecar requests `deu+eng` and retries `eng` when
-  German data is missing. `lore doctor` and the app Settings screen report
-  whether OCR was found.
+- Optional Tesseract 5 with `deu` and `eng` traineddata for OCR of scans. Lore
+  finds `tesseract` on `PATH` or in the default install folders on Windows,
+  macOS and Linux. The sidecar requests `deu+eng` and retries `eng` when German
+  data is missing. `lore doctor` and the app Settings screen report whether OCR
+  was found.
 - Optional llama.cpp `tools\llama` for embeddings, reranking, captions and
   summaries. Models are downloaded from the Models screen.
 
