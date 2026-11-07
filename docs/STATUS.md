@@ -30,7 +30,7 @@ local inference, and never leaves a background service running.
 | Reranking | **Working** | Top 30 candidates scored by Qwen3-Reranker 0.6B |
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
-| Cross-book catalog / topic index | **Not started** | |
+| Cross-book catalog / topic index | **Working** | `catalog.json`, `topics.json`, `CATALOG.md`; Catalog screen and MCP tool |
 | OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
 | Packaging and installers | **Not started** | Icons and desktop file exist |
 
@@ -69,8 +69,13 @@ You can run the whole loop on a normal digital PDF:
    per section into `summaries.json`. Chapter summaries are built from the
    section summaries, so long chapters are never sent in one piece. The app's
    Summaries tab shows the hierarchy.
-8. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
-   `get_chunk`, `get_related`, `get_figure` and `get_summaries` over MCP stdio.
+8. **Build the catalog** — `lore catalog` groups books by subject and grade,
+   lists their chapters, and derives a topic index from chapter titles into
+   `catalog/`. The Catalog screen (`Ctrl/⌘ 5`) shows and rebuilds it without a
+   model.
+9. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+   `get_chunk`, `get_related`, `get_figure`, `get_summaries` and `get_catalog`
+   over MCP stdio.
 
 ### The important guarantee
 
@@ -114,6 +119,9 @@ These features exist but are not finished enough to call complete:
 - **Summaries** — stored in `summaries.json` and shown in the Summaries tab, but
   generation is CLI-only (`lore summarize`); there is no in-app job or review
   screen yet.
+- **Catalog** — topics are grouped from chapter titles and skip exercise or
+  solution chapters. There is no embedding-based clustering, manual topic
+  editing, or per-topic synthesis yet.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It exposes summaries and captions,
@@ -131,7 +139,6 @@ These features exist but are not finished enough to call complete:
 
 ## What is not started
 
-- **Cross-book catalog and topic index** for lesson planning across subjects.
 - **OCR tier** for scanned books and image-only pages.
 - **Packaging**: installers, code signing, auto-update, `lore gc`.
 - **Polish**: light theme, localization, window position persistence,
@@ -146,7 +153,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 39 passed |
+| Core tests | 42 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -157,6 +164,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Embedding speed | 12 chunks in 0.2 s |
 | Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
 | Summaries (fixtures) | 17 summaries in 14.8 s · Qwen3.5 9B on CUDA |
+| Catalog (fixtures) | 2 books · 5 chapters · 3 topics · no model |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
@@ -198,6 +206,7 @@ cargo run -p lore-cli -- --vault ./vault models pull --recommended
 cargo run -p lore-cli -- --vault ./vault embed
 cargo run -p lore-cli -- --vault ./vault caption
 cargo run -p lore-cli -- --vault ./vault summarize
+cargo run -p lore-cli -- --vault ./vault catalog
 
 # 5. Search, evaluate, or open the app
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner" --hybrid
@@ -226,14 +235,14 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Cross-book catalog and topic index.** Summaries per book exist; the next
-   step is grouping them by subject and topic so lesson planning can start from
-   "Photosynthese" instead of one book at a time.
-2. **Model manager polish.** Cancel, resume, and a clearer
+1. **Model manager polish.** Cancel, resume, and a clearer
    "installed / recommended / selected" state.
-3. **Caption and summary review in the app.** Run `lore caption` and
+2. **Caption and summary review in the app.** Run `lore caption` and
    `lore summarize` as jobs with progress, and show the source next to the
    generated text for approval.
+3. **Topic clustering and synthesis.** The catalog groups chapter titles; using
+   embeddings or the summarizer to merge near-duplicate topics and write a
+   cross-book topic page is the next quality step.
 4. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
 5. **Packaging.** Installers, signing and a first-run experience.

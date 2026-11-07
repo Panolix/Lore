@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, Book, BookStatus, CorrectionOp, FigureRow, Hardware, SearchFilters, SearchHit,
-    Stage, StageStatus, Store, SummaryRow, SummarySource, Vault, VaultConfig, apply_corrections,
-    attach_parents, chapter_sources, default_vault_root, load_corrections, new_correction,
-    read_blocks, read_figures, section_sources, upsert_correction, write_figures,
+    AppConfig, Book, BookStatus, CatalogBook, CatalogChapter, CorrectionOp, FigureRow, Hardware,
+    SearchFilters, SearchHit, Stage, StageStatus, Store, SummaryRow, SummarySource, Vault,
+    VaultConfig, apply_corrections, attach_parents, build_catalog, chapter_sources,
+    chapters_from_chunks, default_vault_root, load_corrections, new_correction, read_blocks,
+    read_figures, section_sources, upsert_correction, write_catalog, write_figures,
     write_stage_manifest, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
@@ -136,6 +137,13 @@ enum Command {
         /// Replace summaries that already exist.
         #[arg(long)]
         force: bool,
+    },
+
+    /// Build the cross-book catalog and topic index.
+    Catalog {
+        /// Print JSON instead of writing catalog files.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Remove a correction, restoring the extracted text.
@@ -1096,6 +1104,70 @@ async fn main() -> CliResult {
                 started.elapsed().as_secs_f32(),
                 spec.label
             );
+        }
+
+        Command::Catalog { json } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let books = store.list_books()?;
+
+            let mut catalog_books = Vec::new();
+            let mut missing = 0usize;
+
+            for book in books {
+                let summaries =
+                    lore_core::read_summaries(&vault.book_dir(&book.slug).join("summaries.json"))
+                        .unwrap_or_default();
+
+                let chapters = if summaries.is_empty() {
+                    missing += 1;
+                    chapters_from_chunks(&store.chunks(book.id)?)
+                } else {
+                    summaries
+                        .iter()
+                        .filter(|summary| summary.level == "chapter")
+                        .map(|summary| CatalogChapter {
+                            id: summary.id.clone(),
+                            title: summary.title.clone(),
+                            pages: summary.pages.clone(),
+                            summary: Some(summary.text.clone()),
+                            ai_generated: summary.ai_generated,
+                        })
+                        .collect()
+                };
+
+                catalog_books.push(CatalogBook {
+                    slug: book.slug,
+                    title: book.title,
+                    subject: book.subject,
+                    grade: book.grade,
+                    language: book.language,
+                    chapters,
+                });
+            }
+
+            let catalog = build_catalog(catalog_books);
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&catalog)?);
+                return Ok(());
+            }
+
+            let dir = vault.root().join("catalog");
+            write_catalog(&dir, &catalog)?;
+
+            println!(
+                "catalog: {} books · {} chapters · {} topics",
+                catalog.books.len(),
+                catalog.chapter_count(),
+                catalog.topics.len()
+            );
+            if missing > 0 {
+                println!(
+                    "{missing} book(s) have no summaries yet; run `lore summarize` for richer entries."
+                );
+            }
+            println!("wrote {}", dir.display());
         }
 
         Command::Models { command } => {

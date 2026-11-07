@@ -290,6 +290,21 @@ impl LoreServer {
 
         Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
     }
+
+    #[tool(
+        description = "Return the cross-book catalog: books, their chapters and the topic index. Run `lore catalog` first."
+    )]
+    fn get_catalog(&self) -> Result<String, ErrorData> {
+        let path = self.vault.root().join("catalog").join("catalog.json");
+        match lore_core::read_catalog(&path).map_err(store_error)? {
+            Some(catalog) => {
+                Ok(serde_json::to_string_pretty(&catalog).unwrap_or_else(|_| "{}".to_string()))
+            }
+            None => Ok(not_found(
+                "no catalog yet; run `lore catalog` or build it in the app",
+            )),
+        }
+    }
 }
 
 #[tool_handler(

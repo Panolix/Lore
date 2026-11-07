@@ -1,5 +1,6 @@
 //! Lore domain: vault layout, SQLite state, configuration, hardware detection.
 
+pub mod catalog;
 pub mod chunk;
 pub mod config;
 pub mod corrections;
@@ -13,6 +14,10 @@ pub mod rerank;
 pub mod summaries;
 pub mod vault;
 
+pub use catalog::{
+    Catalog, CatalogBook, CatalogChapter, CatalogTopic, TopicRef, build as build_catalog,
+    chapters_from_chunks, read_catalog, render_markdown, write_catalog,
+};
 pub use chunk::{
     Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, read_chunks, read_structure,
 };

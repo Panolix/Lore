@@ -29,9 +29,9 @@ Working end to end on Windows, macOS and Linux:
   and figure inspectors, live jobs, and a sectioned settings screen.
 - Per-book `stages.json` so the vault explains itself without the cache.
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
-  `get_related`, `get_figure`, `get_summaries`. See `docs/MCP.md`.
+  `get_related`, `get_figure`, `get_summaries`, `get_catalog`. See `docs/MCP.md`.
 
-Not built yet: the cross-book catalog and topic index.
+Not built yet: OCR for scanned books and packaging.
 
 ## Requirements
 
@@ -89,7 +89,11 @@ cargo run -p lore-cli -- --vault ./vault doctor
 # 4. Search from the terminal
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner"
 
-# 5. Open the app
+# 5. Summarize and build the cross-book catalog
+cargo run -p lore-cli -- --vault ./vault summarize
+cargo run -p lore-cli -- --vault ./vault catalog
+
+# 6. Open the app
 cargo run -p lore-app
 ```
 
@@ -252,6 +256,22 @@ contains the answer rather than reasoning traces. The app's **Summaries** tab
 shows the hierarchy with an "AI · verify" marker, and the MCP `get_summaries`
 tool exposes it to agents.
 
+## Cross-book catalog
+
+```bash
+lore catalog            # writes catalog/CATALOG.md, catalog.json, topics.json
+lore catalog --json     # print the catalog instead
+```
+
+The catalog groups every book by subject and grade, lists its chapters with
+page ranges and summaries, and builds a topic index from chapter titles.
+Chapters that are exercises, solutions or a repeat of the book title are left
+out of the topics. No model runs: the input is `summaries.json` (or chunk
+structure when a book has no summaries yet).
+
+The **Catalog** screen (`Ctrl/⌘ 5`) shows the same hierarchy and can rebuild it
+in place. The MCP `get_catalog` tool exposes it to agents.
+
 ## Vault layout
 
 ```
@@ -271,7 +291,7 @@ vault/
       figures.json            # crops and AI descriptions
       summaries.json          # chapter and section summaries
       chunks.jsonl
-  catalog/                    # later: CATALOG.md, catalog.json, topics.json
+  catalog/                    # CATALOG.md, catalog.json, topics.json
   .lore/
     state.sqlite              # books, stages, jobs, FTS index — delete to rebuild
 ```
@@ -327,8 +347,8 @@ scans; nothing above the sidecar changes.
 - Table numbers use the monospace face so columns align.
 - Reading panes are capped at a comfortable measure (~760 px) instead of running
   the full width of the window.
-- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3` library,
-  jobs, settings, `↑/↓` browse books, `Esc` close.
+- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3/4/5`
+  library, jobs, settings, models, catalog, `↑/↓` browse books, `Esc` close.
 - Custom-painted rows expose accessibility labels through AccessKit.
 
 ## Platform notes
@@ -350,8 +370,8 @@ scans; nothing above the sidecar changes.
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
 | 2 ✅ | MCP server, eval set, correction overlay |
 | 3 ✅ | llama.cpp model manager, CUDA embeddings, figure captioning |
-| 4 ✅ | Hybrid retrieval, reranker, summaries; catalog and topic index next |
-| 5 | Packaging, signing, on-demand page previews, `lore gc` |
+| 4 ✅ | Hybrid retrieval, reranker, summaries, cross-book catalog |
+| 5 | Packaging, signing, on-demand page previews, `lore gc`, OCR tier |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture
 review.

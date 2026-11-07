@@ -57,9 +57,9 @@ macOS. `xdg-open` is wired for "open folder". The sidecar resolves `python3` and
 
 ### MCP serving (review 3.7)
 
-`lore serve` exposes the vault read-only over MCP stdio with six tools:
+`lore serve` exposes the vault read-only over MCP stdio with seven tools:
 `list_books`, `search`, `get_chunk`, `get_related`, `get_figure`,
-`get_summaries`. Every search
+`get_summaries`, `get_catalog`. Every search
 result carries `chunk_id`, book, section and pages; `get_chunk` marks text as
 verbatim, and `search` returns a citation rule for the agent. The server name is
 `lore`, so clients can distinguish it from other servers. See `docs/MCP.md`.
@@ -122,6 +122,15 @@ chapter is never sent to the model in one piece. Summaries go to
 Summaries tab renders the hierarchy; MCP exposes `get_summaries`. Thinking is
 disabled for Qwen3.5 (`chat_template_kwargs.enable_thinking = false`).
 
+### Cross-book catalog (review 3.5)
+
+`lore catalog` groups books by subject and grade, lists each book's chapters
+with page ranges and summaries, and derives a topic index from chapter titles
+(exercise, solution and book-overview chapters are skipped). It writes
+`catalog/catalog.json`, `topics.json` and `CATALOG.md`, and the same build is
+available from the Catalog screen. MCP exposes it as `get_catalog`. No model is
+involved; grouping is deterministic.
+
 ## Accepted, not built yet
 
 | Review item | Why it is next | Blocker |
@@ -129,7 +138,6 @@ disabled for Qwen3.5 (`chat_template_kwargs.enable_thinking = false`).
 | Embedding-model guard (3.4.6) | Vectors are model-tagged; a switch falls back to keyword until re-embed | Full guard UI |
 | `eval/` CI gate | Run `lore eval --min-recall` in CI | Needs a real question set per vault |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
-| Cross-book topic index (3.5) | Cross-book planning | Summaries exist; grouping next |
 
 ## Deliberately deferred
 

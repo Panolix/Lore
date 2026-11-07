@@ -9,6 +9,7 @@ pub enum Icon {
     Library,
     Jobs,
     Search,
+    Catalog,
     Models,
     Settings,
 }
@@ -143,6 +144,14 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
                 [center + Vec2::new(3.0, 3.0), center + Vec2::new(7.4, 7.4)],
                 Stroke::new(1.9, color),
             );
+        }
+        Icon::Catalog => {
+            for (index, height) in [14.0, 10.0, 12.0].into_iter().enumerate() {
+                let x = center.x - 6.0 + index as f32 * 6.0;
+                let rect =
+                    egui::Rect::from_center_size(Pos2::new(x, center.y), Vec2::new(4.0, height));
+                painter.rect_filled(rect, CornerRadius::same(1), color);
+            }
         }
         Icon::Models => {
             let rect = egui::Rect::from_center_size(center, Vec2::new(16.0, 16.0));

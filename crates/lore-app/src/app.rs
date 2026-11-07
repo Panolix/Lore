@@ -42,6 +42,7 @@ pub(crate) enum Screen {
     Library,
     Jobs,
     Search,
+    Catalog,
     Models,
     Settings,
 }
@@ -279,6 +280,7 @@ pub struct LoreApp {
     pub(crate) selected: Option<i64>,
     pub(crate) detail: Option<Detail>,
     pub(crate) screen: Screen,
+    pub(crate) catalog: Option<lore_core::Catalog>,
     pub(crate) sort_by: SortBy,
     pub(crate) settings_section: SettingsSection,
     pub(crate) filter: String,
@@ -378,6 +380,7 @@ impl LoreApp {
             selected: None,
             detail: None,
             screen: Screen::Library,
+            catalog: None,
             sort_by: SortBy::Recent,
             settings_section: SettingsSection::Vault,
             filter: String::new(),
@@ -422,6 +425,7 @@ impl LoreApp {
                     "jobs" => Screen::Jobs,
                     "settings" => Screen::Settings,
                     "search" => Screen::Search,
+                    "catalog" => Screen::Catalog,
                     "models" => Screen::Models,
                     _ => Screen::Library,
                 };
@@ -1099,17 +1103,19 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, escape) = ctx.input_mut(|input| {
-            (
-                input.consume_key(Modifiers::COMMAND, Key::O),
-                input.consume_key(Modifiers::COMMAND, Key::K),
-                input.consume_key(Modifiers::COMMAND, Key::Num1),
-                input.consume_key(Modifiers::COMMAND, Key::Num2),
-                input.consume_key(Modifiers::COMMAND, Key::Num4),
-                input.consume_key(Modifiers::COMMAND, Key::Num3),
-                input.key_pressed(Key::Escape),
-            )
-        });
+        let (open, search, library, jobs, models, settings, catalog, escape) =
+            ctx.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::COMMAND, Key::O),
+                    input.consume_key(Modifiers::COMMAND, Key::K),
+                    input.consume_key(Modifiers::COMMAND, Key::Num1),
+                    input.consume_key(Modifiers::COMMAND, Key::Num2),
+                    input.consume_key(Modifiers::COMMAND, Key::Num4),
+                    input.consume_key(Modifiers::COMMAND, Key::Num3),
+                    input.consume_key(Modifiers::COMMAND, Key::Num5),
+                    input.key_pressed(Key::Escape),
+                )
+            });
 
         if open {
             if self.sidecar.available() {
@@ -1136,6 +1142,10 @@ impl LoreApp {
         }
         if settings {
             self.screen = Screen::Settings;
+        }
+        if catalog {
+            self.screen = Screen::Catalog;
+            self.catalog = None;
         }
         if escape {
             let mut consumed = false;
@@ -1371,6 +1381,11 @@ impl LoreApp {
                             format!("Search  {}K", mod_key()),
                         ),
                         (
+                            Icon::Catalog,
+                            Screen::Catalog,
+                            format!("Catalog  {}5", mod_key()),
+                        ),
+                        (
                             Icon::Models,
                             Screen::Models,
                             format!("Models  {}4", mod_key()),
@@ -1382,6 +1397,7 @@ impl LoreApp {
                             .clicked()
                         {
                             self.screen = screen;
+                            self.catalog = None;
                             if screen == Screen::Search {
                                 self.focus_search = true;
                             }
@@ -1628,6 +1644,7 @@ impl LoreApp {
             Screen::Library => self.library_view(ctx),
             Screen::Jobs => self.jobs_view(ctx),
             Screen::Search => self.search_view(ctx),
+            Screen::Catalog => self.catalog_view(ctx),
             Screen::Models => self.models_view(ctx),
             Screen::Settings => self.settings_view(ctx),
         }

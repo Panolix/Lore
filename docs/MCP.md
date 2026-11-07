@@ -47,6 +47,7 @@ is reserved for the protocol, so never add `println!` to the server path.
 | `get_related` | Previous/next chunks in reading order |
 | `get_figure` | Figure crop path, page, dimensions, caption and whether it is AI-generated |
 | `get_summaries` | Chapter and section summaries for one book |
+| `get_catalog` | Cross-book catalog: books, chapters and the topic index |
 
 `search` accepts `query`, optional `book` (slug), optional `kind`
 (`explanation`, `exercise`, `solution`, `summary`, `vocabulary`, `assessment`,
