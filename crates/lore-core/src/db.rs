@@ -989,8 +989,9 @@ fn vector_to_blob(vector: &[f32]) -> Vec<u8> {
 }
 
 fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
-    blob.chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    blob.chunks(4)
+        .filter_map(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(f32::from_le_bytes)
         .collect()
 }
 

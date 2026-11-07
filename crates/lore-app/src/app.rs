@@ -1667,7 +1667,7 @@ impl LoreApp {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(fill)
-                    .stroke(Stroke::new(1.0, border))
+                    .stroke(Stroke::new(1.0_f32, border))
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .show(ui, |ui| {

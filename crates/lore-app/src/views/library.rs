@@ -216,9 +216,7 @@ impl LoreApp {
         let mut books = self.books.clone();
         match self.sort_by {
             SortBy::Recent => {}
-            SortBy::Title => {
-                books.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            }
+            SortBy::Title => books.sort_by_key(|book| book.title.to_lowercase()),
             SortBy::Subject => books.sort_by(|a, b| {
                 a.subject
                     .to_lowercase()

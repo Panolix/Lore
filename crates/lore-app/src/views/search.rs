@@ -360,7 +360,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
 
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {

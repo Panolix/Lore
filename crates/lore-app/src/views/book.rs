@@ -133,7 +133,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(9),
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0_f32, theme::BORDER),
             StrokeKind::Inside,
         );
         ui.painter().text(
@@ -195,7 +195,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
 fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -266,7 +266,7 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
     ui.add_space(4.0);
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -430,7 +430,7 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
 
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -526,7 +526,7 @@ fn summary_card(ui: &mut Ui, row: &lore_core::SummaryRow) {
         } else {
             theme::PANEL_ELEVATED
         })
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -616,7 +616,7 @@ fn figure_card(
 
     let response = egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(10)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {

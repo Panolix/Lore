@@ -72,16 +72,16 @@ pub fn apply(ctx: &egui::Context) {
     visuals.override_text_color = Some(TEXT);
 
     visuals.selection.bg_fill = ACCENT_SOFT;
-    visuals.selection.stroke = Stroke::new(1.0, TEXT);
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
+    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.window_corner_radius = CornerRadius::same(13);
     visuals.menu_corner_radius = CornerRadius::same(11);
 
     let widget = |fill: Color32, stroke: Color32, fg: Color32| egui::style::WidgetVisuals {
         bg_fill: fill,
         weak_bg_fill: fill,
-        bg_stroke: Stroke::new(1.0, stroke),
-        fg_stroke: Stroke::new(1.0, fg),
+        bg_stroke: Stroke::new(1.0_f32, stroke),
+        fg_stroke: Stroke::new(1.0_f32, fg),
         corner_radius: CornerRadius::same(9),
         expansion: 0.0,
     };

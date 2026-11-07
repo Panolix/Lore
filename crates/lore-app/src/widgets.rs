@@ -128,21 +128,25 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
             }
         }
         Icon::Jobs => {
-            painter.circle_stroke(center, 8.0, Stroke::new(1.8, color));
+            painter.circle_stroke(center, 8.0, Stroke::new(1.8_f32, color));
             painter.line_segment(
                 [center, center + Vec2::new(0.0, -4.8)],
-                Stroke::new(1.8, color),
+                Stroke::new(1.8_f32, color),
             );
             painter.line_segment(
                 [center, center + Vec2::new(3.8, 1.9)],
-                Stroke::new(1.8, color),
+                Stroke::new(1.8_f32, color),
             );
         }
         Icon::Search => {
-            painter.circle_stroke(center + Vec2::new(-1.5, -1.5), 6.5, Stroke::new(1.9, color));
+            painter.circle_stroke(
+                center + Vec2::new(-1.5, -1.5),
+                6.5,
+                Stroke::new(1.9_f32, color),
+            );
             painter.line_segment(
                 [center + Vec2::new(3.0, 3.0), center + Vec2::new(7.4, 7.4)],
-                Stroke::new(1.9, color),
+                Stroke::new(1.9_f32, color),
             );
         }
         Icon::Catalog => {
@@ -158,14 +162,14 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(3),
-                Stroke::new(1.4, color),
+                Stroke::new(1.4_f32, color),
                 StrokeKind::Inside,
             );
             for index in 0..3 {
                 let y = center.y - 4.0 + index as f32 * 4.0;
                 painter.line_segment(
                     [Pos2::new(center.x - 5.0, y), Pos2::new(center.x + 5.0, y)],
-                    Stroke::new(1.2, color),
+                    Stroke::new(1.2_f32, color),
                 );
             }
             painter.circle_filled(Pos2::new(center.x + 5.0, center.y - 5.0), 1.6, color);
@@ -175,7 +179,7 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
                 let y = center.y - 6.5 + index as f32 * 6.5;
                 painter.line_segment(
                     [Pos2::new(center.x - 8.5, y), Pos2::new(center.x + 8.5, y)],
-                    Stroke::new(1.6, color),
+                    Stroke::new(1.6_f32, color),
                 );
                 painter.circle_filled(Pos2::new(center.x + knob, y), 2.3, color);
             }
@@ -196,7 +200,7 @@ pub fn section_label(ui: &mut Ui, text: &str) {
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(13)
         .inner_margin(egui::Margin::same(18))
         .show(ui, add)
@@ -221,7 +225,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
 pub fn stat_card(ui: &mut Ui, label: &str, value: &str, hint: &str, accent: Color32) {
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(13)
         .inner_margin(egui::Margin::symmetric(18, 15))
         .show(ui, |ui| {
@@ -341,7 +345,7 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
     ui.painter().rect_stroke(
         cover,
         CornerRadius::same(8),
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0_f32, theme::BORDER),
         StrokeKind::Inside,
     );
 

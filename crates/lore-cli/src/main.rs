@@ -1271,8 +1271,10 @@ async fn main() -> CliResult {
                                     if received.saturating_sub(last) >= 32 * 1024 * 1024
                                         || total > 0 && received == total
                                     {
-                                        let percent =
-                                            if total > 0 { received * 100 / total } else { 0 };
+                                        let percent = received
+                                            .saturating_mul(100)
+                                            .checked_div(total)
+                                            .unwrap_or(0);
                                         eprint!(
                                             "\r  {:.1} / {:.1} MB ({percent}%)",
                                             received as f64 / 1e6,
