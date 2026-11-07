@@ -238,7 +238,9 @@ searchable description into `figures.json` with `ai_generated: true`, so an
 agent can cite it but knows it is not publisher text. The prompt asks only for
 what is visible: labels, values, and what a teacher would use the figure for.
 The MCP `get_figure` tool returns the description with a verification note. The
-same job runs from the **Figures** tab with progress in **Jobs**.
+same job runs from the **Figures** tab with progress in **Jobs**. Click a crop
+to read the description, **Approve** it, or **Edit** the text; the result is
+stored back in `figures.json` with `reviewed: true`.
 
 The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
 Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
@@ -259,7 +261,8 @@ are built from the section summaries, so a long chapter is never fed to the
 model in one piece. `enable_thinking` is disabled for Qwen3.5, so the file
 contains the answer rather than reasoning traces. The app's **Summaries** tab
 shows the hierarchy and runs the same job with progress in **Jobs**, and the MCP
-`get_summaries` tool exposes it to agents.
+`get_summaries` tool exposes it to agents. Each card has **Approve** and
+**Edit** actions; reviewed state is stored in `summaries.json`.
 
 ## Cross-book catalog
 
@@ -355,6 +358,18 @@ scans; nothing above the sidecar changes.
 - Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3/4/5`
   library, jobs, settings, models, catalog, `↑/↓` browse books, `Esc` close.
 - Custom-painted rows expose accessibility labels through AccessKit.
+- **Readability floor**: 11.5 px at the default 115% UI scale; body text 14 px.
+  No label is smaller than that. Text colours meet the 4.5:1 contrast minimum
+  (WCAG 1.4.3), including muted metadata.
+- **Targets**: buttons are at least 28×32 px, above the 24×24 WCAG 2.2 minimum.
+  Custom tabs, rail buttons and book rows draw a keyboard-focus ring and use a
+  pointing-hand cursor.
+- **Controls**: filled buttons use a lighter surface than cards, and primary or
+  danger buttons use dark text on the accent/red fill; white on those fills
+  would fail contrast at button sizes.
+- **Layout**: 24 px page margins, an 8 px spacing grid, and a reading measure
+  cap. The library sidebar appears only in the book-detail view; the overview is
+  the full-width table.
 
 ## Platform notes
 

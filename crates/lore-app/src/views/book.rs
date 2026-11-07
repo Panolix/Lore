@@ -100,6 +100,26 @@ impl LoreApp {
         if let Some(force) = detail.request_summaries.take() {
             self.start_summaries(book.clone(), force);
         }
+        if let Some(id) = detail.summary_approve.take() {
+            match self.review_summary(&book, &mut detail, &id, None) {
+                Ok(()) => self.set_toast("Summary approved", false),
+                Err(error) => self.set_toast(error, true),
+            }
+        }
+        if let Some(id) = detail.summary_save.take() {
+            let text = detail.summary_draft.trim().to_string();
+            if text.is_empty() {
+                self.set_toast("Summary cannot be empty", true);
+            } else {
+                match self.review_summary(&book, &mut detail, &id, Some(&text)) {
+                    Ok(()) => {
+                        detail.summary_editing = None;
+                        self.set_toast("Summary saved", false);
+                    }
+                    Err(error) => self.set_toast(error, true),
+                }
+            }
+        }
 
         if !matches!(block_action, BlockAction::None) {
             match apply_block_action(self, &book, &mut detail, block_action) {
@@ -125,6 +145,10 @@ impl LoreApp {
         self.detail = Some(detail);
 
         match action {
+            DetailAction::Back => {
+                self.selected = None;
+                self.detail = None;
+            }
             DetailAction::OpenFolder => crate::app::reveal(&self.vault.book_dir(&book.slug)),
             DetailAction::Delete => self.confirm_delete = Some(book.id),
             DetailAction::None => {}
@@ -163,7 +187,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             ui.add_space(1.0);
             ui.label(
                 RichText::new(book.meta_line())
-                    .size(11.0)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
             );
             ui.add_space(5.0);
@@ -173,7 +197,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                 let added: String = book.added_at.chars().take(10).collect();
                 ui.label(
                     RichText::new(format!("added {added}"))
-                        .size(9.5)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
             });
@@ -182,8 +206,12 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Delete").size(11.0).color(theme::RED))
-                        .fill(Color32::TRANSPARENT),
+                    egui::Button::new(
+                        RichText::new("Delete")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::RED),
+                    )
+                    .fill(Color32::TRANSPARENT),
                 )
                 .clicked()
             {
@@ -194,6 +222,9 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             }
             if ui.button("Edit").clicked() {
                 detail.editing = true;
+            }
+            if ui.button("← All books").clicked() {
+                *action = DetailAction::Back;
             }
         });
     });
@@ -210,7 +241,11 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                 for (index, stage) in Stage::ALL.iter().enumerate() {
                     if index > 0 {
                         ui.add_space(8.0);
-                        ui.label(RichText::new("·").size(10.0).color(theme::BORDER_SOFT));
+                        ui.label(
+                            RichText::new("·")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::BORDER_SOFT),
+                        );
                         ui.add_space(4.0);
                     }
 
@@ -225,7 +260,7 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(stage.label())
-                                .size(9.5)
+                                .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_SOFT),
                         );
                         ui.add_space(2.0);
@@ -243,7 +278,7 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                     if !message.is_empty() {
                         ui.label(
                             RichText::new(widgets::truncate(&message, 52))
-                                .size(9.5)
+                                .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_SOFT),
                         );
                     }
@@ -260,7 +295,7 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                 detail.text_len,
                 detail.preview.chars().count()
             ))
-            .size(10.0)
+            .size(theme::FONT_CAPTION)
             .color(theme::TEXT_SOFT),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -294,9 +329,9 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                     } else {
                         ui.add(egui::Label::new(
                             RichText::new(&detail.preview)
-                                .monospace()
-                                .size(10.5)
-                                .color(theme::TEXT_MUTED),
+                                .size(theme::FONT_BODY - 0.5)
+                                .line_height(Some((theme::FONT_BODY - 0.5) * 1.5))
+                                .color(theme::TEXT),
                         ));
                     }
                 });
@@ -374,14 +409,14 @@ fn chunk_row(ui: &mut Ui, chunk: &Chunk, selected: bool) -> bool {
                 badge(ui, &chunk.kind, fg, bg);
                 ui.label(
                     RichText::new(format!("p.{}", chunk.pages))
-                        .size(9.0)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
             });
             ui.add_space(3.0);
             ui.label(
                 RichText::new(widgets::truncate(&chunk.text, 84))
-                    .size(9.5)
+                    .size(theme::FONT_MICRO)
                     .color(if selected {
                         theme::TEXT_MUTED
                     } else {
@@ -422,7 +457,7 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
     if let Some(chapter) = &chunk.chapter {
         ui.label(
             RichText::new(widgets::truncate(chapter, 72))
-                .size(10.0)
+                .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
         );
     }
@@ -458,7 +493,7 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
     ui.add_space(2.0);
     egui::CollapsingHeader::new(
         RichText::new("Provenance")
-            .size(10.0)
+            .size(theme::FONT_CAPTION)
             .color(theme::TEXT_SOFT),
     )
     .id_salt("chunk-provenance")
@@ -474,7 +509,7 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
         ui.add(egui::Label::new(
             RichText::new(serde_json::to_string_pretty(&payload).unwrap_or_default())
                 .monospace()
-                .size(9.0)
+                .size(theme::FONT_MICRO)
                 .color(theme::TEXT_SOFT),
         ));
     });
@@ -508,42 +543,53 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
         return;
     }
 
+    let chapters: Vec<lore_core::SummaryRow> = detail
+        .summaries
+        .iter()
+        .filter(|row| row.level == "chapter")
+        .cloned()
+        .collect();
+    let sections: Vec<lore_core::SummaryRow> = detail
+        .summaries
+        .iter()
+        .filter(|row| row.level == "section")
+        .cloned()
+        .collect();
+
     ScrollArea::vertical()
         .id_salt("summary-list")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let chapters: Vec<&lore_core::SummaryRow> = detail
-                .summaries
-                .iter()
-                .filter(|row| row.level == "chapter")
-                .collect();
-            let sections: Vec<&lore_core::SummaryRow> = detail
-                .summaries
-                .iter()
-                .filter(|row| row.level == "section")
-                .collect();
-
             for chapter in &chapters {
-                summary_card(ui, chapter);
-                for section in sections
+                summary_card(ui, detail, chapter);
+                let children: Vec<&lore_core::SummaryRow> = sections
                     .iter()
                     .filter(|row| row.parent.as_deref() == Some(chapter.id.as_str()))
-                {
-                    summary_card(ui, section);
+                    .collect();
+                let duplicate =
+                    children.len() == 1 && children[0].text.trim() == chapter.text.trim();
+                if !duplicate {
+                    for section in children {
+                        summary_card(ui, detail, section);
+                    }
                 }
                 ui.add_space(10.0);
             }
 
             for section in sections.iter().filter(|row| row.parent.is_none()) {
-                summary_card(ui, section);
+                summary_card(ui, detail, section);
             }
         });
 }
 
-fn summary_card(ui: &mut Ui, row: &lore_core::SummaryRow) {
+fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::SummaryRow) {
     let chapter = row.level == "chapter";
     let title_size = if chapter { 14.0 } else { 12.5 };
-    let text_size = if chapter { 12.5 } else { 11.5 };
+    let text_size = if chapter {
+        theme::FONT_BODY
+    } else {
+        theme::FONT_SMALL
+    };
 
     egui::Frame::new()
         .fill(if chapter {
@@ -559,7 +605,7 @@ fn summary_card(ui: &mut Ui, row: &lore_core::SummaryRow) {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if chapter { "CHAPTER" } else { "SECTION" })
-                        .size(9.0)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
                 ui.label(
@@ -571,22 +617,60 @@ fn summary_card(ui: &mut Ui, row: &lore_core::SummaryRow) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if row.ai_generated {
                         ui.label(
-                            RichText::new("AI · verify")
-                                .size(9.0)
-                                .color(theme::TEXT_SOFT),
+                            RichText::new(if row.reviewed {
+                                "AI · reviewed"
+                            } else {
+                                "AI · review"
+                            })
+                            .size(theme::FONT_MICRO)
+                            .color(if row.reviewed {
+                                theme::GREEN
+                            } else {
+                                theme::TEXT_SOFT
+                            }),
                         );
                     }
                     if !row.pages.is_empty() {
                         ui.label(
                             RichText::new(format!("p. {}", row.pages))
-                                .size(9.5)
+                                .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_MUTED),
                         );
                     }
                 });
             });
             ui.add_space(5.0);
-            ui.label(RichText::new(&row.text).size(text_size).color(theme::TEXT));
+            if detail.summary_editing.as_deref() == Some(row.id.as_str()) {
+                ui.add(
+                    egui::TextEdit::multiline(&mut detail.summary_draft)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        detail.summary_save = Some(row.id.clone());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        detail.summary_editing = None;
+                    }
+                });
+            } else {
+                ui.label(
+                    RichText::new(&row.text)
+                        .size(text_size)
+                        .line_height(Some(text_size * 1.45))
+                        .color(theme::TEXT),
+                );
+                ui.horizontal(|ui| {
+                    if !row.reviewed && ui.button("Approve").clicked() {
+                        detail.summary_approve = Some(row.id.clone());
+                    }
+                    if ui.button("Edit").clicked() {
+                        detail.summary_editing = Some(row.id.clone());
+                        detail.summary_draft = row.text.clone();
+                    }
+                });
+            }
         });
 }
 
@@ -644,6 +728,8 @@ fn figures_tab(
 
     if let Some(figure_id) = open {
         detail.open_figure = Some(figure_id);
+        detail.figure_editing = false;
+        detail.figure_draft.clear();
     }
 }
 
@@ -655,7 +741,7 @@ fn figure_card(
     figure: &FigureRow,
 ) -> bool {
     let texture = images.get(ctx, path, 420);
-    let slot = Vec2::new(196.0, 108.0);
+    let slot = Vec2::new(240.0, 128.0);
 
     let response = egui::Frame::new()
         .fill(theme::PANEL)
@@ -663,7 +749,7 @@ fn figure_card(
         .corner_radius(10)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.set_width(196.0);
+            ui.set_width(240.0);
             ui.vertical(|ui| {
                 if let Some(texture) = texture {
                     let size = fit(texture.size_vec2(), slot);
@@ -680,17 +766,25 @@ fn figure_card(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         "image missing",
-                        FontId::proportional(9.5),
+                        FontId::proportional(theme::FONT_MICRO),
                         theme::TEXT_SOFT,
                     );
                 }
 
                 ui.add_space(4.0);
                 if let Some(caption) = &figure.caption {
-                    let prefix = if figure.ai_generated { "AI · " } else { "" };
+                    let prefix = if figure.ai_generated {
+                        if figure.reviewed {
+                            "AI · reviewed · "
+                        } else {
+                            "AI · "
+                        }
+                    } else {
+                        ""
+                    };
                     ui.label(
-                        RichText::new(format!("{prefix}{}", widgets::truncate(caption, 70)))
-                            .size(9.0)
+                        RichText::new(format!("{prefix}{}", widgets::truncate(caption, 92)))
+                            .size(theme::FONT_MICRO)
                             .color(if figure.ai_generated {
                                 theme::TEXT_MUTED
                             } else {
@@ -704,7 +798,7 @@ fn figure_card(
                         "p.{} · {}×{}",
                         figure.page, figure.width, figure.height
                     ))
-                    .size(9.0)
+                    .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
                 );
             });
@@ -917,7 +1011,7 @@ fn blocks_tab(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Save correction").color(Color32::WHITE),
+                                RichText::new("Save correction").color(theme::ON_ACCENT),
                             )
                             .fill(theme::ACCENT),
                         )
@@ -1110,26 +1204,38 @@ fn metadata_modal(
                 .num_columns(2)
                 .spacing([10.0, 7.0])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Title").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Title")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut detail.title).desired_width(f32::INFINITY),
                     );
                     ui.end_row();
 
-                    ui.label(RichText::new("Subject").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Subject")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut detail.subject)
                             .desired_width(f32::INFINITY),
                     );
                     ui.end_row();
 
-                    ui.label(RichText::new("Grade").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Grade")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
                     ui.add(egui::TextEdit::singleline(&mut detail.grade).desired_width(60.0));
                     ui.end_row();
 
                     ui.label(
                         RichText::new("Language")
-                            .size(11.0)
+                            .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(egui::TextEdit::singleline(&mut detail.language).desired_width(60.0));
@@ -1143,7 +1249,7 @@ fn metadata_modal(
                 }
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Save").size(12.0).color(Color32::WHITE))
+                        egui::Button::new(RichText::new("Save").size(12.0).color(theme::ON_ACCENT))
                             .fill(theme::ACCENT),
                     )
                     .clicked()
@@ -1205,6 +1311,11 @@ fn figure_modal(
     let texture = app.images.get(ctx, &path, 1400);
 
     let mut open = true;
+    let mut approve = false;
+    let mut start_edit = false;
+    let mut save = false;
+    let mut cancel = false;
+
     egui::Window::new(&figure.figure_id)
         .open(&mut open)
         .collapsible(false)
@@ -1229,13 +1340,13 @@ fn figure_modal(
                     "page {} · {}×{} px",
                     figure.page, figure.width, figure.height
                 ))
-                .size(10.0)
+                .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),
             );
             ui.add(egui::Label::new(
                 RichText::new(&figure.path)
                     .monospace()
-                    .size(9.5)
+                    .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             ));
 
@@ -1244,22 +1355,107 @@ fn figure_modal(
                 Some(caption) => {
                     if figure.ai_generated {
                         ui.label(
-                            RichText::new("AI description · verify before quoting")
-                                .size(9.5)
-                                .color(theme::TEXT_SOFT),
+                            RichText::new(if figure.reviewed {
+                                "AI description · reviewed"
+                            } else {
+                                "AI description · needs review"
+                            })
+                            .size(theme::FONT_MICRO)
+                            .color(if figure.reviewed {
+                                theme::GREEN
+                            } else {
+                                theme::TEXT_SOFT
+                            }),
                         );
                     }
-                    ui.label(RichText::new(caption).size(11.0));
+
+                    if detail.figure_editing {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut detail.figure_draft)
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() {
+                                save = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(caption)
+                                .size(theme::FONT_CAPTION)
+                                .line_height(Some(theme::FONT_CAPTION * 1.45)),
+                        );
+                        ui.horizontal(|ui| {
+                            if !figure.reviewed && ui.button("Approve").clicked() {
+                                approve = true;
+                            }
+                            if ui.button("Edit").clicked() {
+                                start_edit = true;
+                            }
+                        });
+                    }
                 }
                 None => {
                     ui.label(
-                        RichText::new("No description yet — run `lore caption`.")
-                            .size(10.0)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(
+                            "No description yet — use Describe figures in the Figures tab.",
+                        )
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
                     );
                 }
             }
         });
+
+    if cancel {
+        detail.figure_editing = false;
+    }
+    if start_edit {
+        detail.figure_editing = true;
+        detail.figure_draft = figure.caption.clone().unwrap_or_default();
+    }
+    if approve {
+        match app.approve_figure(book, &figure.figure_id) {
+            Ok(()) => {
+                if let Some(row) = detail
+                    .figures
+                    .iter_mut()
+                    .find(|row| row.figure_id == figure.figure_id)
+                {
+                    row.reviewed = true;
+                }
+                app.set_toast("Figure description approved", false);
+            }
+            Err(error) => app.set_toast(error, true),
+        }
+    }
+    if save {
+        let text = detail.figure_draft.trim().to_string();
+        if text.is_empty() {
+            app.set_toast("Description cannot be empty", true);
+        } else {
+            match app.save_figure_text(book, &figure.figure_id, &text) {
+                Ok(()) => {
+                    if let Some(row) = detail
+                        .figures
+                        .iter_mut()
+                        .find(|row| row.figure_id == figure.figure_id)
+                    {
+                        row.caption = Some(text);
+                        row.ai_generated = true;
+                        row.reviewed = true;
+                    }
+                    detail.figure_editing = false;
+                    app.set_toast("Figure description saved", false);
+                }
+                Err(error) => app.set_toast(error, true),
+            }
+        }
+    }
 
     if !open {
         detail.open_figure = None;

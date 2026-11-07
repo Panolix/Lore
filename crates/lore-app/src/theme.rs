@@ -14,8 +14,15 @@ pub const TEXT_SOFT: Color32 = Color32::from_rgb(0x8f, 0x99, 0xa6);
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x3b, 0x9d, 0xbf);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x46, 0xae, 0xd1);
+/// Darker accent for the pressed/focused widget fill, so white text on it
+/// still meets 4.5:1. Strong text in egui inherits the active widget colour,
+/// so active.fg must stay light.
+pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(0x2a, 0x7f, 0x9b);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(8, 26, 33, 0x30);
 pub const ACCENT_FAINT: Color32 = Color32::from_rgba_premultiplied(4, 13, 16, 0x18);
+/// Text on a filled accent or danger button. Accent and red are light enough
+/// that white would fail the 4.5:1 contrast requirement at button sizes.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x08, 0x12, 0x16);
 
 pub const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x77);
 pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xad, 0x2e);
@@ -23,14 +30,22 @@ pub const RED: Color32 = Color32::from_rgb(0xf2, 0x5c, 0x5c);
 pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x7a, 0xfa);
 pub const BLUE: Color32 = Color32::from_rgb(0x74, 0xb3, 0xff);
 
-// Typography scale. Everything in the UI should come from here.
+// Controls need a little more separation from the panel than cards do.
+pub const BUTTON_BG: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2b);
+pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
+pub const BUTTON_BORDER: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
+pub const BUTTON_BORDER_HOVER: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
+
+// Typography scale. Everything in the UI should come from here. 11.5 is the
+// floor: smaller labels become hard to read on a 1x display even with the
+// default 115% UI scale.
 pub const FONT_DISPLAY: f32 = 28.0;
 pub const FONT_TITLE: f32 = 21.0;
 pub const FONT_H2: f32 = 16.5;
 pub const FONT_BODY: f32 = 14.0;
-pub const FONT_SMALL: f32 = 12.5;
-pub const FONT_CAPTION: f32 = 11.5;
-pub const FONT_MICRO: f32 = 10.5;
+pub const FONT_SMALL: f32 = 13.0;
+pub const FONT_CAPTION: f32 = 12.0;
+pub const FONT_MICRO: f32 = 11.5;
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -82,20 +97,24 @@ pub fn apply(ctx: &egui::Context) {
         weak_bg_fill: fill,
         bg_stroke: Stroke::new(1.0_f32, stroke),
         fg_stroke: Stroke::new(1.0_f32, fg),
-        corner_radius: CornerRadius::same(9),
+        corner_radius: CornerRadius::same(8),
         expansion: 0.0,
     };
 
     visuals.widgets.noninteractive = widget(PANEL, BORDER, TEXT_MUTED);
-    visuals.widgets.inactive = widget(PANEL_ELEVATED, BORDER, TEXT);
-    visuals.widgets.hovered = widget(Color32::from_rgb(0x2f, 0x2f, 0x2f), BORDER_SOFT, TEXT);
-    visuals.widgets.active = widget(ACCENT, ACCENT_HOVER, Color32::WHITE);
-    visuals.widgets.open = widget(PANEL_ELEVATED, BORDER_SOFT, TEXT);
+    visuals.widgets.inactive = widget(BUTTON_BG, BUTTON_BORDER, TEXT);
+    visuals.widgets.hovered = egui::style::WidgetVisuals {
+        expansion: 1.0,
+        ..widget(BUTTON_BG_HOVER, BUTTON_BORDER_HOVER, TEXT)
+    };
+    visuals.widgets.active = widget(ACCENT_ACTIVE, ACCENT_HOVER, TEXT);
+    visuals.widgets.open = widget(BUTTON_BG, BORDER_SOFT, TEXT);
+    visuals.hyperlink_color = ACCENT_HOVER;
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(14.0, 8.0);
-    style.spacing.interact_size = egui::vec2(0.0, 32.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size = egui::vec2(28.0, 32.0);
     style.spacing.slider_width = 180.0;
 
     style.text_styles.insert(

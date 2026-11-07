@@ -1,4 +1,4 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Sense, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Sense, Vec2};
 
 use crate::app::{LoreApp, Screen, SortBy};
 use crate::theme;
@@ -6,13 +6,17 @@ use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn library_view(&mut self, ctx: &egui::Context) {
-        self.library_sidebar(ctx);
+        // The sidebar is a book switcher for the detail view. On the overview
+        // the table is the only list, so the whole width goes to it.
+        if self.selected.is_some() {
+            self.library_sidebar(ctx);
+        }
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(26, 20)),
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
                 if let Some(id) = self.selected {
@@ -126,7 +130,6 @@ impl LoreApp {
 
     fn library_overview(&mut self, ui: &mut egui::Ui) {
         let stats = self.store.stats().unwrap_or_default();
-        ui.set_max_width(1180.0);
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -289,7 +292,7 @@ impl LoreApp {
                     let response = ui.add_enabled(
                         can_add,
                         egui::Button::new(RichText::new("Add book").size(13.0).color(if can_add {
-                            Color32::WHITE
+                            theme::ON_ACCENT
                         } else {
                             theme::TEXT_SOFT
                         }))

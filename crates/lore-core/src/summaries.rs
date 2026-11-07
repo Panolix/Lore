@@ -20,6 +20,8 @@ pub struct SummaryRow {
     #[serde(default)]
     pub ai_generated: bool,
     #[serde(default)]
+    pub reviewed: bool,
+    #[serde(default)]
     pub model: Option<String>,
 }
 
@@ -177,6 +179,22 @@ fn pages_label(start: &str, end: &str) -> String {
     }
 }
 
+/// Mark one summary reviewed, optionally replacing its text.
+///
+/// Returns `false` when the id is unknown. New AI text starts unreviewed; an
+/// edit marks it reviewed because a human touched it.
+pub fn apply_review(rows: &mut [SummaryRow], id: &str, text: Option<&str>) -> bool {
+    let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    if let Some(text) = text {
+        row.text = text.to_string();
+        row.ai_generated = true;
+    }
+    row.reviewed = true;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +249,7 @@ mod tests {
                 pages: source.pages.clone(),
                 text: format!("summary of {}", source.title),
                 ai_generated: true,
+                reviewed: false,
                 model: None,
                 parent: None,
             })
@@ -255,6 +274,7 @@ mod tests {
                 pages: source.pages.clone(),
                 text: "chapter summary".into(),
                 ai_generated: true,
+                reviewed: false,
                 model: None,
                 parent: None,
             })
@@ -265,5 +285,29 @@ mod tests {
         assert_eq!(rows[0].parent.as_deref(), Some("chapter-01"));
         assert_eq!(rows[1].parent.as_deref(), Some("chapter-01"));
         assert_eq!(rows[2].parent.as_deref(), Some("chapter-02"));
+    }
+
+    #[test]
+    fn review_marks_and_can_replace_text() {
+        let mut rows = vec![SummaryRow {
+            id: "chapter-01".into(),
+            level: "chapter".into(),
+            title: "Kapitel 1".into(),
+            pages: "1-4".into(),
+            text: "original".into(),
+            ai_generated: true,
+            reviewed: false,
+            model: Some("m".into()),
+            parent: None,
+        }];
+
+        assert!(apply_review(&mut rows, "chapter-01", None));
+        assert!(rows[0].reviewed);
+        assert_eq!(rows[0].text, "original");
+
+        assert!(apply_review(&mut rows, "chapter-01", Some("edited")));
+        assert_eq!(rows[0].text, "edited");
+        assert!(rows[0].reviewed);
+        assert!(!apply_review(&mut rows, "missing", None));
     }
 }

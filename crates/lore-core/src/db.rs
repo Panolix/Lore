@@ -547,6 +547,14 @@ impl Store {
         )?)
     }
 
+    /// Approve or unapprove a figure description without changing its text.
+    pub fn set_figure_reviewed(&self, figure_id: &str, reviewed: bool) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE figures SET reviewed = ?2 WHERE figure_id = ?1",
+            params![figure_id, reviewed as i32],
+        )?)
+    }
+
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT figure_id, page, path, width, height, caption, reviewed, ai_generated

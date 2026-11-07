@@ -15,7 +15,7 @@ local inference, and never leaves a background service running.
 
 | Area | State | Notes |
 |---|---|---|
-| Desktop app (Rust + egui) | **Working** | Library, book detail, search, jobs, settings, models |
+| Desktop app (Rust + egui) | **Working** | Library, book detail, search, catalog, jobs, settings, models |
 | PDF ingestion | **Working** | Digital PDFs through a PyMuPDF sidecar |
 | Text, block and figure extraction | **Working** | Blocks keep page, bounding box and reading order |
 | Chunking | **Working** | Page ranges, exercise/solution classification |
@@ -115,11 +115,12 @@ These features exist but are not finished enough to call complete:
   alternative. The recommended set may include models that are not downloaded
   until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and can be
-  produced from the Figures tab or `lore caption`. There is no side-by-side
-  review screen that puts the crop and the description together, and a running
-  job cannot be cancelled.
+  produced from the Figures tab or `lore caption`. The figure modal can approve
+  or edit one description at a time; there is no bulk review queue or diff view,
+  and a running job cannot be cancelled.
 - **Summaries** — stored in `summaries.json` and produced from the Summaries tab
-  or `lore summarize`; there is no review screen for approving generated text.
+  or `lore summarize`; each card can be approved or edited inline, but there is
+  no bulk review queue or diff view.
 - **Catalog** — topics are grouped from chapter titles and skip exercise or
   solution chapters. There is no embedding-based clustering, manual topic
   editing, or per-topic synthesis yet.
@@ -153,7 +154,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 43 passed |
+| Core tests | 45 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -235,9 +236,9 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Review screens for generated text.** Captions and summaries now run as
-   background jobs; the next step is putting the source crop or chapter next to
-   the generated text with approve/edit actions.
+1. **Bulk review queue and diff for generated text.** Captions and summaries can
+   be approved or edited one at a time; a queue that shows unreviewed items and
+   the AI/original difference is the next step.
 2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.

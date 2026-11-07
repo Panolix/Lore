@@ -20,7 +20,7 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(26, 20)),
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -257,8 +257,9 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
             });
             if let Some(summary) = &chapter.summary {
                 ui.label(
-                    RichText::new(summary)
+                    RichText::new(widgets::truncate(summary, 260))
                         .size(theme::FONT_CAPTION)
+                        .line_height(Some(theme::FONT_CAPTION * 1.4))
                         .color(theme::TEXT_MUTED),
                 );
             }

@@ -73,7 +73,7 @@ pub fn kind_style(kind: &str) -> (Color32, Color32) {
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::proportional(theme::FONT_MICRO);
     let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
-    let size = Vec2::new(galley.size().x + 18.0, 21.0);
+    let size = Vec2::new(galley.size().x + 18.0, 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
     ui.painter()
@@ -83,9 +83,9 @@ pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::proportional(theme::FONT_MICRO - 0.5);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 18.0);
+    let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
@@ -114,7 +114,17 @@ pub fn rail_button(ui: &mut Ui, icon: Icon, selected: bool) -> Response {
     };
 
     paint_icon(ui.painter(), rect.center(), icon, color);
-    response
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(9),
+            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
@@ -202,8 +212,10 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(13)
-        .inner_margin(egui::Margin::same(18))
-        .show(ui, add)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.vertical(|ui| add(ui));
+        })
         .response
 }
 
@@ -227,21 +239,23 @@ pub fn stat_card(ui: &mut Ui, label: &str, value: &str, hint: &str, accent: Colo
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(13)
-        .inner_margin(egui::Margin::symmetric(18, 15))
+        .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_min_width(164.0);
-            ui.label(egui::RichText::new(value).size(28.0).strong().color(accent));
-            ui.add_space(1.0);
-            ui.label(
-                egui::RichText::new(label)
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.label(
-                egui::RichText::new(hint)
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_SOFT),
-            );
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(value).size(28.0).strong().color(accent));
+                ui.add_space(1.0);
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(hint)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
+                );
+            });
         });
 }
 
@@ -250,11 +264,11 @@ pub fn tab(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Re
         Some(count) => format!("{label}   {count}"),
         None => label.to_string(),
     };
-    let font = FontId::proportional(13.5);
+    let font = FontId::proportional(theme::FONT_BODY);
     let galley = ui
         .painter()
         .layout_no_wrap(text.clone(), font.clone(), theme::TEXT_MUTED);
-    let size = Vec2::new(galley.size().x + 26.0, 34.0);
+    let size = Vec2::new(galley.size().x + 26.0, 36.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if selected {
@@ -269,6 +283,15 @@ pub fn tab(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Re
     } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(9), theme::PANEL);
+    }
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(9),
+            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
     }
 
     let color = if selected {
@@ -286,7 +309,7 @@ pub fn tab(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Re
 
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
 
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
@@ -392,7 +415,16 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, book.title.as_str())
     });
 
-    response
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(9),
+            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Full-width library row with counts. The dashboard table uses this.
@@ -426,9 +458,9 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
 
     let (fg, bg) = status_colors(book.status);
     let status_label = book.status.label().to_uppercase();
-    let status_galley = ui
-        .painter()
-        .layout_no_wrap(status_label, FontId::proportional(10.0), fg);
+    let status_galley =
+        ui.painter()
+            .layout_no_wrap(status_label, FontId::proportional(theme::FONT_CAPTION), fg);
     let status_width = status_galley.size().x + 18.0;
 
     let status_x = rect.right() - 14.0;
@@ -510,7 +542,16 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
         )
     });
 
-    response
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(9),
+            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn table_header(ui: &mut Ui) {

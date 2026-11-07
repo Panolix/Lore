@@ -15,7 +15,7 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(24, 18)),
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -28,7 +28,7 @@ impl LoreApp {
                                     self.search.hits.len(),
                                     self.search.elapsed_ms
                                 ))
-                                .size(10.0)
+                                .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_SOFT),
                             );
                         }
@@ -36,9 +36,9 @@ impl LoreApp {
                 });
                 ui.label(
                     RichText::new(
-                        "Keyword search across every chunk. This is the context an agent would receive.",
+                        "Search every chunk. Hybrid and Rerank apply when enabled; the right pane is the context an agent would receive.",
                     )
-                    .size(11.0)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
 
@@ -63,7 +63,7 @@ impl LoreApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Search").size(12.5).color(Color32::WHITE),
+                                RichText::new("Search").size(theme::FONT_SMALL).color(theme::ON_ACCENT),
                             )
                             .fill(theme::ACCENT)
                             .min_size(Vec2::new(104.0, 34.0)),
@@ -115,7 +115,7 @@ impl LoreApp {
                         .unwrap_or_else(|| "All books".to_string());
 
                     egui::ComboBox::from_id_salt("search-book")
-                        .selected_text(RichText::new(widgets::truncate(&current, 28)).size(11.0))
+                        .selected_text(RichText::new(widgets::truncate(&current, 28)).size(theme::FONT_CAPTION))
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(self.search.book_id.is_none(), "All books")
@@ -279,12 +279,12 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(widgets::truncate(&hit.book_title, 30))
-                        .size(11.0)
+                        .size(theme::FONT_CAPTION)
                         .color(theme::TEXT),
                 );
                 ui.label(
                     RichText::new(format!("p.{}", hit.pages))
-                        .size(9.5)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -301,7 +301,7 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
             if !breadcrumb.is_empty() {
                 ui.label(
                     RichText::new(widgets::truncate(&breadcrumb, 48))
-                        .size(9.5)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
             }
@@ -309,7 +309,7 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
             ui.add_space(3.0);
             ui.label(
                 RichText::new(widgets::truncate(&clean_snippet(&hit.snippet), 120))
-                    .size(10.0)
+                    .size(theme::FONT_CAPTION)
                     .color(if selected {
                         theme::TEXT_MUTED
                     } else {
@@ -329,7 +329,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
         pill(ui, &hit.kind, fg, bg);
         ui.label(
             RichText::new(format!("{} · p. {}", hit.book_title, hit.pages))
-                .size(10.0)
+                .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -344,7 +344,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
     if let Some(chapter) = &hit.chapter {
         ui.label(
             RichText::new(widgets::truncate(chapter, 70))
-                .size(10.0)
+                .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
         );
     }
@@ -371,9 +371,12 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
                 .auto_shrink([false, false])
                 .max_height(max_height)
                 .show(ui, |ui| {
-                    ui.set_max_width(720.0);
+                    ui.set_max_width(ui.available_width().min(720.0));
                     ui.add(egui::Label::new(
-                        RichText::new(&hit.text).size(13.5).color(theme::TEXT),
+                        RichText::new(&hit.text)
+                            .size(theme::FONT_BODY)
+                            .line_height(Some(theme::FONT_BODY * 1.5))
+                            .color(theme::TEXT),
                     ));
                 });
         });
@@ -393,7 +396,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
 
     egui::CollapsingHeader::new(
         RichText::new("Agent context")
-            .size(10.0)
+            .size(theme::FONT_CAPTION)
             .color(theme::TEXT_SOFT),
     )
     .id_salt("agent-context")
@@ -404,7 +407,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
         ui.add(egui::Label::new(
             RichText::new(&pretty)
                 .monospace()
-                .size(9.0)
+                .size(theme::FONT_MICRO)
                 .color(theme::TEXT_SOFT),
         ));
     });

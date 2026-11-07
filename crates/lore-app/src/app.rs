@@ -9,7 +9,7 @@ use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
-    default_vault_root, read_chunks, read_figures,
+    default_vault_root, read_chunks, read_figures, read_summaries, write_figures, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -86,6 +86,12 @@ pub(crate) struct Detail {
     pub summaries: Vec<lore_core::SummaryRow>,
     pub request_caption: Option<bool>,
     pub request_summaries: Option<bool>,
+    pub figure_editing: bool,
+    pub figure_draft: String,
+    pub summary_editing: Option<String>,
+    pub summary_draft: String,
+    pub summary_approve: Option<String>,
+    pub summary_save: Option<String>,
     pub title: String,
     pub subject: String,
     pub grade: String,
@@ -292,6 +298,7 @@ pub(crate) struct Toast {
 
 pub(crate) enum DetailAction {
     None,
+    Back,
     OpenFolder,
     Delete,
 }
@@ -474,7 +481,9 @@ impl LoreApp {
                     _ => DetailTab::Text,
                 };
             }
-            if let Ok(query) = std::env::var("LORE_DEBUG_QUERY") {
+            if let Ok(query) = std::env::var("LORE_DEBUG_QUERY")
+                && !query.trim().is_empty()
+            {
                 app.screen = Screen::Search;
                 app.search.query = query;
                 app.run_search();
@@ -489,6 +498,12 @@ impl LoreApp {
                     "summaries-force" => app.start_summaries(book, true),
                     _ => {}
                 }
+            }
+            if std::env::var("LORE_DEBUG_FIGURE").is_ok()
+                && let Some(detail) = &mut app.detail
+                && let Some(figure) = detail.figures.first()
+            {
+                detail.open_figure = Some(figure.figure_id.clone());
             }
             if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
                 app.settings_section = match section.as_str() {
@@ -556,6 +571,12 @@ impl LoreApp {
             summaries,
             request_caption: None,
             request_summaries: None,
+            figure_editing: false,
+            figure_draft: String::new(),
+            summary_editing: None,
+            summary_draft: String::new(),
+            summary_approve: None,
+            summary_save: None,
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book
@@ -1034,6 +1055,72 @@ impl LoreApp {
         self.images = ImageCache::default();
         self.reload();
         self.set_toast(format!("Removed “{}”", book.title), false);
+    }
+
+    /// Approve an AI figure description without changing its text.
+    pub(crate) fn approve_figure(&mut self, book: &Book, figure_id: &str) -> Result<(), String> {
+        self.store
+            .set_figure_reviewed(figure_id, true)
+            .map_err(|error| error.to_string())?;
+
+        let path = self.vault.book_dir(&book.slug).join("figures.json");
+        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
+        if let Some(figure) = figures
+            .iter_mut()
+            .find(|figure| figure.figure_id == figure_id)
+        {
+            figure.reviewed = true;
+        }
+        write_figures(&path, &figures).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Replace a figure description with edited text and mark it reviewed.
+    pub(crate) fn save_figure_text(
+        &mut self,
+        book: &Book,
+        figure_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        self.store
+            .set_figure_caption(figure_id, text, true)
+            .map_err(|error| error.to_string())?;
+        self.store
+            .set_figure_reviewed(figure_id, true)
+            .map_err(|error| error.to_string())?;
+
+        let path = self.vault.book_dir(&book.slug).join("figures.json");
+        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
+        if let Some(figure) = figures
+            .iter_mut()
+            .find(|figure| figure.figure_id == figure_id)
+        {
+            figure.caption = Some(text.to_string());
+            figure.ai_generated = true;
+            figure.reviewed = true;
+        }
+        write_figures(&path, &figures).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Approve a summary, or replace its text and approve it. `text == None`
+    /// keeps the generated text.
+    pub(crate) fn review_summary(
+        &mut self,
+        book: &Book,
+        detail: &mut Detail,
+        id: &str,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        let path = self.vault.book_dir(&book.slug).join("summaries.json");
+        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
+        if !lore_core::apply_review(&mut rows, id, text) {
+            return Err("summary not found".to_string());
+        }
+        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        lore_core::apply_review(&mut detail.summaries, id, text);
+        let _ = self.build_catalog_from_vault();
+        Ok(())
     }
 
     pub(crate) fn rebuild_index(&mut self) {
@@ -1536,41 +1623,48 @@ impl LoreApp {
 
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
-            .exact_height(46.0)
+            .exact_height(54.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .fill(theme::BG_APP)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Lore").size(15.0).strong().color(theme::TEXT));
+                    ui.label(
+                        RichText::new("Lore")
+                            .size(theme::FONT_H2)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new("knowledge base")
-                            .size(10.5)
+                            .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
                     ui.add_space(14.0);
                     ui.label(
                         RichText::new(widgets::truncate(&short_path(self.vault.root()), 46))
-                            .size(10.5)
+                            .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = self.sidecar.available();
-                        let button = egui::Button::new(RichText::new("Add book").size(12.5).color(
-                            if can_add {
-                                Color32::WHITE
-                            } else {
-                                theme::TEXT_SOFT
-                            },
-                        ))
+                        let button = egui::Button::new(
+                            RichText::new("Add book")
+                                .size(theme::FONT_SMALL)
+                                .color(if can_add {
+                                    theme::ON_ACCENT
+                                } else {
+                                    theme::TEXT_SOFT
+                                }),
+                        )
                         .fill(if can_add {
                             theme::ACCENT
                         } else {
-                            theme::PANEL_ELEVATED
+                            theme::BUTTON_BG
                         });
 
                         let response = ui.add_enabled(can_add, button);
@@ -1587,7 +1681,7 @@ impl LoreApp {
 
                         let search = egui::Button::new(
                             RichText::new(format!("Search   {}K", mod_key()))
-                                .size(11.0)
+                                .size(theme::FONT_SMALL)
                                 .color(theme::TEXT_MUTED),
                         )
                         .fill(theme::PANEL);
@@ -1610,7 +1704,13 @@ impl LoreApp {
             .jobs
             .iter()
             .find(|job| job.state == JobState::Running)
-            .map(|job| format!("{} · {}/{} pages", job.title, job.page, job.total));
+            .map(|job| {
+                if job.total > 0 {
+                    format!("{} · {}/{} pages", job.title, job.page, job.total)
+                } else {
+                    job.title.clone()
+                }
+            });
 
         let left = running.unwrap_or_else(|| {
             if stats.failed > 0 {
@@ -1621,41 +1721,35 @@ impl LoreApp {
         });
 
         egui::TopBottomPanel::bottom("statusbar")
-            .exact_height(26.0)
+            .exact_height(30.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .fill(theme::BG_APP)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let busy = self.jobs.iter().any(|job| job.state == JobState::Running);
-                    ui.label(RichText::new(left).size(10.5).color(if busy {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_SOFT
-                    }));
+                    ui.label(
+                        RichText::new(left)
+                            .size(theme::FONT_CAPTION)
+                            .color(if busy {
+                                theme::ACCENT
+                            } else {
+                                theme::TEXT_SOFT
+                            }),
+                    );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .size(10.5)
+                                .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_SOFT),
                         );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                plural(stats.chunks, "chunk"),
-                                plural(stats.figures, "figure")
-                            ))
-                            .size(10.5)
-                            .color(theme::TEXT_SOFT),
-                        );
-                        ui.add_space(10.0);
-                        ui.label(
                             RichText::new(widgets::truncate(&self.hardware.device_name(), 34))
-                                .size(10.5)
+                                .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_SOFT),
                         );
                     });
@@ -1667,7 +1761,7 @@ impl LoreApp {
         egui::SidePanel::left("rail")
             .exact_width(58.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(theme::BG))
+            .frame(egui::Frame::new().fill(theme::BG_APP))
             .show(ctx, |ui| {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
@@ -1749,7 +1843,7 @@ impl LoreApp {
                         "This deletes the extracted files and the search index for this book. \
                          The original PDF outside the vault is untouched.",
                     )
-                    .size(10.5)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(12.0);
@@ -1760,7 +1854,7 @@ impl LoreApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Remove").size(12.0).color(Color32::WHITE),
+                                RichText::new("Remove").size(12.0).color(theme::ON_ACCENT),
                             )
                             .fill(theme::RED),
                         )
@@ -1807,7 +1901,7 @@ impl LoreApp {
                         "This frees {}. Download it again from this screen whenever you need it.",
                         lore_core::models::human_bytes(bytes)
                     ))
-                    .size(10.5)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(12.0);
@@ -1818,7 +1912,7 @@ impl LoreApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Delete").size(12.0).color(Color32::WHITE),
+                                RichText::new("Delete").size(12.0).color(theme::ON_ACCENT),
                             )
                             .fill(theme::RED),
                         )
@@ -1940,7 +2034,7 @@ impl LoreApp {
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(message).size(11.5).color(text));
+                        ui.label(RichText::new(message).size(theme::FONT_CAPTION).color(text));
                     });
             });
 

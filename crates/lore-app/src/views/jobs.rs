@@ -10,7 +10,7 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(24, 18)),
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -23,7 +23,7 @@ impl LoreApp {
                     if running > 0 {
                         ui.label(
                             RichText::new(format!("{running} running"))
-                                .size(11.0)
+                                .size(theme::FONT_CAPTION)
                                 .color(theme::ACCENT),
                         );
                     }
@@ -39,7 +39,7 @@ impl LoreApp {
                     RichText::new(
                         "Extraction, chunking, indexing, captioning and summaries run here, one job at a time.",
                     )
-                    .size(11.0)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
 
@@ -106,7 +106,7 @@ impl LoreApp {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(&job.message)
-                                            .size(10.5)
+                                            .size(theme::FONT_CAPTION)
                                             .color(theme::TEXT_MUTED),
                                     );
                                     ui.with_layout(
@@ -118,7 +118,7 @@ impl LoreApp {
                                                         "{}/{} pages",
                                                         job.page, job.total
                                                     ))
-                                                    .size(10.5)
+                                                    .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
                                             }

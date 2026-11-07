@@ -185,6 +185,7 @@ fn summary_row(source: &SummarySource, text: String, model: &str) -> SummaryRow 
         pages: source.pages.clone(),
         text,
         ai_generated: true,
+        reviewed: false,
         model: Some(model.to_string()),
     }
 }

@@ -278,4 +278,33 @@ mod tests {
 
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn summaries_roundtrip_keeps_review_state() {
+        let dir = std::env::temp_dir().join(format!("lore-summaries-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("summaries.json");
+
+        let rows = vec![crate::summaries::SummaryRow {
+            id: "chapter-01".into(),
+            level: "chapter".into(),
+            parent: None,
+            title: "Kapitel 1".into(),
+            pages: "1-4".into(),
+            text: "Zusammenfassung".into(),
+            ai_generated: true,
+            reviewed: true,
+            model: Some("qwen3.5-9b-q4".into()),
+        }];
+
+        write_summaries(&path, &rows).unwrap();
+        let back = read_summaries(&path).unwrap();
+
+        assert_eq!(back.len(), 1);
+        assert!(back[0].reviewed);
+        assert!(back[0].ai_generated);
+        assert_eq!(back[0].text, "Zusammenfassung");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
