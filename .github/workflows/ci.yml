@@ -49,6 +49,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Sidecar syntax
+        run: python -m py_compile sidecar/lore_extract/main.py
+
       - name: Format
         run: cargo fmt --all --check
 
