@@ -23,12 +23,27 @@ minimum memory fits the detected accelerator. On a 24 GB RTX 4090 that is:
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B (Q4_K_M) | 2.4 GB |
 | Captioning | Qwen3-VL 8B (Q4_K_M) + projector | 6.2 GB |
-| Summaries | Qwen2.5 14B Instruct (Q4_K_M) | 8.6 GB |
-| Reranking | BGE Reranker v2 m3 (Q8_0) | 0.6 GB |
+| Summaries | Qwen3.5 9B (Q4_K_M) | 5.7 GB |
+| Reranking | Qwen3-Reranker 0.6B (Q8_0) | 0.6 GB |
 
-Smaller machines fall back to Qwen3-Embedding 0.6B or BGE-M3, Qwen3-VL 4B or
-Gemma 4 12B, and Qwen2.5 7B. CPU-only machines get Qwen3-VL 2B and the
-CPU-capable set.
+Smaller machines fall back to EmbeddingGemma 2 or Qwen3-Embedding 0.6B,
+Qwen3-VL 4B or Gemma 4 12B, Qwen3.5 4B, and the same reranker. CPU-only
+machines get EmbeddingGemma 2 / Qwen3-Embedding 0.6B, Qwen3-VL 2B, Qwen3.5 4B
+and Qwen3-Reranker 0.6B.
+
+The catalog tracks the current generation per role:
+
+- **Text embeddings** — Qwen3-Embedding (0.6B/4B/8B) is still the current Qwen
+  text-embedding line; EmbeddingGemma 2 (2026) is the fast 768-dim option.
+  BGE-M3 is kept at tier 0 for existing vaults.
+- **Vision** — Qwen3-VL (2B/4B/8B/30B-A3B) and Gemma 4 12B; Qwen2.5-VL 3B and
+  Gemma 3 4B are legacy.
+- **Text generation** — Qwen3.5 (4B/9B/27B). It thinks by default, so the
+  summarizer must send `chat_template_kwargs: {"enable_thinking": false}`.
+  Qwen2.5 7B/14B are legacy.
+- **Reranking** — Qwen3-Reranker 0.6B replaces BGE-Reranker v2 m3 and returns
+  calibrated 0-1 scores. On the fixture it lifts MRR from 0.92 to 1.00 while
+  BGE stayed at 0.92.
 
 The captioning role is a ladder, not one model: Qwen3-VL 2B (CPU), 4B (8–12 GB),
 Gemma 4 12B QAT (10–14 GB), Qwen3-VL 8B (14 GB+), and Qwen3-VL 30B-A3B
@@ -60,8 +75,9 @@ alternative for that role. At app startup a selected-but-missing model is
 replaced the same way; if nothing for the role is installed, the recommendation
 stays visible so the user knows what to download.
 
-Models are run one at a time; 24 GB is enough for any single model in the
-catalog, not for all of them at once.
+Models are run one at a time; 24 GB is enough for the recommended set. The
+catalog also carries 26 GB+ entries (Qwen3-VL 30B-A3B, Qwen3.5 27B,
+Qwen3-Embedding 8B) for larger cards.
 
 ## Commands
 

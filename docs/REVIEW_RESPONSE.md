@@ -99,8 +99,9 @@ desktop Search screen take the top 30 candidates and score them with the
 selected cross-encoder before cutting to the requested number of results. Each
 result carries the score that placed it, the reranker starts on first use and
 dies with the app, and `--no-rerank` restores the fused order for comparison.
-On the fixture, reranking lifts plain keyword search from MRR 0.89 to 0.92 and
-leaves hybrid unchanged; the effect is expected to matter more on a real vault.
+On the fixture, reranking with Qwen3-Reranker 0.6B lifts plain keyword search
+from MRR 0.89 to 1.00 and hybrid from 0.92 to 1.00; the older BGE reranker
+stayed at 0.92. The effect is expected to matter more on a real vault.
 
 ### Figure captioning (review 3.2)
 

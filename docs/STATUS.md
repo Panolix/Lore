@@ -22,12 +22,12 @@ local inference, and never leaves a background service running.
 | Keyword search (BM25 / FTS5) | **Working** | Book and content-type filters |
 | Embeddings | **Working** | 1024-dim vectors stored in SQLite |
 | Hybrid search (BM25 + vectors) | **Working** | Fused with reciprocal rank fusion |
-| Model manager | **Working** | 13-model catalog, hardware-aware setup, verified downloads, delete |
+| Model manager | **Working** | 19-model catalog, hardware-aware setup, verified downloads, delete |
 | GPU inference (CUDA) | **Working** | Verified on an RTX 4090 |
 | Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
 | Evaluation harness | **Working** | recall@5, recall@10, MRR |
-| Reranking | **Working** | Top 30 candidates scored by the local BGE reranker |
+| Reranking | **Working** | Top 30 candidates scored by Qwen3-Reranker 0.6B |
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Not started** | Summarizer model is catalogued |
 | Cross-book catalog / topic index | **Not started** | |
@@ -144,21 +144,22 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
 | Keyword retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.89 |
-| Keyword + rerank | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
+| Keyword + rerank | recall@5 1.00 · recall@10 1.00 · MRR 1.00 |
 | Hybrid retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
-| Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
+| Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 1.00 |
 | Embedding speed | 12 chunks in 0.2 s |
 | Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
 
-The gains are small on a 12-chunk fixture, and reranking fixes what hybrid
-already fixed here: it lifts plain keyword search from MRR 0.89 to 0.92 and
-leaves hybrid where it was. The meaningful test is a real vault with hundreds
-or thousands of chunks; that is why the evaluation set matters. `lore eval`,
-`lore eval --hybrid` and `lore search` rerank by default; pass `--no-rerank` to
-compare against the fused order.
+The gains are small on a 12-chunk fixture, and the current reranker is sharper
+than the one it replaced: Qwen3-Reranker lifts keyword search from MRR 0.89 to
+1.00 and hybrid from 0.92 to 1.00, where BGE-Reranker stayed at 0.92. The
+meaningful test is a real vault with hundreds or thousands of chunks; that is
+why the evaluation set matters. `lore eval`, `lore eval --hybrid` and
+`lore search` rerank by default; pass `--no-rerank` to compare against the fused
+order.
 
 The fixture figures are synthetic gradients, so the two generated captions prove
 the pipeline runs but say nothing about quality on maps or diagrams. Run
@@ -194,10 +195,11 @@ cargo run -p lore-app
 Search reranks by default; add `--no-rerank` to see the fused order instead.
 
 On this machine the installed models are **Qwen3-Embedding 0.6B**,
-**Qwen3-VL 8B** and **BGE Reranker v2 m3**. The 4090 recommendation is
-**Qwen3-Embedding 4B**, **Qwen3-VL 8B** and **Qwen2.5 14B**; download them from
-the Models screen before summarising. Qwen3-VL 30B-A3B is the maximum-quality
-captioning option on 26 GB+ cards.
+**Qwen3-VL 8B** and **Qwen3-Reranker 0.6B** (the older BGE reranker is still on
+disk). The 4090 recommendation is **Qwen3-Embedding 4B**, **Qwen3-VL 8B**,
+**Qwen3.5 9B** and **Qwen3-Reranker 0.6B**; download them from the Models
+screen before summarising. Qwen3-VL 30B-A3B is the maximum-quality captioning
+option on 26 GB+ cards.
 
 llama.cpp binaries are not committed. Fetch them once with:
 

@@ -152,9 +152,14 @@ ones when their download finishes. If a selected model is deleted, the app
 switches to the best model still installed for that role.
 
 On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen3-VL 8B,
-Qwen2.5 14B and BGE Reranker v2 m3. Smaller machines fall back automatically;
+Qwen3.5 9B and Qwen3-Reranker 0.6B. Smaller machines fall back automatically;
 `lore models list` shows the full captioning ladder from Qwen3-VL 2B to
 Qwen3-VL 30B-A3B. See `docs/MODELS.md` for the catalog, paths and licences.
+
+The catalog tracks the current generation per role (Qwen3-Embedding,
+EmbeddingGemma 2, Qwen3-VL, Gemma 4, Qwen3.5, Qwen3-Reranker). Older models stay
+selectable at tier 0 so existing vaults keep working, but they are never
+recommended.
 
 Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
 

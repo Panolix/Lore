@@ -124,6 +124,20 @@ impl ModelSpec {
 
 pub static CATALOG: &[ModelSpec] = &[
     ModelSpec {
+        id: "embeddinggemma-2-q8",
+        role: ModelRole::Embedding,
+        label: "EmbeddingGemma 2",
+        file: "embeddinggemma-2-Q8_0.gguf",
+        url: "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf",
+        size_mb: 310,
+        min_memory_mb: 0,
+        tier: 1,
+        dim: Some(768),
+        mmproj: None,
+        notes: "Newest on-device embedding: 768-dim, multilingual, very fast. Best pick for CPU and small machines.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
         id: "qwen3-embedding-0.6b-q8",
         role: ModelRole::Embedding,
         label: "Qwen3-Embedding 0.6B",
@@ -131,7 +145,7 @@ pub static CATALOG: &[ModelSpec] = &[
         url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf",
         size_mb: 609,
         min_memory_mb: 0,
-        tier: 1,
+        tier: 2,
         dim: Some(1024),
         mmproj: None,
         notes: "Fast and multilingual. The safe choice for CPU or small GPUs.",
@@ -140,15 +154,15 @@ pub static CATALOG: &[ModelSpec] = &[
     ModelSpec {
         id: "bge-m3-q8",
         role: ModelRole::Embedding,
-        label: "BGE-M3",
+        label: "BGE-M3 (legacy)",
         file: "bge-m3-Q8_0.gguf",
         url: "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf",
         size_mb: 605,
         min_memory_mb: 0,
-        tier: 2,
+        tier: 0,
         dim: Some(1024),
         mmproj: None,
-        notes: "Strong multilingual baseline with good German retrieval.",
+        notes: "Kept for existing vaults; superseded by Qwen3-Embedding and EmbeddingGemma 2.",
         license: "MIT",
     },
     ModelSpec {
@@ -163,6 +177,20 @@ pub static CATALOG: &[ModelSpec] = &[
         dim: Some(2560),
         mmproj: None,
         notes: "Best retrieval quality that comfortably fits a 24 GB card.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3-embedding-8b-q4",
+        role: ModelRole::Embedding,
+        label: "Qwen3-Embedding 8B",
+        file: "Qwen3-Embedding-8B-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/resolve/main/Qwen3-Embedding-8B-Q4_K_M.gguf",
+        size_mb: 4680,
+        min_memory_mb: 26000,
+        tier: 4,
+        dim: Some(4096),
+        mmproj: None,
+        notes: "Maximum embedding quality on 32 GB+ cards; 4096-dim doubles index size.",
         license: "Apache-2.0",
     },
     ModelSpec {
@@ -294,43 +322,99 @@ pub static CATALOG: &[ModelSpec] = &[
     ModelSpec {
         id: "qwen2.5-7b-q4",
         role: ModelRole::Summarizer,
-        label: "Qwen2.5 7B Instruct",
+        label: "Qwen2.5 7B Instruct (legacy)",
         file: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
         url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
         size_mb: 4466,
         min_memory_mb: 0,
-        tier: 2,
+        tier: 0,
         dim: None,
         mmproj: None,
-        notes: "Good summaries; runs on CPU but slowly.",
+        notes: "Kept for existing vaults; superseded by Qwen3.5.",
         license: "Apache-2.0",
     },
     ModelSpec {
         id: "qwen2.5-14b-q4",
         role: ModelRole::Summarizer,
-        label: "Qwen2.5 14B Instruct",
+        label: "Qwen2.5 14B Instruct (legacy)",
         file: "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
         url: "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
         size_mb: 8571,
         min_memory_mb: 14000,
-        tier: 3,
+        tier: 0,
         dim: None,
         mmproj: None,
-        notes: "Best summary quality that fits a 24 GB card.",
+        notes: "Kept for existing vaults; superseded by Qwen3.5.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3.5-4b-q4",
+        role: ModelRole::Summarizer,
+        label: "Qwen3.5 4B",
+        file: "Qwen3.5-4B-Q4_K_M.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+        size_mb: 2740,
+        min_memory_mb: 0,
+        tier: 2,
+        dim: None,
+        mmproj: None,
+        notes: "Current 4B; runs on CPU and small GPUs. Disable thinking for summaries.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3.5-9b-q4",
+        role: ModelRole::Summarizer,
+        label: "Qwen3.5 9B",
+        file: "Qwen3.5-9B-Q4_K_M.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
+        size_mb: 5680,
+        min_memory_mb: 10000,
+        tier: 4,
+        dim: None,
+        mmproj: None,
+        notes: "Best summary quality per second on a 24 GB card. Disable thinking for summaries.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3.5-27b-q4",
+        role: ModelRole::Summarizer,
+        label: "Qwen3.5 27B",
+        file: "Qwen3.5-27B-Q4_K_M.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/main/Qwen3.5-27B-Q4_K_M.gguf",
+        size_mb: 16740,
+        min_memory_mb: 26000,
+        tier: 5,
+        dim: None,
+        mmproj: None,
+        notes: "Maximum summary quality on 32 GB+ cards; slow and a 17 GB download.",
         license: "Apache-2.0",
     },
     ModelSpec {
         id: "bge-reranker-v2-m3-q8",
         role: ModelRole::Reranker,
-        label: "BGE Reranker v2 m3",
+        label: "BGE Reranker v2 m3 (legacy)",
         file: "bge-reranker-v2-m3-Q8_0.gguf",
         url: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/bge-reranker-v2-m3-Q8_0.gguf",
         size_mb: 606,
         min_memory_mb: 0,
-        tier: 3,
+        tier: 1,
         dim: None,
         mmproj: None,
-        notes: "Cross-encoder for the final ranking pass.",
+        notes: "Kept for existing vaults; superseded by Qwen3-Reranker.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3-reranker-0.6b-q8",
+        role: ModelRole::Reranker,
+        label: "Qwen3-Reranker 0.6B",
+        file: "qwen3-reranker-0.6b-q8_0.gguf",
+        url: "https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/main/qwen3-reranker-0.6b-q8_0.gguf",
+        size_mb: 640,
+        min_memory_mb: 0,
+        tier: 4,
+        dim: None,
+        mmproj: None,
+        notes: "Current multilingual reranker. Returns calibrated 0-1 scores; sharper than the legacy BGE model.",
         license: "Apache-2.0",
     },
 ];
@@ -577,12 +661,14 @@ mod tests {
         let big = recommended_set(24_000);
         assert_eq!(big[0].id, "qwen3-embedding-4b-q4");
         assert_eq!(big[1].id, "qwen3-vl-8b-q4");
-        assert_eq!(big[2].id, "qwen2.5-14b-q4");
+        assert_eq!(big[2].id, "qwen3.5-9b-q4");
+        assert_eq!(big[3].id, "qwen3-reranker-0.6b-q8");
 
         let small = recommended_set(0);
-        assert_eq!(small[0].id, "bge-m3-q8");
+        assert_eq!(small[0].id, "qwen3-embedding-0.6b-q8");
         assert_eq!(small[1].id, "qwen3-vl-2b-q4");
-        assert_eq!(small[2].id, "qwen2.5-7b-q4");
+        assert_eq!(small[2].id, "qwen3.5-4b-q4");
+        assert_eq!(small[3].id, "qwen3-reranker-0.6b-q8");
     }
 
     #[test]
@@ -641,7 +727,7 @@ mod tests {
         // The highest installed tier wins when the recommendation is missing.
         assert_eq!(
             best_installed(ModelRole::Embedding, 24_000, &dir).id,
-            "bge-m3-q8"
+            "qwen3-embedding-0.6b-q8"
         );
 
         std::fs::remove_dir_all(dir).ok();
