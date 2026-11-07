@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::chunk::Chunk;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::model::{Book, BookStatus, Stage, StageStatus, now};
 
 const SCHEMA: &str = r#"
@@ -73,9 +74,19 @@ CREATE TABLE IF NOT EXISTS chunks (
     text     TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS embeddings (
+    chunk_id TEXT PRIMARY KEY,
+    book_id  INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    model    TEXT NOT NULL,
+    dim      INTEGER NOT NULL,
+    vector   BLOB NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_book ON jobs(book_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_book ON chunks(book_id);
 CREATE INDEX IF NOT EXISTS idx_figures_book ON figures(book_id);
+CREATE INDEX IF NOT EXISTS idx_embeddings_book ON embeddings(book_id);
+CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
 "#;
 
 const FTS_SCHEMA: &str = r#"
@@ -112,6 +123,7 @@ pub struct Stats {
     pub failed: usize,
     pub chunks: usize,
     pub figures: usize,
+    pub embeddings: usize,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -340,6 +352,12 @@ impl Store {
         stats.figures = self
             .conn
             .query_row("SELECT COUNT(*) FROM figures", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize;
+        stats.embeddings = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM embeddings", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap_or(0) as usize;
@@ -621,6 +639,141 @@ impl Store {
         )? as usize)
     }
 
+    // ------------------------------------------------------------ embeddings
+
+    pub fn replace_embeddings(
+        &self,
+        book_id: i64,
+        model: &str,
+        dim: u32,
+        vectors: &[(String, Vec<f32>)],
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM embeddings WHERE book_id = ?1",
+            params![book_id],
+        )?;
+
+        for (chunk_id, vector) in vectors {
+            if vector.len() != dim as usize {
+                return Err(CoreError::msg(format!(
+                    "embedding dimension mismatch for {chunk_id}: {} vs {dim}",
+                    vector.len()
+                )));
+            }
+            tx.execute(
+                "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![chunk_id, book_id, model, dim, vector_to_blob(vector)],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(vectors.len())
+    }
+
+    pub fn embedding_count(&self, book_id: i64) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM embeddings WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn embeddings_for_model(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+    ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.text, e.vector
+            FROM embeddings e
+            JOIN chunks c ON c.chunk_id = e.chunk_id
+            JOIN books b ON b.id = e.book_id
+            WHERE e.model = ?1
+              AND (?2 IS NULL OR e.book_id = ?2)
+              AND (?3 IS NULL OR c.kind = ?3)
+            "#,
+        )?;
+
+        let rows = stmt.query_map(params![model, filters.book_id, filters.kind], |row| {
+            let text: String = row.get(8)?;
+            let blob: Vec<u8> = row.get(9)?;
+            let snippet: String = text.chars().take(220).collect();
+
+            Ok((
+                SearchHit {
+                    chunk_id: row.get(0)?,
+                    book_id: row.get(1)?,
+                    book_slug: row.get(2)?,
+                    book_title: row.get(3)?,
+                    chapter: row.get(4)?,
+                    section: row.get(5)?,
+                    pages: row.get(6)?,
+                    kind: row.get(7)?,
+                    text,
+                    snippet,
+                    score: 0.0,
+                },
+                blob_to_vector(&blob),
+            ))
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// BM25 + dense vectors fused with reciprocal rank fusion.
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+    ) -> Result<Vec<SearchHit>> {
+        let keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let Some(query_vector) = query_vector else {
+            return Ok(keyword);
+        };
+
+        let candidates = self.embeddings_for_model(model, filters)?;
+        if candidates.is_empty() {
+            return Ok(keyword);
+        }
+
+        let mut semantic: Vec<(f32, SearchHit)> = candidates
+            .into_iter()
+            .filter(|(_, vector)| vector.len() == query_vector.len())
+            .map(|(hit, vector)| (cosine(query_vector, &vector), hit))
+            .collect();
+
+        semantic.sort_by(|a, b| b.0.total_cmp(&a.0));
+        semantic.truncate(limit.saturating_mul(3).max(limit));
+
+        let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
+        for (rank, hit) in keyword.into_iter().enumerate() {
+            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+            entry.1 += 1.0 / (60.0 + rank as f32);
+        }
+        for (rank, (_, hit)) in semantic.into_iter().enumerate() {
+            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+            entry.1 += 1.0 / (60.0 + rank as f32);
+        }
+
+        let mut hits: Vec<SearchHit> = fused
+            .into_values()
+            .map(|(mut hit, score)| {
+                hit.score = score as f64;
+                hit
+            })
+            .collect();
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
     pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
         Ok(self
             .conn
@@ -812,6 +965,38 @@ fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         snippet: row.get(9)?,
         score: -score,
     })
+}
+
+fn vector_to_blob(vector: &[f32]) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(vector.len() * 4);
+    for value in vector {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    blob
+}
+
+fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .collect()
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0.0;
+    let mut norm_a = 0.0;
+    let mut norm_b = 0.0;
+
+    for (left, right) in a.iter().zip(b) {
+        dot += left * right;
+        norm_a += left * left;
+        norm_b += right * right;
+    }
+
+    if norm_a == 0.0 || norm_b == 0.0 {
+        0.0
+    } else {
+        dot / (norm_a.sqrt() * norm_b.sqrt())
+    }
 }
 
 fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
@@ -1032,6 +1217,66 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("interrupted")
+        );
+    }
+
+    #[test]
+    fn embeddings_roundtrip_and_hybrid_search() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    chunk("c1", "alpha", "explanation"),
+                    chunk("c2", "beta", "exercise"),
+                ],
+            )
+            .unwrap();
+
+        store
+            .replace_embeddings(
+                id,
+                "test-model",
+                2,
+                &[
+                    ("c1".to_string(), vec![1.0, 0.0]),
+                    ("c2".to_string(), vec![0.0, 1.0]),
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(store.embedding_count(id).unwrap(), 2);
+        assert_eq!(store.stats().unwrap().embeddings, 2);
+
+        // BM25 finds nothing for "zzz"; the vector finds c2.
+        let hits = store
+            .search_hybrid(
+                "zzz",
+                &SearchFilters::default(),
+                5,
+                "test-model",
+                Some(&[0.0, 1.0]),
+            )
+            .unwrap();
+        assert!(hits.iter().any(|hit| hit.chunk_id == "c2"));
+
+        // Both agree on c1 for this query.
+        let hits = store
+            .search_hybrid(
+                "alpha",
+                &SearchFilters::default(),
+                5,
+                "test-model",
+                Some(&[1.0, 0.0]),
+            )
+            .unwrap();
+        assert_eq!(hits[0].chunk_id, "c1");
+
+        assert!(
+            store
+                .replace_embeddings(id, "test-model", 3, &[("c1".into(), vec![1.0, 0.0])])
+                .is_err()
         );
     }
 }

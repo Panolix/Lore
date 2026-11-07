@@ -77,13 +77,19 @@ report conflicts when the source changed. The desktop app's **Blocks** tab expos
 the same operations visually. The overlay lives in the vault, not SQLite, so review
 decisions survive a rebuild.
 
+### Hybrid retrieval (review 3.4)
+
+BM25 and dense retrieval are fused with reciprocal rank fusion. `lore embed`
+stores vectors with the model id and dimension; hybrid search only compares
+vectors from the selected model, so a model change degrades to keyword search
+until re-embedding. On the fixture, hybrid improved MRR from 0.89 to 0.92. The
+reranker is downloaded and selectable but not yet in the query path.
+
 ## Accepted, not built yet
 
 | Review item | Why it is next | Blocker |
 |---|---|---|
-| Hybrid search + reranker (3.4) | Biggest driver of recall@5 | Needs a local embedding/reranker backend |
-| Embedding-model guard + config metadata (3.4.6) | Prevents silent index corruption across PC/Mac | Arrives with embeddings |
-| Correction overlay | Done: CLI + Blocks tab | - |
+| Embedding-model guard (3.4.6) | Vectors are model-tagged; a switch falls back to keyword until re-embed | Full guard UI |
 | `eval/` CI gate | Run `lore eval --min-recall` in CI | Needs a real question set per vault |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
 | Figure captioning (3.2) | Maps and diagrams need prose | Needs VLM backend |

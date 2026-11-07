@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/lore-core",
     "crates/lore-extract",
+    "crates/lore-infer",
     "crates/lore-cli",
     "crates/lore-app",
 ]
@@ -31,6 +32,7 @@ ureq = { version = "2", features = ["json"] }
 
 lore-core = { path = "crates/lore-core" }
 lore-extract = { path = "crates/lore-extract" }
+lore-infer = { path = "crates/lore-infer" }
 
 [profile.release]
 lto = "thin"

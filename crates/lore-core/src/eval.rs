@@ -79,6 +79,36 @@ pub fn parse_questions(text: &str) -> Result<Vec<EvalQuestion>> {
 
 pub fn evaluate(store: &Store, questions: &[EvalQuestion], limit: usize) -> Result<EvalReport> {
     let limit = limit.max(10);
+    evaluate_inner(store, questions, limit, |query, filters| {
+        store.search(query, filters, limit)
+    })
+}
+
+pub fn evaluate_with_vectors(
+    store: &Store,
+    questions: &[EvalQuestion],
+    limit: usize,
+    model: &str,
+    vectors: &std::collections::HashMap<String, Vec<f32>>,
+) -> Result<EvalReport> {
+    let limit = limit.max(10);
+    evaluate_inner(store, questions, limit, |query, filters| {
+        store.search_hybrid(
+            query,
+            filters,
+            limit,
+            model,
+            vectors.get(query).map(Vec::as_slice),
+        )
+    })
+}
+
+fn evaluate_inner(
+    store: &Store,
+    questions: &[EvalQuestion],
+    _limit: usize,
+    mut search: impl FnMut(&str, &SearchFilters) -> Result<Vec<SearchHit>>,
+) -> Result<EvalReport> {
     let mut results = Vec::with_capacity(questions.len());
     let mut found = 0usize;
     let mut recall5 = 0.0f32;
@@ -103,13 +133,12 @@ pub fn evaluate(store: &Store, questions: &[EvalQuestion], limit: usize) -> Resu
         let hits = if error.is_some() {
             Vec::new()
         } else {
-            store.search(
+            search(
                 &question.query,
                 &SearchFilters {
                     book_id,
                     kind: question.kind.clone(),
                 },
-                limit,
             )?
         };
 
@@ -328,5 +357,38 @@ mod tests {
 
         let good = r#"{"query":"Nenner","expect_pages":["57"]}"#;
         assert_eq!(parse_questions(good).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hybrid_evaluation_uses_vectors() {
+        let store = store_with_chunks();
+        let book_id = store.find_by_slug("math6").unwrap().unwrap().id;
+        store
+            .replace_embeddings(
+                book_id,
+                "m",
+                2,
+                &[
+                    ("c1".to_string(), vec![1.0, 0.0]),
+                    ("c2".to_string(), vec![0.0, 1.0]),
+                ],
+            )
+            .unwrap();
+
+        let questions = vec![EvalQuestion {
+            query: "zzz".into(),
+            book: Some("math6".into()),
+            kind: None,
+            expect_chunks: vec!["c2".into()],
+            expect_pages: vec![],
+            expect_sections: vec![],
+            note: None,
+        }];
+
+        let mut vectors = std::collections::HashMap::new();
+        vectors.insert("zzz".to_string(), vec![0.0, 1.0]);
+
+        let report = evaluate_with_vectors(&store, &questions, 10, "m", &vectors).unwrap();
+        assert_eq!(report.found, 1);
     }
 }

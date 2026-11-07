@@ -45,6 +45,22 @@ lore models use qwen3-embedding-4b-q4
 `pull` writes to a `.part` file and only renames after the byte count matches.
 `use` stores the id in `lore.toml` for that role.
 
+## Using the embedding model
+
+```bash
+lore embed
+lore embed --book mathematik-6-brueche
+lore search "Dezimalzahl" --hybrid
+lore eval --hybrid
+```
+
+`lore embed` starts `llama-server` with the selected model, batches eight chunks
+at a time, writes 1024/2560-dim vectors into SQLite with the model id and
+dimension, and kills the server on exit. Hybrid search filters vectors by the
+selected model, so an old model never contaminates a new query space.
+
+The reranker is downloaded and selectable but not yet in the query path.
+
 ## UI
 
 The **Models** screen (`Ctrl/⌘ 4`) shows:

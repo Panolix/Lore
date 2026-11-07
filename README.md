@@ -145,6 +145,28 @@ Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
 powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 ```
 
+## Embeddings and hybrid retrieval
+
+```bash
+lore embed                    # all books, selected embedding model
+lore embed --book math6       # one book
+lore search "Dezimalzahl" --hybrid
+lore eval --hybrid
+```
+
+`lore embed` starts llama.cpp for the selected model, embeds each chunk with its
+book and section as context, stores the vectors in SQLite, and stops the server.
+Hybrid retrieval fuses BM25 and dense results with reciprocal rank fusion.
+
+Vectors are a cache: re-run `lore embed` to rebuild them, and re-embed after
+changing the embedding model. Hybrid search only compares vectors produced by
+the selected model, so a model switch falls back to keyword results for books
+that have not been re-embedded.
+
+The desktop search still uses keyword retrieval; hybrid is available from the
+CLI and `lore eval --hybrid` until the app keeps an embedding server open for
+the session.
+
 ## Corrections
 
 Extraction is never perfect. Corrections live in `books/<slug>/corrections.jsonl`,

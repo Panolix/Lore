@@ -3,10 +3,12 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, CorrectionOp, Hardware, SearchFilters, Store, Vault, VaultConfig, apply_corrections,
-    default_vault_root, load_corrections, new_correction, read_blocks, upsert_correction,
+    AppConfig, BookStatus, CorrectionOp, Hardware, SearchFilters, Stage, StageStatus, Store, Vault,
+    VaultConfig, apply_corrections, default_vault_root, load_corrections, new_correction,
+    read_blocks, upsert_correction,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
+use lore_infer::{LlamaServer, Mode};
 
 mod mcp;
 
@@ -59,6 +61,9 @@ enum Command {
         kind: Option<String>,
         #[arg(long, default_value_t = 8)]
         limit: usize,
+        /// Use the selected embedding model for hybrid retrieval.
+        #[arg(long)]
+        hybrid: bool,
     },
 
     /// Rebuild chunks and figures for one book from its extraction output.
@@ -101,6 +106,13 @@ enum Command {
         command: ModelsCommand,
     },
 
+    /// Embed chunks with the selected embedding model.
+    Embed {
+        /// Only this book slug.
+        #[arg(long)]
+        book: Option<String>,
+    },
+
     /// Remove a correction, restoring the extracted text.
     Uncorrect {
         slug: String,
@@ -119,6 +131,9 @@ enum Command {
         /// Exit with code 2 if recall@5 is below this value.
         #[arg(long)]
         min_recall: Option<f32>,
+        /// Use the selected embedding model for hybrid retrieval.
+        #[arg(long)]
+        hybrid: bool,
     },
 
     /// Serve the vault to MCP clients over stdio (read-only).
@@ -244,6 +259,7 @@ async fn main() -> CliResult {
             book,
             kind,
             limit,
+            hybrid,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -259,14 +275,51 @@ async fn main() -> CliResult {
             };
 
             let filters = SearchFilters { book_id, kind };
-            let hits = store.search(&query, &filters, limit)?;
+            let hits = if hybrid {
+                let config = VaultConfig::load(&vault.config_path());
+                let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
+                    format!(
+                        "selected embedding model '{}' is not in the catalog. Run: lore models list",
+                        config.embedding_model
+                    )
+                })?;
+                let models_dir = models::default_models_dir();
+                if !spec.installed(&models_dir) {
+                    return Err(format!(
+                        "{} is not downloaded. Run: lore models pull {}",
+                        spec.id, spec.id
+                    )
+                    .into());
+                }
+
+                let server_bin = lore_infer::default_llama_server().ok_or(
+                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+                )?;
+                let server = LlamaServer::start(
+                    &server_bin,
+                    &spec.path(&models_dir),
+                    None,
+                    Mode::Embedding,
+                )?;
+                let vectors = server.embed_queries(std::slice::from_ref(&query))?;
+                let vector = vectors.first().ok_or("model returned no query embedding")?;
+
+                store.search_hybrid(&query, &filters, limit, spec.id, Some(vector))?
+            } else {
+                store.search(&query, &filters, limit)?
+            };
 
             if hits.is_empty() {
                 println!("No matches for '{query}'.");
                 return Ok(());
             }
 
-            println!("{} hit(s) for '{}'\n", hits.len(), query);
+            println!(
+                "{} hit(s) for '{}' [{}]\n",
+                hits.len(),
+                query,
+                if hybrid { "hybrid" } else { "keyword" }
+            );
             for (index, hit) in hits.iter().enumerate() {
                 let location = hit
                     .section
@@ -508,6 +561,7 @@ async fn main() -> CliResult {
             file,
             json,
             min_recall,
+            hybrid,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -530,14 +584,64 @@ async fn main() -> CliResult {
 
             let text = std::fs::read_to_string(&path)?;
             let questions = lore_core::eval::parse_questions(&text)?;
-            let report = lore_core::eval::evaluate(&store, &questions, 10)?;
+
+            let report = if hybrid {
+                let config = VaultConfig::load(&vault.config_path());
+                let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
+                    format!(
+                        "selected embedding model '{}' is not in the catalog. Run: lore models list",
+                        config.embedding_model
+                    )
+                })?;
+                let models_dir = models::default_models_dir();
+                if !spec.installed(&models_dir) {
+                    return Err(format!(
+                        "{} is not downloaded. Run: lore models pull {}",
+                        spec.id, spec.id
+                    )
+                    .into());
+                }
+
+                let server_bin = lore_infer::default_llama_server().ok_or(
+                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+                )?;
+                let server = LlamaServer::start(
+                    &server_bin,
+                    &spec.path(&models_dir),
+                    None,
+                    Mode::Embedding,
+                )?;
+
+                let mut unique: Vec<String> = Vec::new();
+                for question in &questions {
+                    if !unique.contains(&question.query) {
+                        unique.push(question.query.clone());
+                    }
+                }
+
+                let mut vectors = std::collections::HashMap::new();
+                for batch in unique.chunks(8) {
+                    let embeddings = server.embed_queries(batch)?;
+                    for (query, vector) in batch.iter().zip(embeddings) {
+                        vectors.insert(query.clone(), vector);
+                    }
+                }
+
+                lore_core::eval::evaluate_with_vectors(&store, &questions, 10, spec.id, &vectors)?
+            } else {
+                lore_core::eval::evaluate(&store, &questions, 10)?
+            };
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Eval · {} questions · recall@5 {:.2} · recall@10 {:.2} · MRR {:.2}",
-                    report.total, report.recall_at_5, report.recall_at_10, report.mrr
+                    "Eval ({}) · {} questions · recall@5 {:.2} · recall@10 {:.2} · MRR {:.2}",
+                    if hybrid { "hybrid" } else { "keyword" },
+                    report.total,
+                    report.recall_at_5,
+                    report.recall_at_10,
+                    report.mrr
                 );
                 println!();
 
@@ -581,6 +685,112 @@ async fn main() -> CliResult {
                 vault.root().display()
             );
             mcp::serve(vault, store).await?;
+        }
+
+        Command::Embed { book } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let config = VaultConfig::load(&vault.config_path());
+            let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
+                format!(
+                    "selected embedding model '{}' is not in the catalog. Run: lore models list",
+                    config.embedding_model
+                )
+            })?;
+            let models_dir = models::default_models_dir();
+
+            if !spec.installed(&models_dir) {
+                return Err(format!(
+                    "{} is not downloaded. Run: lore models pull {}",
+                    spec.id, spec.id
+                )
+                .into());
+            }
+
+            let server_bin = lore_infer::default_llama_server().ok_or(
+                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+            )?;
+            let server =
+                LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Embedding)?;
+
+            let books = if let Some(slug) = book {
+                vec![
+                    store
+                        .find_by_slug(&slug)?
+                        .ok_or_else(|| format!("no book with slug '{slug}'"))?,
+                ]
+            } else {
+                store.list_books()?
+            };
+
+            let started = std::time::Instant::now();
+            let mut total = 0usize;
+
+            for book in books {
+                let chunks = store.chunks(book.id)?;
+                if chunks.is_empty() {
+                    println!("{}: no chunks", book.title);
+                    continue;
+                }
+
+                let batch_size = 8;
+                let mut vectors = Vec::with_capacity(chunks.len());
+
+                for (index, batch) in chunks.chunks(batch_size).enumerate() {
+                    let texts: Vec<String> = batch
+                        .iter()
+                        .map(|chunk| {
+                            let context = chunk
+                                .section
+                                .as_deref()
+                                .or(chunk.chapter.as_deref())
+                                .unwrap_or("");
+                            format!("{}\n{}\n{}", book.title, context, chunk.text)
+                        })
+                        .collect();
+
+                    let embeddings = server.embed_documents(&texts)?;
+                    if embeddings.len() != batch.len() {
+                        return Err("embedding count mismatch".into());
+                    }
+
+                    for (chunk, vector) in batch.iter().zip(embeddings) {
+                        vectors.push((chunk.chunk_id.clone(), vector));
+                    }
+
+                    eprint!(
+                        "\r{}: {}/{} chunks",
+                        book.title,
+                        ((index + 1) * batch_size).min(chunks.len()),
+                        chunks.len()
+                    );
+                }
+                eprintln!();
+
+                let dim = vectors.first().map(|(_, vector)| vector.len()).unwrap_or(0) as u32;
+                if dim == 0 {
+                    return Err("model returned empty embeddings".into());
+                }
+
+                let count = store.replace_embeddings(book.id, spec.id, dim, &vectors)?;
+                store.finish_stage(
+                    book.id,
+                    Stage::Embed,
+                    StageStatus::Done,
+                    Some(&format!("{count} vectors · {}", spec.label)),
+                    Some(spec.id),
+                )?;
+                store.set_book_status(book.id, BookStatus::Ready)?;
+
+                println!("{}: {count} vectors · {dim} dims", book.title);
+                total += count;
+            }
+
+            println!(
+                "embedded {total} chunks in {:.1}s with {}",
+                started.elapsed().as_secs_f32(),
+                spec.label
+            );
         }
 
         Command::Models { command } => {
@@ -735,6 +945,7 @@ async fn main() -> CliResult {
             );
             println!("chunks       {}", stats.chunks);
             println!("figures      {}", stats.figures);
+            println!("embeddings   {}", stats.embeddings);
             println!("fts5         {}", store.fts_enabled());
         }
     }

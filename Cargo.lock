@@ -2090,6 +2090,7 @@ dependencies = [
  "clap",
  "lore-core",
  "lore-extract",
+ "lore-infer",
  "rmcp",
  "serde",
  "serde_json",
@@ -2119,6 +2120,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "lore-infer"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

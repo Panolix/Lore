@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 lore-core.workspace = true
 lore-extract.workspace = true
+lore-infer.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

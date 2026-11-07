@@ -260,6 +260,11 @@ impl LoreApp {
                                                 kv(ui, "Figures", &stats.figures.to_string());
                                                 kv(
                                                     ui,
+                                                    "Embeddings",
+                                                    &stats.embeddings.to_string(),
+                                                );
+                                                kv(
+                                                    ui,
                                                     "Keyword index (FTS5)",
                                                     if self.store.fts_enabled() {
                                                         "available"
