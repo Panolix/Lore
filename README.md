@@ -281,6 +281,8 @@ summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 ```bash
 lore catalog                      # writes catalog/CATALOG.md, catalog.json, topics.json
 lore catalog --synthesize         # also writes cross-book topic overviews
+lore catalog --merge "Brüche=Bruchrechnung"   # persist a manual topic merge
+lore catalog --unmerge "Bruchrechnung"        # remove a name from the merges
 lore catalog --json               # print the catalog instead
 ```
 
@@ -290,10 +292,17 @@ Chapters that are exercises, solutions or a repeat of the book title are left
 out of the topics, and spelling variants such as *Photosynthese* /
 *Fotosynthese* are merged. `--synthesize` runs the summarizer over each topic's
 chapter summaries to write a short cross-book overview into `topics.json` and
-`CATALOG.md`; the app has the same **Synthesize topics** action.
+`CATALOG.md`; the app has the same **Synthesize topics** action, and an overview
+is kept across rebuilds while its topic keeps the same references.
 
-The **Catalog** screen (`Ctrl/⌘ 5`) shows the same hierarchy and can rebuild or
-synthesize it in place. The MCP `get_catalog` tool exposes it to agents.
+Manual merges are stored in `catalog/overrides.json`, so they survive rebuilds.
+The Catalog screen's **Merge…** action on a topic offers the same operation;
+**Undo** removes a group. Merging clears the affected overview, which can be
+regenerated.
+
+The **Catalog** screen (`Ctrl/⌘ 5`) shows the same hierarchy and can rebuild,
+merge or synthesize it in place. The MCP `get_catalog` tool exposes it to
+agents.
 
 ## Vault layout
 
@@ -314,7 +323,7 @@ vault/
       figures.json            # crops and AI descriptions
       summaries.json          # chapter and section summaries
       chunks.jsonl
-  catalog/                    # CATALOG.md, catalog.json, topics.json
+  catalog/                    # CATALOG.md, catalog.json, topics.json, overrides.json
   .lore/
     state.sqlite              # books, stages, jobs, FTS index — delete to rebuild
 ```

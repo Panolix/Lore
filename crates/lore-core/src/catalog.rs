@@ -57,6 +57,65 @@ pub struct Catalog {
     pub topics: Vec<CatalogTopic>,
 }
 
+/// Hand-maintained topic merges stored in `catalog/overrides.json`.
+///
+/// Each group is a list of names that belong together; the first name is the
+/// canonical topic. This lets a teacher merge synonyms the lexical clustering
+/// cannot know about, without editing generated files.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct CatalogOverrides {
+    #[serde(default)]
+    pub merges: Vec<Vec<String>>,
+}
+
+impl CatalogOverrides {
+    /// Add `merge` to the group kept under `keep`, combining existing groups.
+    pub fn add_merge(&mut self, keep: &str, merge: &str) {
+        let keep = keep.trim();
+        let merge = merge.trim();
+        if keep.is_empty() || merge.is_empty() || same_name(keep, merge) {
+            return;
+        }
+
+        let mut members = vec![keep.to_string()];
+        let mut remaining = Vec::new();
+        for group in self.merges.drain(..) {
+            if group
+                .iter()
+                .any(|name| same_name(name, keep) || same_name(name, merge))
+            {
+                for name in group {
+                    if !members.iter().any(|existing| same_name(existing, &name)) {
+                        members.push(name);
+                    }
+                }
+            } else {
+                remaining.push(group);
+            }
+        }
+        if !members.iter().any(|name| same_name(name, merge)) {
+            members.push(merge.to_string());
+        }
+        remaining.push(members);
+        remaining.retain(|group| group.len() >= 2);
+        self.merges = remaining;
+    }
+
+    /// Remove one name from every group, dropping groups that become trivial.
+    pub fn remove_name(&mut self, name: &str) {
+        for group in &mut self.merges {
+            group.retain(|member| !same_name(member, name));
+        }
+        self.merges.retain(|group| group.len() >= 2);
+    }
+
+    /// Drop the group kept under `keep`.
+    pub fn remove_group(&mut self, keep: &str) {
+        self.merges
+            .retain(|group| !group.first().is_some_and(|name| same_name(name, keep)));
+    }
+}
+
 impl Catalog {
     pub fn chapter_count(&self) -> usize {
         self.books.iter().map(|book| book.chapters.len()).sum()
@@ -180,13 +239,95 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
         }
     }
 
+    sort_topics(&mut topics);
+    topics
+}
+
+/// Apply hand-maintained merges and keep the topic list in coverage order.
+pub fn apply_overrides(catalog: &mut Catalog, overrides: &CatalogOverrides) {
+    for group in &overrides.merges {
+        if group.len() < 2 {
+            continue;
+        }
+        let Some(target) = catalog
+            .topics
+            .iter()
+            .position(|topic| same_name(&topic.name, &group[0]))
+        else {
+            continue;
+        };
+
+        let mut add: Vec<TopicRef> = Vec::new();
+        let mut remove: Vec<usize> = Vec::new();
+        for (index, topic) in catalog.topics.iter().enumerate() {
+            if index == target {
+                continue;
+            }
+            if group.iter().any(|name| same_name(&topic.name, name)) {
+                add.extend(topic.books.iter().cloned());
+                remove.push(index);
+            }
+        }
+        if add.is_empty() {
+            continue;
+        }
+
+        for reference in add {
+            let duplicate = catalog.topics[target].books.iter().any(|existing| {
+                existing.book_slug == reference.book_slug && existing.chapter == reference.chapter
+            });
+            if !duplicate {
+                catalog.topics[target].books.push(reference);
+            }
+        }
+        // The old overview described the unmerged topic.
+        catalog.topics[target].synthesis = None;
+        for index in remove.into_iter().rev() {
+            catalog.topics.remove(index);
+        }
+    }
+    sort_topics(&mut catalog.topics);
+}
+
+/// Keep synthesized overviews when a rebuild produced the same topic with the
+/// same references. Changed topics are left for the next synthesis run.
+pub fn carry_over_synthesis(catalog: &mut Catalog, previous: &Catalog) {
+    for topic in &mut catalog.topics {
+        if topic.synthesis.is_some() {
+            continue;
+        }
+        let Some(old) = previous.topics.iter().find(|old| {
+            same_name(&old.name, &topic.name) && same_references(&old.books, &topic.books)
+        }) else {
+            continue;
+        };
+        topic.synthesis = old.synthesis.clone();
+    }
+}
+
+fn same_references(a: &[TopicRef], b: &[TopicRef]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|reference| {
+            b.iter().any(|other| {
+                other.book_slug == reference.book_slug
+                    && other.chapter == reference.chapter
+                    && other.pages == reference.pages
+                    && other.summary == reference.summary
+            })
+        })
+}
+
+fn sort_topics(topics: &mut [CatalogTopic]) {
     topics.sort_by(|a, b| {
         b.books
             .len()
             .cmp(&a.books.len())
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    topics
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    normalize_topic(a) == normalize_topic(b)
 }
 
 /// Whether two chapter titles refer to the same topic. Exact normalized names,
@@ -346,6 +487,25 @@ pub fn read_catalog(path: &Path) -> Result<Option<Catalog>> {
     Ok(Some(serde_json::from_str(&text)?))
 }
 
+/// Read hand-maintained topic overrides from `<dir>/overrides.json`.
+pub fn read_overrides(dir: &Path) -> Result<CatalogOverrides> {
+    let path = dir.join("overrides.json");
+    if !path.is_file() {
+        return Ok(CatalogOverrides::default());
+    }
+    let text = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Write `<dir>/overrides.json`.
+pub fn write_overrides(dir: &Path, overrides: &CatalogOverrides) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    write_atomic(
+        &dir.join("overrides.json"),
+        &serde_json::to_string_pretty(overrides)?,
+    )
+}
+
 pub fn render_markdown(catalog: &Catalog) -> String {
     let mut out = String::new();
     out.push_str("# Lore catalog\n\n");
@@ -489,6 +649,94 @@ mod tests {
         assert!(same_topic("Photosynthese", "Fotosynthese"));
         assert!(same_topic("Lineare Funktionen", "Lineare Funktion"));
         assert!(!same_topic("Brüche", "Dezimalzahlen"));
+    }
+
+    #[test]
+    fn manual_merges_join_unrelated_titles() {
+        let books = vec![CatalogBook {
+            slug: "math".into(),
+            title: "Mathematik 6".into(),
+            subject: "mathematics".into(),
+            grade: Some(6),
+            language: "de".into(),
+            chapters: vec![
+                CatalogChapter {
+                    id: "chapter-01".into(),
+                    title: "Kapitel 1: Bruchrechnung".into(),
+                    pages: "1-4".into(),
+                    summary: Some("Brüche".into()),
+                    ai_generated: true,
+                },
+                CatalogChapter {
+                    id: "chapter-02".into(),
+                    title: "Kapitel 2: Brüche".into(),
+                    pages: "5-8".into(),
+                    summary: Some("Brüche".into()),
+                    ai_generated: true,
+                },
+            ],
+        }];
+        let mut catalog = build(books);
+        assert_eq!(catalog.topics.len(), 2, "titles are not lexically similar");
+
+        let mut overrides = CatalogOverrides::default();
+        overrides.add_merge("Brüche", "Bruchrechnung");
+        assert_eq!(overrides.merges, vec![vec!["Brüche", "Bruchrechnung"]]);
+        apply_overrides(&mut catalog, &overrides);
+
+        assert_eq!(catalog.topics.len(), 1);
+        assert_eq!(catalog.topics[0].name, "Brüche");
+        assert_eq!(catalog.topics[0].books.len(), 2);
+    }
+
+    #[test]
+    fn merge_groups_combine_and_can_be_removed() {
+        let mut overrides = CatalogOverrides::default();
+        overrides.add_merge("Brüche", "Bruchrechnung");
+        overrides.add_merge("Dezimalzahlen", "Dezimalbrüche");
+        overrides.add_merge("Brüche", "Dezimalzahlen");
+
+        assert_eq!(
+            overrides.merges,
+            vec![vec![
+                "Brüche",
+                "Bruchrechnung",
+                "Dezimalzahlen",
+                "Dezimalbrüche"
+            ]]
+        );
+
+        overrides.remove_name("Bruchrechnung");
+        assert_eq!(
+            overrides.merges,
+            vec![vec!["Brüche", "Dezimalzahlen", "Dezimalbrüche"]]
+        );
+        overrides.remove_group("Brüche");
+        assert!(overrides.merges.is_empty());
+    }
+
+    #[test]
+    fn synthesis_survives_an_unchanged_rebuild() {
+        let books = vec![CatalogBook {
+            slug: "bio".into(),
+            title: "Biologie 6".into(),
+            subject: "biology".into(),
+            grade: Some(6),
+            language: "de".into(),
+            chapters: vec![CatalogChapter {
+                id: "chapter-01".into(),
+                title: "Kapitel 2: Photosynthese".into(),
+                pages: "2-4".into(),
+                summary: Some("Photosynthese".into()),
+                ai_generated: true,
+            }],
+        }];
+        let mut previous = build(books.clone());
+        previous.topics[0].synthesis = Some("overview".into());
+
+        let mut catalog = build(books);
+        carry_over_synthesis(&mut catalog, &previous);
+        assert_eq!(catalog.topics[0].synthesis.as_deref(), Some("overview"));
     }
 
     #[test]

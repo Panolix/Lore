@@ -4,9 +4,10 @@ use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, BookStatus, CatalogBook, CatalogChapter, CorrectionOp, Hardware, SearchFilters,
-    SearchHit, Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, build_catalog,
-    chapters_from_chunks, default_vault_root, load_corrections, new_correction, read_blocks,
-    read_figures, upsert_correction, write_catalog, write_stage_manifest,
+    SearchHit, Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, apply_overrides,
+    build_catalog, carry_over_synthesis, chapters_from_chunks, default_vault_root,
+    load_corrections, new_correction, read_blocks, read_catalog, read_figures, read_overrides,
+    upsert_correction, write_catalog, write_overrides, write_stage_manifest,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -148,6 +149,12 @@ enum Command {
         /// Replace existing topic overviews.
         #[arg(long)]
         force: bool,
+        /// Merge two topic names; repeatable. The first name is kept.
+        #[arg(long, value_name = "KEEP=OTHER")]
+        merge: Vec<String>,
+        /// Remove a name from the manual topic merges.
+        #[arg(long, value_name = "NAME")]
+        unmerge: Vec<String>,
     },
 
     /// Remove a correction, restoring the extracted text.
@@ -1053,10 +1060,31 @@ async fn main() -> CliResult {
             json,
             synthesize,
             force,
+            merge,
+            unmerge,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let books = store.list_books()?;
+            let dir = vault.root().join("catalog");
+
+            let mut overrides = read_overrides(&dir)?;
+            for pair in &merge {
+                let (keep, other) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("expected KEEP=OTHER, got '{pair}'"))?;
+                overrides.add_merge(keep, other);
+            }
+            for name in &unmerge {
+                overrides.remove_name(name);
+            }
+            if !merge.is_empty() || !unmerge.is_empty() {
+                for group in &overrides.merges {
+                    eprintln!("merge: {}", group.join(" = "));
+                }
+                write_overrides(&dir, &overrides)?;
+            }
+            let previous = read_catalog(&dir.join("catalog.json"))?;
 
             let mut catalog_books = Vec::new();
             let mut missing = 0usize;
@@ -1094,6 +1122,10 @@ async fn main() -> CliResult {
             }
 
             let mut catalog = build_catalog(catalog_books);
+            apply_overrides(&mut catalog, &overrides);
+            if let Some(previous) = previous {
+                carry_over_synthesis(&mut catalog, &previous);
+            }
 
             if synthesize {
                 let config = VaultConfig::load(&vault.config_path());
@@ -1130,7 +1162,6 @@ async fn main() -> CliResult {
                 return Ok(());
             }
 
-            let dir = vault.root().join("catalog");
             write_catalog(&dir, &catalog)?;
 
             println!(

@@ -16,8 +16,9 @@ pub mod summaries;
 pub mod vault;
 
 pub use catalog::{
-    Catalog, CatalogBook, CatalogChapter, CatalogTopic, TopicRef, build as build_catalog,
-    chapters_from_chunks, read_catalog, render_markdown, write_catalog,
+    Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, TopicRef,
+    apply_overrides, build as build_catalog, carry_over_synthesis, chapters_from_chunks,
+    read_catalog, read_overrides, render_markdown, write_catalog, write_overrides,
 };
 pub use chunk::{
     Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, read_chunks, read_structure,

@@ -31,7 +31,7 @@ local inference, and never leaves a background service running.
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
 | Review queue | **Working** | Approve/edit AI captions and summaries in one screen |
-| Cross-book catalog / topic index | **Working** | Clustered topics, synthesized overviews, `catalog.json`, `topics.json`, `CATALOG.md` |
+| Cross-book catalog / topic index | **Working** | Clustered topics, manual merges, synthesized overviews, `catalog.json`, `topics.json`, `CATALOG.md` |
 | OCR / scanned PDFs | **Partly done** | Tesseract fallback on low-text pages, `deu+eng` with `eng` fallback |
 | Packaging and installers | **Partly done** | Portable Windows zip, Inno Setup script, Linux/macOS tarball, `lore gc` |
 
@@ -126,9 +126,10 @@ These features exist but are not finished enough to call complete:
   or `lore summarize`; approving or editing keeps the AI draft and a revision
   history with restore, both per item.
 - **Catalog** — topics are clustered lexically from chapter titles (exact,
-  spelling variants and token overlap) and can be synthesized into cross-book
-  overviews. There is no embedding-based clustering, manual topic merge, or
-  per-topic editing yet.
+  spelling variants and token overlap), can be merged by hand through
+  `catalog/overrides.json` or the Catalog screen, and can be synthesized into
+  cross-book overviews that survive an unchanged rebuild. There is no
+  embedding-based clustering or per-topic editing yet.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It exposes summaries and captions,
@@ -166,7 +167,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 46 passed |
+| Core tests | 49 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -253,8 +254,8 @@ In order of value per unit of work:
 
 1. **Distribution.** Code signing, auto-update and a macOS `.app` bundle once
    there is a release channel.
-2. **Catalog polish.** Embedding-based topic clustering and manual topic
-   merges, once a real multi-book vault shows where lexical grouping fails.
+2. **Catalog polish.** Embedding-based topic clustering once a real multi-book
+   vault shows where lexical grouping and manual merges are not enough.
 3. **Polish.** Light theme, localization, window position persistence and
    incremental re-embedding.
 

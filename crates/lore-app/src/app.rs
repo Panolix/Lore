@@ -362,6 +362,8 @@ pub struct LoreApp {
     pub(crate) reranker_model: Option<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
+    pub(crate) merge_topic: Option<String>,
+    pub(crate) merge_target: String,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -463,6 +465,8 @@ impl LoreApp {
             reranker_model: None,
             confirm_delete: None,
             confirm_model_delete: None,
+            merge_topic: None,
+            merge_target: String::new(),
             focus_search: false,
             toast: None,
             tx,
@@ -538,6 +542,20 @@ impl LoreApp {
                 && let Some(figure) = detail.figures.first()
             {
                 detail.open_figure = Some(figure.figure_id.clone());
+            }
+            if std::env::var("LORE_DEBUG_MERGE").is_ok() {
+                app.catalog =
+                    lore_core::read_catalog(&app.vault.root().join("catalog").join("catalog.json"))
+                        .ok()
+                        .flatten();
+                if let Some(catalog) = &app.catalog {
+                    app.merge_topic = catalog.topics.first().map(|topic| topic.name.clone());
+                    app.merge_target = catalog
+                        .topics
+                        .get(1)
+                        .map(|topic| topic.name.clone())
+                        .unwrap_or_default();
+                }
             }
             if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
                 app.settings_section = match section.as_str() {
