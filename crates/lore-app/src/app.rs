@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use lore_core::{
-    AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
-    default_vault_root, read_chunks,
+    default_vault_root, read_chunks, AppConfig, Book, FigureRow, Hardware, SearchFilters,
+    SearchHit, Store, Vault, VaultConfig,
 };
-use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
+use lore_extract::{ingest, ExtractEvent, IngestRequest, PipelineEvent, Sidecar};
 
 use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, Icon, pill};
+use crate::widgets::{self, pill, Icon};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortBy {
@@ -218,7 +218,13 @@ impl LoreApp {
         theme::apply(&cc.egui_ctx);
 
         let mut config = AppConfig::load();
-        let root = config.vault.clone().unwrap_or_else(default_vault_root);
+        // A remembered vault that no longer exists (moved folder, unplugged drive)
+        // must not be silently recreated as an empty vault.
+        let root = config
+            .vault
+            .clone()
+            .filter(|path| path.exists())
+            .unwrap_or_else(default_vault_root);
         let vault = Vault::open(&root)
             .or_else(|_| Vault::open(default_vault_root()))
             .expect("a usable vault");
@@ -752,12 +758,7 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("Lore")
-                            .size(15.0)
-                            .strong()
-                            .color(theme::TEXT),
-                    );
+                    ui.label(RichText::new("Lore").size(15.0).strong().color(theme::TEXT));
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new("knowledge base")

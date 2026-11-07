@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use lore_core::{
-    AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig, default_vault_root,
+    default_vault_root, AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig,
 };
-use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
+use lore_extract::{ingest, rechunk, ExtractEvent, IngestRequest, PipelineEvent, Sidecar};
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -292,7 +292,9 @@ fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::E
     }
     let config = AppConfig::load();
     if let Some(path) = config.vault {
-        return Ok(Vault::open(path)?);
+        if path.exists() {
+            return Ok(Vault::open(path)?);
+        }
     }
     Ok(Vault::open(default_vault_root())?)
 }
