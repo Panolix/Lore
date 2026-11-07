@@ -30,7 +30,7 @@ Not built yet: figure captioning, summaries, embeddings, reranking, MCP serving.
 
 | | |
 |---|---|
-| Rust | 1.88+ (edition 2024) |
+| Rust | 1.92+ (edition 2024) |
 | Python | 3.10+ with `pymupdf` (`python -m pip install pymupdf`) |
 | GPU | Optional. CUDA on Windows, Metal on Apple Silicon, Vulkan/CPU on Linux |
 
