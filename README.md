@@ -241,8 +241,9 @@ The MCP `get_figure` tool returns the description with a verification note. The
 same job runs from the **Figures** tab with progress in **Jobs**. Click a crop
 to read the description, **Approve** it, or **Edit** the text; the result is
 stored back in `figures.json` with `reviewed: true`, and the previous AI text is
-kept as a draft with a **Restore AI draft** action. Unreviewed descriptions also
-appear in the **Review** screen (`Ctrl/⌘ 6`).
+kept as a draft with a **Restore AI draft** action. A **History** section keeps
+every prior version with its timestamp and a Restore action. Unreviewed
+descriptions also appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
 Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
@@ -265,7 +266,8 @@ contains the answer rather than reasoning traces. The app's **Summaries** tab
 shows the hierarchy and runs the same job with progress in **Jobs**, and the MCP
 `get_summaries` tool exposes it to agents. Each card has **Approve** and
 **Edit** actions; reviewed state is stored in `summaries.json`, and the original
-AI text is kept as a draft with a **Restore AI draft** action. Unreviewed
+AI text is kept as a draft with a **Restore AI draft** action. A **History**
+section lists every prior version with a timestamp and Restore. Unreviewed
 summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 ## Cross-book catalog

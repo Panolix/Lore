@@ -119,12 +119,12 @@ These features exist but are not finished enough to call complete:
   until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and can be
   produced from the Figures tab or `lore caption`. The figure modal and Review
-  queue can approve or edit a description and keep the previous AI text as a
-  draft for comparison and restore; there is no multi-step version history, and
-  a running job cannot be cancelled.
+  queue can approve or edit a description; the AI draft and every prior version
+  are kept with timestamps and can be restored. A running job cannot be
+  cancelled.
 - **Summaries** — stored in `summaries.json` and produced from the Summaries tab
-  or `lore summarize`; approving or editing keeps the AI draft for comparison
-  and restore, but there is no multi-step version history.
+  or `lore summarize`; approving or editing keeps the AI draft and a revision
+  history with restore, both per item.
 - **Catalog** — topics are grouped from chapter titles and skip exercise or
   solution chapters. There is no embedding-based clustering, manual topic
   editing, or per-topic synthesis yet.
@@ -240,14 +240,12 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Multi-step version history.** The AI draft is kept beside an edit and can
-   be restored; keeping every revision with timestamps is the next step.
-2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
+1. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.
-3. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
+2. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
-4. **Packaging.** Installers, signing and a first-run experience.
+3. **Packaging.** Installers, signing and a first-run experience.
 
 ---
 

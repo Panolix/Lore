@@ -116,6 +116,7 @@ pub(crate) struct Detail {
     pub summary_approve: Option<String>,
     pub summary_save: Option<String>,
     pub summary_restore: Option<String>,
+    pub summary_restore_revision: Option<(String, usize)>,
     pub title: String,
     pub subject: String,
     pub grade: String,
@@ -580,7 +581,24 @@ impl LoreApp {
         let chunks = self.store.chunks(id).unwrap_or_else(|_| {
             read_chunks(&self.vault.book_dir(&book.slug).join("chunks.jsonl")).unwrap_or_default()
         });
-        let figures = self.store.figures(id).unwrap_or_default();
+        let figures = {
+            let mut figures = self.store.figures(id).unwrap_or_default();
+            let stored = read_figures(&self.vault.book_dir(&book.slug).join("figures.json"))
+                .unwrap_or_default();
+            for figure in &mut figures {
+                if let Some(saved) = stored
+                    .iter()
+                    .find(|saved| saved.figure_id == figure.figure_id)
+                {
+                    figure.caption = saved.caption.clone();
+                    figure.ai_draft = saved.ai_draft.clone();
+                    figure.revisions = saved.revisions.clone();
+                    figure.reviewed = saved.reviewed;
+                    figure.ai_generated = saved.ai_generated;
+                }
+            }
+            figures
+        };
         let summaries =
             lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
                 .unwrap_or_default();
@@ -609,6 +627,7 @@ impl LoreApp {
             summary_approve: None,
             summary_save: None,
             summary_restore: None,
+            summary_restore_revision: None,
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book
@@ -1129,6 +1148,11 @@ impl LoreApp {
             .clone()
             .or_else(|| figure.caption.clone())
             .unwrap_or_default();
+        if let Some(previous) = figure.caption.clone() {
+            figure
+                .revisions
+                .push(lore_core::Revision::now(previous, figure.ai_generated));
+        }
         self.store
             .set_figure_edit(figure_id, text, &draft)
             .map_err(|error| error.to_string())?;
@@ -1158,12 +1182,51 @@ impl LoreApp {
         let Some(draft) = figure.ai_draft.clone() else {
             return Err("no AI draft to restore".to_string());
         };
+        if let Some(previous) = figure.caption.clone() {
+            figure
+                .revisions
+                .push(lore_core::Revision::now(previous, figure.ai_generated));
+        }
         self.store
             .restore_figure_draft(figure_id, &draft)
             .map_err(|error| error.to_string())?;
         figure.caption = Some(draft);
         figure.ai_draft = None;
         figure.ai_generated = true;
+        figure.reviewed = false;
+        write_figures(&path, &figures).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Restore a historical figure revision. The current text becomes a
+    /// revision, so nothing is lost.
+    pub(crate) fn restore_figure_revision(
+        &mut self,
+        book: &Book,
+        figure_id: &str,
+        index: usize,
+    ) -> Result<(), String> {
+        let path = self.vault.book_dir(&book.slug).join("figures.json");
+        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
+        let Some(figure) = figures
+            .iter_mut()
+            .find(|figure| figure.figure_id == figure_id)
+        else {
+            return Err("figure not found".to_string());
+        };
+        let Some(previous) = figure.revisions.get(index).cloned() else {
+            return Err("revision not found".to_string());
+        };
+        if let Some(current) = figure.caption.clone() {
+            figure
+                .revisions
+                .push(lore_core::Revision::now(current, figure.ai_generated));
+        }
+        self.store
+            .set_figure_caption(figure_id, &previous.text, previous.ai_generated)
+            .map_err(|error| error.to_string())?;
+        figure.caption = Some(previous.text);
+        figure.ai_generated = previous.ai_generated;
         figure.reviewed = false;
         write_figures(&path, &figures).map_err(|error| error.to_string())?;
         Ok(())
@@ -1192,6 +1255,23 @@ impl LoreApp {
         let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
         if !lore_core::restore_draft(&mut rows, id) {
             return Err("no AI draft to restore".to_string());
+        }
+        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        let _ = self.build_catalog_from_vault();
+        Ok(())
+    }
+
+    /// Restore one historical summary revision.
+    pub(crate) fn restore_summary_revision(
+        &mut self,
+        book: &Book,
+        id: &str,
+        index: usize,
+    ) -> Result<(), String> {
+        let path = self.vault.book_dir(&book.slug).join("summaries.json");
+        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
+        if !lore_core::restore_revision(&mut rows, id, index) {
+            return Err("revision not found".to_string());
         }
         write_summaries(&path, &rows).map_err(|error| error.to_string())?;
         let _ = self.build_catalog_from_vault();

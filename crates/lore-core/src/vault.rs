@@ -262,6 +262,7 @@ mod tests {
             height: 480,
             caption: Some("Ein Querschnitt durch ein Blatt.".into()),
             ai_draft: None,
+            revisions: Vec::new(),
             reviewed: false,
             ai_generated: true,
         }];
@@ -294,6 +295,7 @@ mod tests {
             pages: "1-4".into(),
             text: "Zusammenfassung".into(),
             ai_draft: None,
+            revisions: Vec::new(),
             ai_generated: true,
             reviewed: true,
             model: Some("qwen3.5-9b-q4".into()),

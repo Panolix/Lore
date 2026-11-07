@@ -11,6 +11,7 @@ pub mod hardware;
 pub mod model;
 pub mod models;
 pub mod rerank;
+pub mod revision;
 pub mod summaries;
 pub mod vault;
 
@@ -32,9 +33,10 @@ pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use hardware::{Gpu, Hardware};
 pub use model::{Book, BookStatus, Stage, StageStatus};
 pub use models::{ModelRole, ModelSpec, catalog, default_models_dir, recommended_set};
+pub use revision::Revision;
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,
-    section_sources,
+    restore_revision, section_sources,
 };
 pub use vault::{
     Vault, default_vault_root, read_figures, read_summaries, sha256_file, slugify, write_figures,

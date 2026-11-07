@@ -20,6 +20,9 @@ pub struct SummaryRow {
     /// The original AI text, kept when a human edits the summary.
     #[serde(default)]
     pub ai_draft: Option<String>,
+    /// Prior versions, newest last.
+    #[serde(default)]
+    pub revisions: Vec<crate::revision::Revision>,
     #[serde(default)]
     pub ai_generated: bool,
     #[serde(default)]
@@ -194,6 +197,10 @@ pub fn apply_review(rows: &mut [SummaryRow], id: &str, text: Option<&str>) -> bo
         if row.ai_draft.is_none() {
             row.ai_draft = Some(row.text.clone());
         }
+        row.revisions.push(crate::revision::Revision::now(
+            row.text.clone(),
+            row.ai_generated,
+        ));
         row.text = text.to_string();
         row.ai_generated = true;
     }
@@ -209,7 +216,31 @@ pub fn restore_draft(rows: &mut [SummaryRow], id: &str) -> bool {
     let Some(draft) = row.ai_draft.take() else {
         return false;
     };
+    row.revisions.push(crate::revision::Revision::now(
+        row.text.clone(),
+        row.ai_generated,
+    ));
     row.text = draft;
+    row.ai_generated = true;
+    row.reviewed = false;
+    true
+}
+
+/// Restore one historical revision by index. The current text becomes a
+/// revision itself, so the history is not lost.
+pub fn restore_revision(rows: &mut [SummaryRow], id: &str, index: usize) -> bool {
+    let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    let Some(previous) = row.revisions.get(index).cloned() else {
+        return false;
+    };
+    row.revisions.push(crate::revision::Revision::now(
+        row.text.clone(),
+        row.ai_generated,
+    ));
+    row.text = previous.text;
+    row.ai_generated = previous.ai_generated;
     row.reviewed = false;
     true
 }
@@ -268,6 +299,7 @@ mod tests {
                 pages: source.pages.clone(),
                 text: format!("summary of {}", source.title),
                 ai_draft: None,
+                revisions: Vec::new(),
                 ai_generated: true,
                 reviewed: false,
                 model: None,
@@ -294,6 +326,7 @@ mod tests {
                 pages: source.pages.clone(),
                 text: "chapter summary".into(),
                 ai_draft: None,
+                revisions: Vec::new(),
                 ai_generated: true,
                 reviewed: false,
                 model: None,
@@ -317,6 +350,7 @@ mod tests {
             pages: "1-4".into(),
             text: "original".into(),
             ai_draft: None,
+            revisions: Vec::new(),
             ai_generated: true,
             reviewed: false,
             model: Some("m".into()),
@@ -333,12 +367,20 @@ mod tests {
             rows[0].ai_draft.as_deref() == Some("original"),
             "the AI draft is kept for comparison"
         );
+        assert_eq!(rows[0].revisions.len(), 1);
+        assert_eq!(rows[0].revisions[0].text, "original");
         assert!(rows[0].reviewed);
 
         assert!(restore_draft(&mut rows, "chapter-01"));
         assert_eq!(rows[0].text, "original");
         assert!(rows[0].ai_draft.is_none());
         assert!(!rows[0].reviewed);
+        assert_eq!(rows[0].revisions.len(), 2);
+
+        assert!(restore_revision(&mut rows, "chapter-01", 1));
+        assert_eq!(rows[0].text, "edited");
+        assert!(!rows[0].reviewed);
+        assert_eq!(rows[0].revisions.len(), 3);
         assert!(!apply_review(&mut rows, "missing", None));
     }
 }

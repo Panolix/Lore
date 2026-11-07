@@ -7,7 +7,8 @@ use egui::{
 };
 use lore_core::{
     Book, Chunk, CorrectionOp, FigureRow, Stage, StageStatus, Vault, apply_corrections,
-    load_corrections, new_correction, read_blocks, upsert_correction, write_corrections,
+    load_corrections, new_correction, read_blocks, read_summaries, upsert_correction,
+    write_corrections,
 };
 
 use crate::app::{BlockAction, BlockRow, DetailAction, DetailTab, LoreApp};
@@ -134,6 +135,25 @@ impl LoreApp {
                 Err(error) => self.set_toast(error, true),
             }
         }
+        if let Some((id, index)) = detail.summary_restore_revision.take() {
+            match self.restore_summary_revision(&book, &id, index) {
+                Ok(()) => {
+                    if let Ok(rows) =
+                        read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
+                        && let Some(saved) = rows.iter().find(|row| row.id == id)
+                        && let Some(row) = detail.summaries.iter_mut().find(|row| row.id == id)
+                    {
+                        row.text = saved.text.clone();
+                        row.ai_draft = saved.ai_draft.clone();
+                        row.revisions = saved.revisions.clone();
+                        row.reviewed = saved.reviewed;
+                        row.ai_generated = saved.ai_generated;
+                    }
+                    self.set_toast("Revision restored", false);
+                }
+                Err(error) => self.set_toast(error, true),
+            }
+        }
 
         if !matches!(block_action, BlockAction::None) {
             match apply_block_action(self, &book, &mut detail, block_action) {
@@ -242,6 +262,27 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             }
         });
     });
+}
+
+fn sync_figure(detail: &mut crate::app::Detail, app: &LoreApp, book: &Book, figure_id: &str) {
+    let path = app.vault.book_dir(&book.slug).join("figures.json");
+    let Ok(figures) = lore_core::read_figures(&path) else {
+        return;
+    };
+    let Some(saved) = figures.iter().find(|figure| figure.figure_id == figure_id) else {
+        return;
+    };
+    if let Some(row) = detail
+        .figures
+        .iter_mut()
+        .find(|row| row.figure_id == figure_id)
+    {
+        row.caption = saved.caption.clone();
+        row.ai_draft = saved.ai_draft.clone();
+        row.revisions = saved.revisions.clone();
+        row.reviewed = saved.reviewed;
+        row.ai_generated = saved.ai_generated;
+    }
 }
 
 fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
@@ -698,6 +739,35 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                         detail.summary_restore = Some(row.id.clone());
                     }
                 });
+                if !row.revisions.is_empty() {
+                    egui::CollapsingHeader::new(format!("History ({})", row.revisions.len()))
+                        .id_salt(("summary-history", &row.id))
+                        .show(ui, |ui| {
+                            for (index, revision) in row.revisions.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {}",
+                                            revision.at.chars().take(16).collect::<String>(),
+                                            if revision.ai_generated { "AI" } else { "edit" }
+                                        ))
+                                        .size(theme::FONT_MICRO)
+                                        .color(theme::TEXT_SOFT),
+                                    );
+                                    if ui.button("Restore").clicked() {
+                                        detail.summary_restore_revision =
+                                            Some((row.id.clone(), index));
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(&revision.text)
+                                        .size(theme::FONT_CAPTION)
+                                        .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                            }
+                        });
+                }
             }
         });
 }
@@ -1344,6 +1414,7 @@ fn figure_modal(
     let mut save = false;
     let mut cancel = false;
     let mut restore = false;
+    let mut restore_revision: Option<usize> = None;
 
     egui::Window::new(&figure.figure_id)
         .open(&mut open)
@@ -1441,6 +1512,37 @@ fn figure_modal(
                                 restore = true;
                             }
                         });
+                        if !figure.revisions.is_empty() {
+                            egui::CollapsingHeader::new(format!(
+                                "History ({})",
+                                figure.revisions.len()
+                            ))
+                            .id_salt(("figure-history", &figure.figure_id))
+                            .show(ui, |ui| {
+                                for (index, revision) in figure.revisions.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · {}",
+                                                revision.at.chars().take(16).collect::<String>(),
+                                                if revision.ai_generated { "AI" } else { "edit" }
+                                            ))
+                                            .size(theme::FONT_MICRO)
+                                            .color(theme::TEXT_SOFT),
+                                        );
+                                        if ui.button("Restore").clicked() {
+                                            restore_revision = Some(index);
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(&revision.text)
+                                            .size(theme::FONT_CAPTION)
+                                            .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                            });
+                        }
                     }
                 }
                 None => {
@@ -1504,16 +1606,17 @@ fn figure_modal(
     if restore {
         match app.restore_figure_draft(book, &figure.figure_id) {
             Ok(()) => {
-                if let Some(row) = detail
-                    .figures
-                    .iter_mut()
-                    .find(|row| row.figure_id == figure.figure_id)
-                {
-                    row.caption = figure.ai_draft.clone();
-                    row.ai_draft = None;
-                    row.reviewed = false;
-                }
+                sync_figure(detail, app, book, &figure.figure_id);
                 app.set_toast("AI draft restored", false);
+            }
+            Err(error) => app.set_toast(error, true),
+        }
+    }
+    if let Some(index) = restore_revision {
+        match app.restore_figure_revision(book, &figure.figure_id, index) {
+            Ok(()) => {
+                sync_figure(detail, app, book, &figure.figure_id);
+                app.set_toast("Revision restored", false);
             }
             Err(error) => app.set_toast(error, true),
         }

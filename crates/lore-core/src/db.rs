@@ -141,6 +141,9 @@ pub struct FigureRow {
     /// The original AI text, kept when a human edits the caption.
     #[serde(default)]
     pub ai_draft: Option<String>,
+    /// Prior versions, newest last.
+    #[serde(default)]
+    pub revisions: Vec<crate::revision::Revision>,
     #[serde(default)]
     pub reviewed: bool,
     #[serde(default)]
@@ -603,6 +606,7 @@ impl Store {
                 height: row.get::<_, i64>(4)? as u32,
                 caption: row.get(5)?,
                 ai_draft: row.get(6)?,
+                revisions: Vec::new(),
                 reviewed: row.get::<_, i64>(7)? != 0,
                 ai_generated: row.get::<_, i64>(8)? != 0,
             })
@@ -882,6 +886,7 @@ impl Store {
                             height: row.get::<_, i64>(4)? as u32,
                             caption: row.get(5)?,
                             ai_draft: row.get(6)?,
+                            revisions: Vec::new(),
                             reviewed: row.get::<_, i64>(7)? != 0,
                             ai_generated: row.get::<_, i64>(8)? != 0,
                         },
@@ -1225,6 +1230,7 @@ mod tests {
             height: 300,
             caption: None,
             ai_draft: None,
+            revisions: Vec::new(),
             reviewed: false,
             ai_generated: false,
         }];
