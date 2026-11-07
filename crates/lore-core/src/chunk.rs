@@ -51,7 +51,8 @@ pub struct Chunk {
 pub struct ChunkOptions {
     /// Soft upper bound, in characters (~4 chars per token).
     pub target_chars: usize,
-    /// Chunks with less body text than this are dropped.
+    /// Chunks with less body text than this are dropped. This only exists to
+    /// discard heading-only sections; short exercise pages must survive.
     pub min_chars: usize,
 }
 
@@ -59,7 +60,7 @@ impl Default for ChunkOptions {
     fn default() -> Self {
         Self {
             target_chars: 2_600,
-            min_chars: 140,
+            min_chars: 20,
         }
     }
 }
@@ -438,6 +439,24 @@ mod tests {
         let chunks = chunk_book("book", &pages, &ChunkOptions::default());
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].chapter.as_deref(), Some("Chapter 4"));
+    }
+
+    #[test]
+    fn keeps_short_sections() {
+        let pages = vec![page(
+            7,
+            vec![
+                heading("Kapitel 4: Dezimalzahlen", 1),
+                body(
+                    "Dezimalzahlen sind eine andere Schreibweise für Brüche mit den Nennern 10, 100 oder 1000.",
+                ),
+            ],
+        )];
+
+        let chunks = chunk_book("math6", &pages, &ChunkOptions::default());
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].pages, "7");
+        assert_eq!(chunks[0].kind, "explanation");
     }
 
     #[test]

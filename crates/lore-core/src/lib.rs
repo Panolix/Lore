@@ -4,6 +4,7 @@ pub mod chunk;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod eval;
 pub mod hardware;
 pub mod model;
 pub mod vault;
@@ -14,6 +15,7 @@ pub use chunk::{
 pub use config::{AppConfig, VaultConfig};
 pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Store};
 pub use error::{CoreError, Result};
+pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use hardware::{Gpu, Hardware};
 pub use model::{Book, BookStatus, Stage, StageStatus};
 pub use vault::{Vault, default_vault_root, sha256_file, slugify};

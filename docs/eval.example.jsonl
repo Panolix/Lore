@@ -1,0 +1,6 @@
+{"query":"gemeinsamer Nenner","book":"mathematik-6-brueche","kind":"exercise","expect_pages":["4"],"note":"exercise with unlike denominators"}
+{"query":"Brüche kürzen","book":"mathematik-6-brueche","expect_sections":["3.1"],"note":"section lookup"}
+{"query":"Dezimalzahl als Bruch","book":"mathematik-6-brueche","expect_pages":["7"],"note":"chapter 4 explanation"}
+{"query":"Photosynthese Chloroplasten","book":"biologie-6-pflanzen","expect_pages":["2"],"note":"explanation page"}
+{"query":"Zutaten der Photosynthese","book":"biologie-6-pflanzen","expect_pages":["3"],"note":"exercise page"}
+{"query":"Lösungen Brüche","book":"mathematik-6-brueche","kind":"solution","expect_pages":["5"],"note":"answer key"}

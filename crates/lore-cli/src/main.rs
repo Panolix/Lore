@@ -65,6 +65,19 @@ enum Command {
     /// Rebuild chunks and the keyword index for every book.
     Reindex,
 
+    /// Run the retrieval evaluation set (recall@5, recall@10, MRR).
+    Eval {
+        /// Path to questions.jsonl. Defaults to <vault>/eval/questions.jsonl.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Print a machine-readable report.
+        #[arg(long)]
+        json: bool,
+        /// Exit with code 2 if recall@5 is below this value.
+        #[arg(long)]
+        min_recall: Option<f32>,
+    },
+
     /// Serve the vault to MCP clients over stdio (read-only).
     Serve,
 
@@ -246,6 +259,75 @@ async fn main() -> CliResult {
             println!("\nkeyword index: {indexed} chunks");
         }
 
+        Command::Eval {
+            file,
+            json,
+            min_recall,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let path = file.unwrap_or_else(|| vault.root().join("eval").join("questions.jsonl"));
+
+            if !path.is_file() {
+                println!("No evaluation set at {}", path.display());
+                println!();
+                println!("One JSON object per line:");
+                println!(
+                    r#"  {{"query":"gemeinsamer Nenner","book":"math6","expect_pages":["4"]}}"#
+                );
+                println!(r#"  {{"query":"Photosynthese","expect_sections":["Photosynthese"]}}"#);
+                println!();
+                println!(
+                    "Expectations: expect_chunks, expect_pages (\"57\" or \"57-58\"), expect_sections."
+                );
+                return Ok(());
+            }
+
+            let text = std::fs::read_to_string(&path)?;
+            let questions = lore_core::eval::parse_questions(&text)?;
+            let report = lore_core::eval::evaluate(&store, &questions, 10)?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Eval · {} questions · recall@5 {:.2} · recall@10 {:.2} · MRR {:.2}",
+                    report.total, report.recall_at_5, report.recall_at_10, report.mrr
+                );
+                println!();
+
+                for (index, result) in report.results.iter().enumerate() {
+                    let status = match result.rank {
+                        Some(1) => "1st".to_string(),
+                        Some(rank) => format!("#{rank}"),
+                        None => "MISS".to_string(),
+                    };
+                    let detail = result
+                        .error
+                        .as_deref()
+                        .or(result.top_hit.as_deref())
+                        .unwrap_or("");
+                    println!(
+                        "{:>2}. {:<4}  {:<34}  {}",
+                        index + 1,
+                        status,
+                        ellipsis(&result.query, 34),
+                        detail
+                    );
+                }
+            }
+
+            if let Some(minimum) = min_recall {
+                if report.recall_at_5 < minimum {
+                    eprintln!(
+                        "recall@5 {:.2} is below the required {:.2}",
+                        report.recall_at_5, minimum
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+
         Command::Serve => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -313,6 +395,16 @@ fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::E
         }
     }
     Ok(Vault::open(default_vault_root())?)
+}
+
+fn ellipsis(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn report(event: PipelineEvent) {

@@ -95,6 +95,29 @@ cargo run -p lore-app
 
 You can also drag PDFs onto the window.
 
+## Evaluation
+
+Retrieval changes are judged against a question set, not vibes. Put one JSON
+object per line in `vault/eval/questions.jsonl`:
+
+```json
+{"query":"gemeinsamer Nenner","book":"mathematik-6-brueche","kind":"exercise","expect_pages":["4"]}
+{"query":"Photosynthese","book":"biologie-6-pflanzen","expect_sections":["Photosynthese"]}
+```
+
+Fields: `query` (required), optional `book` (slug), `kind`, `expect_chunks`,
+`expect_pages` (`"57"` or `"57-58"`), `expect_sections`, `note`. At least one
+expectation is required.
+
+```bash
+lore eval                       # human-readable report
+lore eval --json                # machine-readable, for CI
+lore eval --min-recall 0.9      # exit code 2 if recall@5 is below 0.9
+```
+
+Reports **recall@5**, **recall@10** and **MRR**. A copy is in
+`docs/eval.example.jsonl`.
+
 ## Vault layout
 
 ```
@@ -189,7 +212,7 @@ scans; nothing above the sidecar changes.
 |---|---|
 | 0 ✅ | Workspace, vault, SQLite, PyMuPDF sidecar, library + detail UI, jobs |
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
-| 2 | MCP server ✅ (`rmcp`); eval set with recall@5 and correction overlay next |
+| 2 | MCP server ✅, eval set ✅; correction overlay next |
 | 3 | `llama-cpp-2` behind `cuda`/`metal` features, VLM figure captioning |
 | 4 | Hybrid retrieval + reranker, embedding-model guard, summaries and catalog |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |
