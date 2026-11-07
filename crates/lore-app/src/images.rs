@@ -21,6 +21,10 @@ impl ImageCache {
         let size = [thumbnail.width() as usize, thumbnail.height() as usize];
         let pixels = thumbnail.into_raw();
 
+        if self.textures.len() >= 240 {
+            self.textures.clear();
+        }
+
         let color = ColorImage::from_rgba_unmultiplied(size, &pixels);
         let texture = ctx.load_texture(key.clone(), color, TextureOptions::LINEAR);
         self.textures.insert(key, texture.clone());

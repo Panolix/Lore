@@ -193,10 +193,10 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let message = detail
-                        .stages
+                    let message = Stage::ALL
                         .iter()
                         .rev()
+                        .filter_map(|stage| detail.stages.iter().find(|run| run.stage == *stage))
                         .find_map(|run| run.message.clone())
                         .unwrap_or_default();
                     if !message.is_empty() {

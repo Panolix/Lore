@@ -21,6 +21,7 @@ impl AppConfig {
         let path = Self::path();
         std::fs::read_to_string(path)
             .ok()
+            .map(|text| strip_bom(&text).to_string())
             .and_then(|text| toml::from_str(&text).ok())
             .unwrap_or_default()
     }
@@ -87,6 +88,7 @@ impl VaultConfig {
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .ok()
+            .map(|text| strip_bom(&text).to_string())
             .and_then(|text| toml::from_str(&text).ok())
             .unwrap_or_default()
     }
@@ -102,6 +104,11 @@ impl VaultConfig {
 
 fn default_dpi() -> u32 {
     140
+}
+
+/// Some Windows editors write a UTF-8 BOM; TOML does not accept it.
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 fn default_true() -> bool {

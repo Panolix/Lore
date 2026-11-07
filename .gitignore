@@ -12,8 +12,5 @@ Thumbs.db
 /testdata
 
 # Window captures and local source PDFs can contain book pages.
-/cap-*.png
-/rev-*.png
-/final-*.png
-/shot*.png
+/*.png
 /*.pdf

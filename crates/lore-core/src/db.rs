@@ -453,13 +453,38 @@ impl Store {
         Ok(())
     }
 
-    /// Mark jobs left running by a crash as interrupted.
+    /// Recover state left behind by a crash: running jobs, running stages and books
+    /// stuck in `working`. The book status is recomputed from its completed stages.
     pub fn recover_interrupted_jobs(&self) -> Result<usize> {
-        let n = self.conn.execute(
+        let stamp = now();
+
+        let jobs = self.conn.execute(
             "UPDATE jobs SET status = 'interrupted', finished_at = ?1 WHERE status = 'running'",
-            params![now()],
+            params![stamp],
         )?;
-        Ok(n)
+
+        self.conn.execute(
+            "UPDATE stage_runs
+             SET status = 'failed',
+                 message = COALESCE(message, 'interrupted by shutdown'),
+                 finished_at = ?1
+             WHERE status = 'running'",
+            params![stamp],
+        )?;
+
+        self.conn.execute(
+            r#"UPDATE books
+               SET status = CASE
+                   WHEN EXISTS (SELECT 1 FROM stage_runs s WHERE s.book_id = books.id AND s.stage = 'chunk' AND s.status = 'done') THEN 'ready'
+                   WHEN EXISTS (SELECT 1 FROM stage_runs s WHERE s.book_id = books.id AND s.stage = 'extract' AND s.status = 'done') THEN 'extracted'
+                   ELSE 'pending'
+               END,
+               updated_at = ?1
+               WHERE status = 'working'"#,
+            params![stamp],
+        )?;
+
+        Ok(jobs)
     }
 
     // -------------------------------------------------------------- figures
@@ -939,5 +964,35 @@ mod tests {
             .search("Brüche", &SearchFilters::default(), 10)
             .unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn recovery_recomputes_status_from_completed_stages() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+
+        store.set_book_status(id, BookStatus::Working).unwrap();
+        store.begin_stage(id, Stage::Extract).unwrap();
+        store
+            .finish_stage(id, Stage::Extract, StageStatus::Done, Some("ok"), None)
+            .unwrap();
+        // Crash during chunking: the stage is left running.
+        store.begin_stage(id, Stage::Chunk).unwrap();
+
+        store.recover_interrupted_jobs().unwrap();
+
+        let book = store.get_book(id).unwrap().unwrap();
+        assert_eq!(book.status, BookStatus::Extracted);
+
+        let stages = store.stages(id).unwrap();
+        let chunk = stages.iter().find(|run| run.stage == Stage::Chunk).unwrap();
+        assert_eq!(chunk.status, StageStatus::Failed);
+        assert!(
+            chunk
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("interrupted")
+        );
     }
 }

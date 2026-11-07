@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use lore_core::{
-    default_vault_root, AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig,
+    AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig, default_vault_root,
 };
-use lore_extract::{ingest, rechunk, ExtractEvent, IngestRequest, PipelineEvent, Sidecar};
+use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
 

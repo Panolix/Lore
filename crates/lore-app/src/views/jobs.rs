@@ -1,6 +1,6 @@
 use egui::{Align, Color32, Layout, RichText, ScrollArea};
 
-use crate::app::{LoreApp, JobState};
+use crate::app::{JobState, LoreApp};
 use crate::theme;
 use crate::widgets;
 

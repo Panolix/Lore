@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use lore_core::{
-    default_vault_root, read_chunks, AppConfig, Book, FigureRow, Hardware, SearchFilters,
-    SearchHit, Store, Vault, VaultConfig,
+    AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
+    default_vault_root, read_chunks,
 };
-use lore_extract::{ingest, ExtractEvent, IngestRequest, PipelineEvent, Sidecar};
+use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
 use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, pill, Icon};
+use crate::widgets::{self, Icon, pill};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortBy {
@@ -220,11 +220,15 @@ impl LoreApp {
         let mut config = AppConfig::load();
         // A remembered vault that no longer exists (moved folder, unplugged drive)
         // must not be silently recreated as an empty vault.
-        let root = config
-            .vault
-            .clone()
-            .filter(|path| path.exists())
-            .unwrap_or_else(default_vault_root);
+        let mut notice = None;
+        let root = match config.vault.clone() {
+            Some(path) if path.exists() => path,
+            Some(path) => {
+                notice = Some(format!("Vault not found: {}", path.display()));
+                default_vault_root()
+            }
+            None => default_vault_root(),
+        };
         let vault = Vault::open(&root)
             .or_else(|_| Vault::open(default_vault_root()))
             .expect("a usable vault");
@@ -268,6 +272,10 @@ impl LoreApp {
             rx,
         };
         app.reload();
+
+        if let Some(message) = notice {
+            app.set_toast(format!("{message} — opened the default vault"), true);
+        }
 
         #[cfg(debug_assertions)]
         {
@@ -579,6 +587,8 @@ impl LoreApp {
                 }
             }
         });
+
+        self.screen = Screen::Jobs;
     }
 
     pub(crate) fn add_book_dialog(&mut self) {
@@ -651,7 +661,14 @@ impl LoreApp {
         });
 
         if open {
-            self.add_book_dialog();
+            if self.sidecar.available() {
+                self.add_book_dialog();
+            } else {
+                self.set_toast(
+                    "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
+                    true,
+                );
+            }
         }
         if search {
             self.screen = Screen::Search;
@@ -773,16 +790,28 @@ impl LoreApp {
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Add book").size(12.5).color(Color32::WHITE),
-                                )
-                                .fill(theme::ACCENT),
-                            )
-                            .clicked()
-                        {
+                        let can_add = self.sidecar.available();
+                        let button = egui::Button::new(RichText::new("Add book").size(12.5).color(
+                            if can_add {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_SOFT
+                            },
+                        ))
+                        .fill(if can_add {
+                            theme::ACCENT
+                        } else {
+                            theme::PANEL_ELEVATED
+                        });
+
+                        let response = ui.add_enabled(can_add, button);
+                        if response.clicked() {
                             self.add_book_dialog();
+                        }
+                        if !can_add {
+                            response.on_disabled_hover_text(
+                                "Python sidecar not found. See Settings → About.",
+                            );
                         }
 
                         ui.add_space(4.0);

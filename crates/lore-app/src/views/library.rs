@@ -44,15 +44,22 @@ impl LoreApp {
                             .color(theme::TEXT_SOFT),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("+").size(15.0))
-                                    .min_size(Vec2::new(32.0, 28.0)),
-                            )
-                            .on_hover_text(format!("Add a PDF  {}O", crate::app::mod_key()))
-                            .clicked()
-                        {
+                        let can_add = self.sidecar.available();
+                        let response = ui.add_enabled(
+                            can_add,
+                            egui::Button::new(RichText::new("+").size(15.0))
+                                .min_size(Vec2::new(32.0, 28.0)),
+                        );
+                        if response.clicked() {
                             add = true;
+                        }
+                        if can_add {
+                            response
+                                .on_hover_text(format!("Add a PDF  {}O", crate::app::mod_key()));
+                        } else {
+                            response.on_disabled_hover_text(
+                                "Python sidecar not found. See Settings → About.",
+                            );
                         }
                     });
                 });
@@ -280,16 +287,27 @@ impl LoreApp {
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Add book").size(13.0).color(Color32::WHITE),
-                            )
-                            .fill(theme::ACCENT),
-                        )
-                        .clicked()
-                    {
+                    let can_add = self.sidecar.available();
+                    let response = ui.add_enabled(
+                        can_add,
+                        egui::Button::new(RichText::new("Add book").size(13.0).color(if can_add {
+                            Color32::WHITE
+                        } else {
+                            theme::TEXT_SOFT
+                        }))
+                        .fill(if can_add {
+                            theme::ACCENT
+                        } else {
+                            theme::PANEL_ELEVATED
+                        }),
+                    );
+                    if response.clicked() {
                         add = true;
+                    }
+                    if !can_add {
+                        response.on_disabled_hover_text(
+                            "Python sidecar not found. See Settings → About.",
+                        );
                     }
                 });
             });

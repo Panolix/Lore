@@ -83,22 +83,50 @@ pub fn ingest(
     }
 
     let sha = sha256_file(&request.pdf)?;
-    if let Some(existing) = store.find_by_sha(&sha)? {
-        return Ok(existing.id);
+    let existing = store.find_by_sha(&sha)?;
+
+    // Completed books are idempotent. Failed or incomplete ones are retried in place
+    // instead of creating a duplicate slug.
+    if let Some(book) = &existing {
+        let chunks = store.chunk_count(book.id).unwrap_or(0);
+        if book.status == BookStatus::Ready && chunks > 0 {
+            return Ok(book.id);
+        }
     }
 
-    let title = request
-        .title
-        .clone()
-        .filter(|title| !title.trim().is_empty())
+    let title = existing
+        .as_ref()
+        .map(|book| book.title.clone())
+        .or_else(|| {
+            request
+                .title
+                .clone()
+                .filter(|title| !title.trim().is_empty())
+        })
         .unwrap_or_else(|| prettify_stem(&request.pdf));
 
-    let slug = vault.unique_slug(&title);
+    let slug = existing
+        .as_ref()
+        .map(|book| book.slug.clone())
+        .unwrap_or_else(|| vault.unique_slug(&title));
+
+    let subject = if request.subject.trim().is_empty() {
+        existing
+            .as_ref()
+            .map(|book| book.subject.clone())
+            .unwrap_or_default()
+    } else {
+        request.subject.clone()
+    };
+    let grade = request
+        .grade
+        .or_else(|| existing.as_ref().and_then(|book| book.grade));
+
     let book_dir = vault.book_dir(&slug);
     std::fs::create_dir_all(&book_dir)?;
 
     let source = book_dir.join("source.pdf");
-    if request.pdf.canonicalize().ok() != source.canonicalize().ok() {
+    if !source.is_file() {
         std::fs::copy(&request.pdf, &source)?;
     }
 
@@ -106,8 +134,8 @@ pub fn ingest(
         &slug,
         &title,
         None,
-        &request.subject,
-        request.grade,
+        &subject,
+        grade,
         &request.language,
         &sha,
     );
@@ -132,7 +160,14 @@ pub fn ingest(
     let mut process = match sidecar.spawn_extract(&source, &book_dir, &options) {
         Ok(process) => process,
         Err(error) => {
-            return fail(store, book_id, job_id, emit, error.to_string());
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                Stage::Extract,
+                error.to_string(),
+            );
         }
     };
 
@@ -189,7 +224,14 @@ pub fn ingest(
             }
             ExtractEvent::Error { message } => {
                 let _ = process.wait();
-                return fail(store, book_id, job_id, emit, message.clone());
+                return fail(
+                    store,
+                    book_id,
+                    job_id,
+                    emit,
+                    Stage::Extract,
+                    message.clone(),
+                );
             }
             ExtractEvent::Warn { .. } => {}
         }
@@ -205,7 +247,7 @@ pub fn ingest(
             Ok(status) => format!("sidecar exited with {status}: {}", stderr.trim()),
             Err(error) => format!("could not wait for sidecar: {error}; {}", stderr.trim()),
         };
-        return fail(store, book_id, job_id, emit, reason);
+        return fail(store, book_id, job_id, emit, Stage::Extract, reason);
     }
 
     let _ = process.wait();
@@ -218,8 +260,32 @@ pub fn ingest(
         stage: Stage::Figures,
     });
 
-    let figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
-    let figure_count = store.replace_figures(book_id, &figures)?;
+    let figures = match read_figures(&book_dir.join("figures.json")) {
+        Ok(figures) => figures,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                Stage::Figures,
+                error.to_string(),
+            );
+        }
+    };
+    let figure_count = match store.replace_figures(book_id, &figures) {
+        Ok(count) => count,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                Stage::Figures,
+                error.to_string(),
+            );
+        }
+    };
     let figure_message = if figure_count == 0 {
         "no raster figures found".to_string()
     } else {
@@ -246,10 +312,43 @@ pub fn ingest(
         stage: Stage::Chunk,
     });
 
-    let chunks = chunks_from_disk(&book_dir, &slug)?;
+    let chunks = match chunks_from_disk(&book_dir, &slug) {
+        Ok(chunks) => chunks,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                Stage::Chunk,
+                error.to_string(),
+            );
+        }
+    };
 
-    write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
-    let chunk_count = store.replace_chunks(book_id, &chunks)?;
+    if let Err(error) = write_chunks(&book_dir.join("chunks.jsonl"), &chunks) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            error.to_string(),
+        );
+    }
+    let chunk_count = match store.replace_chunks(book_id, &chunks) {
+        Ok(count) => count,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                Stage::Chunk,
+                error.to_string(),
+            );
+        }
+    };
     let chunk_message = plural(chunk_count, "chunk");
     store.finish_stage(
         book_id,
@@ -396,16 +495,11 @@ fn fail(
     book_id: i64,
     job_id: i64,
     emit: &mut dyn FnMut(PipelineEvent),
+    stage: Stage,
     message: String,
 ) -> Result<i64> {
     let _ = store.set_book_status(book_id, BookStatus::Failed);
-    let _ = store.finish_stage(
-        book_id,
-        Stage::Extract,
-        StageStatus::Failed,
-        Some(&message),
-        None,
-    );
+    let _ = store.finish_stage(book_id, stage, StageStatus::Failed, Some(&message), None);
     let _ = store.end_job(job_id, "failed", Some(&message));
     emit(PipelineEvent::Failed {
         book_id,

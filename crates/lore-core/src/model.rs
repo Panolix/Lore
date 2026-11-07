@@ -234,7 +234,15 @@ impl Book {
             parts.push(format!("Grade {grade}"));
         }
         if self.page_count > 0 {
-            parts.push(format!("{} pages", self.page_count));
+            parts.push(format!(
+                "{} {}",
+                self.page_count,
+                if self.page_count == 1 {
+                    "page"
+                } else {
+                    "pages"
+                }
+            ));
         }
         if parts.is_empty() {
             self.language.to_uppercase()

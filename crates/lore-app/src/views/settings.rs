@@ -16,7 +16,7 @@ impl LoreApp {
 
         let stats = self.store.stats().unwrap_or_default();
         let section = self.settings_section;
-        let height = ctx.available_rect().height() - 120.0;
+        let height = (ctx.available_rect().height() - 120.0).max(320.0);
 
         egui::CentralPanel::default()
             .frame(
