@@ -47,6 +47,14 @@ so there is no GTK build dependency. CI now builds and tests on Ubuntu, Windows 
 macOS. `xdg-open` is wired for "open folder". The sidecar resolves `python3` and
 `.venv/bin/python` before falling back.
 
+### MCP serving (review 3.7)
+
+`lore serve` exposes the vault read-only over MCP stdio with five tools:
+`list_books`, `search`, `get_chunk`, `get_related`, `get_figure`. Every search
+result carries `chunk_id`, book, section and pages; `get_chunk` marks text as
+verbatim, and `search` returns a citation rule for the agent. The server name is
+`lore`, so clients can distinguish it from other servers. See `docs/MCP.md`.
+
 ### Readability and review ergonomics (review 3.6, UI)
 
 A type scale, bundled Inter, a UI-scale setting and a sortable library table with
@@ -60,7 +68,7 @@ the extracted text, the chunk list with provenance, and the figure crops.
 | Hybrid search + reranker (3.4) | Biggest driver of recall@5 | Needs a local embedding/reranker backend |
 | Embedding-model guard + config metadata (3.4.6) | Prevents silent index corruption across PC/Mac | Arrives with embeddings |
 | Corrections overlay + invalidation (3.6) | Protects review work across re-extraction | Needs block-level edit UI |
-| MCP serving stage (3.7) | The actual consumer contract | After retrieval stabilises |
+| MCP serving stage (3.7) | The actual consumer contract | Implemented: `lore serve`, see `docs/MCP.md` |
 | `eval/` with recall@5/@10/MRR (3.8) | Without it, changes cannot be judged | Should be built with hybrid search |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
 | Figure captioning (3.2) | Maps and diagrams need prose | Needs VLM backend |

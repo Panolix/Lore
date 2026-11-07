@@ -23,8 +23,10 @@ Working end to end on Windows, macOS and Linux:
 - Library table with per-book counts and sorting, book detail with text, chunk
   and figure inspectors, live jobs, and a sectioned settings screen.
 - Per-book `stages.json` so the vault explains itself without the cache.
+- Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
+  `get_related`, `get_figure`. See `docs/MCP.md`.
 
-Not built yet: figure captioning, summaries, embeddings, reranking, MCP serving.
+Not built yet: figure captioning, summaries, embeddings, reranking, evaluation.
 
 ## Requirements
 
@@ -187,7 +189,7 @@ scans; nothing above the sidecar changes.
 |---|---|
 | 0 ✅ | Workspace, vault, SQLite, PyMuPDF sidecar, library + detail UI, jobs |
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
-| 2 | MCP server (`rmcp`), eval set with recall@5, correction overlay |
+| 2 | MCP server ✅ (`rmcp`); eval set with recall@5 and correction overlay next |
 | 3 | `llama-cpp-2` behind `cuda`/`metal` features, VLM figure captioning |
 | 4 | Hybrid retrieval + reranker, embedding-model guard, summaries and catalog |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |

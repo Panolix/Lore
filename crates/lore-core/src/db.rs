@@ -643,6 +643,45 @@ impl Store {
             .optional()?)
     }
 
+    pub fn chunk_book_id(&self, chunk_id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT book_id FROM chunks WHERE chunk_id = ?1",
+                params![chunk_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?)
+    }
+
+    pub fn find_figure(&self, figure_id: &str) -> Result<Option<(FigureRow, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                r#"SELECT f.figure_id, f.page, f.path, f.width, f.height, f.caption,
+                          f.reviewed, f.ai_generated, b.slug
+                   FROM figures f JOIN books b ON b.id = f.book_id
+                   WHERE f.figure_id = ?1"#,
+                params![figure_id],
+                |row| {
+                    Ok((
+                        FigureRow {
+                            figure_id: row.get(0)?,
+                            page: row.get::<_, i64>(1)? as u32,
+                            path: row.get(2)?,
+                            width: row.get::<_, i64>(3)? as u32,
+                            height: row.get::<_, i64>(4)? as u32,
+                            caption: row.get(5)?,
+                            reviewed: row.get::<_, i64>(6)? != 0,
+                            ai_generated: row.get::<_, i64>(7)? != 0,
+                        },
+                        row.get::<_, String>(8)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
     /// Rebuild the keyword index from the `chunks` table.
     pub fn rebuild_fts(&self) -> Result<usize> {
         if !self.fts {

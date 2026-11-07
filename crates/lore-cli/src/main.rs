@@ -6,6 +6,8 @@ use lore_core::{
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 
+mod mcp;
+
 type CliResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
@@ -63,11 +65,15 @@ enum Command {
     /// Rebuild chunks and the keyword index for every book.
     Reindex,
 
+    /// Serve the vault to MCP clients over stdio (read-only).
+    Serve,
+
     /// Show environment, sidecar and vault diagnostics.
     Doctor,
 }
 
-fn main() -> CliResult {
+#[tokio::main]
+async fn main() -> CliResult {
     let cli = Cli::parse();
 
     match cli.command {
@@ -238,6 +244,16 @@ fn main() -> CliResult {
 
             let indexed = store.rebuild_fts()?;
             println!("\nkeyword index: {indexed} chunks");
+        }
+
+        Command::Serve => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            eprintln!(
+                "lore mcp: serving {} over stdio (read-only)",
+                vault.root().display()
+            );
+            mcp::serve(vault, store).await?;
         }
 
         Command::Doctor => {
