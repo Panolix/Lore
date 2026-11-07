@@ -1,0 +1,234 @@
+# Lore — Status
+
+_Last updated: 7 November 2026_
+
+A plain-language snapshot of where Lore stands: what works end to end, what is
+partly finished, what has not been started, and what should happen next.
+
+Lore turns a folder of teaching PDFs into a citable, searchable knowledge base
+for lesson-planning agents. It runs entirely on your machine, uses llama.cpp for
+local inference, and never leaves a background service running.
+
+---
+
+## At a glance
+
+| Area | State | Notes |
+|---|---|---|
+| Desktop app (Rust + egui) | **Working** | Library, book detail, search, jobs, settings, models |
+| PDF ingestion | **Working** | Digital PDFs through a PyMuPDF sidecar |
+| Text, block and figure extraction | **Working** | Blocks keep page, bounding box and reading order |
+| Chunking | **Working** | Page ranges, exercise/solution classification |
+| Keyword search (BM25 / FTS5) | **Working** | Book and content-type filters |
+| Embeddings | **Working** | 1024-dim vectors stored in SQLite |
+| Hybrid search (BM25 + vectors) | **Working** | Fused with reciprocal rank fusion |
+| Model manager | **Working** | 8-model catalog, hardware-aware suggestions, verified downloads |
+| GPU inference (CUDA) | **Working** | Verified on an RTX 4090 |
+| Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
+| MCP server | **Working** | Read-only, keyword search, stdio transport |
+| Evaluation harness | **Working** | recall@5, recall@10, MRR |
+| Reranking | **Partly done** | Model downloaded, not yet used in the query path |
+| Figure captioning | **Not started** | Qwen2.5-VL is catalogued and recommended |
+| Chapter/section summaries | **Not started** | Summarizer model is catalogued |
+| Cross-book catalog / topic index | **Not started** | |
+| OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
+| Packaging and installers | **Not started** | Icons and desktop file exist |
+
+---
+
+## What works today
+
+You can run the whole loop on a normal digital PDF:
+
+1. **Add a book** — from the app or `lore add book.pdf`. The PDF is copied into
+   the vault, text and layout blocks are extracted, page images and figure crops
+   are written, and the book is chunked and indexed.
+2. **Browse it** — the Library shows every book with chunk and figure counts.
+   The detail screen has four tabs:
+   - **Text** — the reconstructed readable text
+   - **Chunks** — exactly what search and agents will see
+   - **Blocks** — the visual correction editor
+   - **Figures** — extracted image crops with page references
+3. **Search it** — keyword search works out of the box. Toggle **Hybrid** to add
+   semantic search; the first query starts the selected embedding model.
+4. **Correct extraction mistakes** — select a block in the Blocks tab, edit or
+   delete it, and save. The correction is stored in `corrections.jsonl` and the
+   book is re-chunked. The source PDF is never modified.
+5. **Choose models** — the Models screen (`Ctrl/⌘ 4`) recommends a set for this
+   machine, downloads with progress and byte verification, and records one
+   model per role. The same is available as `lore models list/pull/use`.
+6. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+   `get_chunk`, `get_related` and `get_figure` over MCP stdio.
+
+### The important guarantee
+
+There is **no daemon, no Ollama, no always-running service**. A model is started
+only when a stage needs it and is stopped afterwards. On Windows a job object
+guarantees the child process dies even if Lore is force-killed. This was tested:
+
+```
+before_kill=1   after_kill=0
+```
+
+### Where the data lives
+
+The **vault is the product**. Books, extracted blocks, corrections and chunks are
+plain files. SQLite (`.lore/state.sqlite`) is a rebuildable cache: deleting it
+costs time, never data. A vault can be copied, synced or put on a USB stick.
+
+---
+
+## What is partly done
+
+These features exist but are not finished enough to call complete:
+
+- **Hybrid retrieval** — BM25 and dense vectors are fused with RRF, but:
+  - the reranker model is downloaded and selectable, yet **not used** in the
+    query path;
+  - similarity is a brute-force cosine scan over all vectors (fine for thousands
+    of chunks, not millions);
+  - the app starts the embedding server on the UI thread, so the first hybrid
+    query pauses for about a second;
+  - switching embedding models requires re-running `lore embed`, otherwise
+    search falls back to keyword results for that book.
+- **Model manager** — downloading works and is verified. There is no cancel,
+  resume or delete yet, and the recommended set may include models that are not
+  downloaded. The app repairs unknown model ids in old vaults on startup.
+- **Corrections** — conflicts are detected by block id plus original-text hash,
+  but there is no side-by-side conflict resolution screen yet.
+- **MCP server** — read-only and keyword-only. It does not yet expose hybrid
+  search, summaries or captions.
+- **Extraction** — PyMuPDF handles digital PDFs well. There is no OCR tier for
+  scans, and vector diagrams without a raster image are skipped.
+- **Cross-platform** — Windows is the tested build machine. CI compiles and
+  tests on Ubuntu and Windows; macOS runs on tags/manual. The force-kill
+  guarantee is Windows-specific, and `scripts/fetch-llama.ps1` is PowerShell
+  only.
+- **GPU inference** — CUDA is verified on the RTX 4090. Metal and CPU paths are
+  implemented but have not been exercised on real hardware here.
+
+---
+
+## What is not started
+
+- **Figure captioning** with Qwen2.5-VL, writing captions with
+  `ai_generated: true`.
+- **Chapter and section summaries** with the summarizer model.
+- **Cross-book catalog and topic index** for lesson planning across subjects.
+- **Reranker in the query path** (the model is already downloaded).
+- **OCR tier** for scanned books and image-only pages.
+- **Packaging**: installers, code signing, auto-update, `lore gc`.
+- **Polish**: light theme, localization, window position persistence,
+  background embedding jobs with progress, incremental re-embedding.
+- **Model management polish**: delete, cancel, resume, disk usage.
+
+---
+
+## Measured state
+
+Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
+
+| Check | Result |
+|---|---|
+| Core tests | 29 passed |
+| Protocol tests | 3 passed |
+| Clippy (workspace, all targets) | Clean |
+| Keyword retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.89 |
+| Hybrid retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
+| Embedding speed | 12 chunks in 0.2 s |
+| App hybrid query | ~1.0 s including query embedding |
+| GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
+| Embedding dimension | 1024 |
+
+The hybrid gain is small on a 12-chunk fixture. The meaningful test is a real
+vault with hundreds or thousands of chunks; that is why the evaluation set
+matters.
+
+---
+
+## How to try it
+
+```bash
+# 1. Build
+cargo build --release -p lore-app -p lore-cli
+
+# 2. Create a vault and add a PDF
+cargo run -p lore-cli -- --vault ./vault init
+cargo run -p lore-cli -- --vault ./vault add book.pdf \
+    --subject mathematics --grade 6 --language de
+
+# 3. Check the environment
+cargo run -p lore-cli -- --vault ./vault doctor
+
+# 4. Get a model and embed
+cargo run -p lore-cli -- --vault ./vault models pull --recommended
+cargo run -p lore-cli -- --vault ./vault embed
+
+# 5. Search, evaluate, or open the app
+cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner" --hybrid
+cargo run -p lore-cli -- --vault ./vault eval --hybrid
+cargo run -p lore-app
+```
+
+On this machine the installed models are **Qwen3-Embedding 0.6B** and
+**BGE Reranker v2 m3**. The 4090 recommendation is **Qwen3-Embedding 4B**,
+**Qwen2.5-VL 3B** and **Qwen2.5 14B**; download them from the Models screen
+before captioning or summarising.
+
+llama.cpp binaries are not committed. Fetch them once with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
+```
+
+---
+
+## Recommended next steps
+
+In order of value per unit of work:
+
+1. **Wire the reranker into the query path.** The model is downloaded and the
+   catalog already selects it. Take the top ~30 hybrid hits and rerank down to
+   5–10. Small change, measurable retrieval gain.
+2. **Figure captioning.** Run Qwen2.5-VL over the figure crops and write captions
+   into `figures.json` with `ai_generated: true`. This is the biggest visible
+   improvement for maps, diagrams and photos.
+3. **Summaries and the catalog.** Use the summarizer model to produce chapter and
+   section summaries, then a cross-book topic index. This is what turns search
+   into lesson planning.
+4. **Model manager polish.** Delete, cancel, resume, disk usage, and a clear
+   "installed / recommended / selected" state.
+5. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
+   scanned books. Nothing above the sidecar should change.
+6. **Packaging.** Installers, signing and a first-run experience.
+
+---
+
+## Decisions that shape the project
+
+These are deliberate and should not be undone casually:
+
+- **Local first, no cloud.** No account, no upload, no telemetry.
+- **No daemon.** llama.cpp runs as a child process owned by Lore and is killed
+  with it. No Ollama, no background service, no startup entry.
+- **Files are master data.** SQLite and vectors are caches. A vault must remain
+  portable and rebuildable.
+- **Corrections live outside the database**, keyed by block id and original-text
+  hash, so re-extraction reports conflicts instead of corrupting edits.
+- **Evaluate retrieval changes** against a question set instead of guessing.
+- **Never commit book content.** `vault/`, `testdata/`, model files and
+  screenshots are gitignored.
+- **Pin egui/eframe to 0.33.3** until the app is ready for the 0.34 API change.
+
+---
+
+## Where to look next
+
+| Document | Contents |
+|---|---|
+| `README.md` | Setup, commands, vault layout, platform notes |
+| `docs/ARCHITECTURE.md` | Crate boundaries, data flow, storage model |
+| `docs/MODELS.md` | Model catalog, paths, licences, embedding workflow |
+| `docs/MCP.md` | MCP tools, schemas and agent examples |
+| `docs/REVIEW_RESPONSE.md` | Point-by-point answer to the architecture review |
+| `docs/eval.example.jsonl` | Example evaluation questions |

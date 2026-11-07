@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
+use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
     default_vault_root, read_chunks,
@@ -318,10 +319,25 @@ impl LoreApp {
             .unwrap_or_else(|_| Store::open_in_memory().expect("in-memory store"));
         let _ = store.recover_interrupted_jobs();
 
-        let vault_config = VaultConfig::load(&vault.config_path());
+        let mut vault_config = VaultConfig::load(&vault.config_path());
         theme::apply_scale(&cc.egui_ctx, vault_config.ui_scale);
 
         let hardware = Hardware::detect();
+
+        // Older vaults stored model ids that no longer exist in the catalog.
+        // Repair them once so every role always resolves to a real model.
+        let mut repaired = false;
+        for role in ModelRole::ALL {
+            if models::by_id(models::selected(&vault_config, role)).is_none() {
+                let spec = models::recommended(role, hardware.memory_mb());
+                models::select(&mut vault_config, role, spec.id);
+                repaired = true;
+            }
+        }
+        if repaired {
+            let _ = vault_config.save(&vault.config_path());
+        }
+
         let sidecar = Sidecar::discover();
         let sidecar_probe = probe_summary(&sidecar);
 

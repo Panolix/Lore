@@ -8,6 +8,9 @@ Lore supplies the material and the page references.
 No cloud, no account, no server. A vault is a normal folder you can copy, sync
 or put on a USB stick.
 
+For a plain-language snapshot of what works and what is next, see
+[`docs/STATUS.md`](docs/STATUS.md).
+
 ## Status
 
 Working end to end on Windows, macOS and Linux:
@@ -26,7 +29,8 @@ Working end to end on Windows, macOS and Linux:
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
   `get_related`, `get_figure`. See `docs/MCP.md`.
 
-Not built yet: figure captioning, summaries, embeddings, reranking, evaluation.
+Not built yet: figure captioning, summaries, the cross-book catalog, and
+reranking in the query path.
 
 ## Requirements
 
@@ -283,9 +287,9 @@ scans; nothing above the sidecar changes.
 |---|---|
 | 0 ✅ | Workspace, vault, SQLite, PyMuPDF sidecar, library + detail UI, jobs |
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
-| 2 | MCP server ✅, eval set ✅; correction overlay next |
-| 3 | `llama-cpp-2` behind `cuda`/`metal` features, VLM figure captioning |
-| 4 | Hybrid retrieval + reranker, embedding-model guard, summaries and catalog |
+| 2 ✅ | MCP server, eval set, correction overlay |
+| 3 ◐ | llama.cpp model manager, CUDA embeddings ✅; figure captioning next |
+| 4 ◐ | Hybrid retrieval + embeddings ✅; reranker, model guard, summaries next |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture

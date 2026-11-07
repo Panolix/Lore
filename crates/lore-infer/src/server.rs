@@ -96,7 +96,7 @@ impl LlamaServer {
 
         let child = command.spawn()?;
         #[cfg(target_os = "windows")]
-        let job = unsafe { setup_job_object(child.as_raw_handle()) };
+        let job = setup_job_object(child.as_raw_handle());
         #[cfg(not(target_os = "windows"))]
         let job = None;
 
@@ -251,7 +251,7 @@ fn free_port() -> std::io::Result<u16> {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<isize> {
+fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<isize> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -259,32 +259,34 @@ unsafe fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<i
         SetInformationJobObject,
     };
 
-    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-    if job.is_null() {
-        return None;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            size,
+        ) == 0
+        {
+            CloseHandle(job);
+            return None;
+        }
+
+        if AssignProcessToJobObject(job, process) == 0 {
+            CloseHandle(job);
+            return None;
+        }
+
+        Some(job as isize)
     }
-
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-    let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-    if SetInformationJobObject(
-        job,
-        JobObjectExtendedLimitInformation,
-        &info as *const _ as *const _,
-        size,
-    ) == 0
-    {
-        CloseHandle(job);
-        return None;
-    }
-
-    if AssignProcessToJobObject(job, process) == 0 {
-        CloseHandle(job);
-        return None;
-    }
-
-    Some(job as isize)
 }
 
 pub fn default_llama_server() -> Option<PathBuf> {
