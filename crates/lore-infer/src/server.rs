@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+use std::os::windows::io::AsRawHandle;
+
 use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +33,8 @@ pub struct LlamaServer {
     child: Child,
     base: String,
     log_path: PathBuf,
+    /// Windows job handle. Closing it kills the child, even if Lore is force-killed.
+    job: Option<isize>,
 }
 
 impl LlamaServer {
@@ -90,10 +95,16 @@ impl LlamaServer {
         }
 
         let child = command.spawn()?;
+        #[cfg(target_os = "windows")]
+        let job = unsafe { setup_job_object(child.as_raw_handle()) };
+        #[cfg(not(target_os = "windows"))]
+        let job = None;
+
         let mut server = Self {
             child,
             base: format!("http://127.0.0.1:{port}"),
             log_path,
+            job,
         };
 
         server.wait_ready(Duration::from_secs(120))?;
@@ -215,10 +226,20 @@ impl LlamaServer {
 impl Drop for LlamaServer {
     fn drop(&mut self) {
         if let Ok(Some(_)) = self.child.try_wait() {
-            return;
+            // Already exited; still close the job handle.
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+
+        #[cfg(target_os = "windows")]
+        if let Some(job) = self.job.take() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(job as _);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = self.job;
     }
 }
 
@@ -227,6 +248,43 @@ fn free_port() -> std::io::Result<u16> {
     let port = listener.local_addr()?.port();
     drop(listener);
     Ok(port)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<isize> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+    if job.is_null() {
+        return None;
+    }
+
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+    if SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        &info as *const _ as *const _,
+        size,
+    ) == 0
+    {
+        CloseHandle(job);
+        return None;
+    }
+
+    if AssignProcessToJobObject(job, process) == 0 {
+        CloseHandle(job);
+        return None;
+    }
+
+    Some(job as isize)
 }
 
 pub fn default_llama_server() -> Option<PathBuf> {

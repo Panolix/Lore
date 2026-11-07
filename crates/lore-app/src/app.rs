@@ -96,6 +96,7 @@ pub(crate) struct SearchState {
     pub hits: Vec<SearchHit>,
     pub selected: Option<usize>,
     pub elapsed_ms: f32,
+    pub hybrid: bool,
 }
 
 impl Default for SearchState {
@@ -107,6 +108,7 @@ impl Default for SearchState {
             hits: Vec::new(),
             selected: None,
             elapsed_ms: 0.0,
+            hybrid: false,
         }
     }
 }
@@ -279,6 +281,8 @@ pub struct LoreApp {
     pub(crate) images: ImageCache,
     pub(crate) models_dir: PathBuf,
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
+    pub(crate) embedding_server: Option<lore_infer::LlamaServer>,
+    pub(crate) embedding_model: Option<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
@@ -342,6 +346,8 @@ impl LoreApp {
             images: ImageCache::default(),
             models_dir: lore_core::models::default_models_dir(),
             downloads: HashMap::new(),
+            embedding_server: None,
+            embedding_model: None,
             confirm_delete: None,
             focus_search: false,
             toast: None,
@@ -349,6 +355,11 @@ impl LoreApp {
             rx,
         };
         app.reload();
+        app.search.hybrid = app
+            .store
+            .stats()
+            .map(|stats| stats.embeddings > 0)
+            .unwrap_or(false);
 
         if let Some(message) = notice {
             app.set_toast(format!("{message} — opened the default vault"), true);
@@ -475,8 +486,41 @@ impl LoreApp {
             book_id: self.search.book_id,
             kind: self.search.kind.clone(),
         };
+        let query = self.search.query.clone();
 
-        match self.store.search(&self.search.query, &filters, 20) {
+        let mut hybrid_error = None;
+        let mut model = None;
+        let mut vector = None;
+
+        if self.search.hybrid {
+            let has_embeddings = self
+                .store
+                .stats()
+                .map(|stats| stats.embeddings > 0)
+                .unwrap_or(false);
+
+            if has_embeddings {
+                match self.query_embedding(&query) {
+                    Ok((id, embedding)) => {
+                        model = Some(id);
+                        vector = Some(embedding);
+                    }
+                    Err(error) => hybrid_error = Some(error),
+                }
+            } else {
+                hybrid_error =
+                    Some("No embeddings yet. Run `lore embed` or use the Models screen.".into());
+            }
+        }
+
+        let result = if let (Some(model), Some(vector)) = (&model, &vector) {
+            self.store
+                .search_hybrid(&query, &filters, 20, model, Some(vector))
+        } else {
+            self.store.search(&query, &filters, 20)
+        };
+
+        match result {
             Ok(hits) => {
                 self.search.selected = if hits.is_empty() { None } else { Some(0) };
                 self.search.hits = hits;
@@ -484,6 +528,59 @@ impl LoreApp {
             }
             Err(error) => self.set_toast(error.to_string(), true),
         }
+
+        if let Some(error) = hybrid_error {
+            self.set_toast(error, true);
+        }
+    }
+
+    fn query_embedding(&mut self, query: &str) -> Result<(String, Vec<f32>), String> {
+        let spec =
+            lore_core::models::by_id(&self.vault_config.embedding_model).ok_or_else(|| {
+                format!(
+                    "Selected embedding model '{}' is not in the catalog. Open Models.",
+                    self.vault_config.embedding_model
+                )
+            })?;
+
+        let models_dir = self.models_dir.clone();
+        if !spec.installed(&models_dir) {
+            return Err(format!(
+                "{} is not downloaded. Open Models to download it.",
+                spec.label
+            ));
+        }
+
+        if self.embedding_server.is_none() || self.embedding_model.as_deref() != Some(spec.id) {
+            let binary = lore_infer::default_llama_server().ok_or_else(|| {
+                "llama-server not found. Run scripts/fetch-llama.ps1.".to_string()
+            })?;
+            let server = lore_infer::LlamaServer::start(
+                &binary,
+                &spec.path(&models_dir),
+                None,
+                lore_infer::Mode::Embedding,
+            )
+            .map_err(|error| error.to_string())?;
+
+            self.embedding_server = Some(server);
+            self.embedding_model = Some(spec.id.to_string());
+        }
+
+        let server = self
+            .embedding_server
+            .as_ref()
+            .ok_or_else(|| "embedding server is not running".to_string())?;
+        let text = query.to_string();
+        let vectors = server
+            .embed_queries(std::slice::from_ref(&text))
+            .map_err(|error| error.to_string())?;
+        let vector = vectors
+            .into_iter()
+            .next()
+            .ok_or_else(|| "model returned no embedding".to_string())?;
+
+        Ok((spec.id.to_string(), vector))
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
@@ -690,6 +787,9 @@ impl LoreApp {
             return;
         }
 
+        self.embedding_server = None;
+        self.embedding_model = None;
+
         match Vault::open(&root) {
             Ok(vault) => match Store::open(vault.db_path()) {
                 Ok(store) => {
@@ -779,6 +879,8 @@ impl LoreApp {
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
         lore_core::models::select(&mut self.vault_config, spec.role, spec.id);
+        self.embedding_server = None;
+        self.embedding_model = None;
         match self.vault_config.save(&self.vault.config_path()) {
             Ok(()) => self.set_toast(format!("{} selected", spec.label), false),
             Err(error) => self.set_toast(error.to_string(), true),

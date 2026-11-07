@@ -59,6 +59,10 @@ at a time, writes 1024/2560-dim vectors into SQLite with the model id and
 dimension, and kills the server on exit. Hybrid search filters vectors by the
 selected model, so an old model never contaminates a new query space.
 
+The desktop Search screen uses the same model for query embeddings. The server
+starts on the first hybrid query, is owned by the app, and is killed on exit.
+On Windows a job object kills it even if Lore is force-killed.
+
 The reranker is downloaded and selectable but not yet in the query path.
 
 ## UI

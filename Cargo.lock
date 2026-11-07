@@ -2079,6 +2079,7 @@ dependencies = [
  "image",
  "lore-core",
  "lore-extract",
+ "lore-infer",
  "rfd",
  "serde_json",
 ]
@@ -2130,6 +2131,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

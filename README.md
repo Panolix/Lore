@@ -163,9 +163,10 @@ changing the embedding model. Hybrid search only compares vectors produced by
 the selected model, so a model switch falls back to keyword results for books
 that have not been re-embedded.
 
-The desktop search still uses keyword retrieval; hybrid is available from the
-CLI and `lore eval --hybrid` until the app keeps an embedding server open for
-the session.
+The Search screen has a **Hybrid** toggle. The first hybrid query starts the
+selected embedding model; it stays loaded for the session and is killed when
+Lore exits. On Windows a job object guarantees the child dies even if the app is
+force-killed — there is no daemon and nothing survives the app.
 
 ## Corrections
 

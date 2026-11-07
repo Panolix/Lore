@@ -83,6 +83,8 @@ BM25 and dense retrieval are fused with reciprocal rank fusion. `lore embed`
 stores vectors with the model id and dimension; hybrid search only compares
 vectors from the selected model, so a model change degrades to keyword search
 until re-embedding. On the fixture, hybrid improved MRR from 0.89 to 0.92. The
+desktop Search screen has a Hybrid toggle; the embedding server starts on first
+use, is owned by the app, and is killed on exit (Windows job object). The
 reranker is downloaded and selectable but not yet in the query path.
 
 ## Accepted, not built yet

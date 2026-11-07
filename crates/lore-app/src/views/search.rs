@@ -139,6 +139,36 @@ impl LoreApp {
                         });
                 });
 
+                ui.add_space(8.0);
+
+                let has_embeddings = self
+                    .store
+                    .stats()
+                    .map(|stats| stats.embeddings > 0)
+                    .unwrap_or(false);
+
+                ui.horizontal(|ui| {
+                    let response = ui.add_enabled(
+                        has_embeddings,
+                        egui::Checkbox::new(
+                            &mut self.search.hybrid,
+                            RichText::new("Hybrid").size(theme::FONT_SMALL),
+                        ),
+                    );
+                    if response.changed() && !self.search.query.trim().is_empty() {
+                        run = true;
+                    }
+                    ui.label(
+                        RichText::new(if has_embeddings {
+                            "BM25 + vectors, fused with RRF"
+                        } else {
+                            "Run `lore embed` to enable vector search"
+                        })
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
+                    );
+                });
+
                 ui.add_space(12.0);
 
                 if run {

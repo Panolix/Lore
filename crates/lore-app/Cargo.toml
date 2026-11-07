@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 lore-core.workspace = true
 lore-extract.workspace = true
+lore-infer.workspace = true
 eframe = { version = "=0.33.3", features = ["wgpu"] }
 egui = "=0.33.3"
 rfd = "0.17"
