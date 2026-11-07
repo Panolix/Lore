@@ -54,10 +54,14 @@ impl Hardware {
     }
 
     /// Accelerator memory in MiB. Zero means CPU-only.
+    ///
+    /// Apple Silicon shares memory with the system and macOS reserves part of
+    /// it, so only two thirds of the unified total is treated as usable for
+    /// model recommendations.
     pub fn memory_mb(&self) -> u64 {
         match &self.gpu {
             Gpu::Nvidia { vram_mb, .. } => *vram_mb,
-            Gpu::AppleSilicon { unified_mb } => *unified_mb,
+            Gpu::AppleSilicon { unified_mb } => unified_mb.saturating_mul(2) / 3,
             Gpu::None => 0,
         }
     }
@@ -83,6 +87,11 @@ fn command(program: &str) -> Command {
 
 #[cfg(target_os = "macos")]
 fn detect_gpu() -> Gpu {
+    // An Intel Mac reports hw.memsize too, but it has no Apple GPU.
+    if !cfg!(target_arch = "aarch64") {
+        return Gpu::None;
+    }
+
     let unified_mb = command("sysctl")
         .args(["-n", "hw.memsize"])
         .output()

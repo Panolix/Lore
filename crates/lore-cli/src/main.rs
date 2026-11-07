@@ -167,9 +167,12 @@ enum ModelsCommand {
     /// Download a model by id, or the recommended set for this hardware.
     Pull {
         id: Option<String>,
-        /// Download every recommended model that is missing.
+        /// Download every recommended model that is missing and select them.
         #[arg(long)]
         recommended: bool,
+        /// With --recommended: download only, do not change the selection.
+        #[arg(long)]
+        download_only: bool,
     },
     /// Select a downloaded model for its role in this vault.
     Use { id: String },
@@ -189,13 +192,28 @@ async fn main() -> CliResult {
                 .or(cli.vault.clone())
                 .unwrap_or_else(default_vault_root);
             let vault = Vault::open(&root)?;
-            VaultConfig::default().save(&vault.config_path())?;
+            let hardware = Hardware::detect();
+
+            // A new vault starts from what this machine can actually run, not
+            // from a fixed default that may be wrong for the hardware.
+            let mut vault_config = VaultConfig::default();
+            let chosen = models::apply_recommendations(&mut vault_config, hardware.memory_mb());
+            vault_config.save(&vault.config_path())?;
 
             let mut config = AppConfig::load();
             config.remember_vault(vault.root());
             config.save()?;
 
             println!("vault created: {}", vault.root().display());
+            println!(
+                "models for {} · {}",
+                hardware.device_name(),
+                hardware.backend()
+            );
+            for spec in chosen {
+                println!("  {:<10} {}", spec.role.label().to_lowercase(), spec.id);
+            }
+            println!("download them with: lore models pull --recommended");
         }
 
         Command::Add {
@@ -1003,6 +1021,11 @@ async fn main() -> CliResult {
                             if recommended.iter().any(|item| item.id == spec.id) {
                                 marks.push("recommended");
                             }
+                            if !spec.installed(&models_dir)
+                                && models::selected(&config, role) == spec.id
+                            {
+                                marks.push("not downloaded");
+                            }
                             println!(
                                 "  {:<26} {:>6} MB  {}",
                                 spec.id,
@@ -1013,7 +1036,11 @@ async fn main() -> CliResult {
                     }
                 }
 
-                ModelsCommand::Pull { id, recommended } => {
+                ModelsCommand::Pull {
+                    id,
+                    recommended,
+                    download_only,
+                } => {
                     let specs: Vec<&lore_core::ModelSpec> = if recommended {
                         models::recommended_set(hardware.memory_mb())
                     } else if let Some(id) = id {
@@ -1023,32 +1050,46 @@ async fn main() -> CliResult {
                     };
 
                     std::fs::create_dir_all(&models_dir)?;
+                    let mut config = VaultConfig::load(&vault.config_path());
+                    let select_models = recommended && !download_only;
 
                     for spec in specs {
                         if spec.installed(&models_dir) {
                             println!("{} already installed", spec.id);
-                            continue;
+                        } else {
+                            println!("downloading {} ({} MB)", spec.label, spec.total_size_mb());
+                            let mut last = 0u64;
+                            let path = models::download_model(
+                                spec,
+                                &models_dir,
+                                &mut |received, total| {
+                                    if received.saturating_sub(last) >= 32 * 1024 * 1024
+                                        || total > 0 && received == total
+                                    {
+                                        let percent =
+                                            if total > 0 { received * 100 / total } else { 0 };
+                                        eprint!(
+                                            "\r  {:.1} / {:.1} MB ({percent}%)",
+                                            received as f64 / 1e6,
+                                            total as f64 / 1e6
+                                        );
+                                        last = received;
+                                    }
+                                },
+                            )?;
+                            eprintln!();
+                            println!("  -> {}", path.display());
                         }
 
-                        println!("downloading {} ({} MB)", spec.label, spec.total_size_mb());
-                        let mut last = 0u64;
-                        let path =
-                            models::download_model(spec, &models_dir, &mut |received, total| {
-                                if received.saturating_sub(last) >= 32 * 1024 * 1024
-                                    || total > 0 && received == total
-                                {
-                                    let percent =
-                                        if total > 0 { received * 100 / total } else { 0 };
-                                    eprint!(
-                                        "\r  {:.1} / {:.1} MB ({percent}%)",
-                                        received as f64 / 1e6,
-                                        total as f64 / 1e6
-                                    );
-                                    last = received;
-                                }
-                            })?;
-                        eprintln!();
-                        println!("  -> {}", path.display());
+                        if select_models {
+                            models::select(&mut config, spec.role, spec.id);
+                            println!("  selected for {}", spec.role.label().to_lowercase());
+                        }
+                    }
+
+                    if select_models {
+                        config.save(&vault.config_path())?;
+                        println!("selection saved to {}", vault.config_path().display());
                     }
                 }
 
@@ -1067,6 +1108,16 @@ async fn main() -> CliResult {
                     let mut config = VaultConfig::load(&vault.config_path());
                     models::select(&mut config, spec.role, spec.id);
                     config.save(&vault.config_path())?;
+
+                    if hardware.memory_mb() > 0 && spec.min_memory_mb > hardware.memory_mb() {
+                        eprintln!(
+                            "warning: {} asks for {} MiB of accelerator memory; this machine reports {} MiB",
+                            spec.label,
+                            spec.min_memory_mb,
+                            hardware.memory_mb()
+                        );
+                    }
+
                     println!("{} now uses {}", spec.role.label(), spec.label);
                 }
 
@@ -1132,6 +1183,39 @@ async fn main() -> CliResult {
             }
 
             let stats = store.stats()?;
+            let models_dir = models::default_models_dir();
+            let config = VaultConfig::load(&vault.config_path());
+
+            println!();
+            println!("models       {}", models_dir.display());
+            for role in ModelRole::ALL {
+                let selected = models::selected(&config, role);
+                let spec = models::by_id(selected);
+                let installed = spec
+                    .map(|spec| spec.installed(&models_dir))
+                    .unwrap_or(false);
+                let recommendation = models::recommended(role, hardware.memory_mb());
+                let state = match (spec, installed) {
+                    (Some(_), true) => "installed",
+                    (Some(_), false) => "not downloaded",
+                    (None, _) => "unknown id",
+                };
+                let hint = if recommendation.id != selected {
+                    format!(" · recommended {}", recommendation.id)
+                } else if !installed {
+                    " · run models pull --recommended".to_string()
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  {:<10} {} · {}{}",
+                    role.label().to_lowercase(),
+                    selected,
+                    state,
+                    hint
+                );
+            }
+
             println!();
             println!(
                 "books        {} total · {} ready · {} working · {} failed",

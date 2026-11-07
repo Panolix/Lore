@@ -22,7 +22,7 @@ local inference, and never leaves a background service running.
 | Keyword search (BM25 / FTS5) | **Working** | Book and content-type filters |
 | Embeddings | **Working** | 1024-dim vectors stored in SQLite |
 | Hybrid search (BM25 + vectors) | **Working** | Fused with reciprocal rank fusion |
-| Model manager | **Working** | 8-model catalog, hardware-aware suggestions, verified downloads |
+| Model manager | **Working** | 13-model catalog, hardware-aware setup, verified downloads, delete |
 | GPU inference (CUDA) | **Working** | Verified on an RTX 4090 |
 | Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
@@ -56,9 +56,11 @@ You can run the whole loop on a normal digital PDF:
 4. **Correct extraction mistakes** — select a block in the Blocks tab, edit or
    delete it, and save. The correction is stored in `corrections.jsonl` and the
    book is re-chunked. The source PDF is never modified.
-5. **Choose models** — the Models screen (`Ctrl/⌘ 4`) recommends a set for this
-   machine, downloads with progress and byte verification, and records one
-   model per role. The same is available as `lore models list/pull/use`.
+5. **Choose models** — a new vault selects the recommended set for the detected
+   hardware. The Models screen (`Ctrl/⌘ 4`) and Settings → Models show the active
+   model per role with installed/recommended markers; **Set up for this machine**
+   downloads what is missing and activates the set. The same is available as
+   `lore models list/pull/use`.
 6. **Describe figures** — `lore caption` runs the selected vision model over the
    crops and writes searchable descriptions into `figures.json`. The app shows
    them in the Figures tab with an "AI · verify" marker.
@@ -95,10 +97,11 @@ These features exist but are not finished enough to call complete:
     first hybrid query pauses for about a second;
   - switching embedding models requires re-running `lore embed`, otherwise
     search falls back to keyword results for that book.
-- **Model manager** — downloading works and is verified, and installed models can
-  be deleted with the size freed reported. There is no cancel or resume yet, and
-  the recommended set may include models that are not downloaded. The app repairs
-  unknown model ids in old vaults on startup.
+- **Model manager** — downloading works and is verified, installed models can be
+  deleted, and "Set up for this machine" downloads the recommended set and makes
+  it active. A selected model that is missing is replaced by the best installed
+  alternative. There is no cancel or resume yet, and the recommended set may
+  include models that are not downloaded until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and shown in
   the app, but there is no in-app job with progress yet: generation runs from
   `lore caption`. There is also no review screen that puts the crop and the
@@ -136,7 +139,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 34 passed |
+| Core tests | 37 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |

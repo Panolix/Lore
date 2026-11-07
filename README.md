@@ -132,21 +132,29 @@ afterwards.
 
 The **Models** screen (`Ctrl/⌘ 4`) shows the catalog, recommends a set for this
 machine's memory, downloads with progress, and stores one model per role.
+**Settings → Models** shows the active model per role with an installed/not
+downloaded marker and a **Set up for this machine** button.
 
 ```bash
 lore models list
 lore models dir
 lore models pull qwen3-embedding-4b-q4
-lore models pull --recommended
+lore models pull --recommended               # download the set and select it
+lore models pull --recommended --download-only
 lore models use qwen3-embedding-4b-q4
 lore models remove qwen2.5-7b-q4
 ```
 
+A new vault (`lore init` or the first app run) selects the recommended set for
+the detected hardware. `pull --recommended` downloads anything missing and makes
+those models active; models already on disk are selected immediately, missing
+ones when their download finishes. If a selected model is deleted, the app
+switches to the best model still installed for that role.
+
 On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen3-VL 8B,
 Qwen2.5 14B and BGE Reranker v2 m3. Smaller machines fall back automatically;
 `lore models list` shows the full captioning ladder from Qwen3-VL 2B to
-Qwen3-VL 30B-A3B.
-See `docs/MODELS.md` for the catalog, paths and licences.
+Qwen3-VL 30B-A3B. See `docs/MODELS.md` for the catalog, paths and licences.
 
 Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
 

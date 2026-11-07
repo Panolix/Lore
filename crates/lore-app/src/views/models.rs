@@ -8,7 +8,7 @@ use crate::widgets;
 impl LoreApp {
     pub(crate) fn models_view(&mut self, ctx: &egui::Context) {
         let mut open_folder = false;
-        let mut download_recommended = false;
+        let mut setup_recommended = false;
 
         let memory = self.hardware.memory_mb();
         let recommended = models::recommended_set(memory);
@@ -17,6 +17,23 @@ impl LoreApp {
             .iter()
             .map(|spec| spec.disk_bytes(&self.models_dir))
             .sum();
+        let missing: Vec<&ModelSpec> = recommended
+            .iter()
+            .copied()
+            .filter(|spec| !spec.installed(&self.models_dir))
+            .collect();
+        let missing_bytes: u64 = missing
+            .iter()
+            .map(|spec| spec.total_size_mb().saturating_mul(1_000_000))
+            .sum();
+        let setup_label = if missing.is_empty() {
+            "Use recommended".to_string()
+        } else {
+            format!(
+                "Set up · {} to download",
+                models::human_bytes(missing_bytes)
+            )
+        };
 
         egui::CentralPanel::default()
             .frame(
@@ -41,8 +58,8 @@ impl LoreApp {
                         if ui.button("Open folder").clicked() {
                             open_folder = true;
                         }
-                        if ui.button("Download recommended").clicked() {
-                            download_recommended = true;
+                        if ui.button(setup_label).clicked() {
+                            setup_recommended = true;
                         }
                     });
                 });
@@ -163,12 +180,8 @@ impl LoreApp {
             crate::app::reveal(&self.models_dir);
         }
 
-        if download_recommended {
-            for spec in recommended.iter().copied() {
-                if !spec.installed(&self.models_dir) {
-                    self.start_model_download(spec);
-                }
-            }
+        if setup_recommended {
+            self.setup_recommended();
         }
     }
 
@@ -231,6 +244,16 @@ impl LoreApp {
             );
             ui.label(
                 RichText::new(format!("{} · {}", spec.id, spec.license))
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
+            );
+            let need = if spec.min_memory_mb == 0 {
+                "runs on CPU".to_string()
+            } else {
+                format!("needs ≥ {:.0} GB VRAM", spec.min_memory_mb as f64 / 1024.0)
+            };
+            ui.label(
+                RichText::new(need)
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );

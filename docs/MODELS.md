@@ -37,6 +37,29 @@ and Qwen2.5-VL 3B stay in the catalog so existing vaults keep working, but they
 are never recommended. Qwen3-VL is the default for diagram labels and chart
 text; Gemma 4 reads more naturally in German.
 
+A new vault selects this set at `lore init`, and the first app start does the
+same for a vault without `lore.toml`. On Apple Silicon only two thirds of the
+unified memory is treated as accelerator memory, because macOS reserves the
+rest.
+
+## Applying a set
+
+```bash
+lore models pull --recommended                    # download + activate
+lore models pull --recommended --download-only    # download only
+```
+
+The Models screen button says **Set up · N GB to download** (or **Use
+recommended** when everything is present). Settings → Models does the same from
+the summary card. Installed models are selected immediately; missing ones are
+selected when their download finishes, so the config never points at a file that
+is absent. Selecting a model for a role does not affect the others.
+
+If a selected model is deleted, the Models screen picks the best installed
+alternative for that role. At app startup a selected-but-missing model is
+replaced the same way; if nothing for the role is installed, the recommendation
+stays visible so the user knows what to download.
+
 Models are run one at a time; 24 GB is enough for any single model in the
 catalog, not for all of them at once.
 

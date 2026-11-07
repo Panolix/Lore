@@ -13,6 +13,7 @@ impl LoreApp {
         let mut reprobe = false;
         let mut rebuild = false;
         let mut open_models = false;
+        let mut setup_models = false;
 
         let stats = self.store.stats().unwrap_or_default();
         let section = self.settings_section;
@@ -209,22 +210,44 @@ impl LoreApp {
                                                 ui.set_width(ui.available_width());
                                                 widgets::section_label(ui, "Local models");
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Download and select models in the Models screen. Recommendations follow this machine's memory.",
-                                                    )
+                                                    RichText::new(format!(
+                                                        "{} · {} · {}",
+                                                        self.hardware.device_name(),
+                                                        self.hardware.backend(),
+                                                        lore_core::models::human_bytes(
+                                                            self.hardware.memory_mb() * 1024 * 1024
+                                                        )
+                                                    ))
                                                     .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Recommendations follow this machine's memory. Models run one at a time and stop when the stage ends.",
+                                                    )
+                                                    .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_MUTED),
                                                 );
                                                 ui.add_space(10.0);
 
+                                                let models_dir = self.models_dir.clone();
+                                                let memory = self.hardware.memory_mb();
                                                 for role in lore_core::models::ModelRole::ALL {
-                                                    let selected = lore_core::models::selected(
-                                                        &self.vault_config,
-                                                        role,
-                                                    );
-                                                    let label = lore_core::models::by_id(selected)
-                                                        .map(|spec| spec.label)
-                                                        .unwrap_or(selected);
+                                                    let selected =
+                                                        lore_core::models::selected(
+                                                            &self.vault_config,
+                                                            role,
+                                                        );
+                                                    let spec = lore_core::models::by_id(selected);
+                                                    let installed = spec
+                                                        .map(|spec| {
+                                                            spec.installed(&models_dir)
+                                                        })
+                                                        .unwrap_or(false);
+                                                    let recommendation =
+                                                        lore_core::models::recommended(
+                                                            role, memory,
+                                                        );
                                                     ui.horizontal(|ui| {
                                                         ui.label(
                                                             RichText::new(role.label())
@@ -234,20 +257,81 @@ impl LoreApp {
                                                         ui.with_layout(
                                                             Layout::right_to_left(Align::Center),
                                                             |ui| {
+                                                                let (mark, color) = if installed {
+                                                                    ("installed", theme::GREEN)
+                                                                } else {
+                                                                    (
+                                                                        "not downloaded",
+                                                                        theme::TEXT_MUTED,
+                                                                    )
+                                                                };
                                                                 ui.label(
-                                                                    RichText::new(label)
-                                                                        .size(theme::FONT_SMALL)
-                                                                        .color(theme::TEXT),
+                                                                    RichText::new(mark)
+                                                                        .size(theme::FONT_MICRO)
+                                                                        .color(color),
                                                                 );
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        spec.map(|spec| spec.label)
+                                                                            .unwrap_or(selected),
+                                                                    )
+                                                                    .size(theme::FONT_SMALL)
+                                                                    .color(theme::TEXT),
+                                                                );
+                                                                if recommendation.id != selected {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "recommended: {}",
+                                                                            recommendation.label
+                                                                        ))
+                                                                        .size(theme::FONT_MICRO)
+                                                                        .color(theme::TEXT_SOFT),
+                                                                    );
+                                                                }
                                                             },
                                                         );
                                                     });
                                                 }
 
-                                                ui.add_space(10.0);
-                                                if ui.button("Open model manager").clicked() {
-                                                    open_models = true;
-                                                }
+                                                let recommended =
+                                                    lore_core::models::recommended_set(memory);
+                                                let missing: Vec<_> = recommended
+                                                    .iter()
+                                                    .filter(|spec| {
+                                                        !spec.installed(&models_dir)
+                                                    })
+                                                    .collect();
+                                                let missing_bytes: u64 = missing
+                                                    .iter()
+                                                    .map(|spec| {
+                                                        spec.total_size_mb()
+                                                            .saturating_mul(1_000_000)
+                                                    })
+                                                    .sum();
+
+                                                ui.add_space(12.0);
+                                                ui.horizontal(|ui| {
+                                                    let label = if missing.is_empty() {
+                                                        "Use recommended for this machine"
+                                                            .to_string()
+                                                    } else {
+                                                        format!(
+                                                            "Set up for this machine · {} to download",
+                                                            lore_core::models::human_bytes(
+                                                                missing_bytes
+                                                            )
+                                                        )
+                                                    };
+                                                    if ui.button(label).clicked() {
+                                                        setup_models = true;
+                                                    }
+                                                    if ui
+                                                        .button("Open model manager")
+                                                        .clicked()
+                                                    {
+                                                        open_models = true;
+                                                    }
+                                                });
                                             });
                                         }
 
@@ -480,6 +564,10 @@ impl LoreApp {
 
         if open_models {
             self.screen = crate::app::Screen::Models;
+        }
+
+        if setup_models {
+            self.setup_recommended();
         }
 
         if dirty {

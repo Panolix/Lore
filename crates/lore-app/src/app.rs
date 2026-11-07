@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -287,6 +287,8 @@ pub struct LoreApp {
     pub(crate) images: ImageCache,
     pub(crate) models_dir: PathBuf,
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
+    /// Model ids to activate as soon as their download finishes.
+    pub(crate) select_after_download: HashSet<String>,
     pub(crate) embedding_server: Option<lore_infer::LlamaServer>,
     pub(crate) embedding_model: Option<String>,
     pub(crate) reranker_server: Option<lore_infer::LlamaServer>,
@@ -328,18 +330,31 @@ impl LoreApp {
         let _ = store.recover_interrupted_jobs();
 
         let mut vault_config = VaultConfig::load(&vault.config_path());
+        let fresh_vault = !vault.config_path().exists();
         theme::apply_scale(&cc.egui_ctx, vault_config.ui_scale);
 
         let hardware = Hardware::detect();
+        let models_dir = lore_core::models::default_models_dir();
 
-        // Older vaults stored model ids that no longer exist in the catalog.
-        // Repair them once so every role always resolves to a real model.
-        let mut repaired = false;
-        for role in ModelRole::ALL {
-            if models::by_id(models::selected(&vault_config, role)).is_none() {
-                let spec = models::recommended(role, hardware.memory_mb());
-                models::select(&mut vault_config, role, spec.id);
-                repaired = true;
+        // A new vault starts from what this machine can run. An existing vault
+        // keeps its selection, but a model that was deleted or renamed is
+        // replaced by the best one still on disk.
+        let mut repaired = fresh_vault;
+        if fresh_vault {
+            models::apply_recommendations(&mut vault_config, hardware.memory_mb());
+        } else {
+            for role in ModelRole::ALL {
+                let selected = models::selected(&vault_config, role);
+                let usable = models::by_id(selected)
+                    .map(|spec| spec.installed(&models_dir))
+                    .unwrap_or(false);
+                if !usable {
+                    let pick = models::best_installed(role, hardware.memory_mb(), &models_dir);
+                    if pick.id != selected {
+                        models::select(&mut vault_config, role, pick.id);
+                        repaired = true;
+                    }
+                }
             }
         }
         if repaired {
@@ -368,8 +383,9 @@ impl LoreApp {
             next_run: 1,
             search: SearchState::default(),
             images: ImageCache::default(),
-            models_dir: lore_core::models::default_models_dir(),
+            models_dir,
             downloads: HashMap::new(),
+            select_after_download: HashSet::new(),
             embedding_server: None,
             embedding_model: None,
             reranker_server: None,
@@ -390,6 +406,11 @@ impl LoreApp {
 
         if let Some(message) = notice {
             app.set_toast(format!("{message} — opened the default vault"), true);
+        } else if repaired && !fresh_vault {
+            app.set_toast(
+                "Missing model replaced with the best one installed for this machine",
+                false,
+            );
         }
 
         #[cfg(debug_assertions)]
@@ -936,6 +957,53 @@ impl LoreApp {
         }
     }
 
+    /// Download every recommended model that is missing, then select the whole
+    /// set. Installed models are selected immediately; missing ones are
+    /// selected when their download finishes, so nothing points at a file that
+    /// is not on disk yet.
+    pub(crate) fn setup_recommended(&mut self) {
+        let recommended = models::recommended_set(self.hardware.memory_mb());
+        let mut missing = 0usize;
+        let mut bytes = 0u64;
+
+        for spec in recommended {
+            if spec.installed(&self.models_dir) {
+                self.apply_selection(spec);
+            } else {
+                missing += 1;
+                bytes += spec.total_size_mb().saturating_mul(1_000_000);
+                self.select_after_download.insert(spec.id.to_string());
+                self.start_model_download(spec);
+            }
+        }
+
+        let _ = self.vault_config.save(&self.vault.config_path());
+        self.reset_model_servers();
+
+        if missing == 0 {
+            self.set_toast("Recommended models are installed and selected", false);
+        } else {
+            self.set_toast(
+                format!(
+                    "Downloading {missing} model(s) · {} — selected when ready",
+                    models::human_bytes(bytes)
+                ),
+                false,
+            );
+        }
+    }
+
+    fn apply_selection(&mut self, spec: &lore_core::ModelSpec) {
+        models::select(&mut self.vault_config, spec.role, spec.id);
+    }
+
+    fn reset_model_servers(&mut self) {
+        self.embedding_server = None;
+        self.embedding_model = None;
+        self.reranker_server = None;
+        self.reranker_model = None;
+    }
+
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {
         if self.downloads.contains_key(spec.id) {
             return;
@@ -967,7 +1035,26 @@ impl LoreApp {
             match state {
                 Some(DownloadState::Done) => {
                     self.downloads.remove(&id);
-                    self.set_toast(format!("{id} downloaded"), false);
+                    if self.select_after_download.remove(&id) {
+                        if let Some(spec) = models::by_id(&id) {
+                            self.apply_selection(spec);
+                            let _ = self.vault_config.save(&self.vault.config_path());
+                            self.reset_model_servers();
+                            let note = if spec.role == ModelRole::Embedding {
+                                " · run `lore embed` to rebuild vectors"
+                            } else {
+                                ""
+                            };
+                            self.set_toast(
+                                format!("{} downloaded · selected{note}", spec.label),
+                                false,
+                            );
+                        } else {
+                            self.set_toast(format!("{id} downloaded"), false);
+                        }
+                    } else {
+                        self.set_toast(format!("{id} downloaded"), false);
+                    }
                 }
                 Some(DownloadState::Failed(error)) => {
                     self.downloads.remove(&id);
@@ -979,11 +1066,27 @@ impl LoreApp {
     }
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
-        lore_core::models::select(&mut self.vault_config, spec.role, spec.id);
-        self.embedding_server = None;
-        self.embedding_model = None;
+        self.apply_selection(spec);
+        match spec.role {
+            ModelRole::Embedding => {
+                self.embedding_server = None;
+                self.embedding_model = None;
+            }
+            ModelRole::Reranker => {
+                self.reranker_server = None;
+                self.reranker_model = None;
+            }
+            _ => {}
+        }
         match self.vault_config.save(&self.vault.config_path()) {
-            Ok(()) => self.set_toast(format!("{} selected", spec.label), false),
+            Ok(()) => {
+                let note = if spec.role == ModelRole::Embedding {
+                    " · run `lore embed` to rebuild vectors"
+                } else {
+                    ""
+                };
+                self.set_toast(format!("{} selected{note}", spec.label), false);
+            }
             Err(error) => self.set_toast(error.to_string(), true),
         }
     }
@@ -1416,14 +1519,47 @@ impl LoreApp {
             match spec.remove(&self.models_dir) {
                 Ok(()) => {
                     self.downloads.remove(spec.id);
-                    self.set_toast(
-                        format!(
+                    self.select_after_download.remove(spec.id);
+
+                    let was_selected = models::selected(&self.vault_config, spec.role) == spec.id;
+                    let alternative = if was_selected {
+                        models::catalog()
+                            .iter()
+                            .filter(|candidate| {
+                                candidate.role == spec.role
+                                    && candidate.id != spec.id
+                                    && candidate.installed(&self.models_dir)
+                            })
+                            .max_by_key(|candidate| candidate.tier)
+                            .copied()
+                    } else {
+                        None
+                    };
+
+                    let message = match alternative {
+                        Some(pick) => {
+                            self.apply_selection(&pick);
+                            let _ = self.vault_config.save(&self.vault.config_path());
+                            self.reset_model_servers();
+                            format!(
+                                "Deleted {} · {} freed · {} selected",
+                                spec.label,
+                                lore_core::models::human_bytes(bytes),
+                                pick.label
+                            )
+                        }
+                        None if was_selected => format!(
+                            "Deleted {} · {} freed · select another model",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        None => format!(
                             "Deleted {} · {} freed",
                             spec.label,
                             lore_core::models::human_bytes(bytes)
                         ),
-                        false,
-                    );
+                    };
+                    self.set_toast(message, false);
                 }
                 Err(error) => {
                     self.set_toast(format!("Could not delete {}: {error}", spec.label), true)

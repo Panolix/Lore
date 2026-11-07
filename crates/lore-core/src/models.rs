@@ -64,7 +64,7 @@ pub struct ModelSpec {
     pub size_mb: u64,
     /// Minimum accelerator memory in MiB. 0 means it also runs on CPU.
     pub min_memory_mb: u64,
-    /// 1 = smallest, 3 = best quality that fits.
+    /// 1 = smallest, higher numbers are better quality that still fits.
     pub tier: u8,
     pub dim: Option<u32>,
     pub mmproj: Option<MmprojSpec>,
@@ -377,6 +377,44 @@ pub fn recommended_set(memory_mb: u64) -> Vec<&'static ModelSpec> {
         .collect()
 }
 
+/// Select the recommended model for every role and return what was chosen.
+pub fn apply_recommendations(config: &mut VaultConfig, memory_mb: u64) -> Vec<&'static ModelSpec> {
+    ModelRole::ALL
+        .iter()
+        .map(|role| {
+            let spec = recommended(*role, memory_mb);
+            select(config, *role, spec.id);
+            spec
+        })
+        .collect()
+}
+
+/// The best model for `role` that is actually on disk.
+///
+/// Prefers the hardware recommendation, then the highest tier that fits, then
+/// any installed model. Falls back to the recommendation when nothing for the
+/// role is installed, so callers can still show what to download.
+pub fn best_installed(role: ModelRole, memory_mb: u64, models_dir: &Path) -> &'static ModelSpec {
+    let recommendation = recommended(role, memory_mb);
+    if recommendation.installed(models_dir) {
+        return recommendation;
+    }
+
+    CATALOG
+        .iter()
+        .filter(|spec| {
+            spec.role == role && spec.installed(models_dir) && spec.min_memory_mb <= memory_mb
+        })
+        .max_by_key(|spec| spec.tier)
+        .or_else(|| {
+            CATALOG
+                .iter()
+                .filter(|spec| spec.role == role && spec.installed(models_dir))
+                .max_by_key(|spec| spec.tier)
+        })
+        .unwrap_or(recommendation)
+}
+
 pub fn selected(config: &VaultConfig, role: ModelRole) -> &str {
     match role {
         ModelRole::Embedding => &config.embedding_model,
@@ -548,8 +586,71 @@ mod tests {
     }
 
     #[test]
+    fn caption_ladder_follows_memory() {
+        let cases = [
+            (0, "qwen3-vl-2b-q4"),
+            (5_999, "qwen3-vl-2b-q4"),
+            (6_000, "qwen3-vl-4b-q4"),
+            (10_000, "gemma-4-12b-q4"),
+            (14_000, "qwen3-vl-8b-q4"),
+            (24_563, "qwen3-vl-8b-q4"),
+            (26_000, "qwen3-vl-30b-a3b-q4"),
+        ];
+
+        for (memory, expected) in cases {
+            assert_eq!(
+                recommended(ModelRole::Caption, memory).id,
+                expected,
+                "caption model at {memory} MiB"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_recommendations_selects_every_role() {
+        let mut config = VaultConfig::default();
+        let chosen = apply_recommendations(&mut config, 24_000);
+
+        assert_eq!(chosen.len(), ModelRole::ALL.len());
+        for (role, spec) in ModelRole::ALL.iter().zip(chosen) {
+            assert_eq!(selected(&config, *role), spec.id);
+        }
+    }
+
+    #[test]
+    fn best_installed_prefers_what_is_on_disk() {
+        let dir = std::env::temp_dir().join(format!("lore-models-best-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Nothing installed: the hardware recommendation comes back so callers
+        // can show what to download.
+        assert_eq!(
+            best_installed(ModelRole::Embedding, 24_000, &dir).id,
+            "qwen3-embedding-4b-q4"
+        );
+
+        // Install the two smaller embedding models as stub files; the 4B stays
+        // missing.
+        for spec in CATALOG
+            .iter()
+            .filter(|spec| spec.role == ModelRole::Embedding && spec.id != "qwen3-embedding-4b-q4")
+        {
+            std::fs::write(spec.path(&dir), b"stub").unwrap();
+        }
+
+        // The highest installed tier wins when the recommendation is missing.
+        assert_eq!(
+            best_installed(ModelRole::Embedding, 24_000, &dir).id,
+            "bge-m3-q8"
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn installed_checks_projector_too() {
-        let dir = std::env::temp_dir().join(format!("lore-models-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lore-models-projector-{}", std::process::id()));
         let spec = by_id("qwen2.5-vl-3b-q4").unwrap();
         fs::create_dir_all(&dir).unwrap();
         fs::write(spec.path(&dir), b"x").unwrap();
