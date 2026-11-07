@@ -9,6 +9,7 @@ pub enum Icon {
     Library,
     Jobs,
     Search,
+    Models,
     Settings,
 }
 
@@ -142,6 +143,23 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
                 [center + Vec2::new(3.0, 3.0), center + Vec2::new(7.4, 7.4)],
                 Stroke::new(1.9, color),
             );
+        }
+        Icon::Models => {
+            let rect = egui::Rect::from_center_size(center, Vec2::new(16.0, 16.0));
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                Stroke::new(1.4, color),
+                StrokeKind::Inside,
+            );
+            for index in 0..3 {
+                let y = center.y - 4.0 + index as f32 * 4.0;
+                painter.line_segment(
+                    [Pos2::new(center.x - 5.0, y), Pos2::new(center.x + 5.0, y)],
+                    Stroke::new(1.2, color),
+                );
+            }
+            painter.circle_filled(Pos2::new(center.x + 5.0, center.y - 5.0), 1.6, color);
         }
         Icon::Settings => {
             for (index, knob) in [0.0_f32, 8.0, -4.0].into_iter().enumerate() {

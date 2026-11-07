@@ -76,10 +76,10 @@ impl Default for VaultConfig {
             page_images: true,
             figures: true,
             ui_scale: 1.15,
-            caption_model: "qwen3-vl-14b-q4".to_string(),
-            summarizer_model: "qwen3-14b-q4".to_string(),
-            embedding_model: "qwen3-embedding-4b".to_string(),
-            reranker_model: "bge-reranker-v2-m3".to_string(),
+            caption_model: "qwen2.5-vl-3b-q4".to_string(),
+            summarizer_model: "qwen2.5-14b-q4".to_string(),
+            embedding_model: "qwen3-embedding-4b-q4".to_string(),
+            reranker_model: "bge-reranker-v2-m3-q8".to_string(),
         }
     }
 }

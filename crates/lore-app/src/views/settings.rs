@@ -12,7 +12,7 @@ impl LoreApp {
         let mut reveal_cache = false;
         let mut reprobe = false;
         let mut rebuild = false;
-        let mut suggest = false;
+        let mut open_models = false;
 
         let stats = self.store.stats().unwrap_or_default();
         let section = self.settings_section;
@@ -210,57 +210,44 @@ impl LoreApp {
                                                 widgets::section_label(ui, "Local models");
                                                 ui.label(
                                                     RichText::new(
-                                                        "Model ids used by later stages. Nothing is downloaded automatically.",
+                                                        "Download and select models in the Models screen. Recommendations follow this machine's memory.",
                                                     )
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
-                                                ui.add_space(14.0);
+                                                ui.add_space(10.0);
 
-                                                egui::Grid::new("model-grid")
-                                                    .num_columns(2)
-                                                    .spacing([14.0, 10.0])
-                                                    .show(ui, |ui| {
-                                                        model_row(
-                                                            ui,
-                                                            "Figures",
-                                                            &mut self.vault_config.caption_model,
+                                                for role in lore_core::models::ModelRole::ALL {
+                                                    let selected = lore_core::models::selected(
+                                                        &self.vault_config,
+                                                        role,
+                                                    );
+                                                    let label = lore_core::models::by_id(selected)
+                                                        .map(|spec| spec.label)
+                                                        .unwrap_or(selected);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(role.label())
+                                                                .size(theme::FONT_SMALL)
+                                                                .color(theme::TEXT_SOFT),
                                                         );
-                                                        model_row(
-                                                            ui,
-                                                            "Summaries",
-                                                            &mut self.vault_config
-                                                                .summarizer_model,
-                                                        );
-                                                        model_row(
-                                                            ui,
-                                                            "Embeddings",
-                                                            &mut self.vault_config.embedding_model,
-                                                        );
-                                                        model_row(
-                                                            ui,
-                                                            "Reranker",
-                                                            &mut self.vault_config.reranker_model,
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(label)
+                                                                        .size(theme::FONT_SMALL)
+                                                                        .color(theme::TEXT),
+                                                                );
+                                                            },
                                                         );
                                                     });
+                                                }
 
-                                                ui.add_space(12.0);
-                                                ui.horizontal(|ui| {
-                                                    if ui
-                                                        .button(format!(
-                                                            "Use detected · {}",
-                                                            self.hardware.suggest_caption_model()
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        suggest = true;
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(self.hardware.backend())
-                                                            .size(theme::FONT_CAPTION)
-                                                            .color(theme::TEXT_SOFT),
-                                                    );
-                                                });
+                                                ui.add_space(10.0);
+                                                if ui.button("Open model manager").clicked() {
+                                                    open_models = true;
+                                                }
                                             });
                                         }
 
@@ -368,6 +355,7 @@ impl LoreApp {
                                                     (format!("{}1", crate::app::mod_key()), "Library"),
                                                     (format!("{}2", crate::app::mod_key()), "Jobs"),
                                                     (format!("{}3", crate::app::mod_key()), "Settings"),
+                                                    (format!("{}4", crate::app::mod_key()), "Models"),
                                                     ("↑ / ↓".to_string(), "Previous or next book"),
                                                     ("Esc".to_string(), "Close panel or dialog"),
                                                 ] {
@@ -485,10 +473,8 @@ impl LoreApp {
                 });
             });
 
-        if suggest {
-            self.vault_config.caption_model =
-                self.hardware.suggested_caption_model_id().to_string();
-            dirty = true;
+        if open_models {
+            self.screen = crate::app::Screen::Models;
         }
 
         if dirty {
@@ -568,18 +554,4 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
             );
         });
     });
-}
-
-fn model_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.label(
-        RichText::new(label)
-            .size(theme::FONT_SMALL)
-            .color(theme::TEXT_MUTED),
-    );
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .desired_width((ui.available_width() - 4.0).max(180.0))
-            .margin(Vec2::new(9.0, 6.0)),
-    );
-    ui.end_row();
 }

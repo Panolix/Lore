@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
@@ -35,6 +38,7 @@ pub(crate) enum Screen {
     Library,
     Jobs,
     Search,
+    Models,
     Settings,
 }
 
@@ -122,6 +126,52 @@ pub(crate) struct JobView {
     pub total: u32,
     pub state: JobState,
     pub message: String,
+}
+
+#[derive(Clone)]
+pub(crate) enum DownloadState {
+    Running,
+    Done,
+    Failed(String),
+}
+
+pub(crate) struct ModelDownload {
+    received: AtomicU64,
+    total: AtomicU64,
+    state: Mutex<DownloadState>,
+}
+
+impl Default for ModelDownload {
+    fn default() -> Self {
+        Self {
+            received: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            state: Mutex::new(DownloadState::Running),
+        }
+    }
+}
+
+impl ModelDownload {
+    pub fn fraction(&self) -> f32 {
+        let total = self.total.load(Ordering::Relaxed);
+        if total == 0 {
+            0.0
+        } else {
+            self.received.load(Ordering::Relaxed) as f32 / total as f32
+        }
+    }
+
+    pub fn received_mb(&self) -> f32 {
+        self.received.load(Ordering::Relaxed) as f32 / 1e6
+    }
+
+    pub fn total_mb(&self) -> f32 {
+        self.total.load(Ordering::Relaxed) as f32 / 1e6
+    }
+
+    pub fn state(&self) -> DownloadState {
+        self.state.lock().unwrap().clone()
+    }
 }
 
 enum UiEvent {
@@ -227,6 +277,8 @@ pub struct LoreApp {
 
     pub(crate) search: SearchState,
     pub(crate) images: ImageCache,
+    pub(crate) models_dir: PathBuf,
+    pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
@@ -288,6 +340,8 @@ impl LoreApp {
             next_run: 1,
             search: SearchState::default(),
             images: ImageCache::default(),
+            models_dir: lore_core::models::default_models_dir(),
+            downloads: HashMap::new(),
             confirm_delete: None,
             focus_search: false,
             toast: None,
@@ -307,6 +361,7 @@ impl LoreApp {
                     "jobs" => Screen::Jobs,
                     "settings" => Screen::Settings,
                     "search" => Screen::Search,
+                    "models" => Screen::Models,
                     _ => Screen::Library,
                 };
             }
@@ -680,13 +735,64 @@ impl LoreApp {
         }
     }
 
+    pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {
+        if self.downloads.contains_key(spec.id) {
+            return;
+        }
+
+        let download = Arc::new(ModelDownload::default());
+        self.downloads.insert(spec.id.to_string(), download.clone());
+        let models_dir = self.models_dir.clone();
+
+        std::thread::spawn(move || {
+            let result =
+                lore_core::models::download_model(spec, &models_dir, &mut |received, total| {
+                    download.received.store(received, Ordering::Relaxed);
+                    download.total.store(total, Ordering::Relaxed);
+                });
+
+            *download.state.lock().unwrap() = match result {
+                Ok(_) => DownloadState::Done,
+                Err(error) => DownloadState::Failed(error.to_string()),
+            };
+        });
+    }
+
+    fn reap_downloads(&mut self) {
+        let ids: Vec<String> = self.downloads.keys().cloned().collect();
+
+        for id in ids {
+            let state = self.downloads.get(&id).map(|download| download.state());
+            match state {
+                Some(DownloadState::Done) => {
+                    self.downloads.remove(&id);
+                    self.set_toast(format!("{id} downloaded"), false);
+                }
+                Some(DownloadState::Failed(error)) => {
+                    self.downloads.remove(&id);
+                    self.set_toast(error, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
+        lore_core::models::select(&mut self.vault_config, spec.role, spec.id);
+        match self.vault_config.save(&self.vault.config_path()) {
+            Ok(()) => self.set_toast(format!("{} selected", spec.label), false),
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, settings, escape) = ctx.input_mut(|input| {
+        let (open, search, library, jobs, models, settings, escape) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::COMMAND, Key::O),
                 input.consume_key(Modifiers::COMMAND, Key::K),
                 input.consume_key(Modifiers::COMMAND, Key::Num1),
                 input.consume_key(Modifiers::COMMAND, Key::Num2),
+                input.consume_key(Modifiers::COMMAND, Key::Num4),
                 input.consume_key(Modifiers::COMMAND, Key::Num3),
                 input.key_pressed(Key::Escape),
             )
@@ -711,6 +817,9 @@ impl LoreApp {
         }
         if jobs {
             self.screen = Screen::Jobs;
+        }
+        if models {
+            self.screen = Screen::Models;
         }
         if settings {
             self.screen = Screen::Settings;
@@ -948,6 +1057,11 @@ impl LoreApp {
                             Screen::Search,
                             format!("Search  {}K", mod_key()),
                         ),
+                        (
+                            Icon::Models,
+                            Screen::Models,
+                            format!("Models  {}4", mod_key()),
+                        ),
                         (Icon::Jobs, Screen::Jobs, format!("Jobs  {}2", mod_key())),
                     ] {
                         if widgets::rail_button(ui, icon, self.screen == screen)
@@ -1084,6 +1198,7 @@ impl LoreApp {
             Screen::Library => self.library_view(ctx),
             Screen::Jobs => self.jobs_view(ctx),
             Screen::Search => self.search_view(ctx),
+            Screen::Models => self.models_view(ctx),
             Screen::Settings => self.settings_view(ctx),
         }
     }
@@ -1092,6 +1207,7 @@ impl LoreApp {
 impl eframe::App for LoreApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.reap_downloads();
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
 
@@ -1102,8 +1218,9 @@ impl eframe::App for LoreApp {
         self.confirm_dialog(ctx);
         self.draw_toast(ctx);
 
-        if self.jobs.iter().any(|job| job.state == JobState::Running) {
-            ctx.request_repaint_after(Duration::from_millis(120));
+        if self.jobs.iter().any(|job| job.state == JobState::Running) || !self.downloads.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 

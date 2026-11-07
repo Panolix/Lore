@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, CorrectionOp, Hardware, SearchFilters, Store, Vault, VaultConfig, apply_corrections,
     default_vault_root, load_corrections, new_correction, read_blocks, upsert_correction,
@@ -94,6 +95,12 @@ enum Command {
     /// List corrections for a book.
     Corrections { slug: String },
 
+    /// Download, list or select local GGUF models.
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+
     /// Remove a correction, restoring the extracted text.
     Uncorrect {
         slug: String,
@@ -119,6 +126,23 @@ enum Command {
 
     /// Show environment, sidecar and vault diagnostics.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum ModelsCommand {
+    /// Show the catalog, installed models and this machine's recommendations.
+    List,
+    /// Download a model by id, or the recommended set for this hardware.
+    Pull {
+        id: Option<String>,
+        /// Download every recommended model that is missing.
+        #[arg(long)]
+        recommended: bool,
+    },
+    /// Select a downloaded model for its role in this vault.
+    Use { id: String },
+    /// Print the models folder.
+    Dir,
 }
 
 #[tokio::main]
@@ -557,6 +581,119 @@ async fn main() -> CliResult {
                 vault.root().display()
             );
             mcp::serve(vault, store).await?;
+        }
+
+        Command::Models { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let models_dir = models::default_models_dir();
+            let hardware = Hardware::detect();
+
+            match command {
+                ModelsCommand::List => {
+                    let config = VaultConfig::load(&vault.config_path());
+                    let recommended = models::recommended_set(hardware.memory_mb());
+
+                    println!("models       {}", models_dir.display());
+                    println!(
+                        "hardware     {} · {} · {} MiB · {}",
+                        hardware.device_name(),
+                        hardware.backend(),
+                        hardware.memory_mb(),
+                        hardware.os_label()
+                    );
+                    println!(
+                        "recommended  {}",
+                        recommended
+                            .iter()
+                            .map(|spec| spec.id)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+
+                    for role in ModelRole::ALL {
+                        println!("\n{} — {}", role.label(), role.description());
+                        for spec in models::catalog().iter().filter(|spec| spec.role == role) {
+                            let mut marks = Vec::new();
+                            if spec.installed(&models_dir) {
+                                marks.push("installed");
+                            }
+                            if models::selected(&config, role) == spec.id {
+                                marks.push("selected");
+                            }
+                            if recommended.iter().any(|item| item.id == spec.id) {
+                                marks.push("recommended");
+                            }
+                            println!(
+                                "  {:<26} {:>6} MB  {}",
+                                spec.id,
+                                spec.total_size_mb(),
+                                marks.join(" · ")
+                            );
+                        }
+                    }
+                }
+
+                ModelsCommand::Pull { id, recommended } => {
+                    let specs: Vec<&lore_core::ModelSpec> = if recommended {
+                        models::recommended_set(hardware.memory_mb())
+                    } else if let Some(id) = id {
+                        vec![models::by_id(&id).ok_or_else(|| format!("unknown model id '{id}'"))?]
+                    } else {
+                        return Err("provide a model id or --recommended".into());
+                    };
+
+                    std::fs::create_dir_all(&models_dir)?;
+
+                    for spec in specs {
+                        if spec.installed(&models_dir) {
+                            println!("{} already installed", spec.id);
+                            continue;
+                        }
+
+                        println!("downloading {} ({} MB)", spec.label, spec.total_size_mb());
+                        let mut last = 0u64;
+                        let path =
+                            models::download_model(spec, &models_dir, &mut |received, total| {
+                                if received.saturating_sub(last) >= 32 * 1024 * 1024
+                                    || total > 0 && received == total
+                                {
+                                    let percent =
+                                        if total > 0 { received * 100 / total } else { 0 };
+                                    eprint!(
+                                        "\r  {:.1} / {:.1} MB ({percent}%)",
+                                        received as f64 / 1e6,
+                                        total as f64 / 1e6
+                                    );
+                                    last = received;
+                                }
+                            })?;
+                        eprintln!();
+                        println!("  -> {}", path.display());
+                    }
+                }
+
+                ModelsCommand::Use { id } => {
+                    let spec =
+                        models::by_id(&id).ok_or_else(|| format!("unknown model id '{id}'"))?;
+
+                    if !spec.installed(&models_dir) {
+                        return Err(format!(
+                            "{} is not downloaded. Run: lore models pull {}",
+                            spec.id, spec.id
+                        )
+                        .into());
+                    }
+
+                    let mut config = VaultConfig::load(&vault.config_path());
+                    models::select(&mut config, spec.role, spec.id);
+                    config.save(&vault.config_path())?;
+                    println!("{} now uses {}", spec.role.label(), spec.label);
+                }
+
+                ModelsCommand::Dir => {
+                    println!("{}", models_dir.display());
+                }
+            }
         }
 
         Command::Doctor => {

@@ -1,0 +1,437 @@
+//! Local GGUF model catalog, hardware-aware recommendations, and downloads.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::VaultConfig;
+use crate::error::{CoreError, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    Embedding,
+    Caption,
+    Summarizer,
+    Reranker,
+}
+
+impl ModelRole {
+    pub const ALL: [ModelRole; 4] = [
+        ModelRole::Embedding,
+        ModelRole::Caption,
+        ModelRole::Summarizer,
+        ModelRole::Reranker,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ModelRole::Embedding => "Embedding",
+            ModelRole::Caption => "Captioning",
+            ModelRole::Summarizer => "Summaries",
+            ModelRole::Reranker => "Reranking",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            ModelRole::Embedding => "Turns chunks and queries into vectors for semantic search.",
+            ModelRole::Caption => "Describes figures, maps and diagrams from their crops.",
+            ModelRole::Summarizer => "Writes chapter and section summaries from source text.",
+            ModelRole::Reranker => {
+                "Reorders the top search candidates before they reach the agent."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MmprojSpec {
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size_mb: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub role: ModelRole,
+    pub label: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size_mb: u64,
+    /// Minimum accelerator memory in MiB. 0 means it also runs on CPU.
+    pub min_memory_mb: u64,
+    /// 1 = smallest, 3 = best quality that fits.
+    pub tier: u8,
+    pub dim: Option<u32>,
+    pub mmproj: Option<MmprojSpec>,
+    pub notes: &'static str,
+    pub license: &'static str,
+}
+
+impl ModelSpec {
+    pub fn path(&self, models_dir: &Path) -> PathBuf {
+        models_dir.join(self.file)
+    }
+
+    pub fn mmproj_path(&self, models_dir: &Path) -> Option<PathBuf> {
+        self.mmproj.map(|spec| models_dir.join(spec.file))
+    }
+
+    pub fn installed(&self, models_dir: &Path) -> bool {
+        if !self.path(models_dir).is_file() {
+            return false;
+        }
+        self.mmproj_path(models_dir)
+            .map(|path| path.is_file())
+            .unwrap_or(true)
+    }
+
+    pub fn total_size_mb(&self) -> u64 {
+        self.size_mb + self.mmproj.map(|spec| spec.size_mb).unwrap_or(0)
+    }
+
+    pub fn download_url(&self) -> &'static str {
+        self.url
+    }
+}
+
+pub static CATALOG: &[ModelSpec] = &[
+    ModelSpec {
+        id: "qwen3-embedding-0.6b-q8",
+        role: ModelRole::Embedding,
+        label: "Qwen3-Embedding 0.6B",
+        file: "Qwen3-Embedding-0.6B-Q8_0.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf",
+        size_mb: 609,
+        min_memory_mb: 0,
+        tier: 1,
+        dim: Some(1024),
+        mmproj: None,
+        notes: "Fast and multilingual. The safe choice for CPU or small GPUs.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "bge-m3-q8",
+        role: ModelRole::Embedding,
+        label: "BGE-M3",
+        file: "bge-m3-Q8_0.gguf",
+        url: "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf",
+        size_mb: 605,
+        min_memory_mb: 0,
+        tier: 2,
+        dim: Some(1024),
+        mmproj: None,
+        notes: "Strong multilingual baseline with good German retrieval.",
+        license: "MIT",
+    },
+    ModelSpec {
+        id: "qwen3-embedding-4b-q4",
+        role: ModelRole::Embedding,
+        label: "Qwen3-Embedding 4B",
+        file: "Qwen3-Embedding-4B-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-Embedding-4B-GGUF/resolve/main/Qwen3-Embedding-4B-Q4_K_M.gguf",
+        size_mb: 2381,
+        min_memory_mb: 6000,
+        tier: 3,
+        dim: Some(2560),
+        mmproj: None,
+        notes: "Best retrieval quality that comfortably fits a 24 GB card.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "gemma-3-4b-q4",
+        role: ModelRole::Caption,
+        label: "Gemma 3 4B",
+        file: "gemma-3-4b-it-Q4_K_M.gguf",
+        url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
+        size_mb: 2374,
+        min_memory_mb: 0,
+        tier: 2,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-model-f16.gguf",
+            url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/mmproj-model-f16.gguf",
+            size_mb: 811,
+        }),
+        notes: "Runs on CPU too. Solid captions; weaker on dense maps.",
+        license: "Gemma Terms of Use",
+    },
+    ModelSpec {
+        id: "qwen2.5-vl-3b-q4",
+        role: ModelRole::Caption,
+        label: "Qwen2.5-VL 3B",
+        file: "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+        size_mb: 1841,
+        min_memory_mb: 6000,
+        tier: 3,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
+            url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
+            size_mb: 1276,
+        }),
+        notes: "Best small VLM for diagrams and maps. Needs the vision projector.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen2.5-7b-q4",
+        role: ModelRole::Summarizer,
+        label: "Qwen2.5 7B Instruct",
+        file: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        size_mb: 4466,
+        min_memory_mb: 0,
+        tier: 2,
+        dim: None,
+        mmproj: None,
+        notes: "Good summaries; runs on CPU but slowly.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen2.5-14b-q4",
+        role: ModelRole::Summarizer,
+        label: "Qwen2.5 14B Instruct",
+        file: "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        size_mb: 8571,
+        min_memory_mb: 14000,
+        tier: 3,
+        dim: None,
+        mmproj: None,
+        notes: "Best summary quality that fits a 24 GB card.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "bge-reranker-v2-m3-q8",
+        role: ModelRole::Reranker,
+        label: "BGE Reranker v2 m3",
+        file: "bge-reranker-v2-m3-Q8_0.gguf",
+        url: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/bge-reranker-v2-m3-Q8_0.gguf",
+        size_mb: 606,
+        min_memory_mb: 0,
+        tier: 3,
+        dim: None,
+        mmproj: None,
+        notes: "Cross-encoder for the final ranking pass.",
+        license: "Apache-2.0",
+    },
+];
+
+pub fn catalog() -> &'static [ModelSpec] {
+    CATALOG
+}
+
+pub fn by_id(id: &str) -> Option<&'static ModelSpec> {
+    CATALOG.iter().find(|spec| spec.id == id)
+}
+
+/// The best model for this role that fits the available accelerator memory.
+/// Falls back to the smallest model for CPU-only machines.
+pub fn recommended(role: ModelRole, memory_mb: u64) -> &'static ModelSpec {
+    CATALOG
+        .iter()
+        .filter(|spec| spec.role == role && spec.min_memory_mb <= memory_mb)
+        .max_by_key(|spec| spec.tier)
+        .or_else(|| {
+            CATALOG
+                .iter()
+                .filter(|spec| spec.role == role)
+                .min_by_key(|spec| spec.tier)
+        })
+        .expect("every role has at least one model")
+}
+
+pub fn recommended_set(memory_mb: u64) -> Vec<&'static ModelSpec> {
+    ModelRole::ALL
+        .iter()
+        .map(|role| recommended(*role, memory_mb))
+        .collect()
+}
+
+pub fn selected(config: &VaultConfig, role: ModelRole) -> &str {
+    match role {
+        ModelRole::Embedding => &config.embedding_model,
+        ModelRole::Caption => &config.caption_model,
+        ModelRole::Summarizer => &config.summarizer_model,
+        ModelRole::Reranker => &config.reranker_model,
+    }
+}
+
+pub fn select(config: &mut VaultConfig, role: ModelRole, id: &str) {
+    match role {
+        ModelRole::Embedding => config.embedding_model = id.to_string(),
+        ModelRole::Caption => config.caption_model = id.to_string(),
+        ModelRole::Summarizer => config.summarizer_model = id.to_string(),
+        ModelRole::Reranker => config.reranker_model = id.to_string(),
+    }
+}
+
+pub fn default_models_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("LORE_MODELS_DIR") {
+        return PathBuf::from(explicit);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Lore").join("models");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = crate::vault::home_dir() {
+            return home
+                .join("Library")
+                .join("Application Support")
+                .join("Lore")
+                .join("models");
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(data).join("lore").join("models");
+        }
+        if let Some(home) = crate::vault::home_dir() {
+            return home
+                .join(".local")
+                .join("share")
+                .join("lore")
+                .join("models");
+        }
+    }
+
+    PathBuf::from("models")
+}
+
+/// Download a model and its vision projector, if any. Writes to a `.part`
+/// file and renames only after the byte count matches.
+pub fn download_model(
+    spec: &ModelSpec,
+    models_dir: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf> {
+    let path = spec.path(models_dir);
+    download_file(spec.url, &path, spec.size_mb, progress)?;
+
+    if let Some(mmproj) = spec.mmproj {
+        download_file(
+            mmproj.url,
+            &models_dir.join(mmproj.file),
+            mmproj.size_mb,
+            progress,
+        )?;
+    }
+
+    Ok(path)
+}
+
+fn download_file(
+    url: &str,
+    destination: &Path,
+    expected_mb: u64,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
+    if destination.is_file() {
+        return Ok(());
+    }
+
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let response = ureq::get(url)
+        .set("User-Agent", "lore/0.1")
+        .call()
+        .map_err(|error| CoreError::msg(format!("download failed: {error}")))?;
+
+    let total = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
+
+    let extension = destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("bin");
+    let part = destination.with_extension(format!("{extension}.part"));
+
+    let mut file = fs::File::create(&part)?;
+    let mut reader = response.into_reader();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut received = 0u64;
+    let mut last_report = 0u64;
+
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read])?;
+        received += read as u64;
+
+        if received - last_report >= 8 * 1024 * 1024 {
+            progress(received, total);
+            last_report = received;
+        }
+    }
+
+    file.flush()?;
+    drop(file);
+
+    if total > 0 && received != total {
+        let _ = fs::remove_file(&part);
+        return Err(CoreError::msg(format!(
+            "incomplete download: {received} of {total} bytes"
+        )));
+    }
+
+    let _ = fs::remove_file(destination);
+    fs::rename(&part, destination)?;
+    progress(received, total);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique() {
+        let mut ids: Vec<&str> = CATALOG.iter().map(|spec| spec.id).collect();
+        ids.sort_unstable();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(before, ids.len());
+    }
+
+    #[test]
+    fn recommendations_scale_with_memory() {
+        let big = recommended_set(24_000);
+        assert_eq!(big[0].id, "qwen3-embedding-4b-q4");
+        assert_eq!(big[1].id, "qwen2.5-vl-3b-q4");
+        assert_eq!(big[2].id, "qwen2.5-14b-q4");
+
+        let small = recommended_set(0);
+        assert_eq!(small[0].id, "bge-m3-q8");
+        assert_eq!(small[1].id, "gemma-3-4b-q4");
+        assert_eq!(small[2].id, "qwen2.5-7b-q4");
+    }
+
+    #[test]
+    fn installed_checks_projector_too() {
+        let dir = std::env::temp_dir().join(format!("lore-models-{}", std::process::id()));
+        let spec = by_id("qwen2.5-vl-3b-q4").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(spec.path(&dir), b"x").unwrap();
+        assert!(!spec.installed(&dir));
+        fs::write(spec.mmproj_path(&dir).unwrap(), b"x").unwrap();
+        assert!(spec.installed(&dir));
+        let _ = fs::remove_dir_all(dir);
+    }
+}

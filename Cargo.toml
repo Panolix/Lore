@@ -27,6 +27,7 @@ chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2", features = ["json"] }
 
 lore-core = { path = "crates/lore-core" }
 lore-extract = { path = "crates/lore-extract" }

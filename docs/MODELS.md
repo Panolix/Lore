@@ -1,0 +1,68 @@
+# Models
+
+Lore runs GGUF models through **llama.cpp**. There is no Ollama and no system
+service: the app starts `llama-server` only for the stage that needs it and stops
+it afterwards. The model manager decides what is worth downloading for this
+machine.
+
+## Where things live
+
+| | |
+|---|---|
+| Models | `%LOCALAPPDATA%\Lore\models` (Windows), `~/Library/Application Support/Lore/models` (macOS), `~/.local/share/lore/models` (Linux) |
+| Override | `LORE_MODELS_DIR` |
+| llama.cpp | `tools/llama/llama-server.exe`, fetched with `scripts/fetch-llama.ps1` |
+| Selection | `lore.toml` in the vault, one id per role |
+
+## Recommendations
+
+The Models screen and `lore models list` pick the highest-tier model whose
+minimum memory fits the detected accelerator. On a 24 GB RTX 4090 that is:
+
+| Role | Model | Size |
+|---|---|---|
+| Embedding | Qwen3-Embedding 4B (Q4_K_M) | 2.4 GB |
+| Captioning | Qwen2.5-VL 3B + projector | 3.1 GB |
+| Summaries | Qwen2.5 14B Instruct (Q4_K_M) | 8.6 GB |
+| Reranking | BGE Reranker v2 m3 (Q8_0) | 0.6 GB |
+
+Smaller machines fall back to Qwen3-Embedding 0.6B or BGE-M3, Gemma 3 4B, and
+Qwen2.5 7B. CPU-only machines get the CPU-capable set.
+
+Models are run one at a time; 24 GB is enough for any single model in the
+catalog, not for all of them at once.
+
+## Commands
+
+```bash
+lore models list
+lore models dir
+lore models pull qwen3-embedding-4b-q4
+lore models pull --recommended
+lore models use qwen3-embedding-4b-q4
+```
+
+`pull` writes to a `.part` file and only renames after the byte count matches.
+`use` stores the id in `lore.toml` for that role.
+
+## UI
+
+The **Models** screen (`Ctrl/⌘ 4`) shows:
+
+- detected OS, backend and accelerator memory;
+- the recommended set for this machine;
+- every catalog model with licence, size, installed/selected badges;
+- download progress and a Use button.
+
+## Adding a model
+
+Add a `ModelSpec` to `crates/lore-core/src/models.rs`. Verify the URL with a
+`HEAD` request, record the exact byte size, the memory floor, the licence, and
+the role. Embedding models also record their dimension, which the index guard
+will use.
+
+## Licences
+
+Each card shows the model licence. They differ: Gemma uses the Gemma Terms,
+Qwen3-Embedding and Qwen2.5 are Apache-2.0, BGE models are MIT/Apache-2.0.
+Check before sharing generated content.

@@ -53,6 +53,25 @@ impl Hardware {
         }
     }
 
+    /// Accelerator memory in MiB. Zero means CPU-only.
+    pub fn memory_mb(&self) -> u64 {
+        match &self.gpu {
+            Gpu::Nvidia { vram_mb, .. } => *vram_mb,
+            Gpu::AppleSilicon { unified_mb } => *unified_mb,
+            Gpu::None => 0,
+        }
+    }
+
+    pub fn os_label(&self) -> &'static str {
+        if cfg!(target_os = "windows") {
+            "Windows"
+        } else if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            "Linux"
+        }
+    }
+
     /// Starting suggestion for the figure-captioning model, to be confirmed by a bake-off.
     pub fn suggest_caption_model(&self) -> &'static str {
         match &self.gpu {

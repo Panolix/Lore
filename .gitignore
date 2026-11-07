@@ -14,3 +14,7 @@ Thumbs.db
 # Window captures and local source PDFs can contain book pages.
 /*.png
 /*.pdf
+
+# Local inference binaries and GGUF models (large, machine-specific).
+/tools
+/models

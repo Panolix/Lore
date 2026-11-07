@@ -118,6 +118,33 @@ lore eval --min-recall 0.9      # exit code 2 if recall@5 is below 0.9
 Reports **recall@5**, **recall@10** and **MRR**. A copy is in
 `docs/eval.example.jsonl`.
 
+## Models
+
+Lore uses GGUF models through a bundled **llama.cpp** build. No Ollama, no
+system service: a model is started only for the stage that needs it and stopped
+afterwards.
+
+The **Models** screen (`Ctrl/⌘ 4`) shows the catalog, recommends a set for this
+machine's memory, downloads with progress, and stores one model per role.
+
+```bash
+lore models list
+lore models dir
+lore models pull qwen3-embedding-4b-q4
+lore models pull --recommended
+lore models use qwen3-embedding-4b-q4
+```
+
+On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen2.5-VL 3B,
+Qwen2.5 14B and BGE Reranker v2 m3. Smaller machines fall back automatically.
+See `docs/MODELS.md` for the catalog, paths and licences.
+
+Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
+```
+
 ## Corrections
 
 Extraction is never perfect. Corrections live in `books/<slug>/corrections.jsonl`,
