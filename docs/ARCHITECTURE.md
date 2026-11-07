@@ -48,13 +48,15 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
   books/
     <slug>/
       meta.json               # title, subject, grade, language, sha256, tool versions
+      stages.json             # self-describing stage manifest
       source.pdf
-      book.md                 # extraction output, page markers
-      pages.jsonl             # per-page text stats + needs_ocr flags
+      blocks.jsonl            # canonical blocks: id, page, type, bbox, order, text
+      pages.jsonl             # per-page stats, tier and needs_ocr
+      book.md                 # generated view of blocks (+ corrections later)
       pages/page-0001.png     # rendered page images
       figures/                # crops
       figures.json
-      chunks.jsonl
+      chunks.jsonl            # block-derived, citable units
   catalog/
     CATALOG.md
     catalog.json
@@ -67,11 +69,11 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
 
 ```
 PDF
- └─[extract]── book.md, pages.jsonl, pages/*.png     (Python sidecar, PyMuPDF or PaddleOCR-VL)
-   └─[figures]── figures/*.png, figures.json          (Rust + llama.cpp VLM)
-     └─[chunk]── chunks.jsonl                          (Rust, structure-aware)
-       └─[summarize]── catalog/*.json, *.md            (Rust + local LLM)
-         └─[embed]── .folio/index/                     (Rust, LanceDB + Tantivy)
+ └─[extract]── blocks.jsonl, pages.jsonl, book.md, figures/   (Python sidecar)
+   └─[figures]── figures.json                                  (crops from blocks)
+     └─[chunk]── chunks.jsonl                                  (Rust, block-based)
+       └─[summarize]── catalog/*.json, *.md                    (Rust + local LLM)
+         └─[embed]── .folio/index/                             (Rust, FTS5 now; vectors later)
 ```
 
 ## Hardware strategy

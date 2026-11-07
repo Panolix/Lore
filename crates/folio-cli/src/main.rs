@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use folio_core::{AppConfig, Hardware, Store, Vault, VaultConfig, default_vault_root};
-use folio_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
+use folio_core::{
+    AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig, default_vault_root,
+};
+use folio_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -26,7 +28,7 @@ enum Command {
     /// Create a vault and remember it.
     Init { path: Option<PathBuf> },
 
-    /// Add a PDF to the vault and extract it.
+    /// Add a PDF to the vault, extract it, chunk and index it.
     Add {
         pdf: PathBuf,
         #[arg(long)]
@@ -42,6 +44,25 @@ enum Command {
     /// List books in the vault.
     List,
 
+    /// Keyword search across chunks.
+    Search {
+        query: String,
+        /// Restrict to one book (slug).
+        #[arg(long)]
+        book: Option<String>,
+        /// explanation | exercise | solution | summary | vocabulary | assessment | table
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+    },
+
+    /// Rebuild chunks and figures for one book from its extraction output.
+    Rechunk { slug: String },
+
+    /// Rebuild chunks and the keyword index for every book.
+    Reindex,
+
     /// Show environment, sidecar and vault diagnostics.
     Doctor,
 }
@@ -51,7 +72,9 @@ fn main() -> CliResult {
 
     match cli.command {
         Command::Init { path } => {
-            let root = path.unwrap_or_else(default_vault_root);
+            let root = path
+                .or(cli.vault.clone())
+                .unwrap_or_else(default_vault_root);
             let vault = Vault::open(&root)?;
             VaultConfig::default().save(&vault.config_path())?;
 
@@ -92,14 +115,19 @@ fn main() -> CliResult {
 
             let id = ingest(&vault, &store, &sidecar, &request, &mut report)?;
             let book = store.get_book(id)?.ok_or("book vanished after ingest")?;
+            let chunks = store.chunk_count(id)?;
+            let figures = store.figure_count(id)?;
 
             println!();
             println!("{}", book.title);
             println!("  slug    {}", book.slug);
             println!("  status  {}", book.status);
             println!("  pages   {}", book.page_count);
-            println!("  chars   {}", book.char_count);
+            println!("  chunks  {chunks}");
+            println!("  figures {figures}");
             println!("  folder  {}", vault.book_dir(&book.slug).display());
+            println!();
+            println!("try: folio search \"your term\"");
         }
 
         Command::List => {
@@ -113,20 +141,103 @@ fn main() -> CliResult {
             }
 
             println!(
-                "{:<28} {:>6} {:>10}  {:<10} {}",
-                "SLUG", "PAGES", "CHARS", "STATUS", "TITLE"
+                "{:<28} {:>6} {:>7} {:>7}  {:<10} {}",
+                "SLUG", "PAGES", "CHUNKS", "FIGURES", "STATUS", "TITLE"
             );
             for book in books {
                 let slug: String = book.slug.chars().take(28).collect();
+                let chunks = store.chunk_count(book.id).unwrap_or(0);
+                let figures = store.figure_count(book.id).unwrap_or(0);
                 println!(
-                    "{:<28} {:>6} {:>10}  {:<10} {}",
+                    "{:<28} {:>6} {:>7} {:>7}  {:<10} {}",
                     slug,
                     book.page_count,
-                    book.char_count,
+                    chunks,
+                    figures,
                     book.status.as_str(),
                     book.title
                 );
             }
+        }
+
+        Command::Search {
+            query,
+            book,
+            kind,
+            limit,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+
+            let book_id = match &book {
+                Some(slug) => Some(
+                    store
+                        .find_by_slug(slug)?
+                        .ok_or_else(|| format!("no book with slug '{slug}'"))?
+                        .id,
+                ),
+                None => None,
+            };
+
+            let filters = SearchFilters { book_id, kind };
+            let hits = store.search(&query, &filters, limit)?;
+
+            if hits.is_empty() {
+                println!("No matches for '{query}'.");
+                return Ok(());
+            }
+
+            println!("{} hit(s) for '{}'\n", hits.len(), query);
+            for (index, hit) in hits.iter().enumerate() {
+                let location = hit
+                    .section
+                    .as_deref()
+                    .or(hit.chapter.as_deref())
+                    .unwrap_or("(untitled section)");
+                println!(
+                    "{:>2}. {:.2}  {} · p.{} · {}",
+                    index + 1,
+                    hit.score,
+                    hit.book_title,
+                    hit.pages,
+                    hit.kind
+                );
+                println!("    {location}");
+                println!("    {}", hit.snippet.replace('\n', " "));
+                println!();
+            }
+        }
+
+        Command::Rechunk { slug } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&slug)?
+                .ok_or_else(|| format!("no book with slug '{slug}'"))?;
+
+            let count = rechunk(&vault, &store, book.id)?;
+            println!("{}: {count} chunks", book.title);
+        }
+
+        Command::Reindex => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let books = store.list_books()?;
+
+            if books.is_empty() {
+                println!("No books to index.");
+                return Ok(());
+            }
+
+            for book in books {
+                match rechunk(&vault, &store, book.id) {
+                    Ok(count) => println!("{:<28} {:>5} chunks", book.slug, count),
+                    Err(error) => println!("{:<28} failed: {error}", book.slug),
+                }
+            }
+
+            let indexed = store.rebuild_fts()?;
+            println!("\nkeyword index: {indexed} chunks");
         }
 
         Command::Doctor => {
@@ -166,6 +277,9 @@ fn main() -> CliResult {
                 "books        {} total · {} ready · {} working · {} failed",
                 stats.total, stats.ready, stats.working, stats.failed
             );
+            println!("chunks       {}", stats.chunks);
+            println!("figures      {}", stats.figures);
+            println!("fts5         {}", store.fts_enabled());
         }
     }
 
@@ -185,7 +299,10 @@ fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::E
 
 fn report(event: PipelineEvent) {
     match event {
-        PipelineEvent::StageStarted { .. } => eprintln!("→ extracting"),
+        PipelineEvent::StageStarted { stage, .. } => {
+            eprintln!("→ {}", stage.label().to_lowercase())
+        }
+        PipelineEvent::StageFinished { message, .. } => eprintln!("  {message}"),
         PipelineEvent::Extract { event, .. } => match event {
             ExtractEvent::Start { pages, tool, .. } => {
                 eprintln!("  {pages} pages · {}", tool.unwrap_or_default())
@@ -198,14 +315,7 @@ fn report(event: PipelineEvent) {
             ExtractEvent::Warn { page, message, .. } => {
                 eprintln!("\n  ! page {}: {message}", page.unwrap_or(0));
             }
-            ExtractEvent::Done {
-                pages,
-                chars,
-                needs_ocr,
-                ..
-            } => {
-                eprintln!("\n  done: {pages} pages, {chars} chars, {needs_ocr} need OCR");
-            }
+            ExtractEvent::Done { .. } => eprintln!(),
             ExtractEvent::Error { message } => eprintln!("\n  error: {message}"),
         },
         PipelineEvent::Finished { .. } => {}

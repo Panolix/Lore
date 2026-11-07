@@ -1,5 +1,6 @@
 //! Folio domain: vault layout, SQLite state, configuration, hardware detection.
 
+pub mod chunk;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -7,8 +8,11 @@ pub mod hardware;
 pub mod model;
 pub mod vault;
 
+pub use chunk::{
+    Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, read_chunks, read_structure,
+};
 pub use config::{AppConfig, VaultConfig};
-pub use db::{StageRow, Store};
+pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Store};
 pub use error::{CoreError, Result};
 pub use hardware::{Gpu, Hardware};
 pub use model::{Book, BookStatus, Stage, StageStatus};

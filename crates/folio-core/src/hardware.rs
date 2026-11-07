@@ -65,6 +65,19 @@ impl Hardware {
             Gpu::None => "7B · Q4_K_M (slow)",
         }
     }
+
+    /// The model id written into vault settings by "use detected suggestion".
+    pub fn suggested_caption_model_id(&self) -> &'static str {
+        match &self.gpu {
+            Gpu::Nvidia { vram_mb, .. } if *vram_mb >= 20_000 => "qwen3-vl-27b-q4",
+            Gpu::Nvidia { vram_mb, .. } if *vram_mb >= 11_000 => "qwen3-vl-14b-q4",
+            Gpu::Nvidia { .. } => "qwen3-vl-7b-q4",
+            Gpu::AppleSilicon { unified_mb } if *unified_mb >= 48_000 => "qwen3-vl-27b-q4",
+            Gpu::AppleSilicon { unified_mb } if *unified_mb >= 22_000 => "qwen3-vl-14b-q4",
+            Gpu::AppleSilicon { .. } => "qwen3-vl-7b-q4",
+            Gpu::None => "qwen3-vl-7b-q4",
+        }
+    }
 }
 
 fn command(program: &str) -> Command {

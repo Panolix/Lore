@@ -2,49 +2,103 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use egui::{Align, Align2, Color32, Layout, RichText, Stroke, Vec2};
+use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use folio_core::{
-    AppConfig, Book, Hardware, Stage, StageStatus, Store, Vault, VaultConfig, default_vault_root,
+    AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
+    default_vault_root, read_chunks,
 };
 use folio_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
+use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, Icon, pill, section_label, status_colors, truncate};
+use crate::widgets::{self, Icon, pill};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen {
+pub(crate) enum SortBy {
+    Recent,
+    Title,
+    Subject,
+}
+
+impl SortBy {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SortBy::Recent => "Recently added",
+            SortBy::Title => "Title",
+            SortBy::Subject => "Subject",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
     Library,
     Jobs,
+    Search,
     Settings,
 }
 
-struct Detail {
-    book_id: i64,
-    preview: String,
-    text_len: usize,
-    stages: Vec<folio_core::StageRow>,
-    title: String,
-    subject: String,
-    grade: String,
-    language: String,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailTab {
+    Text,
+    Chunks,
+    Figures,
+}
+
+pub(crate) struct Detail {
+    pub book_id: i64,
+    pub tab: DetailTab,
+    pub preview: String,
+    pub text_len: usize,
+    pub stages: Vec<folio_core::StageRow>,
+    pub chunks: Vec<folio_core::Chunk>,
+    pub figures: Vec<FigureRow>,
+    pub title: String,
+    pub subject: String,
+    pub grade: String,
+    pub language: String,
+    pub selected_chunk: Option<usize>,
+    pub open_figure: Option<String>,
+    pub editing: bool,
+}
+
+pub(crate) struct SearchState {
+    pub query: String,
+    pub kind: Option<String>,
+    pub book_id: Option<i64>,
+    pub hits: Vec<SearchHit>,
+    pub selected: Option<usize>,
+    pub elapsed_ms: f32,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            kind: None,
+            book_id: None,
+            hits: Vec::new(),
+            selected: None,
+            elapsed_ms: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum JobState {
+pub(crate) enum JobState {
     Running,
     Done,
     Failed,
 }
 
-struct JobView {
-    run: u64,
-    book_id: Option<i64>,
-    title: String,
-    progress: f32,
-    page: u32,
-    total: u32,
-    state: JobState,
-    message: String,
+pub(crate) struct JobView {
+    pub run: u64,
+    pub title: String,
+    pub progress: f32,
+    pub page: u32,
+    pub total: u32,
+    pub state: JobState,
+    pub message: String,
 }
 
 enum UiEvent {
@@ -55,10 +109,15 @@ enum UiEvent {
         run: u64,
         event: ExtractEvent,
     },
+    StageFinished {
+        run: u64,
+        message: String,
+    },
     Finished {
         run: u64,
         pages: u32,
-        needs_ocr: u32,
+        chunks: usize,
+        figures: usize,
     },
     Ingested {
         run: u64,
@@ -70,31 +129,87 @@ enum UiEvent {
     },
 }
 
-struct Toast {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    Vault,
+    Extraction,
+    Models,
+    Index,
+    Interface,
+    About,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [SettingsSection; 6] = [
+        SettingsSection::Vault,
+        SettingsSection::Extraction,
+        SettingsSection::Models,
+        SettingsSection::Index,
+        SettingsSection::Interface,
+        SettingsSection::About,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Vault => "Vault",
+            SettingsSection::Extraction => "Extraction",
+            SettingsSection::Models => "Models",
+            SettingsSection::Index => "Index",
+            SettingsSection::Interface => "Interface",
+            SettingsSection::About => "About",
+        }
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            SettingsSection::Vault => "Location and storage",
+            SettingsSection::Extraction => "What gets pulled from PDFs",
+            SettingsSection::Models => "Local model ids",
+            SettingsSection::Index => "Search and rebuild",
+            SettingsSection::Interface => "Size and legibility",
+            SettingsSection::About => "Build information",
+        }
+    }
+}
+
+pub(crate) struct Toast {
     text: String,
     error: bool,
     expires_at: f64,
 }
 
-pub struct FolioApp {
-    vault: Vault,
-    store: Store,
-    vault_config: VaultConfig,
-    hardware: Hardware,
-    sidecar: Sidecar,
-    sidecar_probe: Option<String>,
+pub(crate) enum DetailAction {
+    None,
+    OpenFolder,
+    Delete,
+}
 
-    books: Vec<Book>,
-    selected: Option<i64>,
-    detail: Option<Detail>,
-    screen: Screen,
-    filter: String,
-    jobs: Vec<JobView>,
-    next_run: u64,
+pub struct FolioApp {
+    pub(crate) vault: Vault,
+    pub(crate) store: Store,
+    pub(crate) vault_config: VaultConfig,
+    pub(crate) hardware: Hardware,
+    pub(crate) sidecar: Sidecar,
+    pub(crate) sidecar_probe: Option<String>,
+
+    pub(crate) books: Vec<Book>,
+    pub(crate) selected: Option<i64>,
+    pub(crate) detail: Option<Detail>,
+    pub(crate) screen: Screen,
+    pub(crate) sort_by: SortBy,
+    pub(crate) settings_section: SettingsSection,
+    pub(crate) filter: String,
+    pub(crate) jobs: Vec<JobView>,
+    pub(crate) next_run: u64,
+
+    pub(crate) search: SearchState,
+    pub(crate) images: ImageCache,
+    pub(crate) confirm_delete: Option<i64>,
+    pub(crate) focus_search: bool,
+    pub(crate) toast: Option<Toast>,
 
     tx: Sender<UiEvent>,
     rx: Receiver<UiEvent>,
-    toast: Option<Toast>,
 }
 
 impl FolioApp {
@@ -115,6 +230,8 @@ impl FolioApp {
         let _ = store.recover_interrupted_jobs();
 
         let vault_config = VaultConfig::load(&vault.config_path());
+        theme::apply_scale(&cc.egui_ctx, vault_config.ui_scale);
+
         let hardware = Hardware::detect();
         let sidecar = Sidecar::discover();
         let sidecar_probe = probe_summary(&sidecar);
@@ -131,12 +248,18 @@ impl FolioApp {
             selected: None,
             detail: None,
             screen: Screen::Library,
+            sort_by: SortBy::Recent,
+            settings_section: SettingsSection::Vault,
             filter: String::new(),
             jobs: Vec::new(),
             next_run: 1,
+            search: SearchState::default(),
+            images: ImageCache::default(),
+            confirm_delete: None,
+            focus_search: false,
+            toast: None,
             tx,
             rx,
-            toast: None,
         };
         app.reload();
 
@@ -146,74 +269,125 @@ impl FolioApp {
                 app.screen = match screen.as_str() {
                     "jobs" => Screen::Jobs,
                     "settings" => Screen::Settings,
+                    "search" => Screen::Search,
                     _ => Screen::Library,
                 };
             }
             if std::env::var("FOLIO_DEBUG_SELECT_FIRST").is_ok() {
-                if let Some(book) = app.books.first().map(|b| b.id) {
+                if let Some(book) = app.books.first().map(|book| book.id) {
                     app.select(book);
                 }
+            }
+            if let Ok(kind) = std::env::var("FOLIO_DEBUG_TAB") {
+                if let Some(detail) = &mut app.detail {
+                    detail.tab = match kind.as_str() {
+                        "chunks" => DetailTab::Chunks,
+                        "figures" => DetailTab::Figures,
+                        _ => DetailTab::Text,
+                    };
+                }
+            }
+            if let Ok(query) = std::env::var("FOLIO_DEBUG_QUERY") {
+                app.screen = Screen::Search;
+                app.search.query = query;
+                app.run_search();
+            }
+            if let Ok(section) = std::env::var("FOLIO_DEBUG_SETTINGS") {
+                app.settings_section = match section.as_str() {
+                    "extraction" => SettingsSection::Extraction,
+                    "models" => SettingsSection::Models,
+                    "index" => SettingsSection::Index,
+                    "interface" => SettingsSection::Interface,
+                    "about" => SettingsSection::About,
+                    _ => SettingsSection::Vault,
+                };
             }
         }
 
         app
     }
 
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         match self.store.list_books() {
             Ok(books) => {
                 self.books = books;
                 if let Some(id) = self.selected {
-                    if !self.books.iter().any(|b| b.id == id) {
+                    if !self.books.iter().any(|book| book.id == id) {
                         self.selected = None;
                         self.detail = None;
                     }
                 }
             }
-            Err(error) => self.toast_error(error.to_string()),
+            Err(error) => self.set_toast(error.to_string(), true),
         }
     }
 
-    fn select(&mut self, id: i64) {
-        let Some(book) = self.books.iter().find(|b| b.id == id).cloned() else {
+    pub(crate) fn select(&mut self, id: i64) {
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
             return;
         };
 
         let path = self.vault.book_markdown(&book.slug);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let text_len = text.chars().count();
-        let preview: String = text.chars().take(8_000).collect();
+        let preview: String = text.chars().take(12_000).collect();
 
         let stages = self.store.stages(id).unwrap_or_default();
+        let chunks = self.store.chunks(id).unwrap_or_else(|_| {
+            read_chunks(&self.vault.book_dir(&book.slug).join("chunks.jsonl")).unwrap_or_default()
+        });
+        let figures = self.store.figures(id).unwrap_or_default();
 
         self.selected = Some(id);
+        let tab = self
+            .detail
+            .as_ref()
+            .map(|d| d.tab)
+            .unwrap_or(DetailTab::Text);
         self.detail = Some(Detail {
             book_id: id,
+            tab,
             preview,
             text_len,
             stages,
+            chunks,
+            figures,
             title: book.title.clone(),
             subject: book.subject.clone(),
-            grade: book.grade.map(|g| g.to_string()).unwrap_or_default(),
+            grade: book
+                .grade
+                .map(|grade| grade.to_string())
+                .unwrap_or_default(),
             language: book.language.clone(),
+            selected_chunk: None,
+            open_figure: None,
+            editing: false,
         });
     }
 
-    fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
+    pub(crate) fn set_toast(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast {
             text: text.into(),
             error,
-            expires_at: ctx.input(|i| i.time) + 4.5,
+            expires_at: f64::MAX,
         });
     }
 
-    fn toast_error(&mut self, text: impl Into<String>) {
-        // No context available in some call paths; show at the next frame.
-        self.toast = Some(Toast {
-            text: text.into(),
-            error: true,
-            expires_at: f64::MAX,
-        });
+    pub(crate) fn run_search(&mut self) {
+        let started = std::time::Instant::now();
+        let filters = SearchFilters {
+            book_id: self.search.book_id,
+            kind: self.search.kind.clone(),
+        };
+
+        match self.store.search(&self.search.query, &filters, 20) {
+            Ok(hits) => {
+                self.search.selected = if hits.is_empty() { None } else { Some(0) };
+                self.search.hits = hits;
+                self.search.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+            }
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
@@ -222,13 +396,13 @@ impl FolioApp {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 UiEvent::StageStarted { run } => {
-                    if let Some(job) = self.jobs.iter_mut().find(|j| j.run == run) {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.message = "extracting".to_string();
                     }
                     ctx.request_repaint();
                 }
                 UiEvent::Extract { run, event } => {
-                    if let Some(job) = self.jobs.iter_mut().find(|j| j.run == run) {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         match event {
                             ExtractEvent::Start { pages, .. } => job.total = pages,
                             ExtractEvent::Progress { page, total } => {
@@ -248,39 +422,52 @@ impl FolioApp {
                     }
                     ctx.request_repaint();
                 }
+                UiEvent::StageFinished { run, message } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.message = message;
+                    }
+                    ctx.request_repaint();
+                }
                 UiEvent::Finished {
                     run,
                     pages,
-                    needs_ocr,
+                    chunks,
+                    figures,
                 } => {
-                    if let Some(job) = self.jobs.iter_mut().find(|j| j.run == run) {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Done;
                         job.progress = 1.0;
                         job.page = pages;
                         job.total = pages;
-                        job.message = if needs_ocr > 0 {
-                            format!("{pages} pages · {needs_ocr} need OCR")
-                        } else {
-                            format!("{pages} pages")
-                        };
+                        job.message = format!(
+                            "{} · {} · {}",
+                            plural(pages as usize, "page"),
+                            plural(chunks, "chunk"),
+                            plural(figures, "figure")
+                        );
                     }
                     reload = true;
                     ctx.request_repaint();
                 }
                 UiEvent::Ingested { run, book_id } => {
-                    if let Some(job) = self.jobs.iter_mut().find(|j| j.run == run) {
-                        job.book_id = Some(book_id);
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.title = self
+                            .books
+                            .iter()
+                            .find(|book| book.id == book_id)
+                            .map(|book| book.title.clone())
+                            .unwrap_or_else(|| job.title.clone());
                     }
                     reload = true;
                     self.selected = Some(book_id);
                     ctx.request_repaint();
                 }
                 UiEvent::Failed { run, message } => {
-                    if let Some(job) = self.jobs.iter_mut().find(|j| j.run == run) {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Failed;
-                        job.message = truncate(&message, 160);
+                        job.message = widgets::truncate(&message, 160);
                     }
-                    self.toast(ctx, message, true);
+                    self.set_toast(message, true);
                     reload = true;
                 }
             }
@@ -294,10 +481,11 @@ impl FolioApp {
         }
     }
 
-    fn queue_ingest(&mut self, path: PathBuf) {
+    pub(crate) fn queue_ingest(&mut self, path: PathBuf) {
         if !self.sidecar.available() {
-            self.toast_error(
+            self.set_toast(
                 "No Python interpreter found. Set FOLIO_PYTHON or create sidecar/.venv.",
+                true,
             );
             return;
         }
@@ -307,7 +495,7 @@ impl FolioApp {
 
         let title = path
             .file_stem()
-            .and_then(|s| s.to_str())
+            .and_then(|stem| stem.to_str())
             .unwrap_or("Untitled")
             .replace(['_', '-'], " ");
 
@@ -315,8 +503,7 @@ impl FolioApp {
             0,
             JobView {
                 run,
-                book_id: None,
-                title: title.clone(),
+                title,
                 progress: 0.0,
                 page: 0,
                 total: 0,
@@ -328,6 +515,8 @@ impl FolioApp {
         let mut request = IngestRequest::new(&path);
         request.language = self.vault_config.language.clone();
         request.dpi = self.vault_config.dpi;
+        request.page_images = self.vault_config.page_images;
+        request.figures = self.vault_config.figures;
 
         let vault = self.vault.clone();
         let sidecar = self.sidecar.clone();
@@ -349,13 +538,20 @@ impl FolioApp {
                 let mut emit = |event: PipelineEvent| {
                     let mapped = match event {
                         PipelineEvent::StageStarted { .. } => UiEvent::StageStarted { run },
+                        PipelineEvent::StageFinished { message, .. } => {
+                            UiEvent::StageFinished { run, message }
+                        }
                         PipelineEvent::Extract { event, .. } => UiEvent::Extract { run, event },
                         PipelineEvent::Finished {
-                            pages, needs_ocr, ..
+                            pages,
+                            chunks,
+                            figures,
+                            ..
                         } => UiEvent::Finished {
                             run,
                             pages,
-                            needs_ocr,
+                            chunks,
+                            figures,
                         },
                         PipelineEvent::Failed { message, .. } => UiEvent::Failed { run, message },
                     };
@@ -379,7 +575,7 @@ impl FolioApp {
         });
     }
 
-    fn add_book_dialog(&mut self) {
+    pub(crate) fn add_book_dialog(&mut self) {
         let picked = rfd::FileDialog::new()
             .set_title("Add a book")
             .add_filter("PDF", &["pdf"])
@@ -390,7 +586,7 @@ impl FolioApp {
         }
     }
 
-    fn switch_vault(&mut self, root: PathBuf) {
+    pub(crate) fn switch_vault(&mut self, root: PathBuf) {
         match Vault::open(&root) {
             Ok(vault) => match Store::open(vault.db_path()) {
                 Ok(store) => {
@@ -405,13 +601,146 @@ impl FolioApp {
                     config.remember_vault(self.vault.root());
                     let _ = config.save();
                 }
-                Err(error) => self.toast_error(error.to_string()),
+                Err(error) => self.set_toast(error.to_string(), true),
             },
-            Err(error) => self.toast_error(error.to_string()),
+            Err(error) => self.set_toast(error.to_string(), true),
         }
     }
 
-    // ------------------------------------------------------------- chrome
+    pub(crate) fn delete_book(&mut self, id: i64) {
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+            return;
+        };
+
+        if let Err(error) = self.store.delete_book(id) {
+            self.set_toast(error.to_string(), true);
+            return;
+        }
+
+        let _ = std::fs::remove_dir_all(self.vault.book_dir(&book.slug));
+        self.selected = None;
+        self.detail = None;
+        self.images = ImageCache::default();
+        self.reload();
+        self.set_toast(format!("Removed “{}”", book.title), false);
+    }
+
+    pub(crate) fn rebuild_index(&mut self) {
+        match self.store.rebuild_fts() {
+            Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} chunks"), false),
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let (open, search, library, jobs, settings, escape) = ctx.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::COMMAND, Key::O),
+                input.consume_key(Modifiers::COMMAND, Key::K),
+                input.consume_key(Modifiers::COMMAND, Key::Num1),
+                input.consume_key(Modifiers::COMMAND, Key::Num2),
+                input.consume_key(Modifiers::COMMAND, Key::Num3),
+                input.key_pressed(Key::Escape),
+            )
+        });
+
+        if open {
+            self.add_book_dialog();
+        }
+        if search {
+            self.screen = Screen::Search;
+            self.focus_search = true;
+        }
+        if library {
+            self.screen = Screen::Library;
+        }
+        if jobs {
+            self.screen = Screen::Jobs;
+        }
+        if settings {
+            self.screen = Screen::Settings;
+        }
+        if escape {
+            let mut consumed = false;
+            if let Some(detail) = &mut self.detail {
+                if detail.open_figure.take().is_some() {
+                    consumed = true;
+                }
+            }
+            if !consumed && self.confirm_delete.is_some() {
+                self.confirm_delete = None;
+            } else if !consumed {
+                self.selected = None;
+                self.detail = None;
+            }
+        }
+
+        if self.screen == Screen::Library && !ctx.wants_keyboard_input() {
+            let (up, down) = ctx.input(|input| {
+                (
+                    input.key_pressed(Key::ArrowUp),
+                    input.key_pressed(Key::ArrowDown),
+                )
+            });
+            if down {
+                self.cycle_selection(1);
+            }
+            if up {
+                self.cycle_selection(-1);
+            }
+        }
+    }
+
+    fn cycle_selection(&mut self, delta: isize) {
+        if self.books.is_empty() {
+            return;
+        }
+
+        let current = self
+            .selected
+            .and_then(|id| self.books.iter().position(|book| book.id == id));
+
+        let next = match current {
+            Some(index) => {
+                ((index as isize + delta).rem_euclid(self.books.len() as isize)) as usize
+            }
+            None => {
+                if delta < 0 {
+                    self.books.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+
+        let id = self.books[next].id;
+        self.select(id);
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+
+        for path in dropped {
+            let is_pdf = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+            if is_pdf {
+                self.queue_ingest(path);
+                self.screen = Screen::Jobs;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- chrome
 
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
@@ -437,42 +766,58 @@ impl FolioApp {
                     );
                     ui.add_space(14.0);
                     ui.label(
-                        RichText::new(truncate(&short_path(self.vault.root()), 52))
+                        RichText::new(widgets::truncate(&short_path(self.vault.root()), 46))
                             .size(10.5)
                             .color(theme::TEXT_SOFT),
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let add = egui::Button::new(
-                            RichText::new("Add book").size(12.5).color(Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT);
-
-                        if ui.add(add).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Add book").size(12.5).color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT),
+                            )
+                            .clicked()
+                        {
                             self.add_book_dialog();
                         }
 
-                        ui.add_space(6.0);
-                        let (fg, bg) = (theme::TEXT_MUTED, theme::PANEL);
-                        pill(ui, self.hardware.backend(), fg, bg);
+                        ui.add_space(4.0);
+
+                        let search = egui::Button::new(
+                            RichText::new(format!("Search   {}K", mod_key()))
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .fill(theme::PANEL);
+
+                        if ui.add(search).clicked() {
+                            self.screen = Screen::Search;
+                            self.focus_search = true;
+                        }
+
+                        pill(ui, self.hardware.backend(), theme::TEXT_MUTED, theme::PANEL);
                     });
                 });
             });
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
+        let stats = self.store.stats().unwrap_or_default();
+
         let running = self
             .jobs
             .iter()
-            .find(|j| j.state == JobState::Running)
-            .map(|j| format!("Extracting {} · {}/{} pages", j.title, j.page, j.total));
+            .find(|job| job.state == JobState::Running)
+            .map(|job| format!("{} · {}/{} pages", job.title, job.page, job.total));
 
         let left = running.unwrap_or_else(|| {
-            let stats = self.store.stats().unwrap_or_default();
             if stats.failed > 0 {
                 format!("{} books · {} need attention", stats.total, stats.failed)
             } else {
-                format!("{} books in vault", stats.total)
+                format!("{} books · {} chunks", stats.total, stats.chunks)
             }
         });
 
@@ -485,12 +830,12 @@ impl FolioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let color = if self.jobs.iter().any(|j| j.state == JobState::Running) {
+                    let busy = self.jobs.iter().any(|job| job.state == JobState::Running);
+                    ui.label(RichText::new(left).size(10.5).color(if busy {
                         theme::ACCENT
                     } else {
                         theme::TEXT_SOFT
-                    };
-                    ui.label(RichText::new(left).size(10.5).color(color));
+                    }));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -500,7 +845,17 @@ impl FolioApp {
                         );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(truncate(&self.hardware.device_name(), 42))
+                            RichText::new(format!(
+                                "{} · {}",
+                                plural(stats.chunks, "chunk"),
+                                plural(stats.figures, "figure")
+                            ))
+                            .size(10.5)
+                            .color(theme::TEXT_SOFT),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(widgets::truncate(&self.hardware.device_name(), 34))
                                 .size(10.5)
                                 .color(theme::TEXT_SOFT),
                         );
@@ -517,25 +872,36 @@ impl FolioApp {
             .show(ctx, |ui| {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
-                    if widgets::rail_button(ui, Icon::Library, self.screen == Screen::Library)
-                        .on_hover_text("Library")
-                        .clicked()
-                    {
-                        self.screen = Screen::Library;
-                    }
-                    ui.add_space(4.0);
-                    if widgets::rail_button(ui, Icon::Jobs, self.screen == Screen::Jobs)
-                        .on_hover_text("Jobs")
-                        .clicked()
-                    {
-                        self.screen = Screen::Jobs;
+                    for (icon, screen, label) in [
+                        (
+                            Icon::Library,
+                            Screen::Library,
+                            format!("Library  {}1", mod_key()),
+                        ),
+                        (
+                            Icon::Search,
+                            Screen::Search,
+                            format!("Search  {}K", mod_key()),
+                        ),
+                        (Icon::Jobs, Screen::Jobs, format!("Jobs  {}2", mod_key())),
+                    ] {
+                        if widgets::rail_button(ui, icon, self.screen == screen)
+                            .on_hover_text(label)
+                            .clicked()
+                        {
+                            self.screen = screen;
+                            if screen == Screen::Search {
+                                self.focus_search = true;
+                            }
+                        }
+                        ui.add_space(4.0);
                     }
                 });
 
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                     ui.add_space(12.0);
                     if widgets::rail_button(ui, Icon::Settings, self.screen == Screen::Settings)
-                        .on_hover_text("Settings")
+                        .on_hover_text(format!("Settings  {}3", mod_key()))
                         .clicked()
                     {
                         self.screen = Screen::Settings;
@@ -544,641 +910,71 @@ impl FolioApp {
             });
     }
 
-    // ------------------------------------------------------------ screens
-
-    fn library(&mut self, ctx: &egui::Context) {
-        if self.selected.is_some() {
-            self.detail_panel(ctx);
-        }
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(22, 16)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Library").size(19.0).strong());
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("{}", self.books.len()))
-                            .size(11.0)
-                            .color(theme::TEXT_SOFT),
-                    );
-                });
-                ui.add_space(10.0);
-
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter by title, subject or slug…")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(10.0);
-
-                if self.books.is_empty() {
-                    self.empty_library(ui);
-                    return;
-                }
-
-                let needle = self.filter.trim().to_lowercase();
-                let visible: Vec<i64> = self
-                    .books
-                    .iter()
-                    .filter(|book| {
-                        needle.is_empty()
-                            || book.title.to_lowercase().contains(&needle)
-                            || book.subject.to_lowercase().contains(&needle)
-                            || book.slug.contains(&needle)
-                    })
-                    .map(|book| book.id)
-                    .collect();
-
-                if visible.is_empty() {
-                    ui.add_space(30.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("Nothing matches that filter")
-                                .size(12.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    return;
-                }
-
-                let mut clicked = None;
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for id in visible {
-                            let Some(book) = self.books.iter().find(|b| b.id == id) else {
-                                continue;
-                            };
-                            let response = widgets::book_row(ui, book, self.selected == Some(id));
-                            if response.clicked() {
-                                clicked = Some(id);
-                            }
-                        }
-                    });
-
-                if let Some(id) = clicked {
-                    self.select(id);
-                }
-            });
-    }
-
-    fn empty_library(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(50.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("Your vault is empty")
-                    .size(16.0)
-                    .color(theme::TEXT),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Add PDF workbooks and textbooks. Folio extracts text and page images,\n\
-                     then builds a searchable, citable layer for lesson planning.",
-                )
-                .size(12.0)
-                .color(theme::TEXT_MUTED),
-            );
-            ui.add_space(18.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Add your first book")
-                            .size(13.0)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(theme::ACCENT),
-                )
-                .clicked()
-            {
-                self.add_book_dialog();
-            }
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("or drop PDFs anywhere in this window")
-                    .size(10.5)
-                    .color(theme::TEXT_SOFT),
-            );
-        });
-    }
-
-    fn detail_panel(&mut self, ctx: &egui::Context) {
-        let Some(mut detail) = self.detail.take() else {
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_delete else {
             return;
         };
-        let Some(book) = self.books.iter().find(|b| b.id == detail.book_id).cloned() else {
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+            self.confirm_delete = None;
             return;
         };
 
-        let mut close = false;
-        let mut reveal_folder = false;
-        let mut save = false;
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancel = false;
 
-        egui::SidePanel::right("detail")
-            .exact_width(410.0)
+        egui::Window::new("Remove book")
+            .open(&mut open)
+            .collapsible(false)
             .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG_APP)
-                    .inner_margin(egui::Margin::same(16)),
-            )
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    section_label(ui, "Book");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-
-                ui.label(RichText::new(&book.title).size(17.0).strong());
-                ui.add_space(2.0);
+                ui.set_max_width(360.0);
                 ui.label(
-                    RichText::new(book.meta_line())
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    let (fg, bg) = status_colors(book.status);
-                    pill(ui, book.status.label(), fg, bg);
-                    if ui.button("Open folder").clicked() {
-                        reveal_folder = true;
-                    }
-                });
-
-                ui.add_space(14.0);
-                section_label(ui, "Pipeline");
-                ui.add_space(2.0);
-
-                for stage in Stage::ALL {
-                    let run = detail.stages.iter().find(|s| s.stage == stage);
-                    let status = run.map(|r| r.status).unwrap_or(StageStatus::Pending);
-                    let (fg, bg) = widgets::stage_colors(status);
-
-                    ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 3.0, fg);
-                        ui.label(RichText::new(stage.label()).size(11.5).color(theme::TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            pill(ui, status.as_str(), fg, bg);
-                        });
-                    });
-
-                    if let Some(message) = run.and_then(|r| r.message.as_deref()) {
-                        ui.label(
-                            RichText::new(truncate(message, 74))
-                                .size(10.0)
-                                .color(theme::TEXT_SOFT),
-                        );
-                    }
-                }
-
-                ui.add_space(14.0);
-                section_label(ui, "Metadata");
-                ui.add_space(4.0);
-
-                egui::Grid::new("meta-grid")
-                    .num_columns(2)
-                    .spacing([10.0, 7.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Title").size(11.0).color(theme::TEXT_MUTED));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut detail.title)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
-
-                        ui.label(RichText::new("Subject").size(11.0).color(theme::TEXT_MUTED));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut detail.subject)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
-
-                        ui.label(RichText::new("Grade").size(11.0).color(theme::TEXT_MUTED));
-                        ui.add(egui::TextEdit::singleline(&mut detail.grade).desired_width(60.0));
-                        ui.end_row();
-
-                        ui.label(
-                            RichText::new("Language")
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut detail.language).desired_width(60.0),
-                        );
-                        ui.end_row();
-                    });
-
-                ui.add_space(6.0);
-                if ui.button("Save metadata").clicked() {
-                    save = true;
-                }
-
-                ui.add_space(14.0);
-                section_label(ui, "Extracted text");
-                ui.label(
-                    RichText::new(format!(
-                        "{} characters · showing first {}",
-                        detail.text_len,
-                        detail.preview.chars().count()
-                    ))
-                    .size(10.0)
-                    .color(theme::TEXT_SOFT),
+                    RichText::new(format!("Remove “{}” from the vault?", book.title)).size(13.0),
                 );
                 ui.add_space(4.0);
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if detail.preview.trim().is_empty() {
-                            ui.label(
-                                RichText::new("No extraction output yet.")
-                                    .size(11.0)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                        } else {
-                            ui.add(egui::Label::new(
-                                RichText::new(&detail.preview)
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::TEXT_MUTED),
-                            ));
-                        }
-                    });
-            });
-
-        if reveal_folder {
-            reveal(&self.vault.book_dir(&book.slug));
-        }
-
-        if save {
-            let grade = detail.grade.trim().parse::<u8>().ok();
-            match self.store.update_book_meta(
-                book.id,
-                detail.title.trim(),
-                detail.subject.trim(),
-                grade,
-                detail.language.trim(),
-            ) {
-                Ok(()) => {
-                    self.reload();
-                    self.select(book.id);
-                    let ctx = ctx.clone();
-                    self.toast(&ctx, "Metadata saved", false);
-                }
-                Err(error) => self.toast_error(error.to_string()),
-            }
-        }
-
-        if close {
-            self.selected = None;
-            self.detail = None;
-            return;
-        }
-
-        self.detail = Some(detail);
-    }
-
-    fn jobs(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(22, 16)),
-            )
-            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "This deletes the extracted files and the search index for this book. \
+                         The original PDF outside the vault is untouched.",
+                    )
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Jobs").size(19.0).strong());
-                    let running = self
-                        .jobs
-                        .iter()
-                        .filter(|j| j.state == JobState::Running)
-                        .count();
-                    if running > 0 {
-                        ui.label(
-                            RichText::new(format!("{running} running"))
-                                .size(11.0)
-                                .color(theme::ACCENT),
-                        );
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !self.jobs.is_empty() && ui.button("Clear finished").clicked() {
-                            self.jobs.retain(|j| j.state == JobState::Running);
-                        }
-                    });
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Remove").size(12.0).color(Color32::WHITE),
+                            )
+                            .fill(theme::RED),
+                        )
+                        .clicked()
+                    {
+                        confirmed = true;
+                    }
                 });
-                ui.add_space(12.0);
-
-                if self.jobs.is_empty() {
-                    ui.add_space(60.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No jobs yet").size(15.0).color(theme::TEXT));
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Add a book and extraction will run here.")
-                                .size(11.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    return;
-                }
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for job in &self.jobs {
-                            widgets::card(ui, |ui| {
-                                ui.set_width(ui.available_width());
-
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&job.title).size(13.5).color(theme::TEXT),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let (label, fg, bg) = match job.state {
-                                            JobState::Running => {
-                                                ("RUNNING", theme::ACCENT, theme::ACCENT_SOFT)
-                                            }
-                                            JobState::Done => (
-                                                "DONE",
-                                                theme::GREEN,
-                                                Color32::from_rgba_unmultiplied(
-                                                    0x22, 0xc5, 0x5e, 0x1f,
-                                                ),
-                                            ),
-                                            JobState::Failed => (
-                                                "FAILED",
-                                                theme::RED,
-                                                Color32::from_rgba_unmultiplied(
-                                                    0xef, 0x44, 0x44, 0x24,
-                                                ),
-                                            ),
-                                        };
-                                        pill(ui, label, fg, bg);
-                                    });
-                                });
-
-                                ui.add_space(8.0);
-                                let color = match job.state {
-                                    JobState::Running => theme::ACCENT,
-                                    JobState::Done => theme::GREEN,
-                                    JobState::Failed => theme::RED,
-                                };
-                                widgets::progress_bar(ui, job.progress, color);
-                                ui.add_space(6.0);
-
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&job.message)
-                                            .size(10.5)
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if job.total > 0 {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{}/{} pages",
-                                                    job.page, job.total
-                                                ))
-                                                .size(10.5)
-                                                .color(theme::TEXT_SOFT),
-                                            );
-                                        }
-                                    });
-                                });
-                            });
-                            ui.add_space(8.0);
-                        }
-                    });
-            });
-    }
-
-    fn settings(&mut self, ctx: &egui::Context) {
-        let mut change_vault = false;
-        let mut reveal_vault = false;
-        let mut reprobe = false;
-        let mut save_models = false;
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(22, 16)),
-            )
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Settings").size(19.0).strong());
-                ui.add_space(12.0);
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_label(ui, "Vault");
-                            ui.label(
-                                RichText::new(self.vault.root().display().to_string())
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(theme::TEXT),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(
-                                    "Plain folder. Markdown and JSON are the master copy; \
-                                 .folio/ holds rebuildable caches.",
-                                )
-                                .size(10.5)
-                                .color(theme::TEXT_MUTED),
-                            );
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Change vault…").clicked() {
-                                    change_vault = true;
-                                }
-                                if ui.button("Open folder").clicked() {
-                                    reveal_vault = true;
-                                }
-                            });
-                        });
-
-                        ui.add_space(10.0);
-
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_label(ui, "Hardware");
-                            kv(ui, "GPU", &self.hardware.device_name());
-                            kv(ui, "Backend", self.hardware.backend());
-                            kv(ui, "CPU", &format!("{} cores", self.hardware.cpu_cores));
-                            kv(
-                                ui,
-                                "Suggested caption model",
-                                self.hardware.suggest_caption_model(),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(
-                                    "CUDA on Windows, Metal on Apple Silicon. Both are selected at \
-                                 compile time; the backend above reflects this build's target.",
-                                )
-                                .size(10.0)
-                                .color(theme::TEXT_SOFT),
-                            );
-                        });
-
-                        ui.add_space(10.0);
-
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_label(ui, "Extraction sidecar");
-                            kv(ui, "Folder", &self.sidecar.dir().display().to_string());
-                            kv(ui, "Python", &self.sidecar.python().display().to_string());
-                            let (fg, bg) = if self.sidecar.available() {
-                                (
-                                    theme::GREEN,
-                                    Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 0x1f),
-                                )
-                            } else {
-                                (
-                                    theme::RED,
-                                    Color32::from_rgba_unmultiplied(0xef, 0x44, 0x44, 0x24),
-                                )
-                            };
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Status").size(11.0).color(theme::TEXT_MUTED),
-                                );
-                                pill(
-                                    ui,
-                                    if self.sidecar.available() {
-                                        "available"
-                                    } else {
-                                        "missing"
-                                    },
-                                    fg,
-                                    bg,
-                                );
-                            });
-                            if let Some(probe) = &self.sidecar_probe {
-                                ui.label(RichText::new(probe).size(10.5).color(theme::TEXT_MUTED));
-                            }
-                            ui.add_space(8.0);
-                            if ui.button("Check again").clicked() {
-                                reprobe = true;
-                            }
-                        });
-
-                        ui.add_space(10.0);
-
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_label(ui, "Models");
-                            egui::Grid::new("model-grid")
-                                .num_columns(2)
-                                .spacing([10.0, 7.0])
-                                .show(ui, |ui| {
-                                    model_row(
-                                        ui,
-                                        "Captioning",
-                                        &mut self.vault_config.caption_model,
-                                    );
-                                    model_row(
-                                        ui,
-                                        "Summaries",
-                                        &mut self.vault_config.summarizer_model,
-                                    );
-                                    model_row(
-                                        ui,
-                                        "Embeddings",
-                                        &mut self.vault_config.embedding_model,
-                                    );
-                                    model_row(
-                                        ui,
-                                        "Reranker",
-                                        &mut self.vault_config.reranker_model,
-                                    );
-                                });
-                            ui.add_space(8.0);
-                            if ui.button("Save models").clicked() {
-                                save_models = true;
-                            }
-                        });
-
-                        ui.add_space(10.0);
-
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_label(ui, "About");
-                            kv(ui, "Version", env!("CARGO_PKG_VERSION"));
-                            kv(ui, "Extraction", "PyMuPDF (sidecar)");
-                            kv(ui, "Store", "SQLite · rebuildable");
-                        });
-                    });
             });
 
-        if change_vault {
-            if let Some(root) = rfd::FileDialog::new()
-                .set_title("Choose a vault folder")
-                .pick_folder()
-            {
-                self.switch_vault(root);
-            }
-        }
-        if reveal_vault {
-            reveal(self.vault.root());
-        }
-        if reprobe {
-            self.sidecar = Sidecar::discover();
-            self.sidecar_probe = probe_summary(&self.sidecar);
-        }
-        if save_models {
-            match self.vault_config.save(&self.vault.config_path()) {
-                Ok(()) => {
-                    let ctx = ctx.clone();
-                    self.toast(&ctx, "Models saved", false);
-                }
-                Err(error) => self.toast_error(error.to_string()),
-            }
-        }
-    }
-
-    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|file| file.path.clone())
-                .collect()
-        });
-
-        for path in dropped {
-            let is_pdf = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case("pdf"))
-                .unwrap_or(false);
-            if is_pdf {
-                self.queue_ingest(path);
-            }
+        if confirmed {
+            self.delete_book(id);
+            self.confirm_delete = None;
+        } else if cancel || !open {
+            self.confirm_delete = None;
         }
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
+        let now = ctx.input(|input| input.time);
 
-        // Errors can be raised from paths without a context; give them a clock now.
         if let Some(toast) = &mut self.toast {
             if toast.expires_at == f64::MAX {
-                toast.expires_at = now + 6.0;
+                toast.expires_at = now + 4.5;
             }
         }
 
@@ -1217,26 +1013,31 @@ impl FolioApp {
 
         ctx.request_repaint_after(Duration::from_millis(200));
     }
+
+    fn dispatch(&mut self, ctx: &egui::Context) {
+        match self.screen {
+            Screen::Library => self.library_view(ctx),
+            Screen::Jobs => self.jobs_view(ctx),
+            Screen::Search => self.search_view(ctx),
+            Screen::Settings => self.settings_view(ctx),
+        }
+    }
 }
 
 impl eframe::App for FolioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
         self.handle_dropped_files(ctx);
+        self.shortcuts(ctx);
 
         self.top_bar(ctx);
         self.status_bar(ctx);
         self.rail(ctx);
-
-        match self.screen {
-            Screen::Library => self.library(ctx),
-            Screen::Jobs => self.jobs(ctx),
-            Screen::Settings => self.settings(ctx),
-        }
-
+        self.dispatch(ctx);
+        self.confirm_dialog(ctx);
         self.draw_toast(ctx);
 
-        if self.jobs.iter().any(|j| j.state == JobState::Running) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
@@ -1246,20 +1047,23 @@ impl eframe::App for FolioApp {
     }
 }
 
-fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(key).size(10.5).color(theme::TEXT_SOFT));
-        ui.label(RichText::new(value).size(11.0).color(theme::TEXT));
-    });
+pub(crate) fn mod_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    }
 }
 
-fn model_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.label(RichText::new(label).size(11.0).color(theme::TEXT_MUTED));
-    ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
-    ui.end_row();
+pub(crate) fn plural(count: usize, singular: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {singular}s")
+    }
 }
 
-fn probe_summary(sidecar: &Sidecar) -> Option<String> {
+pub(crate) fn probe_summary(sidecar: &Sidecar) -> Option<String> {
     match sidecar.probe() {
         Ok(probe) => Some(format!(
             "Python {} · PyMuPDF {}",
@@ -1270,20 +1074,18 @@ fn probe_summary(sidecar: &Sidecar) -> Option<String> {
     }
 }
 
-fn short_path(path: &Path) -> String {
-    let parts: Vec<String> = path
+pub(crate) fn short_path(path: &Path) -> String {
+    let mut parts: Vec<String> = path
         .components()
         .rev()
         .take(2)
         .map(|component| component.as_os_str().to_string_lossy().to_string())
         .collect();
-
-    let mut parts = parts;
     parts.reverse();
     parts.join("/")
 }
 
-fn reveal(path: &Path) {
+pub(crate) fn reveal(path: &Path) {
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("explorer").arg(path).spawn();

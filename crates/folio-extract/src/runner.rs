@@ -34,6 +34,7 @@ pub enum SidecarError {
 pub struct ExtractOptions {
     pub dpi: u32,
     pub render_pages: bool,
+    pub figures: bool,
 }
 
 impl Default for ExtractOptions {
@@ -41,6 +42,7 @@ impl Default for ExtractOptions {
         Self {
             dpi: 140,
             render_pages: true,
+            figures: true,
         }
     }
 }
@@ -172,6 +174,9 @@ impl Sidecar {
 
         if !opts.render_pages {
             command.arg("--no-page-images");
+        }
+        if !opts.figures {
+            command.arg("--no-figures");
         }
 
         #[cfg(target_os = "windows")]

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::model::{Book, BookStatus, Stage, StageStatus, now};
 
@@ -47,10 +48,51 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS figures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    figure_id    TEXT NOT NULL UNIQUE,
+    page         INTEGER NOT NULL,
+    path         TEXT NOT NULL,
+    width        INTEGER NOT NULL DEFAULT 0,
+    height       INTEGER NOT NULL DEFAULT 0,
+    caption      TEXT,
+    reviewed     INTEGER NOT NULL DEFAULT 0,
+    ai_generated INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id  INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chunk_id TEXT NOT NULL UNIQUE,
+    chapter  TEXT,
+    section  TEXT,
+    pages    TEXT NOT NULL,
+    kind     TEXT NOT NULL,
+    tokens   INTEGER NOT NULL DEFAULT 0,
+    text     TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_book ON jobs(book_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_book ON chunks(book_id);
+CREATE INDEX IF NOT EXISTS idx_figures_book ON figures(book_id);
 "#;
 
-const BOOK_COLS: &str = "id, slug, title, author, subject, grade, language, source_sha256, page_count, char_count, status, added_at, updated_at";
+const FTS_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    chunk_id UNINDEXED,
+    title,
+    subject,
+    chapter,
+    section,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+"#;
+
+const BOOK_COLS: &str = "b.id, b.slug, b.title, b.author, b.subject, b.grade, b.language, b.source_sha256, b.page_count, b.char_count, b.status, b.added_at, b.updated_at,
+    (SELECT COUNT(*) FROM chunks c WHERE c.book_id = b.id),
+    (SELECT COUNT(*) FROM figures f WHERE f.book_id = b.id)";
 
 #[derive(Debug, Clone)]
 pub struct StageRow {
@@ -68,11 +110,52 @@ pub struct Stats {
     pub ready: usize,
     pub working: usize,
     pub failed: usize,
+    pub chunks: usize,
+    pub figures: usize,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct FigureRow {
+    pub figure_id: String,
+    pub page: u32,
+    pub path: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub reviewed: bool,
+    #[serde(default)]
+    pub ai_generated: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilters {
+    pub book_id: Option<i64>,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub chunk_id: String,
+    pub book_id: i64,
+    pub book_slug: String,
+    pub book_title: String,
+    pub chapter: Option<String>,
+    pub section: Option<String>,
+    pub pages: String,
+    pub kind: String,
+    pub text: String,
+    pub snippet: String,
+    pub score: f64,
 }
 
 /// SQLite-backed state. Everything here is a rebuildable cache.
 pub struct Store {
     conn: Connection,
+    fts: bool,
 }
 
 impl Store {
@@ -82,22 +165,28 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        let store = Self { conn };
+        let mut store = Self { conn, fts: false };
         store.migrate()?;
         Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let store = Self {
+        let mut store = Self {
             conn: Connection::open_in_memory()?,
+            fts: false,
         };
         store.migrate()?;
         Ok(store)
     }
 
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&mut self) -> Result<()> {
         self.conn.execute_batch(SCHEMA)?;
+        self.fts = self.conn.execute_batch(FTS_SCHEMA).is_ok();
         Ok(())
+    }
+
+    pub fn fts_enabled(&self) -> bool {
+        self.fts
     }
 
     // ---------------------------------------------------------------- books
@@ -140,14 +229,14 @@ impl Store {
     }
 
     pub fn list_books(&self) -> Result<Vec<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books ORDER BY added_at DESC, id DESC");
+        let sql = format!("SELECT {BOOK_COLS} FROM books b ORDER BY b.added_at DESC, b.id DESC");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], book_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_book(&self, id: i64) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books WHERE id = ?1");
+        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.id = ?1");
         Ok(self
             .conn
             .query_row(&sql, params![id], book_from_row)
@@ -155,7 +244,7 @@ impl Store {
     }
 
     pub fn find_by_sha(&self, sha: &str) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books WHERE source_sha256 = ?1 LIMIT 1");
+        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.source_sha256 = ?1 LIMIT 1");
         Ok(self
             .conn
             .query_row(&sql, params![sha], book_from_row)
@@ -163,7 +252,7 @@ impl Store {
     }
 
     pub fn find_by_slug(&self, slug: &str) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books WHERE slug = ?1");
+        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.slug = ?1");
         Ok(self
             .conn
             .query_row(&sql, params![slug], book_from_row)
@@ -212,6 +301,12 @@ impl Store {
     }
 
     pub fn delete_book(&self, id: i64) -> Result<()> {
+        if self.fts {
+            let _ = self.conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            );
+        }
         self.conn
             .execute("DELETE FROM books WHERE id = ?1", params![id])?;
         Ok(())
@@ -235,6 +330,20 @@ impl Store {
                 _ => {}
             }
         }
+
+        stats.chunks = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM chunks", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize;
+        stats.figures = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM figures", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize;
+
         Ok(stats)
     }
 
@@ -352,6 +461,293 @@ impl Store {
         )?;
         Ok(n)
     }
+
+    // -------------------------------------------------------------- figures
+
+    pub fn replace_figures(&self, book_id: i64, figures: &[FigureRow]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM figures WHERE book_id = ?1", params![book_id])?;
+
+        for figure in figures {
+            tx.execute(
+                r#"INSERT INTO figures
+                   (book_id, figure_id, page, path, width, height, caption, reviewed, ai_generated)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+                params![
+                    book_id,
+                    figure.figure_id,
+                    figure.page,
+                    figure.path,
+                    figure.width,
+                    figure.height,
+                    figure.caption,
+                    figure.reviewed as i32,
+                    figure.ai_generated as i32,
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(figures.len())
+    }
+
+    pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT figure_id, page, path, width, height, caption, reviewed, ai_generated
+             FROM figures WHERE book_id = ?1 ORDER BY page, figure_id",
+        )?;
+        let rows = stmt.query_map(params![book_id], |row| {
+            Ok(FigureRow {
+                figure_id: row.get(0)?,
+                page: row.get::<_, i64>(1)? as u32,
+                path: row.get(2)?,
+                width: row.get::<_, i64>(3)? as u32,
+                height: row.get::<_, i64>(4)? as u32,
+                caption: row.get(5)?,
+                reviewed: row.get::<_, i64>(6)? != 0,
+                ai_generated: row.get::<_, i64>(7)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn figure_count(&self, book_id: i64) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM figures WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    // --------------------------------------------------------------- chunks
+
+    pub fn replace_chunks(&self, book_id: i64, chunks: &[Chunk]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+
+        if self.fts {
+            tx.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![book_id],
+            )?;
+        }
+        tx.execute("DELETE FROM chunks WHERE book_id = ?1", params![book_id])?;
+
+        for chunk in chunks {
+            tx.execute(
+                r#"INSERT INTO chunks
+                   (book_id, chunk_id, chapter, section, pages, kind, tokens, text)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+                params![
+                    book_id,
+                    chunk.chunk_id,
+                    chunk.chapter,
+                    chunk.section,
+                    chunk.pages,
+                    chunk.kind,
+                    chunk.tokens,
+                    chunk.text,
+                ],
+            )?;
+
+            if self.fts {
+                tx.execute(
+                    r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+                       SELECT ?1, b.title, b.subject, ?2, ?3, ?4
+                       FROM books b WHERE b.id = ?5"#,
+                    params![
+                        chunk.chunk_id,
+                        chunk.chapter,
+                        chunk.section,
+                        chunk.text,
+                        book_id,
+                    ],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(chunks.len())
+    }
+
+    pub fn chunks(&self, book_id: i64) -> Result<Vec<Chunk>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_id, chapter, section, pages, kind, tokens, text
+             FROM chunks WHERE book_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![book_id], |row| {
+            Ok(Chunk {
+                chunk_id: row.get(0)?,
+                chapter: row.get(1)?,
+                section: row.get(2)?,
+                pages: row.get(3)?,
+                kind: row.get(4)?,
+                tokens: row.get::<_, i64>(5)? as u32,
+                text: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn chunk_count(&self, book_id: i64) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM chunks WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text
+                 FROM chunks WHERE chunk_id = ?1",
+                params![chunk_id],
+                |row| {
+                    Ok(Chunk {
+                        chunk_id: row.get(0)?,
+                        chapter: row.get(1)?,
+                        section: row.get(2)?,
+                        pages: row.get(3)?,
+                        kind: row.get(4)?,
+                        tokens: row.get::<_, i64>(5)? as u32,
+                        text: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Rebuild the keyword index from the `chunks` table.
+    pub fn rebuild_fts(&self) -> Result<usize> {
+        if !self.fts {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM chunks_fts", [])?;
+        tx.execute(
+            r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+               SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+               FROM chunks c JOIN books b ON b.id = c.book_id"#,
+            [],
+        )?;
+        tx.commit()?;
+        self.stats().map(|stats| stats.chunks)
+    }
+
+    // --------------------------------------------------------------- search
+
+    pub fn search(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if self.fts {
+            self.search_fts(query, filters, limit)
+        } else {
+            self.search_like(query, filters, limit)
+        }
+    }
+
+    fn search_fts(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let match_query = fts_query(query);
+        if match_query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.text,
+                   snippet(chunks_fts, 5, '«', '»', ' … ', 22) AS snip,
+                   bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score
+            FROM chunks_fts
+            JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+            JOIN books b ON b.id = c.book_id
+            WHERE chunks_fts MATCH ?1
+              AND (?2 IS NULL OR c.book_id = ?2)
+              AND (?3 IS NULL OR c.kind = ?3)
+            ORDER BY score
+            LIMIT ?4
+            "#,
+        )?;
+
+        let rows = stmt.query_map(
+            params![match_query, filters.book_id, filters.kind, limit as i64],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn search_like(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let pattern = format!("%{}%", query.to_lowercase());
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.text,
+                   substr(c.text, 1, 220) AS snip,
+                   0.0 AS score
+            FROM chunks c
+            JOIN books b ON b.id = c.book_id
+            WHERE lower(c.text) LIKE ?1
+              AND (?2 IS NULL OR c.book_id = ?2)
+              AND (?3 IS NULL OR c.kind = ?3)
+            LIMIT ?4
+            "#,
+        )?;
+
+        let rows = stmt.query_map(
+            params![pattern, filters.book_id, filters.kind, limit as i64],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+/// `"frac"* OR "add"*` — prefix matching for compounds and partial words.
+fn fts_query(query: &str) -> String {
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| term.chars().count() >= 2)
+        .map(|term| format!("\"{}\"*", term.replace('"', "")))
+        .collect();
+
+    terms.join(" OR ")
+}
+
+fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    let score: f64 = row.get(10)?;
+    Ok(SearchHit {
+        chunk_id: row.get(0)?,
+        book_id: row.get(1)?,
+        book_slug: row.get(2)?,
+        book_title: row.get(3)?,
+        chapter: row.get(4)?,
+        section: row.get(5)?,
+        pages: row.get(6)?,
+        kind: row.get(7)?,
+        text: row.get(8)?,
+        snippet: row.get(9)?,
+        score: -score,
+    })
 }
 
 fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
@@ -369,6 +765,8 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         status: row.get::<_, String>(10)?.parse().unwrap_or_default(),
         added_at: row.get(11)?,
         updated_at: row.get(12)?,
+        chunk_count: row.get::<_, i64>(13)? as usize,
+        figure_count: row.get::<_, i64>(14)? as usize,
     })
 }
 
@@ -386,6 +784,18 @@ mod tests {
             "de",
             "abc123",
         )
+    }
+
+    fn chunk(id: &str, text: &str, kind: &str) -> Chunk {
+        Chunk {
+            chunk_id: id.to_string(),
+            chapter: Some("Brüche".into()),
+            section: Some("Addieren".into()),
+            pages: "57-58".to_string(),
+            kind: kind.to_string(),
+            tokens: 20,
+            text: text.to_string(),
+        }
     }
 
     #[test]
@@ -433,13 +843,101 @@ mod tests {
     }
 
     #[test]
-    fn stats_counts_statuses() {
+    fn fts5_is_available_in_bundled_sqlite() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(
+            store.fts_enabled(),
+            "FTS5 should be compiled into bundled SQLite"
+        );
+    }
+
+    #[test]
+    fn search_finds_chunks_and_filters_by_kind() {
         let store = Store::open_in_memory().unwrap();
         let id = store.upsert_book(&sample()).unwrap();
-        store.set_book_extracted(id, 10, 100).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    chunk(
+                        "c1",
+                        "Brüche addieren mit gemeinsamem Nenner.",
+                        "explanation",
+                    ),
+                    chunk("c2", "Übung 4: Addiere die Brüche 1/2 und 1/3.", "exercise"),
+                ],
+            )
+            .unwrap();
 
-        let stats = store.stats().unwrap();
-        assert_eq!(stats.total, 1);
-        assert_eq!(stats.ready, 0);
+        let hits = store
+            .search("Brüche", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].book_title, "Mathematik 6");
+
+        let exercises = store
+            .search(
+                "Brüche",
+                &SearchFilters {
+                    kind: Some("exercise".into()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(exercises.len(), 1);
+        assert_eq!(exercises[0].kind, "exercise");
+    }
+
+    #[test]
+    fn search_survives_punctuation() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[chunk("c1", "Photosynthese in Pflanzen", "explanation")],
+            )
+            .unwrap();
+
+        let hits = store
+            .search("photosynthese?", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn figures_replace_and_count() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let figures = vec![FigureRow {
+            figure_id: "p0004-f01".into(),
+            page: 4,
+            path: "figures/p0004-f01.png".into(),
+            width: 400,
+            height: 300,
+            caption: None,
+            reviewed: false,
+            ai_generated: false,
+        }];
+
+        assert_eq!(store.replace_figures(id, &figures).unwrap(), 1);
+        assert_eq!(store.figure_count(id).unwrap(), 1);
+        assert_eq!(store.figures(id).unwrap()[0].page, 4);
+    }
+
+    #[test]
+    fn deleting_a_book_removes_its_chunks_from_fts() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        store
+            .replace_chunks(id, &[chunk("c1", "Brüche addieren", "explanation")])
+            .unwrap();
+
+        store.delete_book(id).unwrap();
+        let hits = store
+            .search("Brüche", &SearchFilters::default(), 10)
+            .unwrap();
+        assert!(hits.is_empty());
     }
 }

@@ -1,8 +1,18 @@
+"""Folio extraction sidecar.
+
+Speaks JSONL on stdout, writes files, keeps no state.
+
+    python -m folio_extract probe
+    python -m folio_extract extract --pdf book.pdf --out out/ [--dpi 140]
+"""
+
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import re
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -47,6 +57,13 @@ def pymupdf_version(module) -> str:
     return doc.strip().splitlines()[0] if doc.strip() else "unknown"
 
 
+def normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+# --------------------------------------------------------------------- probe
+
+
 def cmd_probe(_args: argparse.Namespace) -> int:
     module = load_pymupdf()
     emit(
@@ -57,6 +74,91 @@ def cmd_probe(_args: argparse.Namespace) -> int:
         pymupdf=None if module is None else pymupdf_version(module),
     )
     return 0
+
+
+# ------------------------------------------------------------------- text
+
+
+def page_blocks(page) -> tuple[list[dict], list[float]]:
+    """Text blocks with size and bold hints. Returns (blocks, span_sizes)."""
+    data = page.get_text("dict")
+    blocks: list[dict] = []
+    sizes: list[float] = []
+
+    for raw in data.get("blocks", []):
+        if raw.get("type") != 0:
+            continue
+
+        parts: list[str] = []
+        max_size = 0.0
+        bold = False
+
+        for line in raw.get("lines", []):
+            for span in line.get("spans", []):
+                text = span.get("text", "")
+                if not text.strip():
+                    continue
+                parts.append(text)
+                size = float(span.get("size", 0.0))
+                sizes.append(size)
+                max_size = max(max_size, size)
+                if int(span.get("flags", 0)) & 16:
+                    bold = True
+
+        text = " ".join(parts).strip()
+        if not text:
+            continue
+
+        blocks.append(
+            {
+                "text": text,
+                "bbox": [round(float(v), 1) for v in raw.get("bbox", (0, 0, 0, 0))],
+                "size": round(max_size, 1),
+                "bold": bold,
+            }
+        )
+
+    return blocks, sizes
+
+
+def repeated_margins(pages: list[dict], page_count: int) -> set[str]:
+    """Headers and footers: first/last block text repeated across many pages."""
+    counts: dict[str, int] = {}
+
+    for page in pages:
+        blocks = page["blocks"]
+        if not blocks:
+            continue
+        for candidate in (blocks[0]["text"], blocks[-1]["text"]):
+            key = normalize(candidate)
+            if 2 <= len(key) <= 120:
+                counts[key] = counts.get(key, 0) + 1
+
+    threshold = max(3, int(page_count * 0.3))
+    return {text for text, count in counts.items() if count >= threshold}
+
+
+def classify_block(block: dict, body_size: float) -> tuple[bool, int]:
+    """Return (is_heading, level)."""
+    text = block["text"]
+    size = block["size"]
+
+    if len(text) > 160:
+        return False, 0
+    if len(text) > 60 and text.endswith((".", ",", ";", ":")):
+        return False, 0
+
+    if size >= body_size * 1.55:
+        return True, 1
+    if size >= body_size * 1.22:
+        return True, 2
+    if block["bold"] and size >= body_size * 1.02 and len(text) < 90:
+        return True, 3
+
+    return False, 0
+
+
+# ------------------------------------------------------------------ extract
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
@@ -81,12 +183,12 @@ def cmd_extract(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     try:
         doc = module.open(pdf)
-    except Exception as exc:  # noqa: BLE001 - surface any PDF error to the caller
+    except Exception as exc:  # noqa: BLE001
         emit(event="error", message=f"cannot open PDF: {exc}")
         return 4
 
     try:
-        return _extract(args, pdf, out, doc, module, started)
+        return _extract(args, pdf, out, doc, started)
     except Exception as exc:  # noqa: BLE001
         emit(event="error", message=f"{type(exc).__name__}: {exc}")
         return 5
@@ -94,74 +196,174 @@ def cmd_extract(args: argparse.Namespace) -> int:
         doc.close()
 
 
-def _extract(args, pdf: Path, out: Path, doc, module, started: float) -> int:
-    pages = doc.page_count
-    version = pymupdf_version(module)
+def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
+    pages_total = doc.page_count
+    version = "unknown"
+    try:
+        import pymupdf as _pm
+
+        version = pymupdf_version(_pm)
+    except Exception:  # noqa: BLE001
+        try:
+            import fitz as _pm
+
+            version = pymupdf_version(_pm)
+        except Exception:  # noqa: BLE001
+            pass
 
     out.mkdir(parents=True, exist_ok=True)
     page_dir = out / "pages"
+    figure_dir = out / "figures"
     if args.page_images:
         page_dir.mkdir(parents=True, exist_ok=True)
+    if args.figures:
+        figure_dir.mkdir(parents=True, exist_ok=True)
 
-    emit(event="start", pages=pages, backend="pymupdf", tool=f"pymupdf {version}")
-    log(f"extracting {pages} pages from {pdf.name} at {args.dpi} dpi")
+    emit(event="start", pages=pages_total, backend="pymupdf", tool=f"pymupdf {version}")
+    log(f"extracting {pages_total} pages from {pdf.name}")
 
-    title = (doc.metadata or {}).get("title") or pdf.stem
-    author = (doc.metadata or {}).get("author") or None
-
-    parts: list[str] = [f"# {title}\n"]
-    page_rows: list[str] = []
-    total_chars = 0
+    pages: list[dict] = []
+    all_sizes: list[float] = []
     rendered = 0
-    needs_ocr = 0
 
     for index, page in enumerate(doc, start=1):
-        text = (page.get_text("text", sort=True) or "").strip()
-        chars = len(text)
-        total_chars += chars
-
-        # A page with almost no text is either a scan or a full-page graphic.
-        page_needs_ocr = chars < 40
-        if page_needs_ocr:
-            needs_ocr += 1
-            emit(
-                event="warn",
-                page=index,
-                code="no_text",
-                message=f"only {chars} characters on page {index}",
-            )
+        blocks, sizes = page_blocks(page)
+        all_sizes.extend(sizes)
+        pages.append(
+            {
+                "page": index,
+                "blocks": blocks,
+                "width": round(float(page.rect.width), 1),
+                "height": round(float(page.rect.height), 1),
+            }
+        )
 
         if args.page_images:
             pixmap = page.get_pixmap(dpi=args.dpi, alpha=False)
             pixmap.save(page_dir / f"page-{index:04d}.png")
             rendered += 1
 
-        page_rows.append(
+        emit(event="progress", page=index, total=pages_total)
+
+    body_size = statistics.median(all_sizes) if all_sizes else 10.0
+    margins = repeated_margins(pages, pages_total)
+
+    title = (doc.metadata or {}).get("title") or pdf.stem
+    author = (doc.metadata or {}).get("author") or None
+
+    parts: list[str] = [f"# {title}\n"]
+    structure_rows: list[str] = []
+    block_rows: list[str] = []
+    page_rows: list[str] = []
+    total_chars = 0
+    needs_ocr = 0
+
+    for page in pages:
+        index = page["page"]
+        kept: list[dict] = []
+        page_chars = 0
+        page_parts: list[str] = [f"\n<!-- folio:page {index} -->\n"]
+
+        for block in page["blocks"]:
+            if normalize(block["text"]) in margins:
+                continue
+
+            heading, level = classify_block(block, body_size)
+            block["heading"] = heading
+            block["level"] = level
+            kept.append(block)
+            page_chars += len(block["text"])
+
+            if heading:
+                prefix = "#" * min(level + 1, 4)
+                page_parts.append(f"\n{prefix} {block['text']}\n")
+            else:
+                page_parts.append(f"\n{block['text']}\n")
+
+        parts.extend(page_parts)
+        total_chars += page_chars
+        page["blocks"] = kept
+
+        if page_chars < 40:
+            needs_ocr += 1
+            emit(
+                event="warn",
+                page=index,
+                code="no_text",
+                message=f"only {page_chars} characters on page {index}",
+            )
+
+        structure_rows.append(
             json.dumps(
                 {
                     "page": index,
-                    "chars": chars,
-                    "needs_ocr": page_needs_ocr,
-                    "width": round(page.rect.width, 1),
-                    "height": round(page.rect.height, 1),
+                    "width": page["width"],
+                    "height": page["height"],
+                    "blocks": kept,
                 },
                 ensure_ascii=False,
             )
         )
-        parts.append(f"\n<!-- folio:page {index} -->\n\n{text}\n")
 
-        emit(event="progress", page=index, total=pages)
+        for order, block in enumerate(kept, start=1):
+            block_rows.append(
+                json.dumps(
+                    {
+                        "block_id": f"p{index:04d}_b{order:03d}",
+                        "page": index,
+                        "type": "heading" if block["heading"] else "paragraph",
+                        "bbox": block["bbox"],
+                        "reading_order": order,
+                        "text": block["text"],
+                        "size": block["size"],
+                        "bold": block["bold"],
+                        "level": block["level"],
+                        "tier": 0,
+                        "tool": f"pymupdf {version}",
+                        "confidence": 1.0,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        page_rows.append(
+            json.dumps(
+                {
+                    "page": index,
+                    "chars": page_chars,
+                    "needs_ocr": page_chars < 40,
+                    "width": page["width"],
+                    "height": page["height"],
+                    "blocks": len(kept),
+                    "tier": 0,
+                    "tool": f"pymupdf {version}",
+                },
+                ensure_ascii=False,
+            )
+        )
 
     (out / "book.md").write_text("".join(parts), encoding="utf-8")
+    (out / "structure.jsonl").write_text(
+        "\n".join(structure_rows) + "\n", encoding="utf-8"
+    )
+    # blocks.jsonl is the canonical layout record; structure.jsonl is a
+    # page-grouped compatibility view kept until the chunker is fully block-based.
+    (out / "blocks.jsonl").write_text("\n".join(block_rows) + "\n", encoding="utf-8")
     (out / "pages.jsonl").write_text("\n".join(page_rows) + "\n", encoding="utf-8")
+
+    figures = 0
+    if args.figures:
+        figures = extract_figures(doc, figure_dir, out, args)
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     meta = {
         "title": title,
         "author": author,
-        "pages": pages,
+        "pages": pages_total,
         "chars": total_chars,
         "needs_ocr": needs_ocr,
+        "figures": figures,
+        "body_size": round(float(body_size), 1),
         "source": pdf.name,
         "source_sha256": sha256_file(pdf),
         "extractor": "pymupdf",
@@ -177,9 +379,10 @@ def _extract(args, pdf: Path, out: Path, doc, module, started: float) -> int:
 
     emit(
         event="done",
-        pages=pages,
+        pages=pages_total,
         chars=total_chars,
         images=rendered,
+        figures=figures,
         needs_ocr=needs_ocr,
         title=title,
         markdown="book.md",
@@ -187,6 +390,76 @@ def _extract(args, pdf: Path, out: Path, doc, module, started: float) -> int:
         tool=f"pymupdf {version}",
     )
     return 0
+
+
+def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
+    """Crop embedded raster images. Vector diagrams are not captured yet."""
+    records: list[dict] = []
+    seen: dict[tuple, int] = {}
+    counter = 0
+
+    for page_number, page in enumerate(doc, start=1):
+        used: set[tuple[int, int, int, int]] = set()
+
+        for image in page.get_images(full=True):
+            xref = int(image[0])
+            try:
+                rects = page.get_image_rects(xref)
+            except Exception:  # noqa: BLE001
+                continue
+
+            for item in rects:
+                rect = item[0] if isinstance(item, tuple) else item
+                if rect.width < 80 or rect.height < 60:
+                    continue
+
+                key = (page_number, round(rect.x0), round(rect.y0), xref)
+                if key in used:
+                    continue
+                used.add(key)
+
+                # The same image repeated on many pages is decoration (logo, border).
+                shape = (round(rect.width), round(rect.height), xref)
+                seen[shape] = seen.get(shape, 0) + 1
+                if seen[shape] > max(6, doc.page_count // 10):
+                    continue
+
+                counter += 1
+                name = f"p{page_number:04d}-f{counter:02d}"
+                path = figure_dir / f"{name}.png"
+                try:
+                    pixmap = page.get_pixmap(clip=rect, dpi=args.figure_dpi, alpha=False)
+                    pixmap.save(path)
+                except Exception as exc:  # noqa: BLE001
+                    log(f"figure {name} failed: {exc}")
+                    continue
+
+                records.append(
+                    {
+                        "figure_id": name,
+                        "page": page_number,
+                        "path": f"figures/{name}.png",
+                        "bbox": [
+                            round(float(rect.x0), 1),
+                            round(float(rect.y0), 1),
+                            round(float(rect.x1), 1),
+                            round(float(rect.y1), 1),
+                        ],
+                        "width": pixmap.width,
+                        "height": pixmap.height,
+                        "xref": xref,
+                        "caption": None,
+                        "ai_generated": False,
+                    }
+                )
+
+    (out / "figures.json").write_text(
+        json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return len(records)
+
+
+# ---------------------------------------------------------------------- main
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -200,8 +473,10 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--pdf", required=True)
     extract.add_argument("--out", required=True)
     extract.add_argument("--dpi", type=int, default=140)
+    extract.add_argument("--figure-dpi", type=int, default=170)
     extract.add_argument("--no-page-images", dest="page_images", action="store_false")
-    extract.set_defaults(page_images=True)
+    extract.add_argument("--no-figures", dest="figures", action="store_false")
+    extract.set_defaults(page_images=True, figures=True)
     extract.set_defaults(func=cmd_extract)
 
     return parser

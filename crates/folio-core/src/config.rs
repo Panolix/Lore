@@ -50,7 +50,15 @@ pub struct VaultConfig {
     pub language: String,
     /// `pymupdf` (fast, digital PDFs) or `paddleocr` (scans, later).
     pub extractor: String,
+    #[serde(default = "default_dpi")]
     pub dpi: u32,
+    #[serde(default = "default_true")]
+    pub page_images: bool,
+    #[serde(default = "default_true")]
+    pub figures: bool,
+    /// 1.0 = 100%. Applies to the whole UI.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
     pub caption_model: String,
     pub summarizer_model: String,
     pub embedding_model: String,
@@ -64,6 +72,9 @@ impl Default for VaultConfig {
             language: "de".to_string(),
             extractor: "pymupdf".to_string(),
             dpi: 140,
+            page_images: true,
+            figures: true,
+            ui_scale: 1.15,
             caption_model: "qwen3-vl-14b-q4".to_string(),
             summarizer_model: "qwen3-14b-q4".to_string(),
             embedding_model: "qwen3-embedding-4b".to_string(),
@@ -87,6 +98,18 @@ impl VaultConfig {
         std::fs::write(path, toml::to_string_pretty(self)?)?;
         Ok(())
     }
+}
+
+fn default_dpi() -> u32 {
+    140
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ui_scale() -> f32 {
+    1.15
 }
 
 pub fn app_config_dir() -> PathBuf {

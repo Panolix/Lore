@@ -1,0 +1,93 @@
+# Review response
+
+Response to the 7 Nov 2026 architecture review. This records what changed, what
+is accepted but not built, and what is deliberately deferred. It is a working
+document, not a promise.
+
+## Accepted and implemented
+
+### Geometry blocks are the source of truth (review 3.1)
+
+`blocks.jsonl` now exists per book: one record per block with `block_id`, `page`,
+`type`, `bbox`, `reading_order`, `text`, `size`, `tier`, `tool`, `confidence`.
+`book.md` and the chunker both derive from the same block list, so Markdown is a
+view rather than the only copy. `structure.jsonl` remains as a page-grouped
+compatibility view for books extracted before this change; new books write both
+and the chunker prefers `blocks.jsonl`.
+
+Still open: per-page tiering (text layer / layout VLM / scan model) and a
+printed-page-number field. The sidecar already records `tier: 0` per block so the
+field is in place when the VLM backends land.
+
+### Keyword retrieval from day one (review 3.4)
+
+SQLite FTS5 with BM25, weighted toward title and section, is live. It filters by
+book and content type and handles German compounds through prefix queries. This
+is deliberately not Tantivy: one embedded store instead of two, with the same
+observable behaviour for desktop-scale corpora. Vector search and the reranker
+are the next retrieval step, not a prerequisite.
+
+### Chunks are block-derived and citable
+
+Chunks keep chapter, section, page range, kind, token estimate and text. The
+chunker never splits a block and starts a new chunk at every heading. Solutions
+and exercises are classified from section names, with German and English terms.
+
+### Self-describing vault (review 3.9)
+
+Each book now gets `stages.json` with stage, status, tool, message and timestamps,
+written from the same state as SQLite. `.folio/` remains disposable. `chunks.jsonl`
+is written atomically (temp file, then rename), so an interrupted run cannot leave
+a half-written chunk file.
+
+### Linux and cross-platform use (review 3.11)
+
+eframe 0.33 already enables X11 and Wayland by default; `rfd` uses the XDG portal,
+so there is no GTK build dependency. CI now builds and tests on Ubuntu, Windows and
+macOS. `xdg-open` is wired for "open folder". The sidecar resolves `python3` and
+`.venv/bin/python` before falling back.
+
+### Readability and review ergonomics (review 3.6, UI)
+
+A type scale, bundled Inter, a UI-scale setting and a sortable library table with
+per-book chunk and figure counts. The review UI exposes stage state per book,
+the extracted text, the chunk list with provenance, and the figure crops.
+
+## Accepted, not built yet
+
+| Review item | Why it is next | Blocker |
+|---|---|---|
+| Hybrid search + reranker (3.4) | Biggest driver of recall@5 | Needs a local embedding/reranker backend |
+| Embedding-model guard + config metadata (3.4.6) | Prevents silent index corruption across PC/Mac | Arrives with embeddings |
+| Corrections overlay + invalidation (3.6) | Protects review work across re-extraction | Needs block-level edit UI |
+| MCP serving stage (3.7) | The actual consumer contract | After retrieval stabilises |
+| `eval/` with recall@5/@10/MRR (3.8) | Without it, changes cannot be judged | Should be built with hybrid search |
+| Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
+| Figure captioning (3.2) | Maps and diagrams need prose | Needs VLM backend |
+| Summaries and topic index (3.5) | Cross-book planning | Needs local LLM |
+
+## Deliberately deferred
+
+- **GraphRAG / LightRAG.** Still not justified before hybrid retrieval is
+  measured. The reviewer agrees.
+- **Tantivy + LanceDB in v1.** Two embedded stores add operational surface for a
+  desktop app. SQLite FTS5 is the honest first index; adding vectors later can
+  live in the same SQLite file or in LanceDB without changing the vault format.
+- **One universal binary for CUDA and Metal.** Build-time features per platform,
+  as the reviewer recommends.
+- **WebP page previews.** PyMuPDF's encoder support is platform-dependent; PNG at
+  140 DPI is predictable. Revisit when `folio gc` and on-demand rendering exist.
+- **Light theme.** The palette intentionally matches TeacherPro (dark). A light
+  variant needs its own contrast pass, not a colour inversion.
+
+## Corrections to the review
+
+- The review lists "no reranker" and "keyword search later"; keyword search is
+  already in place, and the reranker is pending the model backend rather than the
+  retrieval design.
+- `structure.jsonl` was never intended as the only copy of geometry; it already
+  carried `bbox` per block. The change to `blocks.jsonl` makes that explicit and
+  adds stable block ids.
+- The review suggests prototyping retrieval in Python. The vault format is the
+  contract, so the current Rust implementation is already testable with the CLI
+  (`folio search`, `folio reindex`) without a notebook detour.

@@ -14,7 +14,10 @@ pub struct Vault {
 
 impl Vault {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let vault = Self { root: root.into() };
+        let root = root.into();
+        // Absolute from the start: the sidecar runs with its own working directory.
+        let root = std::path::absolute(&root).unwrap_or(root);
+        let vault = Self { root };
         vault.ensure_layout()?;
         Ok(vault)
     }

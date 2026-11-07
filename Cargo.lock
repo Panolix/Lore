@@ -1215,7 +1215,9 @@ dependencies = [
  "egui",
  "folio-core",
  "folio-extract",
+ "image",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]
@@ -1737,6 +1739,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -187,6 +187,9 @@ pub struct Book {
     pub status: BookStatus,
     pub added_at: String,
     pub updated_at: String,
+    /// Derived counts, filled by list/get queries (not stored on `books`).
+    pub chunk_count: usize,
+    pub figure_count: usize,
 }
 
 impl Book {
@@ -216,6 +219,8 @@ impl Book {
             status: BookStatus::Pending,
             added_at: stamp.clone(),
             updated_at: stamp,
+            chunk_count: 0,
+            figure_count: 0,
         }
     }
 
