@@ -29,6 +29,7 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "2", features = ["json"] }
+base64 = "0.22"
 
 lore-core = { path = "crates/lore-core" }
 lore-extract = { path = "crates/lore-extract" }

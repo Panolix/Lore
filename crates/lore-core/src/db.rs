@@ -534,6 +534,19 @@ impl Store {
         Ok(figures.len())
     }
 
+    /// Store a caption for one figure. `ai_generated` marks text a model wrote.
+    pub fn set_figure_caption(
+        &self,
+        figure_id: &str,
+        caption: &str,
+        ai_generated: bool,
+    ) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE figures SET caption = ?2, ai_generated = ?3, reviewed = 0 WHERE figure_id = ?1",
+            params![figure_id, caption, ai_generated as i32],
+        )?)
+    }
+
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT figure_id, page, path, width, height, caption, reviewed, ai_generated

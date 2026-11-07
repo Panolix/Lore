@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, BookStatus, CorrectionOp, Hardware, SearchFilters, SearchHit, Stage, StageStatus,
-    Store, Vault, VaultConfig, apply_corrections, default_vault_root, load_corrections,
-    new_correction, read_blocks, upsert_correction,
+    AppConfig, Book, BookStatus, CorrectionOp, FigureRow, Hardware, SearchFilters, SearchHit,
+    Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, default_vault_root,
+    load_corrections, new_correction, read_blocks, read_figures, upsert_correction, write_figures,
+    write_stage_manifest,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -114,6 +115,16 @@ enum Command {
         /// Only this book slug.
         #[arg(long)]
         book: Option<String>,
+    },
+
+    /// Describe figure crops with the selected captioning model.
+    Caption {
+        /// Only this book slug.
+        #[arg(long)]
+        book: Option<String>,
+        /// Replace captions that already exist.
+        #[arg(long)]
+        force: bool,
     },
 
     /// Remove a correction, restoring the extracted text.
@@ -809,6 +820,7 @@ async fn main() -> CliResult {
                     Some(spec.id),
                 )?;
                 store.set_book_status(book.id, BookStatus::Ready)?;
+                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
 
                 println!("{}: {count} vectors · {dim} dims", book.title);
                 total += count;
@@ -816,6 +828,127 @@ async fn main() -> CliResult {
 
             println!(
                 "embedded {total} chunks in {:.1}s with {}",
+                started.elapsed().as_secs_f32(),
+                spec.label
+            );
+        }
+
+        Command::Caption { book, force } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let config = VaultConfig::load(&vault.config_path());
+            let spec = models::by_id(&config.caption_model).ok_or_else(|| {
+                format!(
+                    "selected captioning model '{}' is not in the catalog. Run: lore models list",
+                    config.caption_model
+                )
+            })?;
+            let models_dir = models::default_models_dir();
+            if !spec.installed(&models_dir) {
+                return Err(format!(
+                    "{} is not downloaded. Run: lore models pull {}",
+                    spec.id, spec.id
+                )
+                .into());
+            }
+            let Some(mmproj) = spec.mmproj_path(&models_dir) else {
+                return Err(format!("{} has no vision projector", spec.id).into());
+            };
+
+            let books = if let Some(slug) = book {
+                vec![
+                    store
+                        .find_by_slug(&slug)?
+                        .ok_or_else(|| format!("no book with slug '{slug}'"))?,
+                ]
+            } else {
+                store.list_books()?
+            };
+
+            // Collect the work first: an empty run must not load the model.
+            let mut work = Vec::new();
+            for book in books {
+                let path = vault.book_dir(&book.slug).join("figures.json");
+                let figures = read_figures(&path)?;
+                let todo = figures
+                    .iter()
+                    .filter(|figure| force || figure.caption.is_none())
+                    .count();
+                if todo > 0 {
+                    work.push((book, figures, path));
+                }
+            }
+
+            if work.is_empty() {
+                println!("Every figure already has a caption. Use --force to replace them.");
+                return Ok(());
+            }
+
+            let server_bin = lore_infer::default_llama_server().ok_or(
+                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+            )?;
+            let server = LlamaServer::start(
+                &server_bin,
+                &spec.path(&models_dir),
+                Some(&mmproj),
+                Mode::Chat,
+            )?;
+
+            let started = std::time::Instant::now();
+            let mut total = 0usize;
+
+            for (book, mut figures, path) in work {
+                store.begin_stage(book.id, Stage::Caption)?;
+                let todo = figures
+                    .iter()
+                    .filter(|figure| force || figure.caption.is_none())
+                    .count();
+                let mut count = 0usize;
+
+                for figure in figures.iter_mut() {
+                    if !force && figure.caption.is_some() {
+                        continue;
+                    }
+
+                    let image = vault.book_dir(&book.slug).join(&figure.path);
+                    let bytes = std::fs::read(&image)
+                        .map_err(|error| format!("{}: {error}", image.display()))?;
+                    let caption = server.describe_image(
+                        &bytes,
+                        "image/png",
+                        &caption_prompt(&book, figure),
+                        180,
+                    )?;
+
+                    if caption.is_empty() {
+                        eprintln!("  ! {} returned an empty caption", figure.figure_id);
+                        continue;
+                    }
+
+                    figure.caption = Some(caption.clone());
+                    figure.ai_generated = true;
+                    figure.reviewed = false;
+                    store.set_figure_caption(&figure.figure_id, &caption, true)?;
+                    count += 1;
+                    total += 1;
+                    eprintln!("  {count}/{todo}  {} · p.{}", figure.figure_id, figure.page);
+                }
+
+                write_figures(&path, &figures)?;
+                let message = format!("{count} caption(s) · {}", spec.label);
+                store.finish_stage(
+                    book.id,
+                    Stage::Caption,
+                    StageStatus::Done,
+                    Some(&message),
+                    Some(spec.id),
+                )?;
+                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
+                println!("{}: {count} caption(s)", book.title);
+            }
+
+            println!(
+                "captioned {total} figure(s) in {:.1}s with {}",
                 started.elapsed().as_secs_f32(),
                 spec.label
             );
@@ -1102,6 +1235,26 @@ fn mode_label(hybrid: bool, reranked: bool) -> &'static str {
         (false, true) => "keyword + rerank",
         (false, false) => "keyword",
     }
+}
+
+/// Ask for a searchable description, not a summary of the whole page.
+fn caption_prompt(book: &Book, figure: &FigureRow) -> String {
+    let grade = book
+        .grade
+        .map(|grade| format!("Grade {grade}. "))
+        .unwrap_or_default();
+
+    format!(
+        "Describe this figure from a school textbook so a search index can find it.\n\
+         Book: {title}. Subject: {subject}. {grade}Page {page}. Language code: {language}.\n\
+         Describe only what is visible: what the figure shows, its important labels or values, \
+         and what a teacher would use it for. Write 2-3 sentences. Do not invent details, do not \
+         repeat the book title, and answer in the language of the book.",
+        title = book.title,
+        subject = book.subject,
+        page = figure.page,
+        language = book.language,
+    )
 }
 
 fn report(event: PipelineEvent) {

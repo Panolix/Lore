@@ -206,7 +206,7 @@ impl LoreServer {
     }
 
     #[tool(
-        description = "Return the file path, page and caption of a figure crop. Descriptions are not generated yet; read the image from disk."
+        description = "Return the file path, page and description of a figure crop. When ai_generated is true the text was written by the local vision model; verify it against the image."
     )]
     fn get_figure(&self, Parameters(args): Parameters<FigureArgs>) -> Result<String, ErrorData> {
         let store = self
@@ -225,6 +225,14 @@ impl LoreServer {
             .to_string()
             .replace('/', std::path::MAIN_SEPARATOR_STR);
 
+        let note = if figure.ai_generated {
+            "AI-generated description from the local vision model. Verify it against the image before quoting."
+        } else if figure.caption.is_some() {
+            "Caption from the source PDF."
+        } else {
+            "No description yet. Run `lore caption` or read the image from disk."
+        };
+
         let payload = json!({
             "figure_id": figure.figure_id,
             "book_slug": slug,
@@ -236,7 +244,7 @@ impl LoreServer {
             "reviewed": figure.reviewed,
             "path": path,
             "exists": exists,
-            "note": "The printed caption is authoritative. No AI description exists yet."
+            "note": note
         });
 
         Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))

@@ -166,39 +166,129 @@ pub static CATALOG: &[ModelSpec] = &[
         license: "Apache-2.0",
     },
     ModelSpec {
+        id: "qwen3-vl-2b-q4",
+        role: ModelRole::Caption,
+        label: "Qwen3-VL 2B",
+        file: "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+        size_mb: 1110,
+        min_memory_mb: 0,
+        tier: 1,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-Qwen3VL-2B-Instruct-F16.gguf",
+            url: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
+            size_mb: 820,
+        }),
+        notes: "Newest generation. Runs on CPU; good for simple diagrams, weaker on dense maps.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3-vl-4b-q4",
+        role: ModelRole::Caption,
+        label: "Qwen3-VL 4B",
+        file: "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        size_mb: 2500,
+        min_memory_mb: 6000,
+        tier: 2,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+            url: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+            size_mb: 840,
+        }),
+        notes: "Strong small VLM for diagrams, charts and labels. The safe GPU choice.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "gemma-4-12b-q4",
+        role: ModelRole::Caption,
+        label: "Gemma 4 12B (QAT)",
+        file: "gemma-4-12b-it-qat-q4_0.gguf",
+        url: "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf/resolve/main/gemma-4-12b-it-qat-q4_0.gguf",
+        size_mb: 6980,
+        min_memory_mb: 10_000,
+        tier: 3,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+            url: "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf/resolve/main/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+            size_mb: 180,
+        }),
+        notes: "Quantisation-aware official build. Excellent German prose; pick this over Qwen3-VL when captions read like sentences matter more than diagram text.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3-vl-8b-q4",
+        role: ModelRole::Caption,
+        label: "Qwen3-VL 8B",
+        file: "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+        size_mb: 5030,
+        min_memory_mb: 14_000,
+        tier: 4,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+            url: "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+            size_mb: 1160,
+        }),
+        notes: "Best balance on a 24 GB card: strong OCR and chart reading, 256K context.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
+        id: "qwen3-vl-30b-a3b-q4",
+        role: ModelRole::Caption,
+        label: "Qwen3-VL 30B-A3B",
+        file: "Qwen3VL-30B-A3B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF/resolve/main/Qwen3VL-30B-A3B-Instruct-Q4_K_M.gguf",
+        size_mb: 18560,
+        min_memory_mb: 26_000,
+        tier: 5,
+        dim: None,
+        mmproj: Some(MmprojSpec {
+            file: "mmproj-Qwen3VL-30B-A3B-Instruct-F16.gguf",
+            url: "https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-30B-A3B-Instruct-F16.gguf",
+            size_mb: 1080,
+        }),
+        notes: "Mixture of experts with 3B active: near-32B quality at 8B speed, 20 GB download.",
+        license: "Apache-2.0",
+    },
+    ModelSpec {
         id: "gemma-3-4b-q4",
         role: ModelRole::Caption,
-        label: "Gemma 3 4B",
+        label: "Gemma 3 4B (legacy)",
         file: "gemma-3-4b-it-Q4_K_M.gguf",
         url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
         size_mb: 2374,
         min_memory_mb: 0,
-        tier: 2,
+        tier: 0,
         dim: None,
         mmproj: Some(MmprojSpec {
             file: "mmproj-model-f16.gguf",
             url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/mmproj-model-f16.gguf",
             size_mb: 811,
         }),
-        notes: "Runs on CPU too. Solid captions; weaker on dense maps.",
+        notes: "Kept for existing vaults; prefer the Qwen3-VL or Gemma 4 entries.",
         license: "Gemma Terms of Use",
     },
     ModelSpec {
         id: "qwen2.5-vl-3b-q4",
         role: ModelRole::Caption,
-        label: "Qwen2.5-VL 3B",
+        label: "Qwen2.5-VL 3B (legacy)",
         file: "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
         url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
         size_mb: 1841,
         min_memory_mb: 6000,
-        tier: 3,
+        tier: 0,
         dim: None,
         mmproj: Some(MmprojSpec {
             file: "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
             url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
             size_mb: 1276,
         }),
-        notes: "Best small VLM for diagrams and maps. Needs the vision projector.",
+        notes: "Kept for existing vaults; superseded by Qwen3-VL.",
         license: "Apache-2.0",
     },
     ModelSpec {
@@ -448,12 +538,12 @@ mod tests {
     fn recommendations_scale_with_memory() {
         let big = recommended_set(24_000);
         assert_eq!(big[0].id, "qwen3-embedding-4b-q4");
-        assert_eq!(big[1].id, "qwen2.5-vl-3b-q4");
+        assert_eq!(big[1].id, "qwen3-vl-8b-q4");
         assert_eq!(big[2].id, "qwen2.5-14b-q4");
 
         let small = recommended_set(0);
         assert_eq!(small[0].id, "bge-m3-q8");
-        assert_eq!(small[1].id, "gemma-3-4b-q4");
+        assert_eq!(small[1].id, "qwen3-vl-2b-q4");
         assert_eq!(small[2].id, "qwen2.5-7b-q4");
     }
 

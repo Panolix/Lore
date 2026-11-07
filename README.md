@@ -31,7 +31,7 @@ Working end to end on Windows, macOS and Linux:
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
   `get_related`, `get_figure`. See `docs/MCP.md`.
 
-Not built yet: figure captioning, summaries and the cross-book catalog.
+Not built yet: chapter/section summaries and the cross-book catalog.
 
 ## Requirements
 
@@ -142,8 +142,10 @@ lore models use qwen3-embedding-4b-q4
 lore models remove qwen2.5-7b-q4
 ```
 
-On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen2.5-VL 3B,
-Qwen2.5 14B and BGE Reranker v2 m3. Smaller machines fall back automatically.
+On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen3-VL 8B,
+Qwen2.5 14B and BGE Reranker v2 m3. Smaller machines fall back automatically;
+`lore models list` shows the full captioning ladder from Qwen3-VL 2B to
+Qwen3-VL 30B-A3B.
 See `docs/MODELS.md` for the catalog, paths and licences.
 
 Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
@@ -201,6 +203,25 @@ lore uncorrect mathematik-6-brueche --block p0004_b002
 rebuilds its search entries. The desktop app's **Blocks** tab offers the same
 surface visually: select a block, edit it, then Save, Delete or restore it. The
 source PDF is never modified.
+
+## Figure descriptions
+
+```bash
+lore caption                        # every book with uncaptioned figures
+lore caption --book math6
+lore caption --force                # replace existing descriptions
+```
+
+A local vision model reads each figure crop and writes a 2–3 sentence,
+searchable description into `figures.json` with `ai_generated: true`, so an
+agent can cite it but knows it is not publisher text. The prompt asks only for
+what is visible: labels, values, and what a teacher would use the figure for.
+The MCP `get_figure` tool returns the description with a verification note.
+
+The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
+Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
+Qwen3-VL 30B-A3B when 26 GB+ is available. Re-extracting a book preserves AI
+captions by figure id.
 
 ## Vault layout
 
@@ -298,7 +319,7 @@ scans; nothing above the sidecar changes.
 | 0 ✅ | Workspace, vault, SQLite, PyMuPDF sidecar, library + detail UI, jobs |
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
 | 2 ✅ | MCP server, eval set, correction overlay |
-| 3 ◐ | llama.cpp model manager, CUDA embeddings ✅; figure captioning next |
+| 3 ✅ | llama.cpp model manager, CUDA embeddings, figure captioning |
 | 4 ◐ | Hybrid retrieval + embeddings + reranker ✅; model guard, summaries next |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |
 

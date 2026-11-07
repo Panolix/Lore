@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::db::{FigureRow, Store};
 use crate::error::Result;
 
 /// A vault is a plain folder. Everything derived lives in `.lore/` and is disposable.
@@ -137,6 +138,53 @@ pub fn slugify(input: &str) -> String {
     }
 }
 
+/// Read `figures.json`. A missing file is an empty list, not an error.
+pub fn read_figures(path: &Path) -> Result<Vec<FigureRow>> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Write `figures.json` atomically: temp file, then rename.
+pub fn write_figures(path: &Path, figures: &[FigureRow]) -> Result<()> {
+    let text = serde_json::to_string_pretty(figures)?;
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, text)?;
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+/// Self-describing stage manifest, so the vault still explains itself without `.lore/`.
+pub fn write_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) {
+    let stages = store.stages(book_id).unwrap_or_default();
+    let payload: Vec<serde_json::Value> = stages
+        .iter()
+        .map(|run| {
+            serde_json::json!({
+                "stage": run.stage.as_str(),
+                "status": run.status.as_str(),
+                "tool": run.tool,
+                "message": run.message,
+                "started_at": run.started_at,
+                "finished_at": run.finished_at,
+            })
+        })
+        .collect();
+
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let temp = book_dir.join("stages.json.tmp");
+        if std::fs::write(&temp, text).is_ok() {
+            let _ = std::fs::remove_file(book_dir.join("stages.json"));
+            let _ = std::fs::rename(temp, book_dir.join("stages.json"));
+        }
+    }
+}
+
 /// Streaming SHA-256 of a file.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let file = File::open(path)?;
@@ -176,6 +224,37 @@ mod tests {
         std::fs::create_dir_all(vault.book_dir("mathe-6")).unwrap();
 
         assert_eq!(vault.unique_slug("Mathe 6"), "mathe-6-2");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn figures_roundtrip_keeps_ai_captions() {
+        let dir = std::env::temp_dir().join(format!("lore-figures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("figures.json");
+
+        let figures = vec![FigureRow {
+            figure_id: "p0002-f01".into(),
+            page: 2,
+            path: "figures/p0002-f01.png".into(),
+            width: 640,
+            height: 480,
+            caption: Some("Ein Querschnitt durch ein Blatt.".into()),
+            reviewed: false,
+            ai_generated: true,
+        }];
+
+        write_figures(&path, &figures).unwrap();
+        let back = read_figures(&path).unwrap();
+
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].figure_id, "p0002-f01");
+        assert!(back[0].ai_generated);
+        assert_eq!(
+            back[0].caption.as_deref(),
+            Some("Ein Querschnitt durch ein Blatt.")
+        );
+
         std::fs::remove_dir_all(dir).ok();
     }
 }

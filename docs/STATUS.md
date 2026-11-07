@@ -28,7 +28,7 @@ local inference, and never leaves a background service running.
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
 | Evaluation harness | **Working** | recall@5, recall@10, MRR |
 | Reranking | **Working** | Top 30 candidates scored by the local BGE reranker |
-| Figure captioning | **Not started** | Qwen2.5-VL is catalogued and recommended |
+| Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Not started** | Summarizer model is catalogued |
 | Cross-book catalog / topic index | **Not started** | |
 | OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
@@ -59,7 +59,10 @@ You can run the whole loop on a normal digital PDF:
 5. **Choose models** — the Models screen (`Ctrl/⌘ 4`) recommends a set for this
    machine, downloads with progress and byte verification, and records one
    model per role. The same is available as `lore models list/pull/use`.
-6. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+6. **Describe figures** — `lore caption` runs the selected vision model over the
+   crops and writes searchable descriptions into `figures.json`. The app shows
+   them in the Figures tab with an "AI · verify" marker.
+7. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
    `get_chunk`, `get_related` and `get_figure` over MCP stdio.
 
 ### The important guarantee
@@ -96,6 +99,10 @@ These features exist but are not finished enough to call complete:
   be deleted with the size freed reported. There is no cancel or resume yet, and
   the recommended set may include models that are not downloaded. The app repairs
   unknown model ids in old vaults on startup.
+- **Captions** — generated captions are stored in `figures.json` and shown in
+  the app, but there is no in-app job with progress yet: generation runs from
+  `lore caption`. There is also no review screen that puts the crop and the
+  description side by side.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It does not yet expose hybrid
@@ -113,8 +120,6 @@ These features exist but are not finished enough to call complete:
 
 ## What is not started
 
-- **Figure captioning** with Qwen2.5-VL, writing captions with
-  `ai_generated: true`.
 - **Chapter and section summaries** with the summarizer model.
 - **Cross-book catalog and topic index** for lesson planning across subjects.
 - **OCR tier** for scanned books and image-only pages.
@@ -131,7 +136,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 33 passed |
+| Core tests | 34 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -140,6 +145,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Hybrid retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
 | Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
 | Embedding speed | 12 chunks in 0.2 s |
+| Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
@@ -150,6 +156,10 @@ leaves hybrid where it was. The meaningful test is a real vault with hundreds
 or thousands of chunks; that is why the evaluation set matters. `lore eval`,
 `lore eval --hybrid` and `lore search` rerank by default; pass `--no-rerank` to
 compare against the fused order.
+
+The fixture figures are synthetic gradients, so the two generated captions prove
+the pipeline runs but say nothing about quality on maps or diagrams. Run
+`lore caption` on a real book before judging the model.
 
 ---
 
@@ -170,6 +180,7 @@ cargo run -p lore-cli -- --vault ./vault doctor
 # 4. Get a model and embed
 cargo run -p lore-cli -- --vault ./vault models pull --recommended
 cargo run -p lore-cli -- --vault ./vault embed
+cargo run -p lore-cli -- --vault ./vault caption
 
 # 5. Search, evaluate, or open the app
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner" --hybrid
@@ -179,10 +190,11 @@ cargo run -p lore-app
 
 Search reranks by default; add `--no-rerank` to see the fused order instead.
 
-On this machine the installed models are **Qwen3-Embedding 0.6B** and
-**BGE Reranker v2 m3**. The 4090 recommendation is **Qwen3-Embedding 4B**,
-**Qwen2.5-VL 3B** and **Qwen2.5 14B**; download them from the Models screen
-before captioning or summarising.
+On this machine the installed models are **Qwen3-Embedding 0.6B**,
+**Qwen3-VL 8B** and **BGE Reranker v2 m3**. The 4090 recommendation is
+**Qwen3-Embedding 4B**, **Qwen3-VL 8B** and **Qwen2.5 14B**; download them from
+the Models screen before summarising. Qwen3-VL 30B-A3B is the maximum-quality
+captioning option on 26 GB+ cards.
 
 llama.cpp binaries are not committed. Fetch them once with:
 
@@ -196,14 +208,13 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Figure captioning.** Run Qwen2.5-VL over the figure crops and write captions
-   into `figures.json` with `ai_generated: true`. This is the biggest visible
-   improvement for maps, diagrams and photos.
-2. **Summaries and the catalog.** Use the summarizer model to produce chapter and
+1. **Summaries and the catalog.** Use the summarizer model to produce chapter and
    section summaries, then a cross-book topic index. This is what turns search
    into lesson planning.
-3. **Model manager polish.** Cancel, resume, and a clearer
+2. **Model manager polish.** Cancel, resume, and a clearer
    "installed / recommended / selected" state.
+3. **Caption review in the app.** Run `lore caption` as a job with progress and
+   show the crop and description side by side for approval.
 4. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
 5. **Packaging.** Installers, signing and a first-run experience.

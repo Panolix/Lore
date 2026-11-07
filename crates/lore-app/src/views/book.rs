@@ -540,6 +540,19 @@ fn figure_card(
                 }
 
                 ui.add_space(4.0);
+                if let Some(caption) = &figure.caption {
+                    let prefix = if figure.ai_generated { "AI · " } else { "" };
+                    ui.label(
+                        RichText::new(format!("{prefix}{}", widgets::truncate(caption, 70)))
+                            .size(9.0)
+                            .color(if figure.ai_generated {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::TEXT_SOFT
+                            }),
+                    );
+                    ui.add_space(2.0);
+                }
                 ui.label(
                     RichText::new(format!(
                         "p.{} · {}×{}",
@@ -1083,11 +1096,18 @@ fn figure_modal(
             ui.add_space(6.0);
             match &figure.caption {
                 Some(caption) => {
+                    if figure.ai_generated {
+                        ui.label(
+                            RichText::new("AI description · verify before quoting")
+                                .size(9.5)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    }
                     ui.label(RichText::new(caption).size(11.0));
                 }
                 None => {
                     ui.label(
-                        RichText::new("No caption yet — figure description is a later stage.")
+                        RichText::new("No description yet — run `lore caption`.")
                             .size(10.0)
                             .color(theme::TEXT_SOFT),
                     );

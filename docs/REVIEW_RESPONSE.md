@@ -102,6 +102,15 @@ dies with the app, and `--no-rerank` restores the fused order for comparison.
 On the fixture, reranking lifts plain keyword search from MRR 0.89 to 0.92 and
 leaves hybrid unchanged; the effect is expected to matter more on a real vault.
 
+### Figure captioning (review 3.2)
+
+`lore caption` runs the selected vision model over the crops with llama.cpp's
+`mtmd` projector and writes a 2-3 sentence description into `figures.json` with
+`ai_generated: true`. The catalog now carries a Qwen3-VL ladder (2B/4B/8B/
+30B-A3B) plus Gemma 4 12B and keeps the older Qwen2.5-VL 3B and Gemma 3 4B for
+existing vaults. Captions are restored by figure id after re-extraction, and the
+MCP `get_figure` tool marks them as AI-generated.
+
 ## Accepted, not built yet
 
 | Review item | Why it is next | Blocker |
@@ -109,7 +118,6 @@ leaves hybrid unchanged; the effect is expected to matter more on a real vault.
 | Embedding-model guard (3.4.6) | Vectors are model-tagged; a switch falls back to keyword until re-embed | Full guard UI |
 | `eval/` CI gate | Run `lore eval --min-recall` in CI | Needs a real question set per vault |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
-| Figure captioning (3.2) | Maps and diagrams need prose | Needs VLM backend |
 | Summaries and topic index (3.5) | Cross-book planning | Needs local LLM |
 
 ## Deliberately deferred

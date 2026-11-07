@@ -247,6 +247,43 @@ impl LlamaServer {
         Ok(scores)
     }
 
+    /// Describe an image with a vision model. The bytes are inlined as a data
+    /// URI, so the server must have been started with its `--mmproj` projector.
+    pub fn describe_image(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String, InferError> {
+        use base64::Engine as _;
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(image);
+        let url = format!("data:{mime};base64,{encoded}");
+
+        let response: serde_json::Value = ureq::post(&format!("{}/v1/chat/completions", self.base))
+            .timeout(Duration::from_secs(300))
+            .send_json(json!({
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "image_url", "image_url": { "url": url } }
+                    ]
+                }],
+                "max_tokens": max_tokens,
+                "temperature": 0.1
+            }))
+            .map_err(|error| InferError::Msg(format!("caption request failed: {error}")))?
+            .into_json()?;
+
+        Ok(response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string())
+    }
+
     pub fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
         let response: serde_json::Value = ureq::post(&format!("{}/v1/chat/completions", self.base))
             .timeout(Duration::from_secs(300))

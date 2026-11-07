@@ -22,12 +22,20 @@ minimum memory fits the detected accelerator. On a 24 GB RTX 4090 that is:
 | Role | Model | Size |
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B (Q4_K_M) | 2.4 GB |
-| Captioning | Qwen2.5-VL 3B + projector | 3.1 GB |
+| Captioning | Qwen3-VL 8B (Q4_K_M) + projector | 6.2 GB |
 | Summaries | Qwen2.5 14B Instruct (Q4_K_M) | 8.6 GB |
 | Reranking | BGE Reranker v2 m3 (Q8_0) | 0.6 GB |
 
-Smaller machines fall back to Qwen3-Embedding 0.6B or BGE-M3, Gemma 3 4B, and
-Qwen2.5 7B. CPU-only machines get the CPU-capable set.
+Smaller machines fall back to Qwen3-Embedding 0.6B or BGE-M3, Qwen3-VL 4B or
+Gemma 4 12B, and Qwen2.5 7B. CPU-only machines get Qwen3-VL 2B and the
+CPU-capable set.
+
+The captioning role is a ladder, not one model: Qwen3-VL 2B (CPU), 4B (8–12 GB),
+Gemma 4 12B QAT (10–14 GB), Qwen3-VL 8B (14 GB+), and Qwen3-VL 30B-A3B
+(26 GB+, a 3B-active MoE that needs a 20 GB download). The legacy Gemma 3 4B
+and Qwen2.5-VL 3B stay in the catalog so existing vaults keep working, but they
+are never recommended. Qwen3-VL is the default for diagram labels and chart
+text; Gemma 4 reads more naturally in German.
 
 Models are run one at a time; 24 GB is enough for any single model in the
 catalog, not for all of them at once.
@@ -44,6 +52,20 @@ lore models use qwen3-embedding-4b-q4
 
 `pull` writes to a `.part` file and only renames after the byte count matches.
 `use` stores the id in `lore.toml` for that role.
+
+## Using the captioning model
+
+```bash
+lore caption
+lore caption --book mathematik-6-brueche
+lore caption --force            # replace existing captions
+```
+
+`lore caption` starts `llama-server` with the model and its vision projector,
+sends each crop as a data URI, and writes the returned description into
+`figures.json` with `ai_generated: true`. Figures that already have a caption
+are skipped unless `--force` is passed. Re-extracting a book keeps AI captions
+by figure id. The model is stopped afterwards, like every other stage.
 
 ## Using the embedding model
 

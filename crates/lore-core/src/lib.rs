@@ -26,4 +26,7 @@ pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use hardware::{Gpu, Hardware};
 pub use model::{Book, BookStatus, Stage, StageStatus};
 pub use models::{ModelRole, ModelSpec, catalog, default_models_dir, recommended_set};
-pub use vault::{Vault, default_vault_root, sha256_file, slugify};
+pub use vault::{
+    Vault, default_vault_root, read_figures, sha256_file, slugify, write_figures,
+    write_stage_manifest,
+};

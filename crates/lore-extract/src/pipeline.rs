@@ -4,8 +4,8 @@ use lore_core::chunk::{
     Chunk, ChunkOptions, chunk_book, read_blocks, read_structure, write_chunks,
 };
 use lore_core::{
-    Book, BookStatus, CoreError, FigureRow, Result, Stage, StageStatus, Store, Vault,
-    apply_corrections, load_corrections, sha256_file,
+    Book, BookStatus, CoreError, Result, Stage, StageStatus, Store, Vault, apply_corrections,
+    load_corrections, read_figures, sha256_file, write_figures, write_stage_manifest,
 };
 
 use crate::event::ExtractEvent;
@@ -145,6 +145,17 @@ pub fn ingest(
     let job_id = store.begin_job(book_id, "ingest")?;
     store.set_book_status(book_id, BookStatus::Working)?;
 
+    // The sidecar rewrites figures.json from the PDF. Keep AI captions from the
+    // previous extraction and put them back by figure id, so re-extracting a
+    // book does not throw away work that cost GPU time.
+    let previous_captions: std::collections::HashMap<String, String> =
+        read_figures(&book_dir.join("figures.json"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|figure| figure.ai_generated)
+            .filter_map(|figure| figure.caption.map(|caption| (figure.figure_id, caption)))
+            .collect();
+
     // ------------------------------------------------------------- extract
     store.begin_stage(book_id, Stage::Extract)?;
     emit(PipelineEvent::StageStarted {
@@ -271,7 +282,7 @@ pub fn ingest(
         stage: Stage::Figures,
     });
 
-    let figures = match read_figures(&book_dir.join("figures.json")) {
+    let mut figures = match read_figures(&book_dir.join("figures.json")) {
         Ok(figures) => figures,
         Err(error) => {
             return fail(
@@ -285,6 +296,19 @@ pub fn ingest(
             );
         }
     };
+    let mut restored = 0usize;
+    for figure in &mut figures {
+        if figure.caption.is_none()
+            && let Some(caption) = previous_captions.get(&figure.figure_id)
+        {
+            figure.caption = Some(caption.clone());
+            figure.ai_generated = true;
+            restored += 1;
+        }
+    }
+    if restored > 0 {
+        write_figures(&book_dir.join("figures.json"), &figures)?;
+    }
     let figure_count = match store.replace_figures(book_id, &figures) {
         Ok(count) => count,
         Err(error) => {
@@ -316,6 +340,17 @@ pub fn ingest(
         stage: Stage::Figures,
         message: figure_message,
     });
+
+    // ------------------------------------------------------------- caption
+    // Descriptions are opt-in: adding a book must not download or start a
+    // multi-gigabyte vision model on its own.
+    store.finish_stage(
+        book_id,
+        Stage::Caption,
+        StageStatus::Skipped,
+        Some("run `lore caption` to describe figures"),
+        None,
+    )?;
 
     // --------------------------------------------------------------- chunk
     let _ = store.set_job_progress(job_id, 0.9, Some("chunking"));
@@ -472,41 +507,6 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<Vec<Chunk>> {
     }
 
     Ok(Vec::new())
-}
-
-/// Self-describing stage manifest, so the vault still explains itself without `.lore/`.
-fn write_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) {
-    let stages = store.stages(book_id).unwrap_or_default();
-    let payload: Vec<serde_json::Value> = stages
-        .iter()
-        .map(|run| {
-            serde_json::json!({
-                "stage": run.stage.as_str(),
-                "status": run.status.as_str(),
-                "tool": run.tool,
-                "message": run.message,
-                "started_at": run.started_at,
-                "finished_at": run.finished_at,
-            })
-        })
-        .collect();
-
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let tmp = book_dir.join("stages.json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::remove_file(book_dir.join("stages.json"));
-            let _ = std::fs::rename(tmp, book_dir.join("stages.json"));
-        }
-    }
-}
-
-fn read_figures(path: &Path) -> Result<Vec<FigureRow>> {
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let text = std::fs::read_to_string(path)?;
-    let figures: Vec<FigureRow> = serde_json::from_str(&text)?;
-    Ok(figures)
 }
 
 fn fail(

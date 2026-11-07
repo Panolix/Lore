@@ -12,15 +12,17 @@ pub fn now() -> String {
 pub enum Stage {
     Extract,
     Figures,
+    Caption,
     Chunk,
     Summarize,
     Embed,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 5] = [
+    pub const ALL: [Stage; 6] = [
         Stage::Extract,
         Stage::Figures,
+        Stage::Caption,
         Stage::Chunk,
         Stage::Summarize,
         Stage::Embed,
@@ -30,6 +32,7 @@ impl Stage {
         match self {
             Stage::Extract => "extract",
             Stage::Figures => "figures",
+            Stage::Caption => "caption",
             Stage::Chunk => "chunk",
             Stage::Summarize => "summarize",
             Stage::Embed => "embed",
@@ -40,6 +43,7 @@ impl Stage {
         match self {
             Stage::Extract => "Extract",
             Stage::Figures => "Figures",
+            Stage::Caption => "Caption",
             Stage::Chunk => "Chunk",
             Stage::Summarize => "Summarize",
             Stage::Embed => "Embed",
@@ -60,6 +64,7 @@ impl FromStr for Stage {
         match s {
             "extract" => Ok(Stage::Extract),
             "figures" => Ok(Stage::Figures),
+            "caption" => Ok(Stage::Caption),
             "chunk" => Ok(Stage::Chunk),
             "summarize" => Ok(Stage::Summarize),
             "embed" => Ok(Stage::Embed),
