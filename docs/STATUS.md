@@ -62,13 +62,15 @@ You can run the whole loop on a normal digital PDF:
    model per role with installed/recommended markers; **Set up for this machine**
    downloads what is missing and activates the set. The same is available as
    `lore models list/pull/use`.
-6. **Describe figures** — `lore caption` runs the selected vision model over the
-   crops and writes searchable descriptions into `figures.json`. The app shows
-   them in the Figures tab with an "AI · verify" marker.
-7. **Summarize it** — `lore summarize` writes a chapter overview and one summary
-   per section into `summaries.json`. Chapter summaries are built from the
-   section summaries, so long chapters are never sent in one piece. The app's
-   Summaries tab shows the hierarchy.
+6. **Describe figures** — `lore caption` or the **Describe figures** button in
+   the Figures tab runs the selected vision model over the crops and writes
+   searchable descriptions into `figures.json`. The app shows them with an
+   "AI · verify" marker while the job appears in Jobs.
+7. **Summarize it** — `lore summarize` or the **Write summaries** button in the
+   Summaries tab writes a chapter overview and one summary per section into
+   `summaries.json`. Chapter summaries are built from the section summaries, so
+   long chapters are never sent in one piece. The job appears in Jobs and
+   rebuilds the catalog when it finishes.
 8. **Build the catalog** — `lore catalog` groups books by subject and grade,
    lists their chapters, and derives a topic index from chapter titles into
    `catalog/`. The Catalog screen (`Ctrl/⌘ 5`) shows and rebuilds it without a
@@ -112,13 +114,12 @@ These features exist but are not finished enough to call complete:
   active. A selected model that is missing is replaced by the best installed
   alternative. The recommended set may include models that are not downloaded
   until setup runs.
-- **Captions** — generated captions are stored in `figures.json` and shown in
-  the app, but there is no in-app job with progress yet: generation runs from
-  `lore caption`. There is also no review screen that puts the crop and the
-  description side by side.
-- **Summaries** — stored in `summaries.json` and shown in the Summaries tab, but
-  generation is CLI-only (`lore summarize`); there is no in-app job or review
-  screen yet.
+- **Captions** — generated captions are stored in `figures.json` and can be
+  produced from the Figures tab or `lore caption`. There is no side-by-side
+  review screen that puts the crop and the description together, and a running
+  job cannot be cancelled.
+- **Summaries** — stored in `summaries.json` and produced from the Summaries tab
+  or `lore summarize`; there is no review screen for approving generated text.
 - **Catalog** — topics are grouped from chapter titles and skip exercise or
   solution chapters. There is no embedding-based clustering, manual topic
   editing, or per-topic synthesis yet.
@@ -234,9 +235,9 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Caption and summary review in the app.** Run `lore caption` and
-   `lore summarize` as jobs with progress, and show the source next to the
-   generated text for approval.
+1. **Review screens for generated text.** Captions and summaries now run as
+   background jobs; the next step is putting the source crop or chapter next to
+   the generated text with approve/edit actions.
 2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.

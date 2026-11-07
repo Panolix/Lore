@@ -108,7 +108,8 @@ lore caption --force            # replace existing captions
 sends each crop as a data URI, and writes the returned description into
 `figures.json` with `ai_generated: true`. Figures that already have a caption
 are skipped unless `--force` is passed. Re-extracting a book keeps AI captions
-by figure id. The model is stopped afterwards, like every other stage.
+by figure id. The model is stopped afterwards, like every other stage. The
+Figures tab runs the same job in the app with progress in Jobs.
 
 ## Using the summarizer
 
@@ -124,7 +125,8 @@ are generated first; chapter overviews are generated from those section
 summaries, so long chapters are summarized hierarchically instead of being
 truncated. Requests set `chat_template_kwargs.enable_thinking = false`, because
 Qwen3.5 otherwise emits a reasoning trace before the answer. Books that already
-have summaries are skipped unless `--force` is passed.
+have summaries are skipped unless `--force` is passed. The Summaries tab runs
+the same job in the app with progress in Jobs.
 
 ## Using the embedding model
 

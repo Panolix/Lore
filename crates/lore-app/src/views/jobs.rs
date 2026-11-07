@@ -37,7 +37,7 @@ impl LoreApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(
-                        "Extraction, figure cropping, chunking and indexing run here, one book at a time.",
+                        "Extraction, chunking, indexing, captioning and summaries run here, one job at a time.",
                     )
                     .size(11.0)
                     .color(theme::TEXT_MUTED),

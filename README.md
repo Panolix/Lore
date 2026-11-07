@@ -237,7 +237,8 @@ A local vision model reads each figure crop and writes a 2–3 sentence,
 searchable description into `figures.json` with `ai_generated: true`, so an
 agent can cite it but knows it is not publisher text. The prompt asks only for
 what is visible: labels, values, and what a teacher would use the figure for.
-The MCP `get_figure` tool returns the description with a verification note.
+The MCP `get_figure` tool returns the description with a verification note. The
+same job runs from the **Figures** tab with progress in **Jobs**.
 
 The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
 Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
@@ -257,8 +258,8 @@ summary for each section, with page ranges and the model id. Chapter summaries
 are built from the section summaries, so a long chapter is never fed to the
 model in one piece. `enable_thinking` is disabled for Qwen3.5, so the file
 contains the answer rather than reasoning traces. The app's **Summaries** tab
-shows the hierarchy with an "AI · verify" marker, and the MCP `get_summaries`
-tool exposes it to agents.
+shows the hierarchy and runs the same job with progress in **Jobs**, and the MCP
+`get_summaries` tool exposes it to agents.
 
 ## Cross-book catalog
 

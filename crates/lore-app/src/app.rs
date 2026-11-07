@@ -9,7 +9,7 @@ use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
-    default_vault_root, read_chunks,
+    default_vault_root, read_chunks, read_figures,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -84,6 +84,8 @@ pub(crate) struct Detail {
     pub chunks: Vec<lore_core::Chunk>,
     pub figures: Vec<FigureRow>,
     pub summaries: Vec<lore_core::SummaryRow>,
+    pub request_caption: Option<bool>,
+    pub request_summaries: Option<bool>,
     pub title: String,
     pub subject: String,
     pub grade: String,
@@ -221,6 +223,19 @@ enum UiEvent {
         book_id: i64,
     },
     Failed {
+        run: u64,
+        message: String,
+    },
+    ModelJob {
+        run: u64,
+        progress: f32,
+        message: String,
+    },
+    ModelJobDone {
+        run: u64,
+        message: String,
+    },
+    ModelJobFailed {
         run: u64,
         message: String,
     },
@@ -464,6 +479,17 @@ impl LoreApp {
                 app.search.query = query;
                 app.run_search();
             }
+            if let Ok(job) = std::env::var("LORE_DEBUG_JOB")
+                && let Some(book) = app.books.first().cloned()
+            {
+                match job.as_str() {
+                    "caption" => app.start_caption(book, false),
+                    "caption-force" => app.start_caption(book, true),
+                    "summaries" => app.start_summaries(book, false),
+                    "summaries-force" => app.start_summaries(book, true),
+                    _ => {}
+                }
+            }
             if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
                 app.settings_section = match section.as_str() {
                     "extraction" => SettingsSection::Extraction,
@@ -528,6 +554,8 @@ impl LoreApp {
             chunks,
             figures,
             summaries,
+            request_caption: None,
+            request_summaries: None,
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book
@@ -809,6 +837,40 @@ impl LoreApp {
                     self.set_toast(message, true);
                     reload = true;
                 }
+                UiEvent::ModelJob {
+                    run,
+                    progress,
+                    message,
+                } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.progress = progress.clamp(0.0, 1.0);
+                        job.message = widgets::truncate(&message, 160);
+                    }
+                    ctx.request_repaint();
+                }
+                UiEvent::ModelJobDone { run, message } => {
+                    let mut summaries = false;
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Done;
+                        job.progress = 1.0;
+                        job.message = message.clone();
+                        summaries = job.title.starts_with("Summaries");
+                    }
+                    self.set_toast(message, false);
+                    reload = true;
+                    if summaries {
+                        let _ = self.build_catalog_from_vault();
+                    }
+                    ctx.request_repaint();
+                }
+                UiEvent::ModelJobFailed { run, message } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Failed;
+                        job.message = widgets::truncate(&message, 160);
+                    }
+                    self.set_toast(message, true);
+                    reload = true;
+                }
             }
         }
 
@@ -1026,6 +1088,213 @@ impl LoreApp {
         self.embedding_model = None;
         self.reranker_server = None;
         self.reranker_model = None;
+    }
+
+    /// Run figure captioning for one book in the background.
+    pub(crate) fn start_caption(&mut self, book: Book, force: bool) {
+        let title = format!("Captioning · {}", book.title);
+        if self
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Running && job.title == title)
+        {
+            self.set_toast("Captioning is already running for this book", false);
+            return;
+        }
+
+        let Some(spec) = models::by_id(&self.vault_config.caption_model) else {
+            self.set_toast("Selected captioning model is not in the catalog", true);
+            return;
+        };
+        let figures =
+            read_figures(&self.vault.book_dir(&book.slug).join("figures.json")).unwrap_or_default();
+        if figures.is_empty() {
+            self.set_toast("No figures to caption in this book", false);
+            return;
+        }
+        if !force && figures.iter().all(|figure| figure.caption.is_some()) {
+            self.set_toast("Every figure already has a caption", false);
+            return;
+        }
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+        let Some(mmproj) = spec.mmproj_path(&self.models_dir) else {
+            self.set_toast(format!("{} has no vision projector", spec.id), true);
+            return;
+        };
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+
+        let run = self.next_run;
+        self.next_run += 1;
+        self.jobs.push(JobView {
+            run,
+            title,
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "starting captioning model".to_string(),
+        });
+
+        let tx = self.tx.clone();
+        let vault = self.vault.clone();
+        let db = self.vault.db_path();
+        let models_dir = self.models_dir.clone();
+        let model_path = spec.path(&models_dir);
+
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let store = Store::open(&db).map_err(|error| error.to_string())?;
+                let server = lore_infer::LlamaServer::start(
+                    &binary,
+                    &model_path,
+                    Some(&mmproj),
+                    lore_infer::Mode::Chat,
+                )
+                .map_err(|error| error.to_string())?;
+
+                let outcome = lore_extract::enrich::caption_book(
+                    &server,
+                    &vault,
+                    &store,
+                    &book,
+                    spec.id,
+                    force,
+                    &mut |progress, message| {
+                        let _ = tx.send(UiEvent::ModelJob {
+                            run,
+                            progress,
+                            message: message.to_string(),
+                        });
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+
+                Ok(format!("{} caption(s) written", outcome.written))
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
+                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                }
+            }
+        });
+    }
+
+    /// Run chapter and section summaries for one book in the background.
+    pub(crate) fn start_summaries(&mut self, book: Book, force: bool) {
+        let title = format!("Summaries · {}", book.title);
+        if self
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Running && job.title == title)
+        {
+            self.set_toast("Summaries are already running for this book", false);
+            return;
+        }
+
+        let Some(spec) = models::by_id(&self.vault_config.summarizer_model) else {
+            self.set_toast("Selected summarizer is not in the catalog", true);
+            return;
+        };
+        if !force
+            && self
+                .vault
+                .book_dir(&book.slug)
+                .join("summaries.json")
+                .is_file()
+        {
+            self.set_toast("Summaries already exist — use Regenerate", false);
+            return;
+        }
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+
+        let run = self.next_run;
+        self.next_run += 1;
+        self.jobs.push(JobView {
+            run,
+            title,
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "starting summarizer".to_string(),
+        });
+
+        let tx = self.tx.clone();
+        let vault = self.vault.clone();
+        let db = self.vault.db_path();
+        let models_dir = self.models_dir.clone();
+        let model_path = spec.path(&models_dir);
+
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let store = Store::open(&db).map_err(|error| error.to_string())?;
+                let server = lore_infer::LlamaServer::start(
+                    &binary,
+                    &model_path,
+                    None,
+                    lore_infer::Mode::Chat,
+                )
+                .map_err(|error| error.to_string())?;
+
+                let outcome = lore_extract::enrich::summarize_book(
+                    &server,
+                    &vault,
+                    &store,
+                    &book,
+                    spec.id,
+                    force,
+                    &mut |progress, message| {
+                        let _ = tx.send(UiEvent::ModelJob {
+                            run,
+                            progress,
+                            message: message.to_string(),
+                        });
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+
+                if outcome.skipped {
+                    Ok("Summaries already present".to_string())
+                } else {
+                    Ok(format!(
+                        "{} chapter(s) · {} section(s)",
+                        outcome.chapters, outcome.sections
+                    ))
+                }
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
+                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                }
+            }
+        });
     }
 
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {

@@ -3,12 +3,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, Book, BookStatus, CatalogBook, CatalogChapter, CorrectionOp, FigureRow, Hardware,
-    SearchFilters, SearchHit, Stage, StageStatus, Store, SummaryRow, SummarySource, Vault,
-    VaultConfig, apply_corrections, attach_parents, build_catalog, chapter_sources,
+    AppConfig, BookStatus, CatalogBook, CatalogChapter, CorrectionOp, Hardware, SearchFilters,
+    SearchHit, Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, build_catalog,
     chapters_from_chunks, default_vault_root, load_corrections, new_correction, read_blocks,
-    read_figures, section_sources, upsert_correction, write_catalog, write_figures,
-    write_stage_manifest, write_summaries,
+    read_figures, upsert_correction, write_catalog, write_stage_manifest,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -912,7 +910,7 @@ async fn main() -> CliResult {
                     .filter(|figure| force || figure.caption.is_none())
                     .count();
                 if todo > 0 {
-                    work.push((book, figures, path));
+                    work.push(book);
                 }
             }
 
@@ -934,54 +932,18 @@ async fn main() -> CliResult {
             let started = std::time::Instant::now();
             let mut total = 0usize;
 
-            for (book, mut figures, path) in work {
-                store.begin_stage(book.id, Stage::Caption)?;
-                let todo = figures
-                    .iter()
-                    .filter(|figure| force || figure.caption.is_none())
-                    .count();
-                let mut count = 0usize;
-
-                for figure in figures.iter_mut() {
-                    if !force && figure.caption.is_some() {
-                        continue;
-                    }
-
-                    let image = vault.book_dir(&book.slug).join(&figure.path);
-                    let bytes = std::fs::read(&image)
-                        .map_err(|error| format!("{}: {error}", image.display()))?;
-                    let caption = server.describe_image(
-                        &bytes,
-                        "image/png",
-                        &caption_prompt(&book, figure),
-                        180,
-                    )?;
-
-                    if caption.is_empty() {
-                        eprintln!("  ! {} returned an empty caption", figure.figure_id);
-                        continue;
-                    }
-
-                    figure.caption = Some(caption.clone());
-                    figure.ai_generated = true;
-                    figure.reviewed = false;
-                    store.set_figure_caption(&figure.figure_id, &caption, true)?;
-                    count += 1;
-                    total += 1;
-                    eprintln!("  {count}/{todo}  {} · p.{}", figure.figure_id, figure.page);
-                }
-
-                write_figures(&path, &figures)?;
-                let message = format!("{count} caption(s) · {}", spec.label);
-                store.finish_stage(
-                    book.id,
-                    Stage::Caption,
-                    StageStatus::Done,
-                    Some(&message),
-                    Some(spec.id),
+            for book in work {
+                let outcome = lore_extract::enrich::caption_book(
+                    &server,
+                    &vault,
+                    &store,
+                    &book,
+                    spec.id,
+                    force,
+                    &mut |_, message| eprintln!("  {message}"),
                 )?;
-                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
-                println!("{}: {count} caption(s)", book.title);
+                total += outcome.written;
+                println!("{}: {} caption(s)", book.title, outcome.written);
             }
 
             println!(
@@ -1030,7 +992,7 @@ async fn main() -> CliResult {
                 if !force && path.is_file() {
                     continue;
                 }
-                work.push((book, chunks, path));
+                work.push(book);
             }
 
             if work.is_empty() {
@@ -1047,56 +1009,24 @@ async fn main() -> CliResult {
             let started = std::time::Instant::now();
             let mut total = 0usize;
 
-            for (book, chunks, path) in work {
-                store.begin_stage(book.id, Stage::Summarize)?;
-                let sources = section_sources(&chunks);
-                let mut section_rows = Vec::new();
-
-                for (index, source) in sources.iter().enumerate() {
-                    eprintln!(
-                        "  section {}/{}  {}",
-                        index + 1,
-                        sources.len(),
-                        ellipsis(&source.title, 52)
-                    );
-                    let text = summarize_source(&server, &book, source)?;
-                    section_rows.push(summary_row(source, text, spec.id));
-                }
-
-                let chapter_sources = chapter_sources(&sources, &section_rows);
-                let mut chapter_rows = Vec::new();
-                for (index, source) in chapter_sources.iter().enumerate() {
-                    eprintln!(
-                        "  chapter {}/{}  {}",
-                        index + 1,
-                        chapter_sources.len(),
-                        ellipsis(&source.title, 52)
-                    );
-                    let text = summarize_source(&server, &book, source)?;
-                    chapter_rows.push(summary_row(source, text, spec.id));
-                }
-
-                attach_parents(&mut section_rows, &chapter_rows, &sources);
-                let chapter_count = chapter_rows.len();
-                let section_count = section_rows.len();
-                let mut rows = chapter_rows;
-                rows.extend(section_rows);
-                write_summaries(&path, &rows)?;
-
-                let message = format!(
-                    "{chapter_count} chapter(s) · {section_count} section(s) · {}",
-                    spec.label
-                );
-                store.finish_stage(
-                    book.id,
-                    Stage::Summarize,
-                    StageStatus::Done,
-                    Some(&message),
-                    Some(spec.id),
+            for book in work {
+                let outcome = lore_extract::enrich::summarize_book(
+                    &server,
+                    &vault,
+                    &store,
+                    &book,
+                    spec.id,
+                    force,
+                    &mut |_, message| eprintln!("  {message}"),
                 )?;
-                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
-                println!("{}: {message}", book.title);
-                total += chapter_count + section_count;
+                if outcome.skipped {
+                    continue;
+                }
+                total += outcome.chapters + outcome.sections;
+                println!(
+                    "{}: {} chapter(s) · {} section(s)",
+                    book.title, outcome.chapters, outcome.sections
+                );
             }
 
             println!(
@@ -1525,153 +1455,6 @@ fn mode_label(hybrid: bool, reranked: bool) -> &'static str {
         (true, false) => "hybrid",
         (false, true) => "keyword + rerank",
         (false, false) => "keyword",
-    }
-}
-
-/// Ask for a searchable description, not a summary of the whole page.
-fn caption_prompt(book: &Book, figure: &FigureRow) -> String {
-    let grade = book
-        .grade
-        .map(|grade| format!("Grade {grade}. "))
-        .unwrap_or_default();
-
-    format!(
-        "Describe this figure from a school textbook so a search index can find it.\n\
-         Book: {title}. Subject: {subject}. {grade}Page {page}. Language code: {language}.\n\
-         Describe only what is visible: what the figure shows, its important labels or values, \
-         and what a teacher would use it for. Write 2-3 sentences. Do not invent details, do not \
-         repeat the book title, and answer in the language of the book.",
-        title = book.title,
-        subject = book.subject,
-        page = figure.page,
-        language = book.language,
-    )
-}
-
-fn summary_row(source: &SummarySource, text: String, model: &str) -> SummaryRow {
-    SummaryRow {
-        id: source.id.clone(),
-        level: source.level.to_string(),
-        parent: None,
-        title: source.title.clone(),
-        pages: source.pages.clone(),
-        text,
-        ai_generated: true,
-        model: Some(model.to_string()),
-    }
-}
-
-fn summarize_source(
-    server: &LlamaServer,
-    book: &Book,
-    source: &SummarySource,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let parts = split_text(&source.text, 12_000);
-
-    if parts.len() == 1 {
-        return Ok(server.chat(&summary_prompt(book, source, &parts[0]), 320)?);
-    }
-
-    let mut partials = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        let prompt = format!(
-            "{} (part {} of {})",
-            summary_prompt(book, source, part),
-            index + 1,
-            parts.len()
-        );
-        partials.push(server.chat(&prompt, 220)?);
-    }
-
-    Ok(server.chat(&combine_prompt(book, source, &partials.join("\n")), 320)?)
-}
-
-fn summary_prompt(book: &Book, source: &SummarySource, text: &str) -> String {
-    let language = language_name(&book.language);
-    let grade = book
-        .grade
-        .map(|grade| format!("Grade {grade}. "))
-        .unwrap_or_default();
-
-    format!(
-        "Summarize this {level} from a school textbook for a teacher's planning notes.\n\
-         Book: {title}. Subject: {subject}. {grade}Pages: {pages}. Write in {language}.\n\
-         Use 3-5 sentences. Name the key concepts and what students should take away. \
-         Do not invent facts, do not repeat the book title, and do not add a heading.\n\n\
-         {heading}\n{text}",
-        level = source.level,
-        title = book.title,
-        subject = book.subject,
-        grade = grade,
-        pages = source.pages,
-        language = language,
-        heading = source.title,
-        text = text,
-    )
-}
-
-fn combine_prompt(book: &Book, source: &SummarySource, joined: &str) -> String {
-    let language = language_name(&book.language);
-    format!(
-        "These are partial summaries of one {level} (\"{title}\") from a school textbook.\n\
-         Combine them into 3-5 sentences in {language}. Keep the key concepts and what students \
-         should take away. Do not add facts and do not add a heading.\n\n{joined}",
-        level = source.level,
-        title = source.title,
-        language = language,
-    )
-}
-
-/// Split at paragraph boundaries so a long section can be summarized in parts.
-fn split_text(text: &str, max_chars: usize) -> Vec<String> {
-    if text.chars().count() <= max_chars {
-        return vec![text.to_string()];
-    }
-
-    let mut parts = Vec::new();
-    let mut current = String::new();
-
-    for paragraph in text.split("\n\n") {
-        let length = paragraph.chars().count();
-
-        if length > max_chars {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-            let chars: Vec<char> = paragraph.chars().collect();
-            for slice in chars.chunks(max_chars) {
-                parts.push(slice.iter().collect());
-            }
-            continue;
-        }
-
-        if !current.is_empty() && current.chars().count() + length + 2 > max_chars {
-            parts.push(std::mem::take(&mut current));
-        }
-        if !current.is_empty() {
-            current.push_str("\n\n");
-        }
-        current.push_str(paragraph);
-    }
-
-    if !current.is_empty() {
-        parts.push(current);
-    }
-
-    parts
-}
-
-fn language_name(code: &str) -> &'static str {
-    match code.split(['-', '_']).next().unwrap_or(code) {
-        "de" => "German",
-        "en" => "English",
-        "fr" => "French",
-        "es" => "Spanish",
-        "it" => "Italian",
-        "nl" => "Dutch",
-        "pl" => "Polish",
-        "tr" => "Turkish",
-        _ => "the language of the book",
     }
 }
 

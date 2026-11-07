@@ -91,7 +91,14 @@ impl LoreApp {
             DetailTab::Figures => {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
             }
-            DetailTab::Summaries => summaries_tab(ui, &detail),
+            DetailTab::Summaries => summaries_tab(ui, &mut detail),
+        }
+
+        if let Some(force) = detail.request_caption.take() {
+            self.start_caption(book.clone(), force);
+        }
+        if let Some(force) = detail.request_summaries.take() {
+            self.start_summaries(book.clone(), force);
         }
 
         if !matches!(block_action, BlockAction::None) {
@@ -473,12 +480,30 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
     });
 }
 
-fn summaries_tab(ui: &mut Ui, detail: &crate::app::Detail) {
+fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
+    let has_summaries = !detail.summaries.is_empty();
+    ui.horizontal(|ui| {
+        let label = if has_summaries {
+            "Regenerate summaries"
+        } else {
+            "Write summaries"
+        };
+        if ui.button(label).clicked() {
+            detail.request_summaries = Some(has_summaries);
+        }
+        ui.label(
+            RichText::new("Runs the local summarizer in the background.")
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        );
+    });
+    ui.add_space(8.0);
+
     if detail.summaries.is_empty() {
         widgets::empty_state(
             ui,
             "No summaries yet",
-            "Run `lore summarize` to write chapter and section summaries with the selected model.",
+            "Write chapter and section summaries with the button above.",
         );
         return;
     }
@@ -584,6 +609,24 @@ fn figures_tab(
 
     let base = vault.book_dir(&book.slug);
     let mut open: Option<String> = None;
+
+    let any_missing = detail.figures.iter().any(|figure| figure.caption.is_none());
+    ui.horizontal(|ui| {
+        let label = if any_missing {
+            "Describe figures"
+        } else {
+            "Regenerate descriptions"
+        };
+        if ui.button(label).clicked() {
+            detail.request_caption = Some(!any_missing);
+        }
+        ui.label(
+            RichText::new("Runs the captioning model in the background.")
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        );
+    });
+    ui.add_space(8.0);
 
     ScrollArea::vertical()
         .id_salt("figure-grid")
