@@ -298,7 +298,17 @@ fn review_card(
                 if ui.button("Edit").clicked() {
                     *action = Some(Action::Edit(item.clone()));
                 }
-                if ui.button("Approve").clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Approve")
+                                .size(theme::FONT_SMALL)
+                                .color(theme::ON_ACCENT),
+                        )
+                        .fill(theme::ACCENT),
+                    )
+                    .clicked()
+                {
                     *action = Some(Action::Approve(item.clone()));
                 }
             });

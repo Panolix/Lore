@@ -58,7 +58,17 @@ impl LoreApp {
                         if ui.button("Open folder").clicked() {
                             open_folder = true;
                         }
-                        if ui.button(setup_label).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(setup_label)
+                                        .size(theme::FONT_SMALL)
+                                        .color(theme::ON_ACCENT),
+                                )
+                                .fill(theme::ACCENT),
+                            )
+                            .clicked()
+                        {
                             setup_recommended = true;
                         }
                     });

@@ -3,11 +3,12 @@
 _Last updated: 7 November 2026_
 
 A plain-language snapshot of where Lore stands: what works end to end, what is
-partly finished, what has not been started, and what should happen next.
+partly finished, what has not been started, and what should happen next. This
+file is the project tracker; commit messages carry the same changes.
 
-Lore turns a folder of teaching PDFs into a citable, searchable knowledge base
-for lesson-planning agents. It runs entirely on your machine, uses llama.cpp for
-local inference, and never leaves a background service running.
+Lore turns a folder of teaching materials into a citable, searchable knowledge
+base for lesson-planning agents. It runs entirely on your machine, uses
+llama.cpp for local inference, and never leaves a background service running.
 
 ---
 
@@ -15,16 +16,17 @@ local inference, and never leaves a background service running.
 
 | Area | State | Notes |
 |---|---|---|
-| Desktop app (Rust + egui) | **Working** | Library, book detail, search, catalog, review, jobs, settings, models |
-| PDF ingestion | **Working** | Digital PDFs through a PyMuPDF sidecar |
+| Desktop app (Rust + egui) | **Working** | Material library with subject/grade areas, search, catalog, review, jobs, settings, models |
+| PDF ingestion | **Working** | Digital PDFs and low-text scans through a PyMuPDF sidecar |
 | Text, block and figure extraction | **Working** | Blocks keep page, bounding box and reading order |
-| Chunking | **Working** | Page ranges, exercise/solution classification |
-| Keyword search (BM25 / FTS5) | **Working** | Book and content-type filters |
-| Embeddings | **Working** | 1024-dim vectors stored in SQLite |
+| Passages | **Working** | Page ranges, exercise/solution classification |
+| Material metadata | **Working** | Subject, grade, type, language, auto tags; title editing in the app |
+| Keyword search (BM25 / FTS5) | **Working** | Material and content-type filters |
+| Embeddings | **Working** | 1024-dim vectors stored in SQLite; automatic after upload in the app |
 | Hybrid search (BM25 + vectors) | **Working** | Fused with reciprocal rank fusion |
 | Model manager | **Working** | 19-model catalog, hardware-aware setup, cancel/resume, delete |
 | GPU inference (CUDA) | **Working** | Verified on an RTX 4090 |
-| Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
+| Corrections | **Working** | CLI only (`lore correct`); the app's source view is read-only |
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
 | Evaluation harness | **Working** | recall@5, recall@10, MRR |
 | Reranking | **Working** | Top 30 candidates scored by Qwen3-Reranker 0.6B |
@@ -41,46 +43,50 @@ local inference, and never leaves a background service running.
 
 You can run the whole loop on a normal digital PDF:
 
-1. **Add a book** — from the app or `lore add book.pdf`. The PDF is copied into
-   the vault, text and layout blocks are extracted, page images and figure crops
-   are written, and the book is chunked and indexed.
-2. **Browse it** — the Library shows every book with chunk and figure counts.
-   The detail screen has five tabs:
-   - **Text** — the reconstructed readable text
-   - **Chunks** — exactly what search and agents will see
-   - **Blocks** — the visual correction editor
+1. **Add a material** — from the app or `lore add material.pdf`. The upload form
+   asks for a subject, grade and material type (book, worksheet, guide,
+   curriculum, map, other) before the file picker. Drag-and-drop uses sensible
+   defaults. The PDF is copied into the vault, text and layout blocks are
+   extracted, page images and figure crops are written, and the material is
+   chunked into passages and indexed.
+2. **Automatic enrichment** — the language is detected from the extracted text
+   when left on auto, structural tags are written from the subject, grade, type,
+   title and chapter titles, and the selected embedding model runs immediately
+   when it is installed. No extra button is needed for semantic search.
+3. **Browse it** — the Library shows subject/grade **areas** with their own
+   **Upload** buttons, plus a full-width table of materials. The detail screen
+   has three user-facing tabs:
+   - **Text** — a clean reading preview without Markdown or extraction markers
    - **Figures** — extracted image crops with page references
    - **Summaries** — chapter and section overviews with page ranges
-3. **Search it** — keyword search works out of the box. Toggle **Hybrid** to add
-   semantic search; the first query starts the selected embedding model. With
-   **Rerank** on (the default), the local reranker then scores the top 30
-   candidates and decides the order.
-4. **Correct extraction mistakes** — select a block in the Blocks tab, edit or
-   delete it, and save. The correction is stored in `corrections.jsonl` and the
-   book is re-chunked. The source PDF is never modified.
-5. **Choose models** — a new vault selects the recommended set for the detected
-   hardware. The Models screen (`Ctrl/⌘ 4`) and Settings → Models show the active
-   model per role with installed/recommended markers; **Set up for this machine**
-   downloads what is missing and activates the set. The same is available as
-   `lore models list/pull/use`.
-6. **Describe figures** — `lore caption` or the **Describe figures** button in
+   There is no chunk or block editor in the app; source text is read-only.
+4. **Edit only the material metadata** — the **Edit** dialog changes the title,
+   subject, grade, language and type. Auto tags are shown read-only. Advanced
+   extraction corrections remain available through `lore correct` for
+   maintainers, not in the normal UI.
+5. **Search it** — keyword search works out of the box. Toggle **Semantic** to add
+   vector search; the first query starts the selected embedding model. With
+   **Rerank** on (the default), the local reranker scores the top 30 candidates
+   and decides the order. Technical engine names stay out of the main UI.
+6. **Choose models** — a new vault selects the recommended set for the detected
+   hardware, replacing a missing selection with the best installed alternative.
+   The Models screen (`Ctrl/⌘ 4`) and Settings → Models show the active model per
+   role; **Set up for this machine** downloads what is missing.
+7. **Describe figures** — `lore caption` or the **Describe figures** button in
    the Figures tab runs the selected vision model over the crops and writes
-   searchable descriptions into `figures.json`. The app shows them with an
-   "AI · verify" marker while the job appears in Jobs.
-7. **Summarize it** — `lore summarize` or the **Write summaries** button in the
+   searchable descriptions into `figures.json`.
+8. **Summarize it** — `lore summarize` or the **Write summaries** button in the
    Summaries tab writes a chapter overview and one summary per section into
-   `summaries.json`. Chapter summaries are built from the section summaries, so
-   long chapters are never sent in one piece. The job appears in Jobs and
-   rebuilds the catalog when it finishes.
-8. **Build the catalog** — `lore catalog` groups books by subject and grade,
+   `summaries.json`. The job appears in Jobs and rebuilds the catalog.
+9. **Build the catalog** — `lore catalog` groups materials by subject and grade,
    lists their chapters, and derives a topic index from chapter titles into
    `catalog/`. The Catalog screen (`Ctrl/⌘ 5`) shows and rebuilds it without a
    model.
-9. **Review AI text** — the Review screen (`Ctrl/⌘ 6`) collects every unapproved
-   caption and summary with Approve, Edit and Open source actions.
-10. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+10. **Review AI text** — the Review screen (`Ctrl/⌘ 6`) collects every unapproved
+    caption and summary with Approve, Edit and Open source actions.
+11. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
     `get_chunk`, `get_related`, `get_figure`, `get_summaries` and `get_catalog`
-    over MCP stdio.
+    over MCP stdio. `list_books` includes `material_type` and `tags`.
 
 ### The important guarantee
 
@@ -94,9 +100,10 @@ before_kill=1   after_kill=0
 
 ### Where the data lives
 
-The **vault is the product**. Books, extracted blocks, corrections and chunks are
-plain files. SQLite (`.lore/state.sqlite`) is a rebuildable cache: deleting it
-costs time, never data. A vault can be copied, synced or put on a USB stick.
+The **vault is the product**. Materials, extracted blocks, corrections and
+passages are plain files. SQLite (`.lore/state.sqlite`) is a rebuildable cache:
+deleting it costs time, never data. A vault can be copied, synced or put on a USB
+stick.
 
 ---
 
@@ -104,19 +111,23 @@ costs time, never data. A vault can be copied, synced or put on a USB stick.
 
 These features exist but are not finished enough to call complete:
 
-- **Hybrid retrieval** — BM25 and dense vectors are fused with RRF and then
+- **Semantic retrieval** — keyword and dense vectors are fused with RRF and then
   reranked, but:
   - similarity is a brute-force cosine scan over all vectors (fine for thousands
-    of chunks, not millions);
+    of passages, not millions);
   - the app starts the embedding and reranker servers on the UI thread, so the
-    first hybrid query pauses for about a second;
-  - switching embedding models requires re-running `lore embed`, otherwise
-    search falls back to keyword results for that book.
+    first semantic query pauses for about a second;
+  - switching embedding models requires re-embedding, otherwise search falls
+    back to keyword results for that material.
+- **Material metadata and tags** — subject, grade, type, language and title are
+  editable; tags are generated automatically from the area, type, title and
+  chapter structure and shown read-only. Semantic AI tags (a model-written
+  vocabulary) are not generated yet.
 - **Model manager** — downloading, cancel/resume, deletion and disk usage work,
   and "Set up for this machine" downloads the recommended set and makes it
   active. A selected model that is missing is replaced by the best installed
   alternative. The recommended set may include models that are not downloaded
-  until setup runs.
+  until setup runs; automatic embeddings wait until one is available.
 - **Captions** — generated captions are stored in `figures.json` and can be
   produced from the Figures tab or `lore caption`. The figure modal and Review
   queue can approve or edit a description; the AI draft and every prior version
@@ -130,10 +141,11 @@ These features exist but are not finished enough to call complete:
   `catalog/overrides.json` or the Catalog screen, and can be synthesized into
   cross-book overviews that survive an unchanged rebuild. There is no
   embedding-based clustering or per-topic editing yet.
-- **Corrections** — conflicts are detected by block id plus original-text hash,
-  but there is no side-by-side conflict resolution screen yet.
-- **MCP server** — read-only and keyword-only. It exposes summaries and captions,
-  but not hybrid search.
+- **Corrections** — conflicts are detected by block id plus original-text hash.
+  The app's source view is read-only; corrections are CLI-only (`lore correct`)
+  and there is no side-by-side conflict resolution screen.
+- **MCP server** — read-only and keyword-only. It exposes summaries, captions,
+  material types and tags, but not hybrid search.
 - **Extraction** — PyMuPDF handles digital PDFs well. Pages with fewer than 40
   characters fall back to Tesseract OCR through PyMuPDF; the text is tagged
   `tier: 1` and `tool: "pymupdf ocr"`. OCR needs Tesseract on `PATH` or in a
@@ -157,18 +169,54 @@ These features exist but are not finished enough to call complete:
 
 - **Signing and distribution**: code signing, auto-update, a macOS `.app`
   bundle and a first-run wizard.
+- **Semantic AI tags**: a local model pass that writes a richer tag vocabulary
+  and topic labels; the current tags are structural.
 - **Polish**: light theme, localization, window position persistence,
-  background embedding jobs with progress, incremental re-embedding.
+  incremental re-embedding.
+
+---
+
+## UI audit — 7 November 2026
+
+What changed in the interface:
+
+- Screen titles all use the same display size; Search and Jobs no longer use a
+  smaller heading.
+- Library columns use fixed positions, so PAGES, PASSAGES, FIGURES and STATUS
+  line up with their headers at every width.
+- The material detail has three tabs only: **Text**, **Figures**, **Summaries**.
+  The technical Chunks and Source/Blocks tabs were removed from the app; source
+  text is read-only and corrections are a CLI feature.
+- The Text tab renders headings and page breaks as readable content instead of
+  showing Markdown, HTML comments or `h1` block badges.
+- Body copy is 14 px again in the text preview and chunk reader; the 11.5 px
+  floor is respected by badges and table headers.
+- Every clickable row (search result, figure card, source block) shows a pointer
+  cursor and a hover outline; primary actions use the accent fill.
+- Empty states use the platform modifier key (`Ctrl+O` on Windows) instead of a
+  hard-coded ⌘.
+- Settings → Keyboard lists Catalog (`Ctrl+5`) and Review (`Ctrl+6`).
+- The Upload dialog chooses subject, grade, material type, language and title
+  before the file picker, and the Library shows subject/grade areas with their
+  own Upload buttons.
+
+Still open in the UI audit:
+
+- Verify every screen at the minimum 1100×700 window size.
+- Check long subject and material titles in the area cards and table.
+- Decide whether the stage strip should stay visible or collapse behind a
+  "Details" disclosure.
 
 ---
 
 ## Measured state
 
-Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
+Fixture vault: 2 materials, 12 passages, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 49 passed |
+| Core tests | 50 passed |
+| Extract tests | 5 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -176,18 +224,18 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Keyword + rerank | recall@5 1.00 · recall@10 1.00 · MRR 1.00 |
 | Hybrid retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
 | Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 1.00 |
-| Embedding speed | 12 chunks in 0.2 s |
+| Embedding speed | 12 passages in 0.2 s |
 | Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
 | Summaries (fixtures) | 17 summaries in 14.8 s · Qwen3.5 9B on CUDA |
-| Catalog (fixtures) | 2 books · 5 chapters · 3 topics · 3 synthesized overviews |
+| Catalog (fixtures) | 2 materials · 5 chapters · 3 topics · 3 synthesized overviews |
 | OCR (synthetic scan) | 1 page · 67 chars · `tier: 1` · Tesseract 5.4 |
 | Windows package | 11.1 MB zip · app + CLI + sidecar + docs |
 | `lore gc --dry-run` | 156 KB database · 0 orphan embeddings · 0 partial downloads |
-| App hybrid query | ~1.0 s including query embedding |
+| App semantic query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
 
-The gains are small on a 12-chunk fixture, and the current reranker is sharper
+The gains are small on a 12-passage fixture, and the current reranker is sharper
 than the one it replaced: Qwen3-Reranker lifts keyword search from MRR 0.89 to
 1.00 and hybrid from 0.92 to 1.00, where BGE-Reranker stayed at 0.92. The
 meaningful test is a real vault with hundreds or thousands of chunks; that is
@@ -253,11 +301,14 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Distribution.** Code signing, auto-update and a macOS `.app` bundle once
+1. **Semantic tags.** Run the local summarizer over a short excerpt to add
+   model-written topic tags alongside the structural ones, then expose them in
+   filters and MCP.
+2. **Distribution.** Code signing, auto-update and a macOS `.app` bundle once
    there is a release channel.
-2. **Catalog polish.** Embedding-based topic clustering once a real multi-book
-   vault shows where lexical grouping and manual merges are not enough.
-3. **Polish.** Light theme, localization, window position persistence and
+3. **Catalog polish.** Embedding-based topic clustering once a real collection
+   shows where lexical grouping and manual merges are not enough.
+4. **Polish.** Light theme, localization, window position persistence and
    incremental re-embedding.
 
 ---

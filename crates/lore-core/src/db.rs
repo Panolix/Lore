@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS books (
     subject       TEXT NOT NULL DEFAULT '',
     grade         INTEGER,
     language      TEXT NOT NULL DEFAULT 'de',
+    material_type TEXT NOT NULL DEFAULT 'book',
+    tags          TEXT NOT NULL DEFAULT '[]',
     source_sha256 TEXT NOT NULL,
     page_count    INTEGER NOT NULL DEFAULT 0,
     char_count    INTEGER NOT NULL DEFAULT 0,
@@ -104,7 +106,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
 
 const BOOK_COLS: &str = "b.id, b.slug, b.title, b.author, b.subject, b.grade, b.language, b.source_sha256, b.page_count, b.char_count, b.status, b.added_at, b.updated_at,
     (SELECT COUNT(*) FROM chunks c WHERE c.book_id = b.id),
-    (SELECT COUNT(*) FROM figures f WHERE f.book_id = b.id)";
+    (SELECT COUNT(*) FROM figures f WHERE f.book_id = b.id),
+    b.material_type, b.tags";
 
 #[derive(Debug, Clone)]
 pub struct StageRow {
@@ -213,6 +216,25 @@ impl Store {
                 .execute("ALTER TABLE figures ADD COLUMN ai_draft TEXT", [])?;
         }
 
+        // Material type and auto tags were added after the first vaults.
+        let book_columns: Vec<String> = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(books)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !book_columns.iter().any(|column| column == "material_type") {
+            self.conn.execute(
+                "ALTER TABLE books ADD COLUMN material_type TEXT NOT NULL DEFAULT 'book'",
+                [],
+            )?;
+        }
+        if !book_columns.iter().any(|column| column == "tags") {
+            self.conn.execute(
+                "ALTER TABLE books ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+
         self.fts = self.conn.execute_batch(FTS_SCHEMA).is_ok();
         Ok(())
     }
@@ -225,12 +247,14 @@ impl Store {
 
     pub fn upsert_book(&self, book: &Book) -> Result<i64> {
         let stamp = now();
+        let tags = serde_json::to_string(&book.tags).unwrap_or_else(|_| "[]".to_string());
         let id = self.conn.query_row(
             r#"
             INSERT INTO books
                 (slug, title, author, subject, grade, language, source_sha256,
-                 page_count, char_count, status, added_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 page_count, char_count, status, added_at, updated_at,
+                 material_type, tags)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             ON CONFLICT(slug) DO UPDATE SET
                 title         = excluded.title,
                 author        = excluded.author,
@@ -238,6 +262,8 @@ impl Store {
                 grade         = excluded.grade,
                 language      = excluded.language,
                 source_sha256 = excluded.source_sha256,
+                material_type = excluded.material_type,
+                tags          = excluded.tags,
                 updated_at    = excluded.updated_at
             RETURNING id
             "#,
@@ -254,6 +280,8 @@ impl Store {
                 book.status.as_str(),
                 book.added_at,
                 stamp,
+                book.material_type,
+                tags,
             ],
             |row| row.get::<_, i64>(0),
         )?;
@@ -315,6 +343,7 @@ impl Store {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_book_meta(
         &self,
         id: i64,
@@ -322,12 +351,44 @@ impl Store {
         subject: &str,
         grade: Option<u8>,
         language: &str,
+        material_type: &str,
+        tags: &[String],
     ) -> Result<()> {
+        let tags = serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string());
         self.conn.execute(
             r#"UPDATE books
-               SET title = ?2, subject = ?3, grade = ?4, language = ?5, updated_at = ?6
+               SET title = ?2, subject = ?3, grade = ?4, language = ?5,
+                   material_type = ?6, tags = ?7, updated_at = ?8
                WHERE id = ?1"#,
-            params![id, title, subject, grade, language, now()],
+            params![
+                id,
+                title,
+                subject,
+                grade,
+                language,
+                material_type,
+                tags,
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Replace the auto tags for one material.
+    pub fn set_book_tags(&self, id: i64, tags: &[String]) -> Result<()> {
+        let tags = serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string());
+        self.conn.execute(
+            "UPDATE books SET tags = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, tags, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Set the language after extraction when the user left it on auto.
+    pub fn set_book_language(&self, id: i64, language: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET language = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, language, now()],
         )?;
         Ok(())
     }
@@ -1102,6 +1163,8 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         updated_at: row.get(12)?,
         chunk_count: row.get::<_, i64>(13)? as usize,
         figure_count: row.get::<_, i64>(14)? as usize,
+        material_type: row.get::<_, String>(15)?,
+        tags: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
     })
 }
 
@@ -1140,6 +1203,38 @@ mod tests {
         let second = store.upsert_book(&sample()).unwrap();
         assert_eq!(first, second);
         assert_eq!(store.list_books().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn material_type_and_tags_roundtrip() {
+        let store = Store::open_in_memory().unwrap();
+        let book = sample()
+            .with_material_type("worksheet")
+            .with_tags(vec!["biology".into(), "grade 6".into()]);
+        let id = store.upsert_book(&book).unwrap();
+
+        let loaded = store.get_book(id).unwrap().unwrap();
+        assert_eq!(loaded.material_type, "worksheet");
+        assert_eq!(
+            loaded.tags,
+            vec!["biology".to_string(), "grade 6".to_string()]
+        );
+
+        store
+            .update_book_meta(
+                id,
+                "Bruchrechnung",
+                "Mathematics",
+                Some(6),
+                "de",
+                "guide",
+                &["fractions".into()],
+            )
+            .unwrap();
+        let loaded = store.get_book(id).unwrap().unwrap();
+        assert_eq!(loaded.title, "Bruchrechnung");
+        assert_eq!(loaded.material_type, "guide");
+        assert_eq!(loaded.tags, vec!["fractions".to_string()]);
     }
 
     #[test]

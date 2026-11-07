@@ -14,7 +14,7 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Jobs").size(22.0).strong());
+                    ui.label(RichText::new("Jobs").size(theme::FONT_DISPLAY).strong());
                     let running = self
                         .jobs
                         .iter()
@@ -37,20 +37,20 @@ impl LoreApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(
-                        "Extraction, chunking, indexing, captioning and summaries run here, one job at a time.",
+                        "Extraction, indexing, captioning and summaries run here, one job at a time.",
                     )
-                    .size(theme::FONT_CAPTION)
+                    .size(theme::FONT_SMALL)
                     .color(theme::TEXT_MUTED),
                 );
 
                 ui.add_space(16.0);
 
                 if self.jobs.is_empty() {
-                    widgets::empty_state(
-                        ui,
-                        "No jobs yet",
-                        "Add a book with ⌘O or drag a PDF into the window.",
+                    let body = format!(
+                        "Add a material with {}O or drag a PDF into the window.",
+                        crate::app::mod_key()
                     );
+                    widgets::empty_state(ui, "No jobs yet", &body);
                     return;
                 }
 
@@ -64,7 +64,7 @@ impl LoreApp {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(&job.title)
-                                            .size(13.5)
+                                            .size(theme::FONT_BODY)
                                             .color(theme::TEXT),
                                     );
                                     ui.with_layout(

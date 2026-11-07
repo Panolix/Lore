@@ -1,4 +1,6 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use serde_json::json;
 
 use crate::app::LoreApp;
@@ -19,26 +21,22 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Search").size(22.0).strong());
+                    ui.label(RichText::new("Search").size(theme::FONT_DISPLAY).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !self.search.query.is_empty() {
                             ui.label(
-                                RichText::new(format!(
-                                    "{} results · {:.1} ms",
-                                    self.search.hits.len(),
-                                    self.search.elapsed_ms
-                                ))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_SOFT),
+                                RichText::new(format!("{} results", self.search.hits.len()))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_SOFT),
                             );
                         }
                     });
                 });
                 ui.label(
                     RichText::new(
-                        "Search every chunk. Hybrid and Rerank apply when enabled; the right pane is the context an agent would receive.",
+                        "Search every passage. Semantic search and reranking apply when enabled; the right pane is the context an agent would receive.",
                     )
-                    .size(theme::FONT_CAPTION)
+                    .size(theme::FONT_SMALL)
                     .color(theme::TEXT_MUTED),
                 );
 
@@ -112,13 +110,13 @@ impl LoreApp {
                                 .find(|(book_id, _)| *book_id == id)
                                 .map(|(_, title)| title.clone())
                         })
-                        .unwrap_or_else(|| "All books".to_string());
+                        .unwrap_or_else(|| "All materials".to_string());
 
                     egui::ComboBox::from_id_salt("search-book")
                         .selected_text(RichText::new(widgets::truncate(&current, 28)).size(theme::FONT_CAPTION))
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.search.book_id.is_none(), "All books")
+                                .selectable_label(self.search.book_id.is_none(), "All materials")
                                 .clicked()
                             {
                                 self.search.book_id = None;
@@ -159,7 +157,7 @@ impl LoreApp {
                         has_embeddings,
                         egui::Checkbox::new(
                             &mut self.search.hybrid,
-                            RichText::new("Hybrid").size(theme::FONT_SMALL),
+                            RichText::new("Semantic").size(theme::FONT_SMALL),
                         ),
                     );
                     if response.changed() && !self.search.query.trim().is_empty() {
@@ -178,11 +176,11 @@ impl LoreApp {
                     }
 
                     let detail = if !has_embeddings {
-                        "Run `lore embed` to enable vector search"
+                        "Add an embedding model in Models to enable semantic search"
                     } else if self.search.rerank {
-                        "BM25 + vectors fused with RRF, then the reranker orders the top 30"
+                        "Keyword + semantic search, then reranked"
                     } else {
-                        "BM25 + vectors, fused with RRF"
+                        "Keyword + semantic search"
                     };
                     ui.label(
                         RichText::new(detail)
@@ -211,7 +209,7 @@ impl LoreApp {
                     widgets::empty_state(
                         ui,
                         "No matches",
-                        "Try fewer words, or widen the type and book filters.",
+                        "Try fewer words, or widen the type and material filters.",
                     );
                     return;
                 }
@@ -288,7 +286,7 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
                         .color(theme::TEXT_SOFT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    badge(ui, &hit.kind, fg, bg);
+                    badge(ui, &kind_label(&hit.kind), fg, bg);
                 });
             });
 
@@ -319,7 +317,18 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
         })
         .response;
 
-    response.interact(Sense::click()).clicked()
+    let response = response.interact(Sense::click());
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, theme::BORDER_SOFT),
+            StrokeKind::Inside,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String>) {
@@ -351,7 +360,7 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
     if let Some(section) = &hit.section {
         ui.label(
             RichText::new(widgets::truncate(section, 70))
-                .size(13.0)
+                .size(theme::FONT_SMALL)
                 .strong(),
         );
     }
@@ -411,6 +420,16 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
                 .color(theme::TEXT_SOFT),
         ));
     });
+}
+
+fn kind_label(kind: &str) -> String {
+    let mut chars = kind.chars();
+    let mut out = String::new();
+    if let Some(first) = chars.next() {
+        out.extend(first.to_uppercase());
+        out.push_str(chars.as_str());
+    }
+    out
 }
 
 fn clean_snippet(snippet: &str) -> String {

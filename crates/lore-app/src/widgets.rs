@@ -82,9 +82,9 @@ pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
 }
 
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
-    let font = FontId::proportional(theme::FONT_MICRO - 0.5);
+    let font = FontId::proportional(theme::FONT_MICRO);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 20.0);
+    let size = Vec2::new(galley.size().x + 14.0, 21.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
     ui.painter()
@@ -255,7 +255,12 @@ pub fn stat_card(ui: &mut Ui, label: &str, value: &str, hint: &str, accent: Colo
         .show(ui, |ui| {
             ui.set_min_width(164.0);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(value).size(28.0).strong().color(accent));
+                ui.label(
+                    egui::RichText::new(value)
+                        .size(theme::FONT_DISPLAY)
+                        .strong()
+                        .color(accent),
+                );
                 ui.add_space(1.0);
                 ui.label(
                     egui::RichText::new(label)
@@ -414,6 +419,11 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
         (true, Some(grade)) => format!("Grade {}", grade),
         (true, None) => book.language.to_uppercase(),
     };
+    let meta = if book.material_type != "book" {
+        format!("{} · {}", book.material_type, meta)
+    } else {
+        meta
+    };
 
     ui.painter().text(
         Pos2::new(rect.left() + 62.0, rect.center().y + 10.0),
@@ -441,7 +451,7 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
 
 /// Full-width library row with counts. The dashboard table uses this.
 pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response {
-    let width = ui.available_width().min(1180.0);
+    let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 58.0), Sense::click());
 
     if !ui.is_rect_visible(rect) {
@@ -476,7 +486,7 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
     let status_width = status_galley.size().x + 18.0;
 
     let status_x = rect.right() - 14.0;
-    let figures_x = status_x - status_width - 26.0;
+    let figures_x = status_x - 110.0;
     let chunks_x = figures_x - 78.0;
     let pages_x = chunks_x - 78.0;
     let title_right = pages_x - 26.0;
@@ -500,6 +510,11 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
         .map(|grade| format!("  ·  Grade {grade}"))
         .unwrap_or_default();
     let meta = format!("{subject}{grade}  ·  {}", book.language.to_uppercase());
+    let meta = if book.material_type != "book" {
+        format!("{}  ·  {meta}", book.material_type)
+    } else {
+        meta
+    };
 
     ui.painter().text(
         Pos2::new(rect.left() + 14.0, rect.center().y + 10.0),
@@ -567,15 +582,15 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
 }
 
 pub fn table_header(ui: &mut Ui) {
-    let width = ui.available_width().min(1180.0);
+    let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-    let font = FontId::monospace(theme::FONT_MICRO - 0.5);
+    let font = FontId::monospace(theme::FONT_CAPTION);
     let color = theme::TEXT_SOFT;
 
     ui.painter().text(
         Pos2::new(rect.left() + 14.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "BOOK",
+        "MATERIAL",
         font.clone(),
         color,
     );
@@ -587,7 +602,7 @@ pub fn table_header(ui: &mut Ui) {
 
     for (x, label) in [
         (pages_x, "PAGES"),
-        (chunks_x, "CHUNKS"),
+        (chunks_x, "PASSAGES"),
         (figures_x, "FIGURES"),
     ] {
         ui.painter().text(

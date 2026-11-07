@@ -1,9 +1,11 @@
 # Lore
 
-Lore turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
-for lesson-planning agents. It is the source layer underneath
-[TeacherPro](https://github.com/Panolix/TeacherPro): TeacherPro plans lessons,
-Lore supplies the material and the page references.
+Lore turns a folder of teaching materials into a **citable, inspectable knowledge
+base** for lesson-planning agents. Materials can be textbooks, worksheets,
+workbooks, guides, curriculum documents, maps or other files. The visual style
+borrows from [TeacherPro](https://github.com/Panolix/TeacherPro), but the two
+apps are not integrated: Lore exposes the vault through MCP, and any MCP client
+can query it.
 
 No cloud, no account, no server. A vault is a normal folder you can copy, sync
 or put on a USB stick.
@@ -13,26 +15,32 @@ For a plain-language snapshot of what works and what is next, see
 
 ## Status
 
-Working end to end on Windows, macOS and Linux:
+Built for Windows, macOS and Linux; Windows is the tested production machine.
 
-- Native Rust desktop app (egui + wgpu), styled as a sibling of TeacherPro.
+- Native Rust desktop app (egui + wgpu), with a palette inspired by TeacherPro.
 - Vault with plain-file master data; SQLite is a rebuildable cache.
 - PDF ingestion through a Python sidecar: text, blocks with geometry, page images,
-  figure crops, repeated header/footer removal, heading detection.
-- Block-based chunking with page ranges, exercise/solution classification and a
+  figure crops, repeated header/footer removal, heading detection, and a
+  Tesseract fallback for low-text scans.
+- Passage-based chunking with page ranges, exercise/solution classification and a
   stable `chunks.jsonl`.
-- Keyword search (SQLite FTS5 + BM25) with type and book filters, and an
+- Material library with subject/grade areas, separate upload buttons, material
+  types and automatic language/tag metadata.
+- Automatic embeddings after upload when an embedding model is installed; no
+  extra command for semantic search.
+- Keyword search (SQLite FTS5 + BM25) with type and material filters, and an
   "agent context" panel showing exactly what a tool would receive.
 - Embeddings plus hybrid retrieval (BM25 + vectors, fused with RRF), then local
   cross-encoder reranking of the top candidates.
-- Library table with per-book counts and sorting, book detail with text, chunk
-  and figure inspectors, live jobs, and a sectioned settings screen.
-- Per-book `stages.json` so the vault explains itself without the cache.
+- Material detail with a clean text preview, figures and summaries. The app does
+  not expose a chunk or block editor; corrections stay a CLI tool.
+- Per-material `stages.json` so the vault explains itself without the cache.
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
-  `get_related`, `get_figure`, `get_summaries`, `get_catalog`. See `docs/MCP.md`.
+  `get_related`, `get_figure`, `get_summaries`, `get_catalog`. `list_books`
+  includes material type and tags. See `docs/MCP.md`.
 
-Not built yet: code signing, auto-update, a macOS `.app` bundle, and
-embedding-based catalog clustering.
+Not built yet: code signing, auto-update, a macOS `.app` bundle, model-written
+semantic tags, and embedding-based catalog clustering.
 
 ## Requirements
 
@@ -77,7 +85,8 @@ sudo install -Dm644 packaging/lore.svg /usr/share/icons/hicolor/scalable/apps/lo
 `lore gc` trims rebuildable caches: orphaned embeddings, SQLite vacuum and stale
 model download `.part` files. `lore gc --dry-run` only reports.
 
-CI builds and tests on Ubuntu, Windows and macOS (`.github/workflows/ci.yml`).
+CI builds and tests on Ubuntu and Windows for every push; macOS runs on tags and
+manual dispatches (`.github/workflows/ci.yml`).
 
 ## Quick start
 
@@ -85,9 +94,10 @@ CI builds and tests on Ubuntu, Windows and macOS (`.github/workflows/ci.yml`).
 # 1. Create a vault and remember it
 cargo run -p lore-cli -- --vault ./vault init
 
-# 2. Add a PDF (copies it into the vault, extracts, chunks and indexes it)
-cargo run -p lore-cli -- --vault ./vault add book.pdf \
-    --subject mathematics --grade 6 --language de
+# 2. Add a material (copies it into the vault, extracts, tags, indexes and embeds it)
+cargo run -p lore-cli -- --vault ./vault add material.pdf \
+    --subject mathematics --grade 6 --type worksheet --language auto
+# add --no-embed to skip the automatic embedding step
 
 # 3. Check the environment
 cargo run -p lore-cli -- --vault ./vault doctor
@@ -95,7 +105,7 @@ cargo run -p lore-cli -- --vault ./vault doctor
 # 4. Search from the terminal
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner"
 
-# 5. Summarize and build the cross-book catalog
+# 5. Summarize and build the cross-material catalog
 cargo run -p lore-cli -- --vault ./vault summarize
 cargo run -p lore-cli -- --vault ./vault catalog
 
@@ -181,32 +191,34 @@ Fetch the llama.cpp CUDA binaries (not committed, ~650 MB):
 powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 ```
 
-## Embeddings and hybrid retrieval
+## Embeddings and semantic retrieval
 
 ```bash
-lore embed                    # all books, selected embedding model
-lore embed --book math6       # one book
+lore embed                    # all materials, selected embedding model
+lore embed --book math6       # one material
 lore search "Dezimalzahl" --hybrid
 lore search "Dezimalzahl" --hybrid --no-rerank
 lore eval --hybrid
 ```
 
-`lore embed` starts llama.cpp for the selected model, embeds each chunk with its
-book and section as context, stores the vectors in SQLite, and stops the server.
-Hybrid retrieval fuses BM25 and dense results with reciprocal rank fusion.
+Adding a material automatically embeds it when the selected embedding model is
+installed. `lore add --no-embed` skips that step; `lore embed` rebuilds vectors
+for existing materials. The embedder starts llama.cpp, stores vectors in SQLite,
+and stops the server. Retrieval fuses BM25 and dense results with reciprocal
+rank fusion.
 
 Search then reranks: the selected cross-encoder scores the top 30 candidates and
-decides the final order, and each result shows the score that placed it. The
-reranker is a second child process, started on first use and killed with the app.
-`--no-rerank` keeps the fused order so the two can be compared; `lore eval`
-reports both. If no reranker is installed, search quietly skips this step.
+decides the final order. The reranker is a second child process, started on first
+use and killed with the app. `--no-rerank` keeps the fused order so the two can
+be compared; `lore eval` reports both. If no reranker is installed, search
+quietly skips this step.
 
 Vectors are a cache: re-run `lore embed` to rebuild them, and re-embed after
-changing the embedding model. Hybrid search only compares vectors produced by
-the selected model, so a model switch falls back to keyword results for books
+changing the embedding model. Semantic search only compares vectors produced by
+the selected model, so a model switch falls back to keyword results for materials
 that have not been re-embedded.
 
-The Search screen has a **Hybrid** toggle. The first hybrid query starts the
+The Search screen has a **Semantic** toggle. The first semantic query starts the
 selected embedding model; it stays loaded for the session and is killed when
 Lore exits. On Windows a job object guarantees the child dies even if the app is
 force-killed — there is no daemon and nothing survives the app.
@@ -226,10 +238,10 @@ lore corrections mathematik-6-brueche
 lore uncorrect mathematik-6-brueche --block p0004_b002
 ```
 
-`lore blocks` marks corrected blocks with `*`. Every change re-chunks the book and
-rebuilds its search entries. The desktop app's **Blocks** tab offers the same
-surface visually: select a block, edit it, then Save, Delete or restore it. The
-source PDF is never modified.
+`lore blocks` marks corrected blocks with `*`. Every change re-chunks the
+material and rebuilds its search entries. The desktop app deliberately exposes
+source blocks as read-only; corrections are an advanced CLI feature so the
+normal workflow stays automatic. The source PDF is never modified.
 
 ## Figure descriptions
 
@@ -276,7 +288,7 @@ AI text is kept as a draft with a **Restore AI draft** action. A **History**
 section lists every prior version with a timestamp and Restore. Unreviewed
 summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 
-## Cross-book catalog
+## Cross-material catalog
 
 ```bash
 lore catalog                      # writes catalog/CATALOG.md, catalog.json, topics.json
@@ -286,12 +298,12 @@ lore catalog --unmerge "Bruchrechnung"        # remove a name from the merges
 lore catalog --json               # print the catalog instead
 ```
 
-The catalog groups every book by subject and grade, lists its chapters with
+The catalog groups every material by subject and grade, lists its chapters with
 page ranges and summaries, and builds a topic index from chapter titles.
-Chapters that are exercises, solutions or a repeat of the book title are left
+Chapters that are exercises, solutions or a repeat of the material title are left
 out of the topics, and spelling variants such as *Photosynthese* /
 *Fotosynthese* are merged. `--synthesize` runs the summarizer over each topic's
-chapter summaries to write a short cross-book overview into `topics.json` and
+chapter summaries to write a short cross-material overview into `topics.json` and
 `CATALOG.md`; the app has the same **Synthesize topics** action, and an overview
 is kept across rebuilds while its topic keeps the same references.
 
@@ -385,8 +397,9 @@ contract; nothing above the sidecar changes.
 - Table numbers use the monospace face so columns align.
 - Reading panes are capped at a comfortable measure (~760 px) instead of running
   the full width of the window.
-- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3/4/5/6`
-  library, jobs, settings, models, catalog, review, `↑/↓` browse books, `Esc` close.
+- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a material, `Ctrl/⌘ 1/2/3/4/5/6`
+  library, jobs, settings, models, catalog, review, `↑/↓` browse materials, `Esc`
+  close.
 - Custom-painted rows expose accessibility labels through AccessKit.
 - **Readability floor**: 11.5 px at the default 115% UI scale; body text 14 px.
   No label is smaller than that. Text colours meet the 4.5:1 contrast minimum
@@ -401,7 +414,7 @@ contract; nothing above the sidecar changes.
   cap. The library sidebar appears only in the book-detail view; the overview is
   the full-width table.
 - **Review screen** (`Ctrl/⌘ 6`): one queue for every AI caption or summary that
-  has not been approved, ordered by book and page, with Approve, Edit, Open
+  has not been approved, ordered by material and page, with Approve, Edit, Open
   source and Restore AI draft actions.
 
 ## Platform notes
@@ -443,8 +456,8 @@ Debug-only entry points for UI work:
 
 ```powershell
 $env:LORE_DEBUG_SCREEN="settings"      # library | jobs | search | settings
-$env:LORE_DEBUG_SELECT_FIRST="1"       # open the first book
-$env:LORE_DEBUG_TAB="chunks"           # text | chunks | figures
+$env:LORE_DEBUG_SELECT_FIRST="1"       # open the first material
+$env:LORE_DEBUG_TAB="figures"          # text | figures | summaries
 $env:LORE_DEBUG_QUERY="Brüche"         # run a search on launch
 ```
 

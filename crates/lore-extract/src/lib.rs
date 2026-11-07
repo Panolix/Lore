@@ -1,10 +1,12 @@
 //! Extraction: the Python sidecar contract, process management, and the ingest pipeline.
 
+pub mod embed;
 pub mod enrich;
 pub mod event;
 pub mod pipeline;
 pub mod runner;
 
+pub use embed::{EmbedOutcome, embed_book};
 pub use enrich::{CaptionOutcome, SummaryOutcome, caption_book, summarize_book, synthesize_topics};
 pub use event::ExtractEvent;
 pub use pipeline::{IngestRequest, PipelineEvent, ingest, rechunk};

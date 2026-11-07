@@ -18,6 +18,8 @@ pub struct IngestRequest {
     pub subject: String,
     pub grade: Option<u8>,
     pub language: String,
+    pub material_type: String,
+    pub tags: Vec<String>,
     pub dpi: u32,
     pub page_images: bool,
     pub figures: bool,
@@ -31,6 +33,8 @@ impl IngestRequest {
             subject: String::new(),
             grade: None,
             language: "de".to_string(),
+            material_type: "book".to_string(),
+            tags: Vec::new(),
             dpi: 140,
             page_images: true,
             figures: true,
@@ -122,6 +126,35 @@ pub fn ingest(
     let grade = request
         .grade
         .or_else(|| existing.as_ref().and_then(|book| book.grade));
+    let material_type = {
+        let requested = request.material_type.trim().to_lowercase();
+        if requested.is_empty() || (requested == "book" && existing.is_some()) {
+            existing
+                .as_ref()
+                .map(|book| book.material_type.clone())
+                .unwrap_or_else(|| "book".to_string())
+        } else {
+            requested
+        }
+    };
+    let tags = if request.tags.is_empty() {
+        existing
+            .as_ref()
+            .map(|book| book.tags.clone())
+            .unwrap_or_default()
+    } else {
+        request.tags.clone()
+    };
+    let auto_language =
+        request.language.trim().is_empty() || request.language.trim().eq_ignore_ascii_case("auto");
+    let language = if auto_language {
+        existing
+            .as_ref()
+            .map(|book| book.language.clone())
+            .unwrap_or_default()
+    } else {
+        request.language.clone()
+    };
 
     let book_dir = vault.book_dir(&slug);
     std::fs::create_dir_all(&book_dir)?;
@@ -131,15 +164,9 @@ pub fn ingest(
         std::fs::copy(&request.pdf, &source)?;
     }
 
-    let book = Book::new(
-        &slug,
-        &title,
-        None,
-        &subject,
-        grade,
-        &request.language,
-        &sha,
-    );
+    let book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
+        .with_material_type(material_type.clone())
+        .with_tags(tags);
     let book_id = store.upsert_book(&book)?;
 
     let job_id = store.begin_job(book_id, "ingest")?;
@@ -274,6 +301,15 @@ pub fn ingest(
 
     let _ = process.wait();
     let _ = store.set_job_progress(job_id, 0.82, Some("figures"));
+
+    // Language is detected from the extracted text when the upload form left it
+    // on automatic. An explicit language always wins.
+    if auto_language && let Ok(sample) = std::fs::read_to_string(book_dir.join("book.md")) {
+        let detected = detect_language(&sample);
+        if !detected.is_empty() {
+            let _ = store.set_book_language(book_id, &detected);
+        }
+    }
 
     // ------------------------------------------------------------- figures
     store.begin_stage(book_id, Stage::Figures)?;
@@ -414,6 +450,15 @@ pub fn ingest(
         message: chunk_message,
     });
 
+    // Auto tags: the subject and grade are explicit, the rest comes from the
+    // chapter structure. They are stored as metadata for agents and filters.
+    if request.tags.is_empty() {
+        let tags = auto_tags(&title, &subject, grade, &material_type, &chunks);
+        if !tags.is_empty() {
+            let _ = store.set_book_tags(book_id, &tags);
+        }
+    }
+
     // -------------------------------------------------------------- embed
     // Embedding is a separate, model-dependent step: `lore embed` or the Models
     // screen. A book is searchable by keyword the moment chunking finishes.
@@ -421,7 +466,7 @@ pub fn ingest(
         book_id,
         Stage::Embed,
         StageStatus::Skipped,
-        Some("keyword index only — run `lore embed` for vectors"),
+        Some("keyword index only — install an embedding model for automatic vectors"),
         None,
     )?;
 
@@ -544,6 +589,98 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
+/// Cheap language guess from the extracted text: German function words plus
+/// umlauts against English function words. Good enough for the two languages
+/// the fixture library uses; an explicit language is never overridden.
+fn detect_language(text: &str) -> String {
+    let sample: String = text.chars().take(16_000).collect::<String>().to_lowercase();
+    let german = [
+        " der ", " die ", " das ", " und ", " ist ", " nicht ", " mit ", " den ", " ein ",
+        " eine ", " zu ", " von ", " auf ", " für ", " werden ",
+    ]
+    .iter()
+    .map(|word| sample.matches(word).count())
+    .sum::<usize>()
+        + sample.matches(['ä', 'ö', 'ü', 'ß']).count() * 2;
+    let english = [
+        " the ", " and ", " is ", " not ", " with ", " of ", " to ", " in ", " that ", " for ",
+        " this ", " from ", " are ", " was ", " as ",
+    ]
+    .iter()
+    .map(|word| sample.matches(word).count())
+    .sum::<usize>();
+
+    if german >= english && german > 0 {
+        "de".to_string()
+    } else if english > 0 {
+        "en".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn push_tag(tags: &mut Vec<String>, tag: String) {
+    let tag = tag.trim().to_lowercase();
+    if tag.len() >= 2 && tag.len() <= 48 && !tags.iter().any(|existing| existing == &tag) {
+        tags.push(tag);
+    }
+}
+
+fn auto_tags(
+    title: &str,
+    subject: &str,
+    grade: Option<u8>,
+    material_type: &str,
+    chunks: &[Chunk],
+) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+
+    if !subject.trim().is_empty() {
+        push_tag(&mut tags, subject.to_string());
+    }
+    if let Some(grade) = grade {
+        push_tag(&mut tags, format!("grade {grade}"));
+    }
+    if !material_type.trim().is_empty() && material_type != "book" {
+        push_tag(&mut tags, material_type.to_string());
+    }
+    if !title.trim().is_empty() {
+        push_tag(&mut tags, title.to_string());
+    }
+
+    let generic = [
+        "introduction",
+        "einleitung",
+        "vorwort",
+        "contents",
+        "inhaltsverzeichnis",
+        "overview",
+        "übungen",
+        "loesungen",
+        "lösungen",
+    ];
+    for chunk in chunks {
+        if tags.len() >= 8 {
+            break;
+        }
+        let Some(chapter) = chunk.chapter.as_deref() else {
+            continue;
+        };
+        let chapter = chapter.trim();
+        let lower = chapter.to_lowercase();
+        if chapter.len() < 3
+            || chapter.len() > 48
+            || generic.iter().any(|word| lower.contains(word))
+        {
+            continue;
+        }
+        push_tag(&mut tags, chapter.to_string());
+    }
+
+    tags.truncate(8);
+    tags
+}
+
 fn prettify_stem(path: &Path) -> String {
     let stem = path
         .file_stem()
@@ -552,4 +689,60 @@ fn prettify_stem(path: &Path) -> String {
 
     let spaced = stem.replace(['_', '-'], " ");
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(chapter: &str, text: &str) -> Chunk {
+        Chunk {
+            chunk_id: format!("c-{chapter}"),
+            chapter: Some(chapter.to_string()),
+            section: None,
+            pages: "1".to_string(),
+            kind: "explanation".to_string(),
+            tokens: 10,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn detects_german_and_english_text() {
+        assert_eq!(
+            detect_language("Die Pflanzen wandeln Licht in Energie um und wachsen."),
+            "de"
+        );
+        assert_eq!(
+            detect_language("The plants convert light into energy and grow."),
+            "en"
+        );
+        assert!(detect_language("12345").is_empty());
+    }
+
+    #[test]
+    fn auto_tags_use_area_type_and_chapters() {
+        let chunks = vec![
+            chunk("Kapitel 2: Photosynthese", "text"),
+            chunk("Kapitel 3: Zellen", "text"),
+            chunk("Kapitel 2: Photosynthese", "text"),
+        ];
+        let tags = auto_tags(
+            "Biologie 6 Pflanzen",
+            "Biology",
+            Some(6),
+            "worksheet",
+            &chunks,
+        );
+        assert!(tags.contains(&"biology".to_string()));
+        assert!(tags.contains(&"grade 6".to_string()));
+        assert!(tags.contains(&"worksheet".to_string()));
+        assert!(tags.contains(&"kapitel 2: photosynthese".to_string()));
+        assert_eq!(
+            tags.iter()
+                .filter(|tag| tag.as_str() == "kapitel 2: photosynthese")
+                .count(),
+            1
+        );
+    }
 }

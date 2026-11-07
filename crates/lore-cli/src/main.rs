@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, BookStatus, CatalogBook, CatalogChapter, CorrectionOp, Hardware, SearchFilters,
-    SearchHit, Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, apply_overrides,
-    build_catalog, carry_over_synthesis, chapters_from_chunks, default_vault_root,
-    load_corrections, new_correction, read_blocks, read_catalog, read_figures, read_overrides,
-    upsert_correction, write_catalog, write_overrides, write_stage_manifest,
+    AppConfig, CatalogBook, CatalogChapter, CorrectionOp, Hardware, SearchFilters, SearchHit,
+    Store, Vault, VaultConfig, apply_corrections, apply_overrides, build_catalog,
+    carry_over_synthesis, chapters_from_chunks, default_vault_root, load_corrections,
+    new_correction, read_blocks, read_catalog, read_figures, read_overrides, upsert_correction,
+    write_catalog, write_overrides,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -47,6 +47,12 @@ enum Command {
         grade: Option<u8>,
         #[arg(long)]
         language: Option<String>,
+        /// Material type, for example book, worksheet, guide or curriculum.
+        #[arg(long = "type", value_name = "TYPE")]
+        material_type: Option<String>,
+        /// Skip automatic embeddings after ingest.
+        #[arg(long)]
+        no_embed: bool,
     },
 
     /// List books in the vault.
@@ -259,6 +265,8 @@ async fn main() -> CliResult {
             subject,
             grade,
             language,
+            material_type,
+            no_embed,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -276,18 +284,74 @@ async fn main() -> CliResult {
             request.subject = subject.unwrap_or_default();
             request.grade = grade;
             request.language = language.unwrap_or(vault_config.language);
+            request.material_type = material_type.unwrap_or_default();
             request.dpi = vault_config.dpi;
 
             println!("vault   {}", vault.root().display());
             println!("adding  {}", pdf.display());
 
             let id = ingest(&vault, &store, &sidecar, &request, &mut report)?;
+
+            if !no_embed {
+                let models_dir = models::default_models_dir();
+                match models::by_id(&vault_config.embedding_model)
+                    .filter(|spec| spec.installed(&models_dir))
+                {
+                    Some(spec) => match lore_infer::default_llama_server() {
+                        Some(binary) => {
+                            eprintln!("embedding with {}…", spec.label);
+                            match LlamaServer::start(
+                                &binary,
+                                &spec.path(&models_dir),
+                                None,
+                                Mode::Embedding,
+                            ) {
+                                Ok(server) => {
+                                    let book =
+                                        store.get_book(id)?.ok_or("book vanished after ingest")?;
+                                    match lore_extract::embed_book(
+                                        &server,
+                                        &store,
+                                        &vault,
+                                        &book,
+                                        spec.id,
+                                        &mut |_, message| eprint!("\r  {message}"),
+                                    ) {
+                                        Ok(outcome) => {
+                                            eprintln!();
+                                            println!(
+                                                "  vectors {} · {} dims · {}",
+                                                outcome.chunks, outcome.dim, spec.label
+                                            );
+                                        }
+                                        Err(error) => {
+                                            eprintln!();
+                                            eprintln!("  vectors skipped: {error}");
+                                        }
+                                    }
+                                }
+                                Err(error) => eprintln!("  vectors skipped: {error}"),
+                            }
+                        }
+                        None => eprintln!(
+                            "  vectors skipped: llama-server not found (scripts/fetch-llama.ps1)"
+                        ),
+                    },
+                    None => eprintln!(
+                        "  vectors skipped: {} is not downloaded (lore models pull {})",
+                        vault_config.embedding_model, vault_config.embedding_model
+                    ),
+                }
+            }
+
             let book = store.get_book(id)?.ok_or("book vanished after ingest")?;
             let chunks = store.chunk_count(id)?;
             let figures = store.figure_count(id)?;
 
             println!();
             println!("{}", book.title);
+            println!("  type    {}", book.material_type);
+            println!("  tags    {}", book.tags.join(", "));
             println!("  slug    {}", book.slug);
             println!("  status  {}", book.status);
             println!("  pages   {}", book.page_count);
@@ -827,58 +891,21 @@ async fn main() -> CliResult {
                     continue;
                 }
 
-                let batch_size = 8;
-                let mut vectors = Vec::with_capacity(chunks.len());
-
-                for (index, batch) in chunks.chunks(batch_size).enumerate() {
-                    let texts: Vec<String> = batch
-                        .iter()
-                        .map(|chunk| {
-                            let context = chunk
-                                .section
-                                .as_deref()
-                                .or(chunk.chapter.as_deref())
-                                .unwrap_or("");
-                            format!("{}\n{}\n{}", book.title, context, chunk.text)
-                        })
-                        .collect();
-
-                    let embeddings = server.embed_documents(&texts)?;
-                    if embeddings.len() != batch.len() {
-                        return Err("embedding count mismatch".into());
-                    }
-
-                    for (chunk, vector) in batch.iter().zip(embeddings) {
-                        vectors.push((chunk.chunk_id.clone(), vector));
-                    }
-
-                    eprint!(
-                        "\r{}: {}/{} chunks",
-                        book.title,
-                        ((index + 1) * batch_size).min(chunks.len()),
-                        chunks.len()
-                    );
-                }
+                let outcome = lore_extract::embed_book(
+                    &server,
+                    &store,
+                    &vault,
+                    &book,
+                    spec.id,
+                    &mut |_, message| eprint!("\r{}: {message}", book.title),
+                )?;
                 eprintln!();
 
-                let dim = vectors.first().map(|(_, vector)| vector.len()).unwrap_or(0) as u32;
-                if dim == 0 {
-                    return Err("model returned empty embeddings".into());
-                }
-
-                let count = store.replace_embeddings(book.id, spec.id, dim, &vectors)?;
-                store.finish_stage(
-                    book.id,
-                    Stage::Embed,
-                    StageStatus::Done,
-                    Some(&format!("{count} vectors · {}", spec.label)),
-                    Some(spec.id),
-                )?;
-                store.set_book_status(book.id, BookStatus::Ready)?;
-                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
-
-                println!("{}: {count} vectors · {dim} dims", book.title);
-                total += count;
+                println!(
+                    "{}: {} vectors · {} dims",
+                    book.title, outcome.chunks, outcome.dim
+                );
+                total += outcome.chunks;
             }
 
             println!(

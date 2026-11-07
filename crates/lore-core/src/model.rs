@@ -41,12 +41,12 @@ impl Stage {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Stage::Extract => "Extract",
+            Stage::Extract => "Text",
             Stage::Figures => "Figures",
-            Stage::Caption => "Caption",
-            Stage::Chunk => "Chunk",
-            Stage::Summarize => "Summarize",
-            Stage::Embed => "Embed",
+            Stage::Caption => "Captions",
+            Stage::Chunk => "Passages",
+            Stage::Summarize => "Summaries",
+            Stage::Embed => "Search index",
         }
     }
 }
@@ -177,6 +177,27 @@ impl FromStr for BookStatus {
     }
 }
 
+/// Suggested material types for upload forms and filters. The stored value is
+/// deliberately a free-form string, so a vault can add "poster" or "atlas"
+/// without a migration.
+pub const MATERIAL_TYPE_SUGGESTIONS: &[&str] = &[
+    "book",
+    "textbook",
+    "workbook",
+    "worksheet",
+    "handout",
+    "exam",
+    "lesson plan",
+    "curriculum",
+    "guide",
+    "administration",
+    "map",
+    "atlas",
+    "presentation",
+    "poster",
+    "other",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Book {
     pub id: i64,
@@ -186,6 +207,10 @@ pub struct Book {
     pub subject: String,
     pub grade: Option<u8>,
     pub language: String,
+    #[serde(default)]
+    pub material_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub source_sha256: String,
     pub page_count: u32,
     pub char_count: u64,
@@ -218,6 +243,8 @@ impl Book {
             subject: subject.into(),
             grade,
             language: language.into(),
+            material_type: "book".to_string(),
+            tags: Vec::new(),
             source_sha256: source_sha256.into(),
             page_count: 0,
             char_count: 0,
@@ -229,9 +256,24 @@ impl Book {
         }
     }
 
+    /// Set the material type at ingest time.
+    pub fn with_material_type(mut self, material_type: impl Into<String>) -> Self {
+        self.material_type = material_type.into();
+        self
+    }
+
+    /// Set auto-generated tags at ingest time.
+    pub fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+
     /// "Mathematics · Grade 6 · 312 pages", skipping empty fields.
     pub fn meta_line(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
+        if !self.material_type.trim().is_empty() && self.material_type != "book" {
+            parts.push(self.material_type.clone());
+        }
         if !self.subject.is_empty() {
             parts.push(self.subject.clone());
         }

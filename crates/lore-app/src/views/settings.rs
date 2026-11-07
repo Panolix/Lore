@@ -109,7 +109,7 @@ impl LoreApp {
                                                 widgets::section_label(ui, "PDF extraction");
                                                 ui.label(
                                                     RichText::new(
-                                                        "Applies to the next book you add. Existing books keep their current output.",
+                                                        "Applies to the next material you add. Existing materials keep their current output.",
                                                     )
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
@@ -341,7 +341,17 @@ impl LoreApp {
                                                             )
                                                         )
                                                     };
-                                                    if ui.button(label).clicked() {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(label)
+                                                                    .size(theme::FONT_SMALL)
+                                                                    .color(theme::ON_ACCENT),
+                                                            )
+                                                            .fill(theme::ACCENT),
+                                                        )
+                                                        .clicked()
+                                                    {
                                                         setup_models = true;
                                                     }
                                                     if ui
@@ -358,28 +368,24 @@ impl LoreApp {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
                                                 widgets::section_label(ui, "Search index");
-                                                kv(ui, "Books", &stats.total.to_string());
-                                                kv(ui, "Chunks", &stats.chunks.to_string());
+                                                kv(ui, "Materials", &stats.total.to_string());
+                                                kv(ui, "Passages", &stats.chunks.to_string());
                                                 kv(ui, "Figures", &stats.figures.to_string());
                                                 kv(
                                                     ui,
-                                                    "Embeddings",
+                                                    "Search vectors",
                                                     &stats.embeddings.to_string(),
                                                 );
                                                 kv(
                                                     ui,
-                                                    "Keyword index (FTS5)",
+                                                    "Keyword index",
                                                     if self.store.fts_enabled() {
                                                         "available"
                                                     } else {
                                                         "unavailable"
                                                     },
                                                 );
-                                                kv(
-                                                    ui,
-                                                    "Ranking",
-                                                    "BM25 · title and section weighted",
-                                                );
+                                                kv(ui, "Ranking", "Keyword and title weighted");
                                                 ui.add_space(14.0);
                                                 ui.horizontal(|ui| {
                                                     if ui.button("Rebuild keyword index").clicked()
@@ -387,7 +393,7 @@ impl LoreApp {
                                                         rebuild = true;
                                                     }
                                                     ui.label(
-                                                        RichText::new("Derived from chunks.jsonl")
+                                                        RichText::new("Derived from the extracted passages")
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT_SOFT),
                                                     );
@@ -459,12 +465,14 @@ impl LoreApp {
                                                 widgets::section_label(ui, "Keyboard");
                                                 for (keys, action) in [
                                                     (format!("{}K", crate::app::mod_key()), "Search"),
-                                                    (format!("{}O", crate::app::mod_key()), "Add a book"),
+                                                    (format!("{}O", crate::app::mod_key()), "Add a material"),
                                                     (format!("{}1", crate::app::mod_key()), "Library"),
                                                     (format!("{}2", crate::app::mod_key()), "Jobs"),
                                                     (format!("{}3", crate::app::mod_key()), "Settings"),
                                                     (format!("{}4", crate::app::mod_key()), "Models"),
-                                                    ("↑ / ↓".to_string(), "Previous or next book"),
+                                                    (format!("{}5", crate::app::mod_key()), "Catalog"),
+                                                    (format!("{}6", crate::app::mod_key()), "Review"),
+                                                    ("↑ / ↓".to_string(), "Previous or next material"),
                                                     ("Esc".to_string(), "Close panel or dialog"),
                                                 ] {
                                                     ui.horizontal(|ui| {
@@ -496,7 +504,7 @@ impl LoreApp {
                                                 kv(ui, "Version", env!("CARGO_PKG_VERSION"));
                                                 kv(ui, "Extraction", "PyMuPDF via Python sidecar");
                                                 kv(ui, "Store", "SQLite · rebuildable cache");
-                                                kv(ui, "Search", "FTS5 keyword · BM25 ranking");
+                                                kv(ui, "Search", "Keyword + semantic · reranked");
                                                 kv(
                                                     ui,
                                                     "GPU",
@@ -506,7 +514,7 @@ impl LoreApp {
                                                 ui.add_space(12.0);
                                                 ui.label(
                                                     RichText::new(
-                                                        "Vector search and figure captioning arrive with a local model backend.",
+                                                        "All processing runs locally. Models start only for the stage that needs them and stop afterwards.",
                                                     )
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),

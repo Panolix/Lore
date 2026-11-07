@@ -1,4 +1,4 @@
-use egui::{Align, Layout, RichText, ScrollArea, Sense, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Sense, Stroke, Vec2};
 
 use crate::app::{LoreApp, Screen, SortBy};
 use crate::theme;
@@ -41,7 +41,7 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Books").size(theme::FONT_H2).strong());
+                    ui.label(RichText::new("Materials").size(theme::FONT_H2).strong());
                     ui.label(
                         RichText::new(format!("{}", self.books.len()))
                             .size(theme::FONT_CAPTION)
@@ -71,7 +71,7 @@ impl LoreApp {
                 ui.add_space(10.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter books…")
+                        .hint_text("Filter materials…")
                         .desired_width(f32::INFINITY)
                         .margin(Vec2::new(9.0, 7.0)),
                 );
@@ -98,7 +98,7 @@ impl LoreApp {
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new(if self.books.is_empty() {
-                                        "No books yet"
+                                        "No materials yet"
                                     } else {
                                         "Nothing matches"
                                     })
@@ -136,7 +136,7 @@ impl LoreApp {
                 ui.label(RichText::new("Library").size(theme::FONT_DISPLAY).strong());
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Your teaching material, extracted, chunked and ready to cite.")
+                    RichText::new("Your teaching material, extracted, indexed and ready to cite.")
                         .size(theme::FONT_SMALL)
                         .color(theme::TEXT_MUTED),
                 );
@@ -148,14 +148,14 @@ impl LoreApp {
         ui.horizontal_wrapped(|ui| {
             widgets::stat_card(
                 ui,
-                "Books",
+                "Materials",
                 &stats.total.to_string(),
                 &format!("{} ready", stats.ready),
                 theme::TEXT,
             );
             widgets::stat_card(
                 ui,
-                "Chunks",
+                "Passages",
                 &stats.chunks.to_string(),
                 "citable passages",
                 theme::ACCENT,
@@ -191,9 +191,75 @@ impl LoreApp {
             return;
         }
 
+        let areas: Vec<(String, Option<u8>, usize)> = {
+            let mut areas: Vec<(String, Option<u8>, usize)> = Vec::new();
+            for book in &self.books {
+                if let Some(area) = areas
+                    .iter_mut()
+                    .find(|area| area.0 == book.subject && area.1 == book.grade)
+                {
+                    area.2 += 1;
+                } else {
+                    areas.push((book.subject.clone(), book.grade, 1));
+                }
+            }
+            areas.sort_by(|a, b| {
+                a.0.to_lowercase()
+                    .cmp(&b.0.to_lowercase())
+                    .then(a.1.cmp(&b.1))
+            });
+            areas
+        };
+
+        if !areas.is_empty() {
+            widgets::section_label(ui, "Areas");
+            ui.horizontal_wrapped(|ui| {
+                for (subject, grade, count) in &areas {
+                    let title = if subject.is_empty() {
+                        "Uncategorised".to_string()
+                    } else {
+                        capitalize(subject)
+                    };
+                    let materials = if *count == 1 { "material" } else { "materials" };
+                    let subtitle = match grade {
+                        Some(grade) => format!("Grade {grade} · {count} {materials}"),
+                        None => format!("{count} {materials}"),
+                    };
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&title).size(theme::FONT_SMALL).strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(&subtitle)
+                                            .size(theme::FONT_MICRO)
+                                            .color(theme::TEXT_SOFT),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                if ui.button("Upload").clicked() {
+                                    self.upload_subject = subject.clone();
+                                    self.upload_grade =
+                                        grade.map(|grade| grade.to_string()).unwrap_or_default();
+                                    self.upload_title.clear();
+                                    self.upload_open = true;
+                                }
+                            });
+                        });
+                }
+            });
+            ui.add_space(18.0);
+        }
+
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("All books  ·  {}", self.books.len()))
+                RichText::new(format!("All materials  ·  {}", self.books.len()))
                     .size(theme::FONT_H2)
                     .strong(),
             );
@@ -291,11 +357,15 @@ impl LoreApp {
                     let can_add = self.sidecar.available();
                     let response = ui.add_enabled(
                         can_add,
-                        egui::Button::new(RichText::new("Add book").size(13.0).color(if can_add {
-                            theme::ON_ACCENT
-                        } else {
-                            theme::TEXT_SOFT
-                        }))
+                        egui::Button::new(
+                            RichText::new("Add material").size(theme::FONT_SMALL).color(
+                                if can_add {
+                                    theme::ON_ACCENT
+                                } else {
+                                    theme::TEXT_SOFT
+                                },
+                            ),
+                        )
                         .fill(if can_add {
                             theme::ACCENT
                         } else {
@@ -332,14 +402,14 @@ impl LoreApp {
                 step(
                     ui,
                     "2",
-                    "Chunk",
-                    "Sections become 300–800 token passages that keep exercises intact.",
+                    "Index",
+                    "Sections become 300–800 word passages that keep exercises intact.",
                 );
                 step(
                     ui,
                     "3",
                     "Cite",
-                    "Every passage carries book, chapter and page for the agent.",
+                    "Every passage carries material, chapter and page for the agent.",
                 );
             });
             ui.add_space(10.0);
@@ -357,6 +427,16 @@ impl LoreApp {
             });
         });
     }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out = String::new();
+    if let Some(first) = chars.next() {
+        out.extend(first.to_uppercase());
+        out.push_str(chars.as_str());
+    }
+    out
 }
 
 fn step(ui: &mut egui::Ui, number: &str, title: &str, body: &str) {

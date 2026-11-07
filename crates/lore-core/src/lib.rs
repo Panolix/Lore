@@ -32,7 +32,7 @@ pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Store};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use hardware::{Gpu, Hardware};
-pub use model::{Book, BookStatus, Stage, StageStatus};
+pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
 pub use models::{ModelRole, ModelSpec, catalog, default_models_dir, recommended_set};
 pub use revision::Revision;
 pub use summaries::{

@@ -9,7 +9,7 @@ use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
-    default_vault_root, read_chunks, read_figures, read_summaries, write_figures, write_summaries,
+    default_vault_root, read_figures, read_summaries, write_figures, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -73,38 +73,17 @@ pub(crate) struct ReviewItem {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailTab {
     Text,
-    Chunks,
-    Blocks,
     Figures,
     Summaries,
 }
 
 #[derive(Clone)]
-pub(crate) struct BlockRow {
-    pub block_id: String,
-    pub page: u32,
-    pub heading: bool,
-    pub level: u8,
-    pub text: String,
-    pub original: String,
-    pub corrected: bool,
-}
-
-pub(crate) enum BlockAction {
-    None,
-    Save { block_id: String, text: String },
-    Delete { block_id: String },
-    Restore { block_id: String },
-    Clear,
-}
-
 pub(crate) struct Detail {
     pub book_id: i64,
     pub tab: DetailTab,
     pub preview: String,
     pub text_len: usize,
     pub stages: Vec<lore_core::StageRow>,
-    pub chunks: Vec<lore_core::Chunk>,
     pub figures: Vec<FigureRow>,
     pub summaries: Vec<lore_core::SummaryRow>,
     pub request_caption: Option<bool>,
@@ -121,12 +100,10 @@ pub(crate) struct Detail {
     pub subject: String,
     pub grade: String,
     pub language: String,
-    pub selected_chunk: Option<usize>,
+    pub material_type: String,
+    pub tags: Vec<String>,
     pub open_figure: Option<String>,
     pub editing: bool,
-    pub blocks: Option<Vec<BlockRow>>,
-    pub selected_block: Option<usize>,
-    pub block_draft: String,
 }
 
 pub(crate) struct SearchState {
@@ -364,6 +341,12 @@ pub struct LoreApp {
     pub(crate) confirm_model_delete: Option<String>,
     pub(crate) merge_topic: Option<String>,
     pub(crate) merge_target: String,
+    pub(crate) upload_open: bool,
+    pub(crate) upload_subject: String,
+    pub(crate) upload_grade: String,
+    pub(crate) upload_type: String,
+    pub(crate) upload_language: String,
+    pub(crate) upload_title: String,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -411,18 +394,19 @@ impl LoreApp {
         let mut repaired = fresh_vault;
         if fresh_vault {
             models::apply_recommendations(&mut vault_config, hardware.memory_mb());
-        } else {
-            for role in ModelRole::ALL {
-                let selected = models::selected(&vault_config, role);
-                let usable = models::by_id(selected)
-                    .map(|spec| spec.installed(&models_dir))
-                    .unwrap_or(false);
-                if !usable {
-                    let pick = models::best_installed(role, hardware.memory_mb(), &models_dir);
-                    if pick.id != selected {
-                        models::select(&mut vault_config, role, pick.id);
-                        repaired = true;
-                    }
+        }
+        // A selected model that was deleted or never downloaded is replaced by
+        // the best installed alternative for this machine.
+        for role in ModelRole::ALL {
+            let selected = models::selected(&vault_config, role);
+            let usable = models::by_id(selected)
+                .map(|spec| spec.installed(&models_dir))
+                .unwrap_or(false);
+            if !usable {
+                let pick = models::best_installed(role, hardware.memory_mb(), &models_dir);
+                if pick.id != selected {
+                    models::select(&mut vault_config, role, pick.id);
+                    repaired = true;
                 }
             }
         }
@@ -467,6 +451,12 @@ impl LoreApp {
             confirm_model_delete: None,
             merge_topic: None,
             merge_target: String::new(),
+            upload_open: false,
+            upload_subject: String::new(),
+            upload_grade: String::new(),
+            upload_type: "book".to_string(),
+            upload_language: String::new(),
+            upload_title: String::new(),
             focus_search: false,
             toast: None,
             tx,
@@ -510,8 +500,6 @@ impl LoreApp {
                 && let Some(detail) = &mut app.detail
             {
                 detail.tab = match kind.as_str() {
-                    "chunks" => DetailTab::Chunks,
-                    "blocks" => DetailTab::Blocks,
                     "figures" => DetailTab::Figures,
                     "summaries" => DetailTab::Summaries,
                     _ => DetailTab::Text,
@@ -557,6 +545,12 @@ impl LoreApp {
                         .unwrap_or_default();
                 }
             }
+            if std::env::var("LORE_DEBUG_UPLOAD").is_ok() {
+                app.upload_open = true;
+            }
+            if let Ok(path) = std::env::var("LORE_DEBUG_ADD") {
+                app.queue_ingest(PathBuf::from(path));
+            }
             if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
                 app.settings_section = match section.as_str() {
                     "extraction" => SettingsSection::Extraction,
@@ -598,9 +592,6 @@ impl LoreApp {
         let preview: String = text.chars().take(12_000).collect();
 
         let stages = self.store.stages(id).unwrap_or_default();
-        let chunks = self.store.chunks(id).unwrap_or_else(|_| {
-            read_chunks(&self.vault.book_dir(&book.slug).join("chunks.jsonl")).unwrap_or_default()
-        });
         let figures = {
             let mut figures = self.store.figures(id).unwrap_or_default();
             let stored = read_figures(&self.vault.book_dir(&book.slug).join("figures.json"))
@@ -635,7 +626,6 @@ impl LoreApp {
             preview,
             text_len,
             stages,
-            chunks,
             figures,
             summaries,
             request_caption: None,
@@ -655,12 +645,10 @@ impl LoreApp {
                 .map(|grade| grade.to_string())
                 .unwrap_or_default(),
             language: book.language.clone(),
-            selected_chunk: None,
+            material_type: book.material_type.clone(),
+            tags: book.tags.clone(),
             open_figure: None,
             editing: false,
-            blocks: None,
-            selected_block: None,
-            block_draft: String::new(),
         });
     }
 
@@ -708,7 +696,7 @@ impl LoreApp {
                 }
             } else {
                 hybrid_error =
-                    Some("No embeddings yet. Run `lore embed` or use the Models screen.".into());
+                    Some("No search index yet. Add an embedding model in Models.".into());
             }
         }
 
@@ -901,7 +889,7 @@ impl LoreApp {
                         job.message = format!(
                             "{} · {} · {}",
                             plural(pages as usize, "page"),
-                            plural(chunks, "chunk"),
+                            plural(chunks, "passage"),
                             plural(figures, "figure")
                         );
                     }
@@ -980,6 +968,26 @@ impl LoreApp {
     }
 
     pub(crate) fn queue_ingest(&mut self, path: PathBuf) {
+        self.queue_ingest_with(
+            path,
+            String::new(),
+            None,
+            "book".to_string(),
+            String::new(),
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_ingest_with(
+        &mut self,
+        path: PathBuf,
+        subject: String,
+        grade: Option<u8>,
+        material_type: String,
+        language: String,
+        title: Option<String>,
+    ) {
         if !self.sidecar.available() {
             self.set_toast(
                 "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
@@ -991,17 +999,21 @@ impl LoreApp {
         let run = self.next_run;
         self.next_run += 1;
 
-        let title = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("Untitled")
-            .replace(['_', '-'], " ");
+        let job_title = title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("Untitled")
+                    .replace(['_', '-'], " ")
+            });
 
         self.jobs.insert(
             0,
             JobView {
                 run,
-                title,
+                title: job_title,
                 progress: 0.0,
                 page: 0,
                 total: 0,
@@ -1011,7 +1023,11 @@ impl LoreApp {
         );
 
         let mut request = IngestRequest::new(&path);
-        request.language = self.vault_config.language.clone();
+        request.title = title;
+        request.subject = subject;
+        request.grade = grade;
+        request.material_type = material_type;
+        request.language = language;
         request.dpi = self.vault_config.dpi;
         request.page_images = self.vault_config.page_images;
         request.figures = self.vault_config.figures;
@@ -1019,6 +1035,8 @@ impl LoreApp {
         let vault = self.vault.clone();
         let sidecar = self.sidecar.clone();
         let tx = self.tx.clone();
+        let embedding_model = self.vault_config.embedding_model.clone();
+        let models_dir = self.models_dir.clone();
 
         std::thread::spawn(move || {
             let store = match Store::open(vault.db_path()) {
@@ -1040,16 +1058,9 @@ impl LoreApp {
                             UiEvent::StageFinished { run, message }
                         }
                         PipelineEvent::Extract { event, .. } => UiEvent::Extract { run, event },
-                        PipelineEvent::Finished {
-                            pages,
-                            chunks,
-                            figures,
-                            ..
-                        } => UiEvent::Finished {
+                        PipelineEvent::Finished { .. } => UiEvent::StageFinished {
                             run,
-                            pages,
-                            chunks,
-                            figures,
+                            message: "indexed".to_string(),
                         },
                         PipelineEvent::Failed { message, .. } => UiEvent::Failed { run, message },
                     };
@@ -1061,6 +1072,87 @@ impl LoreApp {
 
             match result {
                 Ok(book_id) => {
+                    let mut note = "keyword index only".to_string();
+
+                    // Embed straight after ingest when the selected model is
+                    // installed. Embedding is still a cache: a failure leaves
+                    // the keyword index usable.
+                    if let Some(book) = store.get_book(book_id).ok().flatten() {
+                        let spec = models::by_id(&embedding_model);
+                        if let Some(spec) = spec.filter(|spec| spec.installed(&models_dir))
+                            && let Some(binary) = lore_infer::default_llama_server()
+                        {
+                            let _ = store.begin_stage(book_id, lore_core::Stage::Embed);
+                            let _ = tx.send(UiEvent::ModelJob {
+                                run,
+                                progress: 0.0,
+                                message: format!("loading {}", spec.label),
+                            });
+                            match lore_infer::LlamaServer::start(
+                                &binary,
+                                &spec.path(&models_dir),
+                                None,
+                                lore_infer::Mode::Embedding,
+                            ) {
+                                Ok(server) => {
+                                    match lore_extract::embed_book(
+                                        &server,
+                                        &store,
+                                        &vault,
+                                        &book,
+                                        spec.id,
+                                        &mut |progress, message| {
+                                            let _ = tx.send(UiEvent::ModelJob {
+                                                run,
+                                                progress,
+                                                message: message.to_string(),
+                                            });
+                                        },
+                                    ) {
+                                        Ok(outcome) => {
+                                            note = format!("{} passages indexed", outcome.chunks);
+                                        }
+                                        Err(error) => {
+                                            let _ = store.finish_stage(
+                                                book_id,
+                                                lore_core::Stage::Embed,
+                                                lore_core::StageStatus::Failed,
+                                                Some(&error.to_string()),
+                                                None,
+                                            );
+                                            note = format!("embedding skipped: {error}");
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = store.finish_stage(
+                                        book_id,
+                                        lore_core::Stage::Embed,
+                                        lore_core::StageStatus::Failed,
+                                        Some(&error.to_string()),
+                                        None,
+                                    );
+                                    note = format!("embedding skipped: {error}");
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(book) = store.get_book(book_id).ok().flatten() {
+                        let _ = tx.send(UiEvent::Finished {
+                            run,
+                            pages: book.page_count,
+                            chunks: book.chunk_count,
+                            figures: book.figure_count,
+                        });
+                        let _ = tx.send(UiEvent::StageFinished {
+                            run,
+                            message: format!(
+                                "{} pages · {} passages · {} figures · {note}",
+                                book.page_count, book.chunk_count, book.figure_count
+                            ),
+                        });
+                    }
                     let _ = tx.send(UiEvent::Ingested { run, book_id });
                 }
                 Err(error) => {
@@ -1076,14 +1168,227 @@ impl LoreApp {
     }
 
     pub(crate) fn add_book_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Add a book")
-            .add_filter("PDF", &["pdf"])
-            .pick_file();
+        self.upload_open = true;
+        self.upload_title.clear();
+    }
 
-        if let Some(path) = picked {
-            self.queue_ingest(path);
+    /// Modal that asks where a material belongs before selecting the file.
+    pub(crate) fn upload_dialog(&mut self, ctx: &egui::Context) {
+        if !self.upload_open {
+            return;
         }
+
+        let mut open = true;
+        let mut cancel = false;
+        let mut choose = false;
+
+        let areas: Vec<(String, Option<u8>)> = {
+            let mut areas: Vec<(String, Option<u8>)> = Vec::new();
+            for book in &self.books {
+                let area = (book.subject.clone(), book.grade);
+                if !areas.contains(&area) {
+                    areas.push(area);
+                }
+            }
+            areas.truncate(6);
+            areas
+        };
+
+        egui::Window::new("Add material")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(470.0);
+                ui.label(
+                    RichText::new(
+                        "Choose the area first, then pick the PDF. The subject and grade become \
+                         the material's category; the language is detected from the text.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+
+                if !areas.is_empty() {
+                    ui.label(
+                        RichText::new("Existing areas")
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for (subject, grade) in &areas {
+                            let label = match grade {
+                                Some(grade) => format!("{subject} · Grade {grade}"),
+                                None => subject.clone(),
+                            };
+                            if ui
+                                .selectable_label(
+                                    self.upload_subject == *subject
+                                        && self.upload_grade
+                                            == grade.map(|g| g.to_string()).unwrap_or_default(),
+                                    label,
+                                )
+                                .clicked()
+                            {
+                                self.upload_subject = subject.clone();
+                                self.upload_grade =
+                                    grade.map(|g| g.to_string()).unwrap_or_default();
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+
+                egui::Grid::new("upload-grid")
+                    .num_columns(2)
+                    .spacing([12.0, 9.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Subject")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_subject)
+                                .hint_text("Biology, Mathematics, Curriculum…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Grade")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_grade)
+                                .hint_text("6 (optional)")
+                                .desired_width(120.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Type")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_type)
+                                .hint_text("book, worksheet, guide, curriculum…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Language")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_language)
+                                .hint_text("auto")
+                                .desired_width(120.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Title")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_title)
+                                .hint_text("defaults to the file name")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Common types")
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for suggestion in lore_core::MATERIAL_TYPE_SUGGESTIONS {
+                        if ui
+                            .selectable_label(
+                                self.upload_type.eq_ignore_ascii_case(suggestion),
+                                *suggestion,
+                            )
+                            .clicked()
+                        {
+                            self.upload_type = (*suggestion).to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Choose file…")
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        choose = true;
+                    }
+                });
+            });
+
+        if cancel || !open {
+            self.upload_open = false;
+            return;
+        }
+        if !choose {
+            return;
+        }
+
+        let grade = if self.upload_grade.trim().is_empty() {
+            None
+        } else {
+            match self.upload_grade.trim().parse::<u8>() {
+                Ok(grade) => Some(grade),
+                Err(_) => {
+                    self.set_toast("Grade must be a number, for example 6", true);
+                    return;
+                }
+            }
+        };
+        let subject = self.upload_subject.trim().to_string();
+        let material_type = if self.upload_type.trim().is_empty() {
+            "book".to_string()
+        } else {
+            self.upload_type.trim().to_lowercase()
+        };
+        let language = self.upload_language.trim().to_string();
+        let title = if self.upload_title.trim().is_empty() {
+            None
+        } else {
+            Some(self.upload_title.trim().to_string())
+        };
+
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Add material")
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+        else {
+            return;
+        };
+
+        self.upload_open = false;
+        self.queue_ingest_with(path, subject, grade, material_type, language, title);
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
@@ -1319,7 +1624,7 @@ impl LoreApp {
 
     pub(crate) fn rebuild_index(&mut self) {
         match self.store.rebuild_fts() {
-            Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} chunks"), false),
+            Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} passages"), false),
             Err(error) => self.set_toast(error.to_string(), true),
         }
     }
@@ -1379,7 +1684,7 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("Captioning is already running for this book", false);
+            self.set_toast("Captioning is already running for this material", false);
             return;
         }
 
@@ -1390,7 +1695,7 @@ impl LoreApp {
         let figures =
             read_figures(&self.vault.book_dir(&book.slug).join("figures.json")).unwrap_or_default();
         if figures.is_empty() {
-            self.set_toast("No figures to caption in this book", false);
+            self.set_toast("No figures to caption in this material", false);
             return;
         }
         if !force && figures.iter().all(|figure| figure.caption.is_some()) {
@@ -1573,7 +1878,7 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("Summaries are already running for this book", false);
+            self.set_toast("Summaries are already running for this material", false);
             return;
         }
 
@@ -1944,13 +2249,13 @@ impl LoreApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = self.sidecar.available();
                         let button = egui::Button::new(
-                            RichText::new("Add book")
-                                .size(theme::FONT_SMALL)
-                                .color(if can_add {
+                            RichText::new("Add material").size(theme::FONT_SMALL).color(
+                                if can_add {
                                     theme::ON_ACCENT
                                 } else {
                                     theme::TEXT_SOFT
-                                }),
+                                },
+                            ),
                         )
                         .fill(if can_add {
                             theme::ACCENT
@@ -2005,9 +2310,12 @@ impl LoreApp {
 
         let left = running.unwrap_or_else(|| {
             if stats.failed > 0 {
-                format!("{} books · {} need attention", stats.total, stats.failed)
+                format!(
+                    "{} materials · {} need attention",
+                    stats.total, stats.failed
+                )
             } else {
-                format!("{} books · {} chunks", stats.total, stats.chunks)
+                format!("{} materials · {} passages", stats.total, stats.chunks)
             }
         });
 
@@ -2124,7 +2432,7 @@ impl LoreApp {
         let mut confirmed = false;
         let mut cancel = false;
 
-        egui::Window::new("Remove book")
+        egui::Window::new("Remove material")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -2132,7 +2440,8 @@ impl LoreApp {
             .show(ctx, |ui| {
                 ui.set_max_width(360.0);
                 ui.label(
-                    RichText::new(format!("Remove “{}” from the vault?", book.title)).size(13.0),
+                    RichText::new(format!("Remove “{}” from the vault?", book.title))
+                        .size(theme::FONT_BODY),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -2151,7 +2460,9 @@ impl LoreApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Remove").size(12.0).color(theme::ON_ACCENT),
+                                RichText::new("Remove")
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::ON_ACCENT),
                             )
                             .fill(theme::RED),
                         )
@@ -2191,7 +2502,10 @@ impl LoreApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_max_width(380.0);
-                ui.label(RichText::new(format!("Delete “{}” from disk?", spec.label)).size(13.0));
+                ui.label(
+                    RichText::new(format!("Delete “{}” from disk?", spec.label))
+                        .size(theme::FONT_BODY),
+                );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
@@ -2209,7 +2523,9 @@ impl LoreApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Delete").size(12.0).color(theme::ON_ACCENT),
+                                RichText::new("Delete")
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::ON_ACCENT),
                             )
                             .fill(theme::RED),
                         )
@@ -2362,6 +2678,7 @@ impl eframe::App for LoreApp {
         self.status_bar(ctx);
         self.rail(ctx);
         self.dispatch(ctx);
+        self.upload_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
         self.draw_toast(ctx);

@@ -78,6 +78,8 @@ impl LoreServer {
                 "subject": book.subject,
                 "grade": book.grade,
                 "language": book.language,
+                "material_type": book.material_type,
+                "tags": book.tags,
                 "pages": book.page_count,
                 "chunks": book.chunk_count,
                 "figures": book.figure_count,

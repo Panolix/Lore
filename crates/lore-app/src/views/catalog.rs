@@ -37,7 +37,7 @@ impl LoreApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Every book, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic.",
+                                "Every material, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic.",
                             )
                             .size(theme::FONT_SMALL)
                             .color(theme::TEXT_MUTED),
@@ -57,11 +57,18 @@ impl LoreApp {
                         }
                         if self.catalog.is_some()
                             && ui
-                                .button(if has_synthesis {
-                                    "Regenerate overviews"
-                                } else {
-                                    "Synthesize topics"
-                                })
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if has_synthesis {
+                                            "Regenerate overviews"
+                                        } else {
+                                            "Synthesize topics"
+                                        })
+                                        .size(theme::FONT_SMALL)
+                                        .color(theme::ON_ACCENT),
+                                    )
+                                    .fill(theme::ACCENT),
+                                )
                                 .clicked()
                         {
                             synthesize = true;
@@ -75,14 +82,14 @@ impl LoreApp {
                     widgets::empty_state(
                         ui,
                         "No catalog yet",
-                        "Build it from the current books and their summaries. No model is needed.",
+                        "Build it from the current materials and their summaries. No model is needed.",
                     );
                     return;
                 };
 
                 ui.label(
                     RichText::new(format!(
-                        "Generated {} · {} books · {} chapters · {} topics",
+                        "Generated {} · {} materials · {} chapters · {} topics",
                         catalog.generated_at,
                         catalog.books.len(),
                         catalog.chapter_count(),
@@ -141,7 +148,7 @@ impl LoreApp {
                         if catalog.topics.is_empty() {
                             ui.label(
                                 RichText::new(
-                                    "No topics yet. Summarize books with `lore summarize`, then rebuild.",
+                                    "No topics yet. Summarize materials with `lore summarize`, then rebuild.",
                                 )
                                 .size(theme::FONT_SMALL)
                                 .color(theme::TEXT_MUTED),
@@ -250,7 +257,7 @@ impl LoreApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.label(RichText::new(format!("Merge “{source}” into")).size(13.0));
+                ui.label(RichText::new(format!("Merge “{source}” into")).size(theme::FONT_BODY));
                 ui.add_space(4.0);
                 egui::ComboBox::from_id_salt("merge-target")
                     .selected_text(&target)
@@ -277,7 +284,9 @@ impl LoreApp {
                         .add_enabled(
                             !target.is_empty(),
                             egui::Button::new(
-                                RichText::new("Merge").size(12.0).color(theme::ON_ACCENT),
+                                RichText::new("Merge")
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::ON_ACCENT),
                             )
                             .fill(theme::ACCENT),
                         )
@@ -362,12 +371,12 @@ impl LoreApp {
         lore_core::write_catalog(&dir, &catalog).map_err(|error| error.to_string())?;
 
         let mut message = format!(
-            "Catalog built · {} books · {} topics",
+            "Catalog built · {} materials · {} topics",
             catalog.books.len(),
             catalog.topics.len()
         );
         if missing > 0 {
-            message.push_str(&format!(" · {missing} book(s) without summaries"));
+            message.push_str(&format!(" · {missing} material(s) without summaries"));
         }
 
         self.catalog = Some(catalog);

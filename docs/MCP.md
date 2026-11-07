@@ -1,7 +1,7 @@
 # Using Lore from an agent (MCP)
 
 Lore exposes the vault over the Model Context Protocol, read-only, on stdio.
-Any MCP client can use it: Claude Desktop, TeacherPro, or a custom agent.
+Any MCP client can use it: Claude Desktop, another MCP client, or a custom agent.
 
 ## Build
 

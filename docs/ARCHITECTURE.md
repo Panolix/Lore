@@ -2,9 +2,10 @@
 
 ## What it is
 
-Lore turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
-for lesson-planning agents. It is a sibling to TeacherPro: TeacherPro plans lessons,
-Lore supplies the source material.
+Lore turns a folder of teaching materials into a **citable, inspectable knowledge
+base** for lesson-planning agents. The visual style is borrowed from TeacherPro;
+there is no runtime integration between the two apps. Lore exposes the vault
+through MCP, so any compatible agent can query it.
 
 It is *not* a chat app, a PDF reader, or a lesson planner.
 
@@ -14,18 +15,22 @@ It is *not* a chat app, a PDF reader, or a lesson planner.
 > and figures from my own books, with book/chapter/page citations, so I can build a
 > plan without inventing exercises.
 
-The consumer of the output is an **agent** (TeacherPro, Claude Desktop, any MCP client),
-not the app itself. So the product's real deliverables are:
+The consumer of the output is an **agent** (an MCP client such as Claude Desktop
+or a custom lesson planner), not the app itself. The product's real deliverables
+are:
 
 1. **Retrieval quality** — the right page in the top 5.
 2. **Trust** — every chunk traceable to a page and a source hash.
-3. **Inspectability** — the user can see and correct what was extracted.
+3. **Inspectability** — the user can see what was extracted, correct metadata,
+   and reach advanced corrections through the CLI.
 
-The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
+The UI exists to make the automatic pipeline inspectable and to let the user
+manage materials and metadata. It is not a text editor for raw extraction; the
+normal workflow is upload, browse, search and review.
 
 ## Non-goals
 
-- Chat window, note taking, lesson planning (TeacherPro does that).
+- Chat window, note taking, lesson planning (a separate planning app does that).
 - Cloud, accounts, multi-user, sync conflict resolution.
 - Editing source PDFs.
 

@@ -1,20 +1,15 @@
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
-use lore_core::{
-    Book, Chunk, CorrectionOp, FigureRow, Stage, StageStatus, Vault, apply_corrections,
-    load_corrections, new_correction, read_blocks, read_summaries, upsert_correction,
-    write_corrections,
-};
+use lore_core::{Book, FigureRow, Stage, StageStatus, read_summaries};
 
-use crate::app::{BlockAction, BlockRow, DetailAction, DetailTab, LoreApp};
+use crate::app::{DetailAction, DetailTab, LoreApp};
 use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, badge, kind_style, pill, stage_colors, status_colors};
+use crate::widgets::{self, badge, pill, stage_colors, status_colors};
 
 impl LoreApp {
     pub(crate) fn book_detail(&mut self, ui: &mut Ui, ctx: &egui::Context, book_id: i64) {
@@ -30,7 +25,6 @@ impl LoreApp {
         }
 
         let mut action = DetailAction::None;
-        let mut block_action = BlockAction::None;
         let mut copy: Option<String> = None;
 
         header(ui, &book, &mut detail, &mut action);
@@ -41,26 +35,6 @@ impl LoreApp {
         ui.horizontal(|ui| {
             if widgets::tab(ui, "Text", None, detail.tab == DetailTab::Text).clicked() {
                 detail.tab = DetailTab::Text;
-            }
-            if widgets::tab(
-                ui,
-                "Chunks",
-                Some(detail.chunks.len()),
-                detail.tab == DetailTab::Chunks,
-            )
-            .clicked()
-            {
-                detail.tab = DetailTab::Chunks;
-            }
-            if widgets::tab(
-                ui,
-                "Blocks",
-                detail.blocks.as_ref().map(|blocks| blocks.len()),
-                detail.tab == DetailTab::Blocks,
-            )
-            .clicked()
-            {
-                detail.tab = DetailTab::Blocks;
             }
             if widgets::tab(
                 ui,
@@ -87,8 +61,6 @@ impl LoreApp {
 
         match detail.tab {
             DetailTab::Text => text_tab(ui, &detail, &mut copy),
-            DetailTab::Chunks => chunks_tab(ui, &mut detail, &mut copy),
-            DetailTab::Blocks => blocks_tab(ui, &self.vault, &book, &mut detail, &mut block_action),
             DetailTab::Figures => {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
             }
@@ -155,13 +127,6 @@ impl LoreApp {
             }
         }
 
-        if !matches!(block_action, BlockAction::None) {
-            match apply_block_action(self, &book, &mut detail, block_action) {
-                Ok(message) => self.set_toast(message, false),
-                Err(error) => self.set_toast(error, true),
-            }
-        }
-
         let saved = metadata_modal(self, ctx, &book, &mut detail);
         figure_modal(self, ctx, &book, &mut detail);
 
@@ -217,7 +182,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
         ui.add_space(6.0);
 
         ui.vertical(|ui| {
-            ui.label(RichText::new(&book.title).size(20.0).strong());
+            ui.label(RichText::new(&book.title).size(theme::FONT_TITLE).strong());
             ui.add_space(1.0);
             ui.label(
                 RichText::new(book.meta_line())
@@ -235,6 +200,14 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                         .color(theme::TEXT_SOFT),
                 );
             });
+            if !book.tags.is_empty() {
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    for tag in book.tags.iter().take(6) {
+                        badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
+                    }
+                });
+            }
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -257,7 +230,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             if ui.button("Edit").clicked() {
                 detail.editing = true;
             }
-            if ui.button("← All books").clicked() {
+            if ui.button("← All materials").clicked() {
                 *action = DetailAction::Back;
             }
         });
@@ -322,22 +295,6 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                         pill(ui, status.as_str(), fg, bg);
                     });
                 }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let message = Stage::ALL
-                        .iter()
-                        .rev()
-                        .filter_map(|stage| detail.stages.iter().find(|run| run.stage == *stage))
-                        .find_map(|run| run.message.clone())
-                        .unwrap_or_default();
-                    if !message.is_empty() {
-                        ui.label(
-                            RichText::new(widgets::truncate(&message, 52))
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                    }
-                });
             });
         });
 }
@@ -345,13 +302,9 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
 fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!(
-                "{} characters · showing first {}",
-                detail.text_len,
-                detail.preview.chars().count()
-            ))
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_SOFT),
+            RichText::new(format!("Preview · {} characters", detail.text_len))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Copy text").clicked() {
@@ -379,195 +332,61 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                         widgets::empty_state(
                             ui,
                             "No extracted text yet",
-                            "Add the book again, or check the extraction log in Jobs.",
+                            "Add the material again, or check the extraction log in Jobs.",
                         );
                     } else {
-                        ui.add(egui::Label::new(
-                            RichText::new(&detail.preview)
-                                .size(theme::FONT_BODY - 0.5)
-                                .line_height(Some((theme::FONT_BODY - 0.5) * 1.5))
-                                .color(theme::TEXT),
-                        ));
+                        render_preview(ui, &detail.preview);
                     }
                 });
         });
 }
 
-fn chunks_tab(ui: &mut Ui, detail: &mut crate::app::Detail, copy: &mut Option<String>) {
-    if detail.chunks.is_empty() {
-        widgets::empty_state(
-            ui,
-            "No chunks yet",
-            "Chunking runs after extraction. Re-add the book to run the full pipeline.",
-        );
-        return;
-    }
-
-    if detail.selected_chunk.is_none() {
-        detail.selected_chunk = Some(0);
-    }
-    let mut selected = detail.selected_chunk;
-    let height = (ui.available_height() - 8.0).max(220.0);
-
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(244.0, height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ScrollArea::vertical()
-                    .id_salt("chunk-list")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (index, chunk) in detail.chunks.iter().enumerate() {
-                            if chunk_row(ui, chunk, selected == Some(index)) {
-                                selected = Some(index);
-                            }
-                        }
-                    });
-            },
-        );
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                if let Some(index) = selected
-                    && let Some(chunk) = detail.chunks.get(index)
-                {
-                    chunk_detail(ui, chunk, copy);
-                }
-            },
-        );
-    });
-
-    detail.selected_chunk = selected;
-}
-
-fn chunk_row(ui: &mut Ui, chunk: &Chunk, selected: bool) -> bool {
-    let (fg, bg) = kind_style(&chunk.kind);
-
-    let response = egui::Frame::new()
-        .fill(if selected {
-            theme::ACCENT_FAINT
-        } else {
-            Color32::TRANSPARENT
-        })
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(8, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                badge(ui, &chunk.kind, fg, bg);
-                ui.label(
-                    RichText::new(format!("p.{}", chunk.pages))
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
-                );
-            });
-            ui.add_space(3.0);
+fn render_preview(ui: &mut Ui, text: &str) {
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            ui.add_space(5.0);
+            continue;
+        }
+        if let Some(page) = line
+            .strip_prefix("<!-- folio:page ")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+        {
+            ui.add_space(8.0);
             ui.label(
-                RichText::new(widgets::truncate(&chunk.text, 84))
+                RichText::new(format!("Page {}", page.trim()))
                     .size(theme::FONT_MICRO)
-                    .color(if selected {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::TEXT_SOFT
-                    }),
+                    .color(theme::TEXT_SOFT),
             );
-        })
-        .response;
+            ui.add_space(3.0);
+            continue;
+        }
+        if line == "---" {
+            ui.separator();
+            continue;
+        }
 
-    response.interact(Sense::click()).clicked()
-}
+        let hashes = line.chars().take_while(|ch| *ch == '#').count();
+        if hashes > 0 && line.chars().nth(hashes) == Some(' ') {
+            let title = line[hashes..].trim();
+            let size = if hashes == 1 {
+                theme::FONT_H2
+            } else {
+                theme::FONT_BODY + 0.5
+            };
+            ui.add_space(7.0);
+            ui.label(RichText::new(title).size(size).strong().color(theme::TEXT));
+            ui.add_space(2.0);
+            continue;
+        }
 
-fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
-    let (fg, bg) = kind_style(&chunk.kind);
-
-    ui.horizontal(|ui| {
-        badge(ui, &chunk.kind, fg, bg);
-        badge(
-            ui,
-            &format!("p. {}", chunk.pages),
-            theme::TEXT_MUTED,
-            theme::PANEL_ELEVATED,
-        );
-        badge(
-            ui,
-            &format!("~{} tok", chunk.tokens),
-            theme::TEXT_MUTED,
-            theme::PANEL_ELEVATED,
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Copy").clicked() {
-                *copy = Some(chunk.text.clone());
-            }
-        });
-    });
-
-    ui.add_space(6.0);
-    if let Some(chapter) = &chunk.chapter {
         ui.label(
-            RichText::new(widgets::truncate(chapter, 72))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(line.trim_start_matches(['*', '_']))
+                .size(theme::FONT_BODY)
+                .line_height(Some(theme::FONT_BODY * 1.5))
+                .color(theme::TEXT),
         );
     }
-    if let Some(section) = &chunk.section {
-        ui.label(
-            RichText::new(widgets::truncate(section, 72))
-                .size(13.0)
-                .strong(),
-        );
-    }
-    ui.add_space(8.0);
-
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let max_height = (ui.available_height() - 96.0).max(140.0);
-            ScrollArea::vertical()
-                .id_salt("chunk-body")
-                .auto_shrink([false, false])
-                .max_height(max_height)
-                .show(ui, |ui| {
-                    ui.set_max_width(720.0);
-                    ui.add(egui::Label::new(
-                        RichText::new(&chunk.text).size(13.5).color(theme::TEXT),
-                    ));
-                });
-        });
-
-    ui.add_space(2.0);
-    egui::CollapsingHeader::new(
-        RichText::new("Provenance")
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_SOFT),
-    )
-    .id_salt("chunk-provenance")
-    .show(ui, |ui| {
-        let payload = serde_json::json!({
-            "chunk_id": chunk.chunk_id,
-            "chapter": chunk.chapter,
-            "section": chunk.section,
-            "pages": chunk.pages,
-            "kind": chunk.kind,
-            "tokens": chunk.tokens,
-        });
-        ui.add(egui::Label::new(
-            RichText::new(serde_json::to_string_pretty(&payload).unwrap_or_default())
-                .monospace()
-                .size(theme::FONT_MICRO)
-                .color(theme::TEXT_SOFT),
-        ));
-    });
 }
 
 fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
@@ -903,7 +722,18 @@ fn figure_card(
         })
         .response;
 
-    response.interact(Sense::click()).clicked()
+    let response = response.interact(Sense::click());
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0_f32, theme::BORDER_SOFT),
+            StrokeKind::Inside,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn fit(actual: Vec2, slot: Vec2) -> Vec2 {
@@ -911,370 +741,6 @@ fn fit(actual: Vec2, slot: Vec2) -> Vec2 {
         return slot;
     }
     actual * (slot.x / actual.x).min(slot.y / actual.y)
-}
-
-fn blocks_tab(
-    ui: &mut Ui,
-    vault: &Vault,
-    book: &Book,
-    detail: &mut crate::app::Detail,
-    action: &mut BlockAction,
-) {
-    if detail.blocks.is_none() {
-        detail.blocks = load_block_rows(vault, &book.slug);
-        detail.selected_block = None;
-    }
-
-    let Some(rows) = detail.blocks.take() else {
-        widgets::empty_state(
-            ui,
-            "No blocks available",
-            "This book was extracted before blocks.jsonl existed. Re-add it to enable block editing.",
-        );
-        return;
-    };
-
-    if rows.is_empty() {
-        widgets::empty_state(ui, "No blocks", "The extraction produced no text blocks.");
-        detail.blocks = Some(rows);
-        return;
-    }
-
-    if detail.selected_block.is_none() {
-        detail.selected_block = Some(0);
-        detail.block_draft = rows[0].text.clone();
-    }
-
-    let mut selected = detail.selected_block;
-    let height = (ui.available_height() - 8.0).max(220.0);
-
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(300.0, height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ScrollArea::vertical()
-                    .id_salt("block-list")
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 56.0, rows.len(), |ui, range| {
-                        for index in range {
-                            let row = &rows[index];
-                            let response = egui::Frame::new()
-                                .fill(if selected == Some(index) {
-                                    theme::ACCENT_FAINT
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .corner_radius(8)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("p{}", row.page))
-                                                .size(theme::FONT_MICRO)
-                                                .color(theme::TEXT_SOFT),
-                                        );
-                                        let (fg, bg) = if row.heading {
-                                            (
-                                                theme::PURPLE,
-                                                Color32::from_rgba_unmultiplied(
-                                                    0x8b, 0x5c, 0xf6, 0x26,
-                                                ),
-                                            )
-                                        } else {
-                                            (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
-                                        };
-                                        badge(
-                                            ui,
-                                            &if row.heading {
-                                                format!("h{}", row.level.max(1))
-                                            } else {
-                                                "text".to_string()
-                                            },
-                                            fg,
-                                            bg,
-                                        );
-                                        if row.corrected {
-                                            badge(
-                                                ui,
-                                                "edited",
-                                                theme::GREEN,
-                                                Color32::from_rgba_unmultiplied(
-                                                    0x22, 0xc5, 0x5e, 0x20,
-                                                ),
-                                            );
-                                        }
-                                    });
-                                    ui.label(
-                                        RichText::new(widgets::truncate(
-                                            &row.text.replace('\n', " "),
-                                            62,
-                                        ))
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                    );
-                                })
-                                .response;
-
-                            if response.interact(Sense::click()).clicked() {
-                                selected = Some(index);
-                                detail.selected_block = Some(index);
-                                detail.block_draft = rows[index].text.clone();
-                            }
-                        }
-                    });
-            },
-        );
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(8.0);
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                let Some(index) = selected else {
-                    widgets::empty_state(
-                        ui,
-                        "Select a block",
-                        "Blocks are the source text before chunking.",
-                    );
-                    return;
-                };
-                let Some(row) = rows.get(index) else {
-                    return;
-                };
-
-                ui.horizontal(|ui| {
-                    let (fg, bg) = if row.heading {
-                        (
-                            theme::PURPLE,
-                            Color32::from_rgba_unmultiplied(0x8b, 0x5c, 0xf6, 0x26),
-                        )
-                    } else {
-                        (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
-                    };
-                    badge(
-                        ui,
-                        &if row.heading {
-                            format!("h{}", row.level.max(1))
-                        } else {
-                            "text".to_string()
-                        },
-                        fg,
-                        bg,
-                    );
-                    ui.label(
-                        RichText::new(&row.block_id)
-                            .monospace()
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
-                    ui.label(
-                        RichText::new(format!("page {}", row.page))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
-                    if row.corrected {
-                        badge(
-                            ui,
-                            "corrected",
-                            theme::GREEN,
-                            Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 0x20),
-                        );
-                    }
-                });
-
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Saving writes corrections.jsonl and re-chunks this book. The source PDF is untouched.",
-                    )
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_SOFT),
-                );
-                ui.add_space(6.0);
-
-                ui.add(
-                    egui::TextEdit::multiline(&mut detail.block_draft)
-                        .desired_rows(12)
-                        .desired_width(f32::INFINITY)
-                        .font(egui::TextStyle::Monospace),
-                );
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Save correction").color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::ACCENT),
-                        )
-                        .clicked()
-                    {
-                        *action = BlockAction::Save {
-                            block_id: row.block_id.clone(),
-                            text: detail.block_draft.trim().to_string(),
-                        };
-                    }
-                    if ui.button("Delete block").clicked() {
-                        *action = BlockAction::Delete {
-                            block_id: row.block_id.clone(),
-                        };
-                    }
-                    if row.corrected && ui.button("Restore").clicked() {
-                        *action = BlockAction::Restore {
-                            block_id: row.block_id.clone(),
-                        };
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Clear all corrections").clicked() {
-                            *action = BlockAction::Clear;
-                        }
-                    });
-                });
-            },
-        );
-    });
-
-    detail.selected_block = selected;
-    detail.blocks = Some(rows);
-}
-
-fn load_block_rows(vault: &Vault, slug: &str) -> Option<Vec<BlockRow>> {
-    let book_dir = vault.book_dir(slug);
-    let mut pages = read_blocks(&book_dir.join("blocks.jsonl")).ok()?;
-    let corrections = load_corrections(&book_dir.join("corrections.jsonl")).unwrap_or_default();
-
-    let corrected: HashSet<String> = corrections
-        .iter()
-        .map(|correction| correction.block_id.clone())
-        .collect();
-    let originals: HashMap<String, String> = pages
-        .iter()
-        .flat_map(|page| page.blocks.iter())
-        .filter_map(|block| block.block_id.clone().map(|id| (id, block.text.clone())))
-        .collect();
-
-    apply_corrections(&mut pages, &corrections);
-
-    let mut rows = Vec::new();
-    for page in pages {
-        let page_number = page.page;
-        for block in page.blocks {
-            let Some(block_id) = block.block_id else {
-                continue;
-            };
-            rows.push(BlockRow {
-                block_id: block_id.clone(),
-                page: page_number,
-                heading: block.heading,
-                level: block.level,
-                text: block.text.clone(),
-                original: originals
-                    .get(&block_id)
-                    .cloned()
-                    .unwrap_or_else(|| block.text.clone()),
-                corrected: corrected.contains(&block_id),
-            });
-        }
-    }
-
-    Some(rows)
-}
-
-fn apply_block_action(
-    app: &mut LoreApp,
-    book: &Book,
-    detail: &mut crate::app::Detail,
-    action: BlockAction,
-) -> Result<String, String> {
-    let book_dir = app.vault.book_dir(&book.slug);
-    let corrections_path = book_dir.join("corrections.jsonl");
-
-    let keep_id = match &action {
-        BlockAction::Save { block_id, .. }
-        | BlockAction::Delete { block_id }
-        | BlockAction::Restore { block_id } => Some(block_id.clone()),
-        BlockAction::Clear | BlockAction::None => None,
-    };
-
-    match action {
-        BlockAction::None => return Ok(String::new()),
-
-        BlockAction::Save { block_id, text } => {
-            if text.trim().is_empty() {
-                return Err("text cannot be empty; use Delete block instead".to_string());
-            }
-            let original = detail
-                .blocks
-                .as_ref()
-                .and_then(|rows| rows.iter().find(|row| row.block_id == block_id))
-                .map(|row| row.original.clone())
-                .ok_or_else(|| "block not found".to_string())?;
-
-            let correction = new_correction(
-                block_id,
-                &original,
-                CorrectionOp::EditText,
-                Some(text),
-                None,
-            );
-            upsert_correction(&corrections_path, correction).map_err(|error| error.to_string())?;
-        }
-
-        BlockAction::Delete { block_id } => {
-            let original = detail
-                .blocks
-                .as_ref()
-                .and_then(|rows| rows.iter().find(|row| row.block_id == block_id))
-                .map(|row| row.original.clone())
-                .ok_or_else(|| "block not found".to_string())?;
-
-            let correction = new_correction(block_id, &original, CorrectionOp::Delete, None, None);
-            upsert_correction(&corrections_path, correction).map_err(|error| error.to_string())?;
-        }
-
-        BlockAction::Restore { block_id } => {
-            let mut corrections =
-                load_corrections(&corrections_path).map_err(|error| error.to_string())?;
-            corrections.retain(|correction| correction.block_id != block_id);
-            write_corrections(&corrections_path, &corrections)
-                .map_err(|error| error.to_string())?;
-        }
-
-        BlockAction::Clear => {
-            if corrections_path.is_file() {
-                std::fs::remove_file(&corrections_path).map_err(|error| error.to_string())?;
-            }
-        }
-    }
-
-    let chunks = lore_extract::rechunk(&app.vault, &app.store, book.id)
-        .map_err(|error| error.to_string())?;
-    app.reload();
-
-    detail.blocks = load_block_rows(&app.vault, &book.slug);
-    detail.selected_block = detail.blocks.as_ref().and_then(|rows| {
-        keep_id
-            .as_ref()
-            .and_then(|id| rows.iter().position(|row| &row.block_id == id))
-            .or_else(|| (!rows.is_empty()).then_some(0))
-    });
-
-    if let Some(index) = detail.selected_block {
-        if let Some(row) = detail.blocks.as_ref().and_then(|rows| rows.get(index)) {
-            detail.block_draft = row.text.clone();
-        }
-    } else {
-        detail.block_draft.clear();
-    }
-
-    Ok(format!("Corrections applied · {chunks} chunks"))
 }
 
 fn metadata_modal(
@@ -1291,7 +757,7 @@ fn metadata_modal(
     let mut save = false;
     let mut cancel = false;
 
-    egui::Window::new("Book metadata")
+    egui::Window::new("Material metadata")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -1332,6 +798,18 @@ fn metadata_modal(
                     ui.end_row();
 
                     ui.label(
+                        RichText::new("Material type")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut detail.material_type)
+                            .hint_text("book, worksheet, guide…")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.end_row();
+
+                    ui.label(
                         RichText::new("Language")
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
@@ -1340,6 +818,20 @@ fn metadata_modal(
                     ui.end_row();
                 });
 
+            if !detail.tags.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Auto tags")
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for tag in &detail.tags {
+                        widgets::badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
+                    }
+                });
+            }
+
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -1347,8 +839,12 @@ fn metadata_modal(
                 }
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Save").size(12.0).color(theme::ON_ACCENT))
-                            .fill(theme::ACCENT),
+                        egui::Button::new(
+                            RichText::new("Save")
+                                .size(theme::FONT_SMALL)
+                                .color(theme::ON_ACCENT),
+                        )
+                        .fill(theme::ACCENT),
                     )
                     .clicked()
                 {
@@ -1374,6 +870,8 @@ fn metadata_modal(
             detail.subject.trim(),
             grade,
             detail.language.trim(),
+            &detail.material_type,
+            &detail.tags,
         ) {
             Ok(()) => {
                 app.set_toast("Metadata saved", false);
