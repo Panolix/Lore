@@ -1,12 +1,16 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
-use lore_core::{Book, Chunk, FigureRow, Stage, StageStatus};
+use lore_core::{
+    Book, Chunk, CorrectionOp, FigureRow, Stage, StageStatus, Vault, apply_corrections,
+    load_corrections, new_correction, read_blocks, upsert_correction, write_corrections,
+};
 
-use crate::app::{DetailAction, DetailTab, LoreApp};
+use crate::app::{BlockAction, BlockRow, DetailAction, DetailTab, LoreApp};
 use crate::images::ImageCache;
 use crate::theme;
 use crate::widgets::{self, badge, kind_style, pill, stage_colors, status_colors};
@@ -25,6 +29,7 @@ impl LoreApp {
         }
 
         let mut action = DetailAction::None;
+        let mut block_action = BlockAction::None;
         let mut copy: Option<String> = None;
 
         header(ui, &book, &mut detail, &mut action);
@@ -48,6 +53,16 @@ impl LoreApp {
             }
             if widgets::tab(
                 ui,
+                "Blocks",
+                detail.blocks.as_ref().map(|blocks| blocks.len()),
+                detail.tab == DetailTab::Blocks,
+            )
+            .clicked()
+            {
+                detail.tab = DetailTab::Blocks;
+            }
+            if widgets::tab(
+                ui,
                 "Figures",
                 Some(detail.figures.len()),
                 detail.tab == DetailTab::Figures,
@@ -62,8 +77,16 @@ impl LoreApp {
         match detail.tab {
             DetailTab::Text => text_tab(ui, &detail, &mut copy),
             DetailTab::Chunks => chunks_tab(ui, &mut detail, &mut copy),
+            DetailTab::Blocks => blocks_tab(ui, &self.vault, &book, &mut detail, &mut block_action),
             DetailTab::Figures => {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
+            }
+        }
+
+        if !matches!(block_action, BlockAction::None) {
+            match apply_block_action(self, &book, &mut detail, block_action) {
+                Ok(message) => self.set_toast(message, false),
+                Err(error) => self.set_toast(error, true),
             }
         }
 
@@ -537,6 +560,370 @@ fn fit(actual: Vec2, slot: Vec2) -> Vec2 {
         return slot;
     }
     actual * (slot.x / actual.x).min(slot.y / actual.y)
+}
+
+fn blocks_tab(
+    ui: &mut Ui,
+    vault: &Vault,
+    book: &Book,
+    detail: &mut crate::app::Detail,
+    action: &mut BlockAction,
+) {
+    if detail.blocks.is_none() {
+        detail.blocks = load_block_rows(vault, &book.slug);
+        detail.selected_block = None;
+    }
+
+    let Some(rows) = detail.blocks.take() else {
+        widgets::empty_state(
+            ui,
+            "No blocks available",
+            "This book was extracted before blocks.jsonl existed. Re-add it to enable block editing.",
+        );
+        return;
+    };
+
+    if rows.is_empty() {
+        widgets::empty_state(ui, "No blocks", "The extraction produced no text blocks.");
+        detail.blocks = Some(rows);
+        return;
+    }
+
+    if detail.selected_block.is_none() {
+        detail.selected_block = Some(0);
+        detail.block_draft = rows[0].text.clone();
+    }
+
+    let mut selected = detail.selected_block;
+    let height = (ui.available_height() - 8.0).max(220.0);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(300.0, height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ScrollArea::vertical()
+                    .id_salt("block-list")
+                    .auto_shrink([false, false])
+                    .show_rows(ui, 56.0, rows.len(), |ui, range| {
+                        for index in range {
+                            let row = &rows[index];
+                            let response = egui::Frame::new()
+                                .fill(if selected == Some(index) {
+                                    theme::ACCENT_FAINT
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("p{}", row.page))
+                                                .size(theme::FONT_MICRO)
+                                                .color(theme::TEXT_SOFT),
+                                        );
+                                        let (fg, bg) = if row.heading {
+                                            (
+                                                theme::PURPLE,
+                                                Color32::from_rgba_unmultiplied(
+                                                    0x8b, 0x5c, 0xf6, 0x26,
+                                                ),
+                                            )
+                                        } else {
+                                            (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
+                                        };
+                                        badge(
+                                            ui,
+                                            &if row.heading {
+                                                format!("h{}", row.level.max(1))
+                                            } else {
+                                                "text".to_string()
+                                            },
+                                            fg,
+                                            bg,
+                                        );
+                                        if row.corrected {
+                                            badge(
+                                                ui,
+                                                "edited",
+                                                theme::GREEN,
+                                                Color32::from_rgba_unmultiplied(
+                                                    0x22, 0xc5, 0x5e, 0x20,
+                                                ),
+                                            );
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(widgets::truncate(
+                                            &row.text.replace('\n', " "),
+                                            62,
+                                        ))
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                })
+                                .response;
+
+                            if response.interact(Sense::click()).clicked() {
+                                selected = Some(index);
+                                detail.selected_block = Some(index);
+                                detail.block_draft = rows[index].text.clone();
+                            }
+                        }
+                    });
+            },
+        );
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                let Some(index) = selected else {
+                    widgets::empty_state(
+                        ui,
+                        "Select a block",
+                        "Blocks are the source text before chunking.",
+                    );
+                    return;
+                };
+                let Some(row) = rows.get(index) else {
+                    return;
+                };
+
+                ui.horizontal(|ui| {
+                    let (fg, bg) = if row.heading {
+                        (
+                            theme::PURPLE,
+                            Color32::from_rgba_unmultiplied(0x8b, 0x5c, 0xf6, 0x26),
+                        )
+                    } else {
+                        (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
+                    };
+                    badge(
+                        ui,
+                        &if row.heading {
+                            format!("h{}", row.level.max(1))
+                        } else {
+                            "text".to_string()
+                        },
+                        fg,
+                        bg,
+                    );
+                    ui.label(
+                        RichText::new(&row.block_id)
+                            .monospace()
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    ui.label(
+                        RichText::new(format!("page {}", row.page))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    if row.corrected {
+                        badge(
+                            ui,
+                            "corrected",
+                            theme::GREEN,
+                            Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 0x20),
+                        );
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Saving writes corrections.jsonl and re-chunks this book. The source PDF is untouched.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+                );
+                ui.add_space(6.0);
+
+                ui.add(
+                    egui::TextEdit::multiline(&mut detail.block_draft)
+                        .desired_rows(12)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save correction").color(Color32::WHITE),
+                            )
+                            .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        *action = BlockAction::Save {
+                            block_id: row.block_id.clone(),
+                            text: detail.block_draft.trim().to_string(),
+                        };
+                    }
+                    if ui.button("Delete block").clicked() {
+                        *action = BlockAction::Delete {
+                            block_id: row.block_id.clone(),
+                        };
+                    }
+                    if row.corrected && ui.button("Restore").clicked() {
+                        *action = BlockAction::Restore {
+                            block_id: row.block_id.clone(),
+                        };
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Clear all corrections").clicked() {
+                            *action = BlockAction::Clear;
+                        }
+                    });
+                });
+            },
+        );
+    });
+
+    detail.selected_block = selected;
+    detail.blocks = Some(rows);
+}
+
+fn load_block_rows(vault: &Vault, slug: &str) -> Option<Vec<BlockRow>> {
+    let book_dir = vault.book_dir(slug);
+    let mut pages = read_blocks(&book_dir.join("blocks.jsonl")).ok()?;
+    let corrections = load_corrections(&book_dir.join("corrections.jsonl")).unwrap_or_default();
+
+    let corrected: HashSet<String> = corrections
+        .iter()
+        .map(|correction| correction.block_id.clone())
+        .collect();
+    let originals: HashMap<String, String> = pages
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .filter_map(|block| block.block_id.clone().map(|id| (id, block.text.clone())))
+        .collect();
+
+    apply_corrections(&mut pages, &corrections);
+
+    let mut rows = Vec::new();
+    for page in pages {
+        let page_number = page.page;
+        for block in page.blocks {
+            let Some(block_id) = block.block_id else {
+                continue;
+            };
+            rows.push(BlockRow {
+                block_id: block_id.clone(),
+                page: page_number,
+                heading: block.heading,
+                level: block.level,
+                text: block.text.clone(),
+                original: originals
+                    .get(&block_id)
+                    .cloned()
+                    .unwrap_or_else(|| block.text.clone()),
+                corrected: corrected.contains(&block_id),
+            });
+        }
+    }
+
+    Some(rows)
+}
+
+fn apply_block_action(
+    app: &mut LoreApp,
+    book: &Book,
+    detail: &mut crate::app::Detail,
+    action: BlockAction,
+) -> Result<String, String> {
+    let book_dir = app.vault.book_dir(&book.slug);
+    let corrections_path = book_dir.join("corrections.jsonl");
+
+    let keep_id = match &action {
+        BlockAction::Save { block_id, .. }
+        | BlockAction::Delete { block_id }
+        | BlockAction::Restore { block_id } => Some(block_id.clone()),
+        BlockAction::Clear | BlockAction::None => None,
+    };
+
+    match action {
+        BlockAction::None => return Ok(String::new()),
+
+        BlockAction::Save { block_id, text } => {
+            if text.trim().is_empty() {
+                return Err("text cannot be empty; use Delete block instead".to_string());
+            }
+            let original = detail
+                .blocks
+                .as_ref()
+                .and_then(|rows| rows.iter().find(|row| row.block_id == block_id))
+                .map(|row| row.original.clone())
+                .ok_or_else(|| "block not found".to_string())?;
+
+            let correction = new_correction(
+                block_id,
+                &original,
+                CorrectionOp::EditText,
+                Some(text),
+                None,
+            );
+            upsert_correction(&corrections_path, correction).map_err(|error| error.to_string())?;
+        }
+
+        BlockAction::Delete { block_id } => {
+            let original = detail
+                .blocks
+                .as_ref()
+                .and_then(|rows| rows.iter().find(|row| row.block_id == block_id))
+                .map(|row| row.original.clone())
+                .ok_or_else(|| "block not found".to_string())?;
+
+            let correction = new_correction(block_id, &original, CorrectionOp::Delete, None, None);
+            upsert_correction(&corrections_path, correction).map_err(|error| error.to_string())?;
+        }
+
+        BlockAction::Restore { block_id } => {
+            let mut corrections =
+                load_corrections(&corrections_path).map_err(|error| error.to_string())?;
+            corrections.retain(|correction| correction.block_id != block_id);
+            write_corrections(&corrections_path, &corrections)
+                .map_err(|error| error.to_string())?;
+        }
+
+        BlockAction::Clear => {
+            if corrections_path.is_file() {
+                std::fs::remove_file(&corrections_path).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+
+    let chunks = lore_extract::rechunk(&app.vault, &app.store, book.id)
+        .map_err(|error| error.to_string())?;
+    app.reload();
+
+    detail.blocks = load_block_rows(&app.vault, &book.slug);
+    detail.selected_block = detail.blocks.as_ref().and_then(|rows| {
+        keep_id
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| &row.block_id == id))
+            .or_else(|| (!rows.is_empty()).then_some(0))
+    });
+
+    if let Some(index) = detail.selected_block {
+        if let Some(row) = detail.blocks.as_ref().and_then(|rows| rows.get(index)) {
+            detail.block_draft = row.text.clone();
+        }
+    } else {
+        detail.block_draft.clear();
+    }
+
+    Ok(format!("Corrections applied · {chunks} chunks"))
 }
 
 fn metadata_modal(

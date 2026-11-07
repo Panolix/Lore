@@ -324,10 +324,8 @@ async fn main() -> CliResult {
 
             let mut shown = 0usize;
             for page_doc in &pages {
-                if let Some(only) = page {
-                    if page_doc.page != only {
-                        continue;
-                    }
+                if page.is_some_and(|only| page_doc.page != only) {
+                    continue;
                 }
 
                 for block in &page_doc.blocks {

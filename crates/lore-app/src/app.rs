@@ -42,7 +42,27 @@ pub(crate) enum Screen {
 pub(crate) enum DetailTab {
     Text,
     Chunks,
+    Blocks,
     Figures,
+}
+
+#[derive(Clone)]
+pub(crate) struct BlockRow {
+    pub block_id: String,
+    pub page: u32,
+    pub heading: bool,
+    pub level: u8,
+    pub text: String,
+    pub original: String,
+    pub corrected: bool,
+}
+
+pub(crate) enum BlockAction {
+    None,
+    Save { block_id: String, text: String },
+    Delete { block_id: String },
+    Restore { block_id: String },
+    Clear,
 }
 
 pub(crate) struct Detail {
@@ -60,6 +80,9 @@ pub(crate) struct Detail {
     pub selected_chunk: Option<usize>,
     pub open_figure: Option<String>,
     pub editing: bool,
+    pub blocks: Option<Vec<BlockRow>>,
+    pub selected_block: Option<usize>,
+    pub block_draft: String,
 }
 
 pub(crate) struct SearchState {
@@ -297,6 +320,7 @@ impl LoreApp {
             {
                 detail.tab = match kind.as_str() {
                     "chunks" => DetailTab::Chunks,
+                    "blocks" => DetailTab::Blocks,
                     "figures" => DetailTab::Figures,
                     _ => DetailTab::Text,
                 };
@@ -376,6 +400,9 @@ impl LoreApp {
             selected_chunk: None,
             open_figure: None,
             editing: false,
+            blocks: None,
+            selected_block: None,
+            block_draft: String::new(),
         });
     }
 

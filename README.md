@@ -134,8 +134,9 @@ lore uncorrect mathematik-6-brueche --block p0004_b002
 ```
 
 `lore blocks` marks corrected blocks with `*`. Every change re-chunks the book and
-rebuilds its search entries. The block editor in the desktop app is next; the file
-format is already stable.
+rebuilds its search entries. The desktop app's **Blocks** tab offers the same
+surface visually: select a block, edit it, then Save, Delete or restore it. The
+source PDF is never modified.
 
 ## Vault layout
 
