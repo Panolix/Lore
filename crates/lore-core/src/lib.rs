@@ -2,6 +2,7 @@
 
 pub mod chunk;
 pub mod config;
+pub mod corrections;
 pub mod db;
 pub mod error;
 pub mod eval;
@@ -13,6 +14,10 @@ pub use chunk::{
     Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, read_chunks, read_structure,
 };
 pub use config::{AppConfig, VaultConfig};
+pub use corrections::{
+    ApplyReport, Correction, CorrectionConflict, CorrectionOp, apply_corrections, load_corrections,
+    new_correction, text_hash, upsert_correction, write_corrections,
+};
 pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Store};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};

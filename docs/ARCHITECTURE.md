@@ -52,7 +52,8 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
       source.pdf
       blocks.jsonl            # canonical blocks: id, page, type, bbox, order, text
       pages.jsonl             # per-page stats, tier and needs_ocr
-      book.md                 # generated view of blocks (+ corrections later)
+      corrections.jsonl       # user overlay, applied before chunking
+      book.md                 # generated view of blocks (+ corrections)
       pages/page-0001.png     # rendered page images
       figures/                # crops
       figures.json

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use lore_core::{
-    AppConfig, Hardware, SearchFilters, Store, Vault, VaultConfig, default_vault_root,
+    AppConfig, CorrectionOp, Hardware, SearchFilters, Store, Vault, VaultConfig, apply_corrections,
+    default_vault_root, load_corrections, new_correction, read_blocks, upsert_correction,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 
@@ -64,6 +65,41 @@ enum Command {
 
     /// Rebuild chunks and the keyword index for every book.
     Reindex,
+
+    /// List extraction blocks for a book. Use the id with `correct`.
+    Blocks {
+        slug: String,
+        /// Only show one page.
+        #[arg(long)]
+        page: Option<u32>,
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
+
+    /// Add, replace or delete a correction for a block, then re-chunk the book.
+    Correct {
+        slug: String,
+        #[arg(long)]
+        block: String,
+        /// Replacement text.
+        #[arg(long, conflicts_with = "delete")]
+        text: Option<String>,
+        /// Remove the block instead of editing it.
+        #[arg(long)]
+        delete: bool,
+        #[arg(long)]
+        note: Option<String>,
+    },
+
+    /// List corrections for a book.
+    Corrections { slug: String },
+
+    /// Remove a correction, restoring the extracted text.
+    Uncorrect {
+        slug: String,
+        #[arg(long)]
+        block: String,
+    },
 
     /// Run the retrieval evaluation set (recall@5, recall@10, MRR).
     Eval {
@@ -258,6 +294,192 @@ async fn main() -> CliResult {
 
             let indexed = store.rebuild_fts()?;
             println!("\nkeyword index: {indexed} chunks");
+        }
+
+        Command::Blocks { slug, page, limit } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&slug)?
+                .ok_or_else(|| format!("no book with slug '{slug}'"))?;
+            let book_dir = vault.book_dir(&book.slug);
+            let blocks_path = book_dir.join("blocks.jsonl");
+
+            if !blocks_path.is_file() {
+                println!(
+                    "No blocks.jsonl for {}. Re-add the book to extract blocks.",
+                    book.title
+                );
+                return Ok(());
+            }
+
+            let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
+            let corrected: std::collections::HashSet<String> = corrections
+                .iter()
+                .map(|correction| correction.block_id.clone())
+                .collect();
+
+            let mut pages = read_blocks(&blocks_path)?;
+            apply_corrections(&mut pages, &corrections);
+
+            let mut shown = 0usize;
+            for page_doc in &pages {
+                if let Some(only) = page {
+                    if page_doc.page != only {
+                        continue;
+                    }
+                }
+
+                for block in &page_doc.blocks {
+                    if shown >= limit {
+                        break;
+                    }
+                    let Some(id) = &block.block_id else {
+                        continue;
+                    };
+                    let marker = if corrected.contains(id) { "*" } else { " " };
+                    let kind = if block.heading { "heading" } else { "text" };
+                    println!(
+                        "{marker} {:<12} p{:<4} {:<8} {}",
+                        id,
+                        page_doc.page,
+                        kind,
+                        ellipsis(&block.text.replace('\n', " "), 86)
+                    );
+                    shown += 1;
+                }
+            }
+
+            if shown == 0 {
+                println!("No blocks matched.");
+            } else {
+                println!(
+                    "\n{shown} block(s). * = corrected. Use: lore correct <slug> --block <id> --text \"…\""
+                );
+            }
+        }
+
+        Command::Correct {
+            slug,
+            block,
+            text,
+            delete,
+            note,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&slug)?
+                .ok_or_else(|| format!("no book with slug '{slug}'"))?;
+            let book_dir = vault.book_dir(&book.slug);
+            let blocks_path = book_dir.join("blocks.jsonl");
+
+            if !blocks_path.is_file() {
+                return Err(format!("no blocks.jsonl for {}", book.title).into());
+            }
+
+            let pages = read_blocks(&blocks_path)?;
+            let original = pages
+                .iter()
+                .flat_map(|page| page.blocks.iter())
+                .find(|candidate| candidate.block_id.as_deref() == Some(block.as_str()))
+                .ok_or_else(|| format!("no block '{block}' in {}", book.title))?;
+
+            let op = if delete {
+                CorrectionOp::Delete
+            } else {
+                let replacement = text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                if replacement.is_none() {
+                    return Err("provide --text \"…\" or --delete".into());
+                }
+                CorrectionOp::EditText
+            };
+
+            let correction = new_correction(
+                block.clone(),
+                &original.text,
+                op,
+                text.map(|value| value.trim().to_string()),
+                note,
+            );
+            upsert_correction(&book_dir.join("corrections.jsonl"), correction)?;
+
+            let mut check = pages;
+            let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
+            let report = apply_corrections(&mut check, &corrections);
+            println!(
+                "block {block} · applied {} · conflicts {} · unknown {}",
+                report.applied,
+                report.conflicts.len(),
+                report.unknown_blocks.len()
+            );
+            for conflict in &report.conflicts {
+                println!(
+                    "  conflict: source text changed (expected {}, actual {})",
+                    &conflict.expected[..8.min(conflict.expected.len())],
+                    &conflict.actual[..8.min(conflict.actual.len())]
+                );
+            }
+
+            let count = rechunk(&vault, &store, book.id)?;
+            println!("{}: {count} chunks", book.title);
+        }
+
+        Command::Corrections { slug } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&slug)?
+                .ok_or_else(|| format!("no book with slug '{slug}'"))?;
+            let corrections =
+                load_corrections(&vault.book_dir(&book.slug).join("corrections.jsonl"))?;
+
+            if corrections.is_empty() {
+                println!("No corrections for {}.", book.title);
+                return Ok(());
+            }
+
+            for correction in corrections {
+                let detail = correction
+                    .text
+                    .as_deref()
+                    .map(|text| ellipsis(&text.replace('\n', " "), 60))
+                    .unwrap_or_else(|| "(deleted)".to_string());
+                println!(
+                    "{:<12} {:<8} {}  {}",
+                    correction.block_id,
+                    match correction.op {
+                        CorrectionOp::EditText => "edit",
+                        CorrectionOp::Delete => "delete",
+                    },
+                    detail,
+                    correction.note.unwrap_or_default()
+                );
+            }
+        }
+
+        Command::Uncorrect { slug, block } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&slug)?
+                .ok_or_else(|| format!("no book with slug '{slug}'"))?;
+            let path = vault.book_dir(&book.slug).join("corrections.jsonl");
+            let mut corrections = load_corrections(&path)?;
+            let before = corrections.len();
+            corrections.retain(|correction| correction.block_id != block);
+
+            if corrections.len() == before {
+                println!("No correction for block {block}.");
+                return Ok(());
+            }
+
+            lore_core::write_corrections(&path, &corrections)?;
+            let count = rechunk(&vault, &store, book.id)?;
+            println!("restored {block} · {}: {count} chunks", book.title);
         }
 
         Command::Eval {

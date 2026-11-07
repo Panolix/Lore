@@ -69,13 +69,21 @@ On its first run it caught a real chunker defect: short pages were dropped by an
 over-aggressive minimum length, losing an entire chapter. Fixing that moved
 recall@5 from 0.83 to 1.00 on the fixture set. See `docs/eval.example.jsonl`.
 
+### Corrections (review 3.6)
+
+`corrections.jsonl` per book, keyed by `block_id` + the hash of the original text.
+`lore correct` / `lore uncorrect` apply edits and deletes, re-chunk the book, and
+report conflicts when the source changed. The overlay lives in the vault, not
+SQLite, so review decisions survive a rebuild. The block editor UI is the next
+step; the CLI exercises the same file format.
+
 ## Accepted, not built yet
 
 | Review item | Why it is next | Blocker |
 |---|---|---|
 | Hybrid search + reranker (3.4) | Biggest driver of recall@5 | Needs a local embedding/reranker backend |
 | Embedding-model guard + config metadata (3.4.6) | Prevents silent index corruption across PC/Mac | Arrives with embeddings |
-| Corrections overlay + invalidation (3.6) | Protects review work across re-extraction | Needs block-level edit UI |
+| Correction overlay | ✅ CLI (`lore correct`), block editor UI next | — |
 | `eval/` CI gate | Run `lore eval --min-recall` in CI | Needs a real question set per vault |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
 | Figure captioning (3.2) | Maps and diagrams need prose | Needs VLM backend |

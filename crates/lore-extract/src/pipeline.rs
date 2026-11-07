@@ -4,7 +4,8 @@ use lore_core::chunk::{
     Chunk, ChunkOptions, chunk_book, read_blocks, read_structure, write_chunks,
 };
 use lore_core::{
-    Book, BookStatus, CoreError, FigureRow, Result, Stage, StageStatus, Store, Vault, sha256_file,
+    Book, BookStatus, CoreError, FigureRow, Result, Stage, StageStatus, Store, Vault,
+    apply_corrections, load_corrections, sha256_file,
 };
 
 use crate::event::ExtractEvent;
@@ -457,7 +458,9 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
 fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<Vec<Chunk>> {
     let blocks_path = book_dir.join("blocks.jsonl");
     if blocks_path.is_file() {
-        let blocks = read_blocks(&blocks_path)?;
+        let mut blocks = read_blocks(&blocks_path)?;
+        let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
+        apply_corrections(&mut blocks, &corrections);
         return Ok(chunk_book(slug, &blocks, &ChunkOptions::default()));
     }
 

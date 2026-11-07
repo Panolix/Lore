@@ -118,6 +118,25 @@ lore eval --min-recall 0.9      # exit code 2 if recall@5 is below 0.9
 Reports **recall@5**, **recall@10** and **MRR**. A copy is in
 `docs/eval.example.jsonl`.
 
+## Corrections
+
+Extraction is never perfect. Corrections live in `books/<slug>/corrections.jsonl`,
+never in SQLite, and are applied before chunking. Each entry is keyed by block id
+**and** the hash of the original block text, so a re-extraction that changes the
+source reports a conflict instead of applying an edit in the wrong place.
+
+```bash
+lore blocks mathematik-6-brueche --page 4
+lore correct mathematik-6-brueche --block p0004_b002 --text "Aufgabe 1: Erweitere 2/3 mit 5."
+lore correct mathematik-6-brueche --block p0004_b006 --delete
+lore corrections mathematik-6-brueche
+lore uncorrect mathematik-6-brueche --block p0004_b002
+```
+
+`lore blocks` marks corrected blocks with `*`. Every change re-chunks the book and
+rebuilds its search entries. The block editor in the desktop app is next; the file
+format is already stable.
+
 ## Vault layout
 
 ```
@@ -130,6 +149,7 @@ vault/
       source.pdf
       blocks.jsonl            # canonical layout blocks with bbox + order
       pages.jsonl             # per-page stats, tier, needs_ocr
+      corrections.jsonl       # user corrections, applied before chunking
       book.md                 # generated view of the blocks
       pages/page-0001.png
       figures/p0002-f01.png

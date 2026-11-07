@@ -25,6 +25,8 @@ pub struct PageDoc {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Block {
+    #[serde(default)]
+    pub block_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub size: f32,
@@ -107,6 +109,8 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) -> Result<()> {
 #[derive(Debug, Deserialize)]
 struct BlockRecord {
     page: u32,
+    #[serde(default)]
+    block_id: String,
     text: String,
     #[serde(default)]
     heading: bool,
@@ -135,6 +139,11 @@ pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
             .map_err(|error| CoreError::msg(format!("bad block in {}: {error}", path.display())))?;
 
         pages.entry(record.page).or_default().push(Block {
+            block_id: if record.block_id.is_empty() {
+                None
+            } else {
+                Some(record.block_id)
+            },
             text: record.text,
             size: record.size,
             bold: record.bold,
@@ -355,6 +364,7 @@ mod tests {
 
     fn heading(text: &str, level: u8) -> Block {
         Block {
+            block_id: None,
             text: text.to_string(),
             size: 18.0,
             bold: true,
@@ -365,6 +375,7 @@ mod tests {
 
     fn body(text: &str) -> Block {
         Block {
+            block_id: None,
             text: text.to_string(),
             size: 10.0,
             bold: false,
