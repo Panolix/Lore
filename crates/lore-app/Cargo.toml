@@ -1,0 +1,19 @@
+[package]
+name = "lore-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lore-app"
+path = "src/main.rs"
+
+[dependencies]
+lore-core.workspace = true
+lore-extract.workspace = true
+eframe = { version = "=0.33.3", features = ["wgpu"] }
+egui = "=0.33.3"
+rfd = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde_json.workspace = true

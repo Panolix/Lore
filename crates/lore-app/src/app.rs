@@ -1,0 +1,1101 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
+use lore_core::{
+    AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
+    default_vault_root, read_chunks,
+};
+use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
+
+use crate::images::ImageCache;
+use crate::theme;
+use crate::widgets::{self, Icon, pill};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SortBy {
+    Recent,
+    Title,
+    Subject,
+}
+
+impl SortBy {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SortBy::Recent => "Recently added",
+            SortBy::Title => "Title",
+            SortBy::Subject => "Subject",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Library,
+    Jobs,
+    Search,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailTab {
+    Text,
+    Chunks,
+    Figures,
+}
+
+pub(crate) struct Detail {
+    pub book_id: i64,
+    pub tab: DetailTab,
+    pub preview: String,
+    pub text_len: usize,
+    pub stages: Vec<lore_core::StageRow>,
+    pub chunks: Vec<lore_core::Chunk>,
+    pub figures: Vec<FigureRow>,
+    pub title: String,
+    pub subject: String,
+    pub grade: String,
+    pub language: String,
+    pub selected_chunk: Option<usize>,
+    pub open_figure: Option<String>,
+    pub editing: bool,
+}
+
+pub(crate) struct SearchState {
+    pub query: String,
+    pub kind: Option<String>,
+    pub book_id: Option<i64>,
+    pub hits: Vec<SearchHit>,
+    pub selected: Option<usize>,
+    pub elapsed_ms: f32,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            kind: None,
+            book_id: None,
+            hits: Vec::new(),
+            selected: None,
+            elapsed_ms: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobState {
+    Running,
+    Done,
+    Failed,
+}
+
+pub(crate) struct JobView {
+    pub run: u64,
+    pub title: String,
+    pub progress: f32,
+    pub page: u32,
+    pub total: u32,
+    pub state: JobState,
+    pub message: String,
+}
+
+enum UiEvent {
+    StageStarted {
+        run: u64,
+    },
+    Extract {
+        run: u64,
+        event: ExtractEvent,
+    },
+    StageFinished {
+        run: u64,
+        message: String,
+    },
+    Finished {
+        run: u64,
+        pages: u32,
+        chunks: usize,
+        figures: usize,
+    },
+    Ingested {
+        run: u64,
+        book_id: i64,
+    },
+    Failed {
+        run: u64,
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    Vault,
+    Extraction,
+    Models,
+    Index,
+    Interface,
+    About,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [SettingsSection; 6] = [
+        SettingsSection::Vault,
+        SettingsSection::Extraction,
+        SettingsSection::Models,
+        SettingsSection::Index,
+        SettingsSection::Interface,
+        SettingsSection::About,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Vault => "Vault",
+            SettingsSection::Extraction => "Extraction",
+            SettingsSection::Models => "Models",
+            SettingsSection::Index => "Index",
+            SettingsSection::Interface => "Interface",
+            SettingsSection::About => "About",
+        }
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            SettingsSection::Vault => "Location and storage",
+            SettingsSection::Extraction => "What gets pulled from PDFs",
+            SettingsSection::Models => "Local model ids",
+            SettingsSection::Index => "Search and rebuild",
+            SettingsSection::Interface => "Size and legibility",
+            SettingsSection::About => "Build information",
+        }
+    }
+}
+
+pub(crate) struct Toast {
+    text: String,
+    error: bool,
+    expires_at: f64,
+}
+
+pub(crate) enum DetailAction {
+    None,
+    OpenFolder,
+    Delete,
+}
+
+pub struct LoreApp {
+    pub(crate) vault: Vault,
+    pub(crate) store: Store,
+    pub(crate) vault_config: VaultConfig,
+    pub(crate) hardware: Hardware,
+    pub(crate) sidecar: Sidecar,
+    pub(crate) sidecar_probe: Option<String>,
+
+    pub(crate) books: Vec<Book>,
+    pub(crate) selected: Option<i64>,
+    pub(crate) detail: Option<Detail>,
+    pub(crate) screen: Screen,
+    pub(crate) sort_by: SortBy,
+    pub(crate) settings_section: SettingsSection,
+    pub(crate) filter: String,
+    pub(crate) jobs: Vec<JobView>,
+    pub(crate) next_run: u64,
+
+    pub(crate) search: SearchState,
+    pub(crate) images: ImageCache,
+    pub(crate) confirm_delete: Option<i64>,
+    pub(crate) focus_search: bool,
+    pub(crate) toast: Option<Toast>,
+
+    tx: Sender<UiEvent>,
+    rx: Receiver<UiEvent>,
+}
+
+impl LoreApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx);
+
+        let mut config = AppConfig::load();
+        let root = config.vault.clone().unwrap_or_else(default_vault_root);
+        let vault = Vault::open(&root)
+            .or_else(|_| Vault::open(default_vault_root()))
+            .expect("a usable vault");
+        config.remember_vault(vault.root());
+        let _ = config.save();
+
+        let store = Store::open(vault.db_path())
+            .unwrap_or_else(|_| Store::open_in_memory().expect("in-memory store"));
+        let _ = store.recover_interrupted_jobs();
+
+        let vault_config = VaultConfig::load(&vault.config_path());
+        theme::apply_scale(&cc.egui_ctx, vault_config.ui_scale);
+
+        let hardware = Hardware::detect();
+        let sidecar = Sidecar::discover();
+        let sidecar_probe = probe_summary(&sidecar);
+
+        let (tx, rx) = mpsc::channel();
+        let mut app = Self {
+            vault,
+            store,
+            vault_config,
+            hardware,
+            sidecar,
+            sidecar_probe,
+            books: Vec::new(),
+            selected: None,
+            detail: None,
+            screen: Screen::Library,
+            sort_by: SortBy::Recent,
+            settings_section: SettingsSection::Vault,
+            filter: String::new(),
+            jobs: Vec::new(),
+            next_run: 1,
+            search: SearchState::default(),
+            images: ImageCache::default(),
+            confirm_delete: None,
+            focus_search: false,
+            toast: None,
+            tx,
+            rx,
+        };
+        app.reload();
+
+        #[cfg(debug_assertions)]
+        {
+            if let Ok(screen) = std::env::var("LORE_DEBUG_SCREEN") {
+                app.screen = match screen.as_str() {
+                    "jobs" => Screen::Jobs,
+                    "settings" => Screen::Settings,
+                    "search" => Screen::Search,
+                    _ => Screen::Library,
+                };
+            }
+            if std::env::var("LORE_DEBUG_SELECT_FIRST").is_ok() {
+                if let Some(book) = app.books.first().map(|book| book.id) {
+                    app.select(book);
+                }
+            }
+            if let Ok(kind) = std::env::var("LORE_DEBUG_TAB") {
+                if let Some(detail) = &mut app.detail {
+                    detail.tab = match kind.as_str() {
+                        "chunks" => DetailTab::Chunks,
+                        "figures" => DetailTab::Figures,
+                        _ => DetailTab::Text,
+                    };
+                }
+            }
+            if let Ok(query) = std::env::var("LORE_DEBUG_QUERY") {
+                app.screen = Screen::Search;
+                app.search.query = query;
+                app.run_search();
+            }
+            if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
+                app.settings_section = match section.as_str() {
+                    "extraction" => SettingsSection::Extraction,
+                    "models" => SettingsSection::Models,
+                    "index" => SettingsSection::Index,
+                    "interface" => SettingsSection::Interface,
+                    "about" => SettingsSection::About,
+                    _ => SettingsSection::Vault,
+                };
+            }
+        }
+
+        app
+    }
+
+    pub(crate) fn reload(&mut self) {
+        match self.store.list_books() {
+            Ok(books) => {
+                self.books = books;
+                if let Some(id) = self.selected {
+                    if !self.books.iter().any(|book| book.id == id) {
+                        self.selected = None;
+                        self.detail = None;
+                    }
+                }
+            }
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    pub(crate) fn select(&mut self, id: i64) {
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+            return;
+        };
+
+        let path = self.vault.book_markdown(&book.slug);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let text_len = text.chars().count();
+        let preview: String = text.chars().take(12_000).collect();
+
+        let stages = self.store.stages(id).unwrap_or_default();
+        let chunks = self.store.chunks(id).unwrap_or_else(|_| {
+            read_chunks(&self.vault.book_dir(&book.slug).join("chunks.jsonl")).unwrap_or_default()
+        });
+        let figures = self.store.figures(id).unwrap_or_default();
+
+        self.selected = Some(id);
+        let tab = self
+            .detail
+            .as_ref()
+            .map(|d| d.tab)
+            .unwrap_or(DetailTab::Text);
+        self.detail = Some(Detail {
+            book_id: id,
+            tab,
+            preview,
+            text_len,
+            stages,
+            chunks,
+            figures,
+            title: book.title.clone(),
+            subject: book.subject.clone(),
+            grade: book
+                .grade
+                .map(|grade| grade.to_string())
+                .unwrap_or_default(),
+            language: book.language.clone(),
+            selected_chunk: None,
+            open_figure: None,
+            editing: false,
+        });
+    }
+
+    pub(crate) fn set_toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            error,
+            expires_at: f64::MAX,
+        });
+    }
+
+    pub(crate) fn run_search(&mut self) {
+        let started = std::time::Instant::now();
+        let filters = SearchFilters {
+            book_id: self.search.book_id,
+            kind: self.search.kind.clone(),
+        };
+
+        match self.store.search(&self.search.query, &filters, 20) {
+            Ok(hits) => {
+                self.search.selected = if hits.is_empty() { None } else { Some(0) };
+                self.search.hits = hits;
+                self.search.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+            }
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    fn poll_events(&mut self, ctx: &egui::Context) {
+        let mut reload = false;
+
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                UiEvent::StageStarted { run } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.message = "extracting".to_string();
+                    }
+                    ctx.request_repaint();
+                }
+                UiEvent::Extract { run, event } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        match event {
+                            ExtractEvent::Start { pages, .. } => job.total = pages,
+                            ExtractEvent::Progress { page, total } => {
+                                job.page = page;
+                                job.total = total;
+                                job.progress = if total > 0 {
+                                    page as f32 / total as f32
+                                } else {
+                                    0.0
+                                };
+                            }
+                            ExtractEvent::Warn { page, message, .. } => {
+                                job.message = format!("page {}: {message}", page.unwrap_or(0));
+                            }
+                            _ => {}
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                UiEvent::StageFinished { run, message } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.message = message;
+                    }
+                    ctx.request_repaint();
+                }
+                UiEvent::Finished {
+                    run,
+                    pages,
+                    chunks,
+                    figures,
+                } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Done;
+                        job.progress = 1.0;
+                        job.page = pages;
+                        job.total = pages;
+                        job.message = format!(
+                            "{} · {} · {}",
+                            plural(pages as usize, "page"),
+                            plural(chunks, "chunk"),
+                            plural(figures, "figure")
+                        );
+                    }
+                    reload = true;
+                    ctx.request_repaint();
+                }
+                UiEvent::Ingested { run, book_id } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.title = self
+                            .books
+                            .iter()
+                            .find(|book| book.id == book_id)
+                            .map(|book| book.title.clone())
+                            .unwrap_or_else(|| job.title.clone());
+                    }
+                    reload = true;
+                    self.selected = Some(book_id);
+                    ctx.request_repaint();
+                }
+                UiEvent::Failed { run, message } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Failed;
+                        job.message = widgets::truncate(&message, 160);
+                    }
+                    self.set_toast(message, true);
+                    reload = true;
+                }
+            }
+        }
+
+        if reload {
+            self.reload();
+            if let Some(id) = self.selected {
+                self.select(id);
+            }
+        }
+    }
+
+    pub(crate) fn queue_ingest(&mut self, path: PathBuf) {
+        if !self.sidecar.available() {
+            self.set_toast(
+                "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
+                true,
+            );
+            return;
+        }
+
+        let run = self.next_run;
+        self.next_run += 1;
+
+        let title = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Untitled")
+            .replace(['_', '-'], " ");
+
+        self.jobs.insert(
+            0,
+            JobView {
+                run,
+                title,
+                progress: 0.0,
+                page: 0,
+                total: 0,
+                state: JobState::Running,
+                message: "queued".to_string(),
+            },
+        );
+
+        let mut request = IngestRequest::new(&path);
+        request.language = self.vault_config.language.clone();
+        request.dpi = self.vault_config.dpi;
+        request.page_images = self.vault_config.page_images;
+        request.figures = self.vault_config.figures;
+
+        let vault = self.vault.clone();
+        let sidecar = self.sidecar.clone();
+        let tx = self.tx.clone();
+
+        std::thread::spawn(move || {
+            let store = match Store::open(vault.db_path()) {
+                Ok(store) => store,
+                Err(error) => {
+                    let _ = tx.send(UiEvent::Failed {
+                        run,
+                        message: error.to_string(),
+                    });
+                    return;
+                }
+            };
+
+            let result = {
+                let mut emit = |event: PipelineEvent| {
+                    let mapped = match event {
+                        PipelineEvent::StageStarted { .. } => UiEvent::StageStarted { run },
+                        PipelineEvent::StageFinished { message, .. } => {
+                            UiEvent::StageFinished { run, message }
+                        }
+                        PipelineEvent::Extract { event, .. } => UiEvent::Extract { run, event },
+                        PipelineEvent::Finished {
+                            pages,
+                            chunks,
+                            figures,
+                            ..
+                        } => UiEvent::Finished {
+                            run,
+                            pages,
+                            chunks,
+                            figures,
+                        },
+                        PipelineEvent::Failed { message, .. } => UiEvent::Failed { run, message },
+                    };
+                    let _ = tx.send(mapped);
+                };
+
+                ingest(&vault, &store, &sidecar, &request, &mut emit)
+            };
+
+            match result {
+                Ok(book_id) => {
+                    let _ = tx.send(UiEvent::Ingested { run, book_id });
+                }
+                Err(error) => {
+                    let _ = tx.send(UiEvent::Failed {
+                        run,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(crate) fn add_book_dialog(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Add a book")
+            .add_filter("PDF", &["pdf"])
+            .pick_file();
+
+        if let Some(path) = picked {
+            self.queue_ingest(path);
+        }
+    }
+
+    pub(crate) fn switch_vault(&mut self, root: PathBuf) {
+        match Vault::open(&root) {
+            Ok(vault) => match Store::open(vault.db_path()) {
+                Ok(store) => {
+                    self.vault = vault;
+                    self.store = store;
+                    self.vault_config = VaultConfig::load(&self.vault.config_path());
+                    self.selected = None;
+                    self.detail = None;
+                    self.reload();
+
+                    let mut config = AppConfig::load();
+                    config.remember_vault(self.vault.root());
+                    let _ = config.save();
+                }
+                Err(error) => self.set_toast(error.to_string(), true),
+            },
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    pub(crate) fn delete_book(&mut self, id: i64) {
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+            return;
+        };
+
+        if let Err(error) = self.store.delete_book(id) {
+            self.set_toast(error.to_string(), true);
+            return;
+        }
+
+        let _ = std::fs::remove_dir_all(self.vault.book_dir(&book.slug));
+        self.selected = None;
+        self.detail = None;
+        self.images = ImageCache::default();
+        self.reload();
+        self.set_toast(format!("Removed “{}”", book.title), false);
+    }
+
+    pub(crate) fn rebuild_index(&mut self) {
+        match self.store.rebuild_fts() {
+            Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} chunks"), false),
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let (open, search, library, jobs, settings, escape) = ctx.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::COMMAND, Key::O),
+                input.consume_key(Modifiers::COMMAND, Key::K),
+                input.consume_key(Modifiers::COMMAND, Key::Num1),
+                input.consume_key(Modifiers::COMMAND, Key::Num2),
+                input.consume_key(Modifiers::COMMAND, Key::Num3),
+                input.key_pressed(Key::Escape),
+            )
+        });
+
+        if open {
+            self.add_book_dialog();
+        }
+        if search {
+            self.screen = Screen::Search;
+            self.focus_search = true;
+        }
+        if library {
+            self.screen = Screen::Library;
+        }
+        if jobs {
+            self.screen = Screen::Jobs;
+        }
+        if settings {
+            self.screen = Screen::Settings;
+        }
+        if escape {
+            let mut consumed = false;
+            if let Some(detail) = &mut self.detail {
+                if detail.open_figure.take().is_some() {
+                    consumed = true;
+                }
+            }
+            if !consumed && self.confirm_delete.is_some() {
+                self.confirm_delete = None;
+            } else if !consumed {
+                self.selected = None;
+                self.detail = None;
+            }
+        }
+
+        if self.screen == Screen::Library && !ctx.wants_keyboard_input() {
+            let (up, down) = ctx.input(|input| {
+                (
+                    input.key_pressed(Key::ArrowUp),
+                    input.key_pressed(Key::ArrowDown),
+                )
+            });
+            if down {
+                self.cycle_selection(1);
+            }
+            if up {
+                self.cycle_selection(-1);
+            }
+        }
+    }
+
+    fn cycle_selection(&mut self, delta: isize) {
+        if self.books.is_empty() {
+            return;
+        }
+
+        let current = self
+            .selected
+            .and_then(|id| self.books.iter().position(|book| book.id == id));
+
+        let next = match current {
+            Some(index) => {
+                ((index as isize + delta).rem_euclid(self.books.len() as isize)) as usize
+            }
+            None => {
+                if delta < 0 {
+                    self.books.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+
+        let id = self.books[next].id;
+        self.select(id);
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+
+        for path in dropped {
+            let is_pdf = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+            if is_pdf {
+                self.queue_ingest(path);
+                self.screen = Screen::Jobs;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- chrome
+
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("topbar")
+            .exact_height(46.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new("Lore")
+                            .size(15.0)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("knowledge base")
+                            .size(10.5)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new(widgets::truncate(&short_path(self.vault.root()), 46))
+                            .size(10.5)
+                            .color(theme::TEXT_SOFT),
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Add book").size(12.5).color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT),
+                            )
+                            .clicked()
+                        {
+                            self.add_book_dialog();
+                        }
+
+                        ui.add_space(4.0);
+
+                        let search = egui::Button::new(
+                            RichText::new(format!("Search   {}K", mod_key()))
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .fill(theme::PANEL);
+
+                        if ui.add(search).clicked() {
+                            self.screen = Screen::Search;
+                            self.focus_search = true;
+                        }
+
+                        pill(ui, self.hardware.backend(), theme::TEXT_MUTED, theme::PANEL);
+                    });
+                });
+            });
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        let stats = self.store.stats().unwrap_or_default();
+
+        let running = self
+            .jobs
+            .iter()
+            .find(|job| job.state == JobState::Running)
+            .map(|job| format!("{} · {}/{} pages", job.title, job.page, job.total));
+
+        let left = running.unwrap_or_else(|| {
+            if stats.failed > 0 {
+                format!("{} books · {} need attention", stats.total, stats.failed)
+            } else {
+                format!("{} books · {} chunks", stats.total, stats.chunks)
+            }
+        });
+
+        egui::TopBottomPanel::bottom("statusbar")
+            .exact_height(26.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let busy = self.jobs.iter().any(|job| job.state == JobState::Running);
+                    ui.label(RichText::new(left).size(10.5).color(if busy {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_SOFT
+                    }));
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(10.5)
+                                .color(theme::TEXT_SOFT),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                plural(stats.chunks, "chunk"),
+                                plural(stats.figures, "figure")
+                            ))
+                            .size(10.5)
+                            .color(theme::TEXT_SOFT),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(widgets::truncate(&self.hardware.device_name(), 34))
+                                .size(10.5)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    });
+                });
+            });
+    }
+
+    fn rail(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("rail")
+            .exact_width(58.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    for (icon, screen, label) in [
+                        (
+                            Icon::Library,
+                            Screen::Library,
+                            format!("Library  {}1", mod_key()),
+                        ),
+                        (
+                            Icon::Search,
+                            Screen::Search,
+                            format!("Search  {}K", mod_key()),
+                        ),
+                        (Icon::Jobs, Screen::Jobs, format!("Jobs  {}2", mod_key())),
+                    ] {
+                        if widgets::rail_button(ui, icon, self.screen == screen)
+                            .on_hover_text(label)
+                            .clicked()
+                        {
+                            self.screen = screen;
+                            if screen == Screen::Search {
+                                self.focus_search = true;
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    if widgets::rail_button(ui, Icon::Settings, self.screen == Screen::Settings)
+                        .on_hover_text(format!("Settings  {}3", mod_key()))
+                        .clicked()
+                    {
+                        self.screen = Screen::Settings;
+                    }
+                });
+            });
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_delete else {
+            return;
+        };
+        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+            self.confirm_delete = None;
+            return;
+        };
+
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancel = false;
+
+        egui::Window::new("Remove book")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label(
+                    RichText::new(format!("Remove “{}” from the vault?", book.title)).size(13.0),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "This deletes the extracted files and the search index for this book. \
+                         The original PDF outside the vault is untouched.",
+                    )
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Remove").size(12.0).color(Color32::WHITE),
+                            )
+                            .fill(theme::RED),
+                        )
+                        .clicked()
+                    {
+                        confirmed = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            self.delete_book(id);
+            self.confirm_delete = None;
+        } else if cancel || !open {
+            self.confirm_delete = None;
+        }
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+
+        if let Some(toast) = &mut self.toast {
+            if toast.expires_at == f64::MAX {
+                toast.expires_at = now + 4.5;
+            }
+        }
+
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        if now > toast.expires_at {
+            self.toast = None;
+            return;
+        }
+
+        let (fill, border, text) = if toast.error {
+            (
+                Color32::from_rgb(0x2a, 0x16, 0x16),
+                Color32::from_rgb(0x7a, 0x2a, 0x2a),
+                Color32::from_rgb(0xff, 0xd7, 0xd7),
+            )
+        } else {
+            (theme::PANEL, theme::BORDER, theme::TEXT)
+        };
+
+        let message = toast.text.clone();
+
+        egui::Area::new(egui::Id::new("lore-toast"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -42.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(14, 9))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(message).size(11.5).color(text));
+                    });
+            });
+
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    fn dispatch(&mut self, ctx: &egui::Context) {
+        match self.screen {
+            Screen::Library => self.library_view(ctx),
+            Screen::Jobs => self.jobs_view(ctx),
+            Screen::Search => self.search_view(ctx),
+            Screen::Settings => self.settings_view(ctx),
+        }
+    }
+}
+
+impl eframe::App for LoreApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_events(ctx);
+        self.handle_dropped_files(ctx);
+        self.shortcuts(ctx);
+
+        self.top_bar(ctx);
+        self.status_bar(ctx);
+        self.rail(ctx);
+        self.dispatch(ctx);
+        self.confirm_dialog(ctx);
+        self.draw_toast(ctx);
+
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.07, 0.07, 0.07, 1.0]
+    }
+}
+
+pub(crate) fn mod_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    }
+}
+
+pub(crate) fn plural(count: usize, singular: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {singular}s")
+    }
+}
+
+pub(crate) fn probe_summary(sidecar: &Sidecar) -> Option<String> {
+    match sidecar.probe() {
+        Ok(probe) => Some(format!(
+            "Python {} · PyMuPDF {}",
+            probe.python,
+            probe.pymupdf.unwrap_or_else(|| "missing".to_string())
+        )),
+        Err(error) => Some(format!("probe failed: {error}")),
+    }
+}
+
+pub(crate) fn short_path(path: &Path) -> String {
+    let mut parts: Vec<String> = path
+        .components()
+        .rev()
+        .take(2)
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+    parts.reverse();
+    parts.join("/")
+}
+
+pub(crate) fn reveal(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}

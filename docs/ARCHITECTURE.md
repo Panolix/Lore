@@ -1,10 +1,10 @@
-# Folio — architecture and product brief
+# Lore — architecture and product brief
 
 ## What it is
 
-Folio turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
+Lore turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
 for lesson-planning agents. It is a sibling to TeacherPro: TeacherPro plans lessons,
-Folio supplies the source material.
+Lore supplies the source material.
 
 It is *not* a chat app, a PDF reader, or a lesson planner.
 
@@ -32,7 +32,7 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
 ## Principles
 
 1. **The vault is the product.** A plain folder: Markdown, JSON, JSONL, images.
-2. **Caches are disposable.** `.folio/` holds SQLite, vectors and the keyword index.
+2. **Caches are disposable.** `.lore/` holds SQLite, vectors and the keyword index.
    Delete it and you lose time, never data.
 3. **Nothing is auto-trusted.** Figures and summaries carry `ai_generated` and
    `reviewed` flags, and always keep the original crop.
@@ -44,7 +44,7 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
 
 ```
 <vault>/
-  folio.toml                  # vault settings, default models
+  lore.toml                  # vault settings, default models
   books/
     <slug>/
       meta.json               # title, subject, grade, language, sha256, tool versions
@@ -60,7 +60,7 @@ The UI exists to serve (2) and (3). It is a review tool, not a reading tool.
   catalog/
     CATALOG.md
     catalog.json
-  .folio/
+  .lore/
     state.sqlite              # rebuildable: books, stages, jobs
     index/                    # LanceDB + Tantivy (later)
 ```
@@ -73,7 +73,7 @@ PDF
    └─[figures]── figures.json                                  (crops from blocks)
      └─[chunk]── chunks.jsonl                                  (Rust, block-based)
        └─[summarize]── catalog/*.json, *.md                    (Rust + local LLM)
-         └─[embed]── .folio/index/                             (Rust, FTS5 now; vectors later)
+         └─[embed]── .lore/index/                             (Rust, FTS5 now; vectors later)
 ```
 
 ## Hardware strategy

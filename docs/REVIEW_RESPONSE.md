@@ -36,7 +36,7 @@ and exercises are classified from section names, with German and English terms.
 ### Self-describing vault (review 3.9)
 
 Each book now gets `stages.json` with stage, status, tool, message and timestamps,
-written from the same state as SQLite. `.folio/` remains disposable. `chunks.jsonl`
+written from the same state as SQLite. `.lore/` remains disposable. `chunks.jsonl`
 is written atomically (temp file, then rename), so an interrupted run cannot leave
 a half-written chunk file.
 
@@ -76,7 +76,7 @@ the extracted text, the chunk list with provenance, and the figure crops.
 - **One universal binary for CUDA and Metal.** Build-time features per platform,
   as the reviewer recommends.
 - **WebP page previews.** PyMuPDF's encoder support is platform-dependent; PNG at
-  140 DPI is predictable. Revisit when `folio gc` and on-demand rendering exist.
+  140 DPI is predictable. Revisit when `lore gc` and on-demand rendering exist.
 - **Light theme.** The palette intentionally matches TeacherPro (dark). A light
   variant needs its own contrast pass, not a colour inversion.
 
@@ -90,4 +90,4 @@ the extracted text, the chunk list with provenance, and the figure crops.
   adds stable block ids.
 - The review suggests prototyping retrieval in Python. The vault format is the
   contract, so the current Rust implementation is already testable with the CLI
-  (`folio search`, `folio reindex`) without a notebook detour.
+  (`lore search`, `lore reindex`) without a notebook detour.

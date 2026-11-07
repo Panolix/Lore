@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/folio-core",
-    "crates/folio-extract",
-    "crates/folio-cli",
-    "crates/folio-app",
+    "crates/lore-core",
+    "crates/lore-extract",
+    "crates/lore-cli",
+    "crates/lore-app",
 ]
 
 [workspace.package]
@@ -28,8 +28,8 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-folio-core = { path = "crates/folio-core" }
-folio-extract = { path = "crates/folio-extract" }
+lore-core = { path = "crates/lore-core" }
+lore-extract = { path = "crates/lore-extract" }
 
 [profile.release]
 lto = "thin"

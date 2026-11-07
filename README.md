@@ -1,9 +1,9 @@
-# Folio
+# Lore
 
-Folio turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
+Lore turns a folder of teaching PDFs into a **citable, inspectable knowledge base**
 for lesson-planning agents. It is the source layer underneath
 [TeacherPro](https://github.com/Panolix/TeacherPro): TeacherPro plans lessons,
-Folio supplies the material and the page references.
+Lore supplies the material and the page references.
 
 No cloud, no account, no server. A vault is a normal folder you can copy, sync
 or put on a USB stick.
@@ -35,7 +35,7 @@ Not built yet: figure captioning, summaries, embeddings, reranking, MCP serving.
 | GPU | Optional. CUDA on Windows, Metal on Apple Silicon, Vulkan/CPU on Linux |
 
 The app finds the sidecar automatically and falls back to a system Python.
-Set `FOLIO_PYTHON` to force an interpreter, or create `sidecar/.venv` to isolate it.
+Set `LORE_PYTHON` to force an interpreter, or create `sidecar/.venv` to isolate it.
 
 ### Linux
 
@@ -54,14 +54,14 @@ Runtime notes:
   start on a headless or VM setup, force a backend with `WGPU_BACKEND=gl`.
 - "Open folder" uses `xdg-open`.
 
-Packaging files live in `packaging/` (`folio.desktop`, `folio.svg`). A typical
+Packaging files live in `packaging/` (`lore.desktop`, `lore.svg`). A typical
 install is:
 
 ```bash
-cargo build --release -p folio-app
-sudo install -Dm755 target/release/folio-app /usr/local/bin/folio-app
-sudo install -Dm644 packaging/folio.desktop /usr/share/applications/folio.desktop
-sudo install -Dm644 packaging/folio.svg /usr/share/icons/hicolor/scalable/apps/folio.svg
+cargo build --release -p lore-app
+sudo install -Dm755 target/release/lore-app /usr/local/bin/lore-app
+sudo install -Dm644 packaging/lore.desktop /usr/share/applications/lore.desktop
+sudo install -Dm644 packaging/lore.svg /usr/share/icons/hicolor/scalable/apps/lore.svg
 ```
 
 CI builds and tests on Ubuntu, Windows and macOS (`.github/workflows/ci.yml`).
@@ -70,26 +70,26 @@ CI builds and tests on Ubuntu, Windows and macOS (`.github/workflows/ci.yml`).
 
 ```bash
 # 1. Create a vault and remember it
-cargo run -p folio-cli -- --vault ./vault init
+cargo run -p lore-cli -- --vault ./vault init
 
 # 2. Add a PDF (copies it into the vault, extracts, chunks and indexes it)
-cargo run -p folio-cli -- --vault ./vault add book.pdf \
+cargo run -p lore-cli -- --vault ./vault add book.pdf \
     --subject mathematics --grade 6 --language de
 
 # 3. Check the environment
-cargo run -p folio-cli -- --vault ./vault doctor
+cargo run -p lore-cli -- --vault ./vault doctor
 
 # 4. Search from the terminal
-cargo run -p folio-cli -- --vault ./vault search "gemeinsamer Nenner"
+cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner"
 
 # 5. Open the app
-cargo run -p folio-app
+cargo run -p lore-app
 ```
 
-`folio init` stores the vault path in the platform config
-(`%APPDATA%\Folio\config.toml`, `~/Library/Application Support/Folio/config.toml`,
-`~/.config/folio/config.toml`). Without it, the app uses `FOLIO_VAULT`, then
-`~/Documents/Folio`.
+`lore init` stores the vault path in the platform config
+(`%APPDATA%\Lore\config.toml`, `~/Library/Application Support/Lore/config.toml`,
+`~/.config/lore/config.toml`). Without it, the app uses `LORE_VAULT`, then
+`~/Documents/Lore`.
 
 You can also drag PDFs onto the window.
 
@@ -97,7 +97,7 @@ You can also drag PDFs onto the window.
 
 ```
 vault/
-  folio.toml                  # per-vault settings, models, UI scale
+  lore.toml                  # per-vault settings, models, UI scale
   books/
     <slug>/
       meta.json               # extractor metadata
@@ -111,11 +111,11 @@ vault/
       figures.json
       chunks.jsonl
   catalog/                    # later: CATALOG.md, catalog.json, topics.json
-  .folio/
+  .lore/
     state.sqlite              # books, stages, jobs, FTS index — delete to rebuild
 ```
 
-**The vault is the product.** `.folio/` is disposable: deleting it costs time,
+**The vault is the product.** `.lore/` is disposable: deleting it costs time,
 never data. Chunk files are written atomically (temp file, then rename), and
 `blocks.jsonl` keeps the geometry that `book.md` cannot.
 
@@ -137,13 +137,13 @@ plain folder copy. They have different size, privacy and conflict properties.
 ## Architecture
 
 ```
-folio/
+lore/
   crates/
-    folio-core/      domain, vault layout, SQLite, config, chunker, hardware
-    folio-extract/   sidecar protocol, process management, ingest pipeline
-    folio-cli/       headless commands (`folio`)
-    folio-app/       egui desktop app
-  sidecar/           Python extraction (`folio_extract`)
+    lore-core/      domain, vault layout, SQLite, config, chunker, hardware
+    lore-extract/   sidecar protocol, process management, ingest pipeline
+    lore-cli/       headless commands (`lore`)
+    lore-app/       egui desktop app
+  sidecar/           Python extraction (`lore_extract`)
   docs/              architecture, review response
 ```
 
@@ -179,7 +179,7 @@ scans; nothing above the sidecar changes.
   XDG portal, so no GTK development packages are required.
 - Rendering uses wgpu (DX12 on Windows, Metal on macOS, Vulkan/GL on Linux).
 - `eframe` is pinned to `0.33.3`, the last release before `App::update` was replaced
-  by `App::logic`/`App::ui`. Upgrading is contained to `folio-app`.
+  by `App::logic`/`App::ui`. Upgrading is contained to `lore-app`.
 
 ## Roadmap
 
@@ -190,7 +190,7 @@ scans; nothing above the sidecar changes.
 | 2 | MCP server (`rmcp`), eval set with recall@5, correction overlay |
 | 3 | `llama-cpp-2` behind `cuda`/`metal` features, VLM figure captioning |
 | 4 | Hybrid retrieval + reranker, embedding-model guard, summaries and catalog |
-| 5 | Packaging, signing, on-demand page previews, `folio gc` |
+| 5 | Packaging, signing, on-demand page previews, `lore gc` |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture
 review.
@@ -200,17 +200,17 @@ review.
 ```bash
 cargo test            # core, chunker, SQLite, protocol
 cargo fmt
-cargo build -p folio-app
+cargo build -p lore-app
 python scripts/make_sample.py testdata   # synthetic fixtures with figures
 ```
 
 Debug-only entry points for UI work:
 
 ```powershell
-$env:FOLIO_DEBUG_SCREEN="settings"      # library | jobs | search | settings
-$env:FOLIO_DEBUG_SELECT_FIRST="1"       # open the first book
-$env:FOLIO_DEBUG_TAB="chunks"           # text | chunks | figures
-$env:FOLIO_DEBUG_QUERY="Brüche"         # run a search on launch
+$env:LORE_DEBUG_SCREEN="settings"      # library | jobs | search | settings
+$env:LORE_DEBUG_SELECT_FIRST="1"       # open the first book
+$env:LORE_DEBUG_TAB="chunks"           # text | chunks | figures
+$env:LORE_DEBUG_QUERY="Brüche"         # run a search on launch
 ```
 
 ## Licence

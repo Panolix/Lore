@@ -49,4 +49,4 @@ jobs:
         run: cargo test --workspace
 
       - name: Build app
-        run: cargo build --release -p folio-app
+        run: cargo build --release -p lore-app
