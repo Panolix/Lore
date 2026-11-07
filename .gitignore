@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+/sidecar/.venv
+/sidecar/__pycache__
+/sidecar/**/__pycache__
+*.pyc
+.DS_Store
+Thumbs.db
+/vault
+/testdata

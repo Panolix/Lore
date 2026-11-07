@@ -1,0 +1,17 @@
+[package]
+name = "folio-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "folio-app"
+path = "src/main.rs"
+
+[dependencies]
+folio-core.workspace = true
+folio-extract.workspace = true
+eframe = { version = "=0.33.3", features = ["wgpu"] }
+egui = "=0.33.3"
+rfd = "0.17"
