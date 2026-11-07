@@ -103,6 +103,17 @@ pub fn evaluate_with_vectors(
     })
 }
 
+/// Run the evaluation with a custom search closure, for example to rerank the
+/// candidates before they are ranked.
+pub fn evaluate_with(
+    store: &Store,
+    questions: &[EvalQuestion],
+    limit: usize,
+    search: impl FnMut(&str, &SearchFilters) -> Result<Vec<SearchHit>>,
+) -> Result<EvalReport> {
+    evaluate_inner(store, questions, limit.max(10), search)
+}
+
 fn evaluate_inner(
     store: &Store,
     questions: &[EvalQuestion],

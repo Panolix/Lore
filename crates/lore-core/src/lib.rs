@@ -9,6 +9,7 @@ pub mod eval;
 pub mod hardware;
 pub mod model;
 pub mod models;
+pub mod rerank;
 pub mod vault;
 
 pub use chunk::{

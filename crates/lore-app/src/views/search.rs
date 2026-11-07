@@ -147,6 +147,13 @@ impl LoreApp {
                     .map(|stats| stats.embeddings > 0)
                     .unwrap_or(false);
 
+                let reranker_installed = lore_core::models::by_id(&self.vault_config.reranker_model)
+                    .map(|spec| spec.installed(&self.models_dir))
+                    .unwrap_or(false);
+                if !reranker_installed {
+                    self.search.rerank = false;
+                }
+
                 ui.horizontal(|ui| {
                     let response = ui.add_enabled(
                         has_embeddings,
@@ -158,14 +165,29 @@ impl LoreApp {
                     if response.changed() && !self.search.query.trim().is_empty() {
                         run = true;
                     }
+
+                    let response = ui.add_enabled(
+                        reranker_installed,
+                        egui::Checkbox::new(
+                            &mut self.search.rerank,
+                            RichText::new("Rerank").size(theme::FONT_SMALL),
+                        ),
+                    );
+                    if response.changed() && !self.search.query.trim().is_empty() {
+                        run = true;
+                    }
+
+                    let detail = if !has_embeddings {
+                        "Run `lore embed` to enable vector search"
+                    } else if self.search.rerank {
+                        "BM25 + vectors fused with RRF, then the reranker orders the top 30"
+                    } else {
+                        "BM25 + vectors, fused with RRF"
+                    };
                     ui.label(
-                        RichText::new(if has_embeddings {
-                            "BM25 + vectors, fused with RRF"
-                        } else {
-                            "Run `lore embed` to enable vector search"
-                        })
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
+                        RichText::new(detail)
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
                     );
                 });
 

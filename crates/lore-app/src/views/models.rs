@@ -13,6 +13,10 @@ impl LoreApp {
         let memory = self.hardware.memory_mb();
         let recommended = models::recommended_set(memory);
         let recommended_ids: Vec<&str> = recommended.iter().map(|spec| spec.id).collect();
+        let disk_bytes: u64 = models::catalog()
+            .iter()
+            .map(|spec| spec.disk_bytes(&self.models_dir))
+            .sum();
 
         egui::CentralPanel::default()
             .frame(
@@ -101,6 +105,17 @@ impl LoreApp {
                             );
                         }
                     });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} on disk · {}",
+                            models::human_bytes(disk_bytes),
+                            self.models_dir.display()
+                        ))
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
+                    );
                 });
 
                 ui.add_space(12.0);
@@ -164,6 +179,7 @@ impl LoreApp {
 
         let mut use_clicked = false;
         let mut download_clicked = false;
+        let mut delete_clicked = false;
 
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width().min(1100.0));
@@ -188,8 +204,19 @@ impl LoreApp {
                     widgets::badge(ui, "in use", theme::TEXT, theme::PANEL_ELEVATED);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if installed && ui.button("Delete").clicked() {
+                        delete_clicked = true;
+                    }
+                    let size = if installed {
+                        format!(
+                            "{} on disk",
+                            models::human_bytes(spec.disk_bytes(&self.models_dir))
+                        )
+                    } else {
+                        format!("{} MB", spec.total_size_mb())
+                    };
                     ui.label(
-                        RichText::new(format!("{} MB", spec.total_size_mb()))
+                        RichText::new(size)
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
@@ -252,6 +279,9 @@ impl LoreApp {
         }
         if download_clicked {
             self.start_model_download(spec);
+        }
+        if delete_clicked {
+            self.confirm_model_delete = Some(spec.id.to_string());
         }
     }
 }

@@ -380,12 +380,13 @@ pub fn ingest(
     });
 
     // -------------------------------------------------------------- embed
-    // No embedding backend yet; keyword search is live, vectors are pending.
+    // Embedding is a separate, model-dependent step: `lore embed` or the Models
+    // screen. A book is searchable by keyword the moment chunking finishes.
     store.finish_stage(
         book_id,
         Stage::Embed,
         StageStatus::Skipped,
-        Some("keyword index only — embeddings pending"),
+        Some("keyword index only — run `lore embed` for vectors"),
         None,
     )?;
 

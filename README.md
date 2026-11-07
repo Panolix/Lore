@@ -23,14 +23,15 @@ Working end to end on Windows, macOS and Linux:
   stable `chunks.jsonl`.
 - Keyword search (SQLite FTS5 + BM25) with type and book filters, and an
   "agent context" panel showing exactly what a tool would receive.
+- Embeddings plus hybrid retrieval (BM25 + vectors, fused with RRF), then local
+  cross-encoder reranking of the top candidates.
 - Library table with per-book counts and sorting, book detail with text, chunk
   and figure inspectors, live jobs, and a sectioned settings screen.
 - Per-book `stages.json` so the vault explains itself without the cache.
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
   `get_related`, `get_figure`. See `docs/MCP.md`.
 
-Not built yet: figure captioning, summaries, the cross-book catalog, and
-reranking in the query path.
+Not built yet: figure captioning, summaries and the cross-book catalog.
 
 ## Requirements
 
@@ -117,6 +118,7 @@ expectation is required.
 lore eval                       # human-readable report
 lore eval --json                # machine-readable, for CI
 lore eval --min-recall 0.9      # exit code 2 if recall@5 is below 0.9
+lore eval --no-rerank           # measure the fused order instead
 ```
 
 Reports **recall@5**, **recall@10** and **MRR**. A copy is in
@@ -137,6 +139,7 @@ lore models dir
 lore models pull qwen3-embedding-4b-q4
 lore models pull --recommended
 lore models use qwen3-embedding-4b-q4
+lore models remove qwen2.5-7b-q4
 ```
 
 On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen2.5-VL 3B,
@@ -155,12 +158,19 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 lore embed                    # all books, selected embedding model
 lore embed --book math6       # one book
 lore search "Dezimalzahl" --hybrid
+lore search "Dezimalzahl" --hybrid --no-rerank
 lore eval --hybrid
 ```
 
 `lore embed` starts llama.cpp for the selected model, embeds each chunk with its
 book and section as context, stores the vectors in SQLite, and stops the server.
 Hybrid retrieval fuses BM25 and dense results with reciprocal rank fusion.
+
+Search then reranks: the selected cross-encoder scores the top 30 candidates and
+decides the final order, and each result shows the score that placed it. The
+reranker is a second child process, started on first use and killed with the app.
+`--no-rerank` keeps the fused order so the two can be compared; `lore eval`
+reports both. If no reranker is installed, search quietly skips this step.
 
 Vectors are a cache: re-run `lore embed` to rebuild them, and re-embed after
 changing the embedding model. Hybrid search only compares vectors produced by
@@ -289,7 +299,7 @@ scans; nothing above the sidecar changes.
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
 | 2 ✅ | MCP server, eval set, correction overlay |
 | 3 ◐ | llama.cpp model manager, CUDA embeddings ✅; figure captioning next |
-| 4 ◐ | Hybrid retrieval + embeddings ✅; reranker, model guard, summaries next |
+| 4 ◐ | Hybrid retrieval + embeddings + reranker ✅; model guard, summaries next |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture

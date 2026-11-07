@@ -17,6 +17,9 @@ use crate::images::ImageCache;
 use crate::theme;
 use crate::widgets::{self, Icon, pill};
 
+/// How many hits the Search screen shows.
+pub(crate) const SEARCH_LIMIT: usize = 20;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortBy {
     Recent,
@@ -98,6 +101,7 @@ pub(crate) struct SearchState {
     pub selected: Option<usize>,
     pub elapsed_ms: f32,
     pub hybrid: bool,
+    pub rerank: bool,
 }
 
 impl Default for SearchState {
@@ -110,6 +114,7 @@ impl Default for SearchState {
             selected: None,
             elapsed_ms: 0.0,
             hybrid: false,
+            rerank: true,
         }
     }
 }
@@ -284,7 +289,10 @@ pub struct LoreApp {
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
     pub(crate) embedding_server: Option<lore_infer::LlamaServer>,
     pub(crate) embedding_model: Option<String>,
+    pub(crate) reranker_server: Option<lore_infer::LlamaServer>,
+    pub(crate) reranker_model: Option<String>,
     pub(crate) confirm_delete: Option<i64>,
+    pub(crate) confirm_model_delete: Option<String>,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -364,7 +372,10 @@ impl LoreApp {
             downloads: HashMap::new(),
             embedding_server: None,
             embedding_model: None,
+            reranker_server: None,
+            reranker_model: None,
             confirm_delete: None,
+            confirm_model_delete: None,
             focus_search: false,
             toast: None,
             tx,
@@ -503,6 +514,13 @@ impl LoreApp {
             kind: self.search.kind.clone(),
         };
         let query = self.search.query.clone();
+        let want_rerank = self.search.rerank;
+        // The reranker judges a wider candidate set than the screen shows.
+        let candidates = if want_rerank {
+            lore_core::rerank::CANDIDATES
+        } else {
+            SEARCH_LIMIT
+        };
 
         let mut hybrid_error = None;
         let mut model = None;
@@ -531,16 +549,36 @@ impl LoreApp {
 
         let result = if let (Some(model), Some(vector)) = (&model, &vector) {
             self.store
-                .search_hybrid(&query, &filters, 20, model, Some(vector))
+                .search_hybrid(&query, &filters, candidates, model, Some(vector))
         } else {
-            self.store.search(&query, &filters, 20)
+            self.store.search(&query, &filters, candidates)
         };
 
         match result {
-            Ok(hits) => {
+            Ok(mut hits) => {
+                let mut rerank_error = None;
+                if want_rerank && !hits.is_empty() {
+                    match self.warm_reranker() {
+                        Ok(true) => {
+                            if let Some(server) = &self.reranker_server
+                                && let Err(error) = self.rerank_hits(server, &query, &mut hits)
+                            {
+                                rerank_error = Some(format!("Reranking skipped: {error}"));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => rerank_error = Some(format!("Reranking skipped: {error}")),
+                    }
+                }
+                hits.truncate(SEARCH_LIMIT);
+
                 self.search.selected = if hits.is_empty() { None } else { Some(0) };
                 self.search.hits = hits;
                 self.search.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+
+                if let Some(error) = rerank_error {
+                    self.set_toast(error, true);
+                }
             }
             Err(error) => self.set_toast(error.to_string(), true),
         }
@@ -548,6 +586,53 @@ impl LoreApp {
         if let Some(error) = hybrid_error {
             self.set_toast(error, true);
         }
+    }
+
+    /// Start the reranker once and keep it for the session, like the embedding
+    /// server. It is a child of the app and dies with it.
+    ///
+    /// Returns `false` when no reranker is installed, which is not an error:
+    /// search simply keeps the fused order.
+    fn warm_reranker(&mut self) -> Result<bool, String> {
+        let Some(spec) = lore_core::models::by_id(&self.vault_config.reranker_model) else {
+            return Ok(false);
+        };
+
+        if self.reranker_server.is_some() && self.reranker_model.as_deref() == Some(spec.id) {
+            return Ok(true);
+        }
+
+        if !spec.installed(&self.models_dir) {
+            return Ok(false);
+        }
+
+        let binary = lore_infer::default_llama_server()
+            .ok_or_else(|| "llama-server not found. Run scripts/fetch-llama.ps1.".to_string())?;
+        let server = lore_infer::LlamaServer::start(
+            &binary,
+            &spec.path(&self.models_dir),
+            None,
+            lore_infer::Mode::Rerank,
+        )
+        .map_err(|error| error.to_string())?;
+
+        self.reranker_server = Some(server);
+        self.reranker_model = Some(spec.id.to_string());
+        Ok(true)
+    }
+
+    fn rerank_hits(
+        &self,
+        server: &lore_infer::LlamaServer,
+        query: &str,
+        hits: &mut Vec<SearchHit>,
+    ) -> Result<(), String> {
+        let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
+        let scores = server
+            .rerank(query, &documents)
+            .map_err(|error| error.to_string())?;
+        lore_core::rerank::reorder(hits, &scores);
+        Ok(())
     }
 
     fn query_embedding(&mut self, query: &str) -> Result<(String, Vec<f32>), String> {
@@ -1266,6 +1351,90 @@ impl LoreApp {
         }
     }
 
+    fn confirm_model_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_model_delete.clone() else {
+            return;
+        };
+        let Some(spec) = lore_core::models::by_id(&id) else {
+            self.confirm_model_delete = None;
+            return;
+        };
+        let bytes = spec.disk_bytes(&self.models_dir);
+
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancel = false;
+
+        egui::Window::new("Delete model")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                ui.label(RichText::new(format!("Delete “{}” from disk?", spec.label)).size(13.0));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "This frees {}. Download it again from this screen whenever you need it.",
+                        lore_core::models::human_bytes(bytes)
+                    ))
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Delete").size(12.0).color(Color32::WHITE),
+                            )
+                            .fill(theme::RED),
+                        )
+                        .clicked()
+                    {
+                        confirmed = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            // Windows cannot delete a file an open child process is using, so a
+            // running server for this model is stopped first.
+            if self.embedding_model.as_deref() == Some(spec.id) {
+                self.embedding_server = None;
+                self.embedding_model = None;
+            }
+            if self.reranker_model.as_deref() == Some(spec.id) {
+                self.reranker_server = None;
+                self.reranker_model = None;
+            }
+
+            match spec.remove(&self.models_dir) {
+                Ok(()) => {
+                    self.downloads.remove(spec.id);
+                    self.set_toast(
+                        format!(
+                            "Deleted {} · {} freed",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        false,
+                    );
+                }
+                Err(error) => {
+                    self.set_toast(format!("Could not delete {}: {error}", spec.label), true)
+                }
+            }
+            self.confirm_model_delete = None;
+        } else if cancel || !open {
+            self.confirm_model_delete = None;
+        }
+    }
+
     fn draw_toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|input| input.time);
 
@@ -1334,6 +1503,7 @@ impl eframe::App for LoreApp {
         self.rail(ctx);
         self.dispatch(ctx);
         self.confirm_dialog(ctx);
+        self.confirm_model_delete_dialog(ctx);
         self.draw_toast(ctx);
 
         if self.jobs.iter().any(|job| job.state == JobState::Running) || !self.downloads.is_empty()

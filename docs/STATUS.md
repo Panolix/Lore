@@ -27,7 +27,7 @@ local inference, and never leaves a background service running.
 | Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
 | Evaluation harness | **Working** | recall@5, recall@10, MRR |
-| Reranking | **Partly done** | Model downloaded, not yet used in the query path |
+| Reranking | **Working** | Top 30 candidates scored by the local BGE reranker |
 | Figure captioning | **Not started** | Qwen2.5-VL is catalogued and recommended |
 | Chapter/section summaries | **Not started** | Summarizer model is catalogued |
 | Cross-book catalog / topic index | **Not started** | |
@@ -50,7 +50,9 @@ You can run the whole loop on a normal digital PDF:
    - **Blocks** — the visual correction editor
    - **Figures** — extracted image crops with page references
 3. **Search it** — keyword search works out of the box. Toggle **Hybrid** to add
-   semantic search; the first query starts the selected embedding model.
+   semantic search; the first query starts the selected embedding model. With
+   **Rerank** on (the default), the local reranker then scores the top 30
+   candidates and decides the order.
 4. **Correct extraction mistakes** — select a block in the Blocks tab, edit or
    delete it, and save. The correction is stored in `corrections.jsonl` and the
    book is re-chunked. The source PDF is never modified.
@@ -82,18 +84,18 @@ costs time, never data. A vault can be copied, synced or put on a USB stick.
 
 These features exist but are not finished enough to call complete:
 
-- **Hybrid retrieval** — BM25 and dense vectors are fused with RRF, but:
-  - the reranker model is downloaded and selectable, yet **not used** in the
-    query path;
+- **Hybrid retrieval** — BM25 and dense vectors are fused with RRF and then
+  reranked, but:
   - similarity is a brute-force cosine scan over all vectors (fine for thousands
     of chunks, not millions);
-  - the app starts the embedding server on the UI thread, so the first hybrid
-    query pauses for about a second;
+  - the app starts the embedding and reranker servers on the UI thread, so the
+    first hybrid query pauses for about a second;
   - switching embedding models requires re-running `lore embed`, otherwise
     search falls back to keyword results for that book.
-- **Model manager** — downloading works and is verified. There is no cancel,
-  resume or delete yet, and the recommended set may include models that are not
-  downloaded. The app repairs unknown model ids in old vaults on startup.
+- **Model manager** — downloading works and is verified, and installed models can
+  be deleted with the size freed reported. There is no cancel or resume yet, and
+  the recommended set may include models that are not downloaded. The app repairs
+  unknown model ids in old vaults on startup.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It does not yet expose hybrid
@@ -115,12 +117,11 @@ These features exist but are not finished enough to call complete:
   `ai_generated: true`.
 - **Chapter and section summaries** with the summarizer model.
 - **Cross-book catalog and topic index** for lesson planning across subjects.
-- **Reranker in the query path** (the model is already downloaded).
 - **OCR tier** for scanned books and image-only pages.
 - **Packaging**: installers, code signing, auto-update, `lore gc`.
 - **Polish**: light theme, localization, window position persistence,
   background embedding jobs with progress, incremental re-embedding.
-- **Model management polish**: delete, cancel, resume, disk usage.
+- **Model management polish**: cancel and resume, plus a per-role disk report.
 
 ---
 
@@ -130,19 +131,25 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 29 passed |
+| Core tests | 33 passed |
 | Protocol tests | 3 passed |
-| Clippy (workspace, all targets) | Clean |
+| Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
+| `cargo fmt --check` | Clean, and now enforced in CI |
 | Keyword retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.89 |
+| Keyword + rerank | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
 | Hybrid retrieval | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
+| Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 0.92 |
 | Embedding speed | 12 chunks in 0.2 s |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
 
-The hybrid gain is small on a 12-chunk fixture. The meaningful test is a real
-vault with hundreds or thousands of chunks; that is why the evaluation set
-matters.
+The gains are small on a 12-chunk fixture, and reranking fixes what hybrid
+already fixed here: it lifts plain keyword search from MRR 0.89 to 0.92 and
+leaves hybrid where it was. The meaningful test is a real vault with hundreds
+or thousands of chunks; that is why the evaluation set matters. `lore eval`,
+`lore eval --hybrid` and `lore search` rerank by default; pass `--no-rerank` to
+compare against the fused order.
 
 ---
 
@@ -170,6 +177,8 @@ cargo run -p lore-cli -- --vault ./vault eval --hybrid
 cargo run -p lore-app
 ```
 
+Search reranks by default; add `--no-rerank` to see the fused order instead.
+
 On this machine the installed models are **Qwen3-Embedding 0.6B** and
 **BGE Reranker v2 m3**. The 4090 recommendation is **Qwen3-Embedding 4B**,
 **Qwen2.5-VL 3B** and **Qwen2.5 14B**; download them from the Models screen
@@ -187,20 +196,17 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Wire the reranker into the query path.** The model is downloaded and the
-   catalog already selects it. Take the top ~30 hybrid hits and rerank down to
-   5–10. Small change, measurable retrieval gain.
-2. **Figure captioning.** Run Qwen2.5-VL over the figure crops and write captions
+1. **Figure captioning.** Run Qwen2.5-VL over the figure crops and write captions
    into `figures.json` with `ai_generated: true`. This is the biggest visible
    improvement for maps, diagrams and photos.
-3. **Summaries and the catalog.** Use the summarizer model to produce chapter and
+2. **Summaries and the catalog.** Use the summarizer model to produce chapter and
    section summaries, then a cross-book topic index. This is what turns search
    into lesson planning.
-4. **Model manager polish.** Delete, cancel, resume, disk usage, and a clear
+3. **Model manager polish.** Cancel, resume, and a clearer
    "installed / recommended / selected" state.
-5. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
+4. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
-6. **Packaging.** Installers, signing and a first-run experience.
+5. **Packaging.** Installers, signing and a first-run experience.
 
 ---
 

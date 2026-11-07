@@ -24,8 +24,16 @@ field is in place when the VLM backends land.
 SQLite FTS5 with BM25, weighted toward title and section, is live. It filters by
 book and content type and handles German compounds through prefix queries. This
 is deliberately not Tantivy: one embedded store instead of two, with the same
-observable behaviour for desktop-scale corpora. Vector search and the reranker
-are the next retrieval step, not a prerequisite.
+observable behaviour for desktop-scale corpora. Vector search landed next, and
+the reranker now sits on top of the fused list.
+
+### Local reranking (review 3.4)
+
+The selected cross-encoder runs as a second llama.cpp child on llama.cpp's
+`/rerank` endpoint. Search takes the top 30 candidates from either keyword or
+hybrid retrieval, scores them, and reorders. Scores travel with the results so
+the printed order always explains itself, and `--no-rerank` restores the fused
+order for comparison. No reranker installed means no cost and no error.
 
 ### Chunks are block-derived and citable
 
@@ -84,8 +92,15 @@ stores vectors with the model id and dimension; hybrid search only compares
 vectors from the selected model, so a model change degrades to keyword search
 until re-embedding. On the fixture, hybrid improved MRR from 0.89 to 0.92. The
 desktop Search screen has a Hybrid toggle; the embedding server starts on first
-use, is owned by the app, and is killed on exit (Windows job object). The
-reranker is downloaded and selectable but not yet in the query path.
+use, is owned by the app, and is killed on exit (Windows job object).
+
+The reranker now runs in the query path. `lore search`, `lore eval` and the
+desktop Search screen take the top 30 candidates and score them with the
+selected cross-encoder before cutting to the requested number of results. Each
+result carries the score that placed it, the reranker starts on first use and
+dies with the app, and `--no-rerank` restores the fused order for comparison.
+On the fixture, reranking lifts plain keyword search from MRR 0.89 to 0.92 and
+leaves hybrid unchanged; the effect is expected to matter more on a real vault.
 
 ## Accepted, not built yet
 
@@ -113,9 +128,8 @@ reranker is downloaded and selectable but not yet in the query path.
 
 ## Corrections to the review
 
-- The review lists "no reranker" and "keyword search later"; keyword search is
-  already in place, and the reranker is pending the model backend rather than the
-  retrieval design.
+- The review lists "no reranker" and "keyword search later"; both were already
+  planned, and the reranker now runs in the query path.
 - `structure.jsonl` was never intended as the only copy of geometry; it already
   carried `bbox` per block. The change to `blocks.jsonl` makes that explicit and
   adds stable block ids.

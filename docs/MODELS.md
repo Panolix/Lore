@@ -63,7 +63,9 @@ The desktop Search screen uses the same model for query embeddings. The server
 starts on the first hybrid query, is owned by the app, and is killed on exit.
 On Windows a job object kills it even if Lore is force-killed.
 
-The reranker is downloaded and selectable but not yet in the query path.
+The reranker is used in the query path: `lore search`, `lore eval` and the
+desktop Search screen score the top 30 candidates with the selected model before
+cutting to the requested number of results.
 
 ## UI
 
@@ -72,7 +74,8 @@ The **Models** screen (`Ctrl/⌘ 4`) shows:
 - detected OS, backend and accelerator memory;
 - the recommended set for this machine;
 - every catalog model with licence, size, installed/selected badges;
-- download progress and a Use button.
+- actual disk usage per model and in total;
+- download progress, a Use button, and Delete with confirmation.
 
 ## Adding a model
 

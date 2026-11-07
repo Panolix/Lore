@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, BookStatus, CorrectionOp, Hardware, SearchFilters, Stage, StageStatus, Store, Vault,
-    VaultConfig, apply_corrections, default_vault_root, load_corrections, new_correction,
-    read_blocks, upsert_correction,
+    AppConfig, BookStatus, CorrectionOp, Hardware, SearchFilters, SearchHit, Stage, StageStatus,
+    Store, Vault, VaultConfig, apply_corrections, default_vault_root, load_corrections,
+    new_correction, read_blocks, upsert_correction,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -50,7 +50,7 @@ enum Command {
     /// List books in the vault.
     List,
 
-    /// Keyword search across chunks.
+    /// Search chunks; keyword by default, reranked unless `--no-rerank`.
     Search {
         query: String,
         /// Restrict to one book (slug).
@@ -64,6 +64,9 @@ enum Command {
         /// Use the selected embedding model for hybrid retrieval.
         #[arg(long)]
         hybrid: bool,
+        /// Return the fused order without the reranker.
+        #[arg(long)]
+        no_rerank: bool,
     },
 
     /// Rebuild chunks and figures for one book from its extraction output.
@@ -134,6 +137,9 @@ enum Command {
         /// Use the selected embedding model for hybrid retrieval.
         #[arg(long)]
         hybrid: bool,
+        /// Return the fused order without the reranker.
+        #[arg(long)]
+        no_rerank: bool,
     },
 
     /// Serve the vault to MCP clients over stdio (read-only).
@@ -156,6 +162,8 @@ enum ModelsCommand {
     },
     /// Select a downloaded model for its role in this vault.
     Use { id: String },
+    /// Delete a model's files from disk.
+    Remove { id: String },
     /// Print the models folder.
     Dir,
 }
@@ -260,6 +268,7 @@ async fn main() -> CliResult {
             kind,
             limit,
             hybrid,
+            no_rerank,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -275,39 +284,39 @@ async fn main() -> CliResult {
             };
 
             let filters = SearchFilters { book_id, kind };
-            let hits = if hybrid {
-                let config = VaultConfig::load(&vault.config_path());
-                let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
-                    format!(
-                        "selected embedding model '{}' is not in the catalog. Run: lore models list",
-                        config.embedding_model
-                    )
-                })?;
-                let models_dir = models::default_models_dir();
-                if !spec.installed(&models_dir) {
-                    return Err(format!(
-                        "{} is not downloaded. Run: lore models pull {}",
-                        spec.id, spec.id
-                    )
-                    .into());
-                }
+            let config = VaultConfig::load(&vault.config_path());
+            let want_rerank = !no_rerank;
+            let candidates = if want_rerank {
+                limit.max(lore_core::rerank::CANDIDATES)
+            } else {
+                limit
+            };
 
-                let server_bin = lore_infer::default_llama_server().ok_or(
-                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-                )?;
-                let server = LlamaServer::start(
-                    &server_bin,
-                    &spec.path(&models_dir),
-                    None,
-                    Mode::Embedding,
-                )?;
+            let embedding = if hybrid {
+                Some(start_embedding(&config)?)
+            } else {
+                None
+            };
+
+            let mut hits = if let Some((server, model)) = &embedding {
                 let vectors = server.embed_queries(std::slice::from_ref(&query))?;
                 let vector = vectors.first().ok_or("model returned no query embedding")?;
-
-                store.search_hybrid(&query, &filters, limit, spec.id, Some(vector))?
+                store.search_hybrid(&query, &filters, candidates, model, Some(vector))?
             } else {
-                store.search(&query, &filters, limit)?
+                store.search(&query, &filters, candidates)?
             };
+
+            let mut reranked = false;
+            if want_rerank
+                && !hits.is_empty()
+                && let Some(server) = start_reranker(&config)
+            {
+                match apply_rerank(&server, &query, &mut hits, limit) {
+                    Ok(()) => reranked = true,
+                    Err(error) => eprintln!("rerank failed, keeping fused order: {error}"),
+                }
+            }
+            hits.truncate(limit);
 
             if hits.is_empty() {
                 println!("No matches for '{query}'.");
@@ -318,7 +327,7 @@ async fn main() -> CliResult {
                 "{} hit(s) for '{}' [{}]\n",
                 hits.len(),
                 query,
-                if hybrid { "hybrid" } else { "keyword" }
+                mode_label(hybrid, reranked)
             );
             for (index, hit) in hits.iter().enumerate() {
                 let location = hit
@@ -562,6 +571,7 @@ async fn main() -> CliResult {
             json,
             min_recall,
             hybrid,
+            no_rerank,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -584,34 +594,21 @@ async fn main() -> CliResult {
 
             let text = std::fs::read_to_string(&path)?;
             let questions = lore_core::eval::parse_questions(&text)?;
+            let config = VaultConfig::load(&vault.config_path());
 
-            let report = if hybrid {
-                let config = VaultConfig::load(&vault.config_path());
-                let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
-                    format!(
-                        "selected embedding model '{}' is not in the catalog. Run: lore models list",
-                        config.embedding_model
-                    )
-                })?;
-                let models_dir = models::default_models_dir();
-                if !spec.installed(&models_dir) {
-                    return Err(format!(
-                        "{} is not downloaded. Run: lore models pull {}",
-                        spec.id, spec.id
-                    )
-                    .into());
-                }
+            let embedding = if hybrid {
+                Some(start_embedding(&config)?)
+            } else {
+                None
+            };
+            let reranker = if no_rerank {
+                None
+            } else {
+                start_reranker(&config)
+            };
 
-                let server_bin = lore_infer::default_llama_server().ok_or(
-                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-                )?;
-                let server = LlamaServer::start(
-                    &server_bin,
-                    &spec.path(&models_dir),
-                    None,
-                    Mode::Embedding,
-                )?;
-
+            let mut vectors = std::collections::HashMap::new();
+            if let Some((server, _)) = &embedding {
                 let mut unique: Vec<String> = Vec::new();
                 for question in &questions {
                     if !unique.contains(&question.query) {
@@ -619,25 +616,56 @@ async fn main() -> CliResult {
                     }
                 }
 
-                let mut vectors = std::collections::HashMap::new();
                 for batch in unique.chunks(8) {
                     let embeddings = server.embed_queries(batch)?;
                     for (query, vector) in batch.iter().zip(embeddings) {
                         vectors.insert(query.clone(), vector);
                     }
                 }
+            }
+            let model = embedding.as_ref().map(|(_, model)| model.clone());
 
-                lore_core::eval::evaluate_with_vectors(&store, &questions, 10, spec.id, &vectors)?
+            // Reranking judges a wider candidate set, then the metrics look at
+            // the first ten the reranker keeps.
+            let limit = 10;
+            let candidates = if reranker.is_some() {
+                limit.max(lore_core::rerank::CANDIDATES)
             } else {
-                lore_core::eval::evaluate(&store, &questions, 10)?
+                limit
             };
+
+            let report =
+                lore_core::eval::evaluate_with(&store, &questions, limit, |query, filters| {
+                    let mut hits = match &model {
+                        Some(model) => store.search_hybrid(
+                            query,
+                            filters,
+                            candidates,
+                            model,
+                            vectors.get(query).map(Vec::as_slice),
+                        )?,
+                        None => store.search(query, filters, candidates)?,
+                    };
+
+                    if let Some(server) = &reranker {
+                        let documents: Vec<String> =
+                            hits.iter().map(lore_core::rerank::document).collect();
+                        let scores = server
+                            .rerank(query, &documents)
+                            .map_err(|error| lore_core::CoreError::msg(error.to_string()))?;
+                        lore_core::rerank::reorder(&mut hits, &scores);
+                        hits.truncate(limit);
+                    }
+
+                    Ok(hits)
+                })?;
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
                     "Eval ({}) · {} questions · recall@5 {:.2} · recall@10 {:.2} · MRR {:.2}",
-                    if hybrid { "hybrid" } else { "keyword" },
+                    mode_label(hybrid, reranker.is_some()),
                     report.total,
                     report.recall_at_5,
                     report.recall_at_10,
@@ -805,6 +833,15 @@ async fn main() -> CliResult {
 
                     println!("models       {}", models_dir.display());
                     println!(
+                        "disk         {}",
+                        models::human_bytes(
+                            models::catalog()
+                                .iter()
+                                .map(|spec| spec.disk_bytes(&models_dir))
+                                .sum()
+                        )
+                    );
+                    println!(
                         "hardware     {} · {} · {} MiB · {}",
                         hardware.device_name(),
                         hardware.backend(),
@@ -900,6 +937,30 @@ async fn main() -> CliResult {
                     println!("{} now uses {}", spec.role.label(), spec.label);
                 }
 
+                ModelsCommand::Remove { id } => {
+                    let spec =
+                        models::by_id(&id).ok_or_else(|| format!("unknown model id '{id}'"))?;
+                    let bytes = spec.disk_bytes(&models_dir);
+                    if bytes == 0 {
+                        println!("{} is not on disk", spec.label);
+                    } else {
+                        spec.remove(&models_dir)?;
+                        println!(
+                            "removed {} · {} freed",
+                            spec.label,
+                            models::human_bytes(bytes)
+                        );
+                    }
+
+                    let config = VaultConfig::load(&vault.config_path());
+                    if models::selected(&config, spec.role) == spec.id {
+                        println!(
+                            "note: still selected for {}. Download it again or select another model.",
+                            spec.role.label().to_lowercase()
+                        );
+                    }
+                }
+
                 ModelsCommand::Dir => {
                     println!("{}", models_dir.display());
                 }
@@ -919,7 +980,7 @@ async fn main() -> CliResult {
             println!("cpu          {} cores", hardware.cpu_cores);
             println!(
                 "suggested    {} for figure captioning",
-                hardware.suggest_caption_model()
+                models::recommended(ModelRole::Caption, hardware.memory_mb()).label
             );
             println!();
             println!("sidecar      {}", sidecar.dir().display());
@@ -973,6 +1034,73 @@ fn ellipsis(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+/// Start the selected embedding model, or explain why it cannot start.
+fn start_embedding(
+    config: &VaultConfig,
+) -> Result<(LlamaServer, String), Box<dyn std::error::Error>> {
+    let spec = models::by_id(&config.embedding_model).ok_or_else(|| {
+        format!(
+            "selected embedding model '{}' is not in the catalog. Run: lore models list",
+            config.embedding_model
+        )
+    })?;
+    let models_dir = models::default_models_dir();
+    if !spec.installed(&models_dir) {
+        return Err(format!(
+            "{} is not downloaded. Run: lore models pull {}",
+            spec.id, spec.id
+        )
+        .into());
+    }
+
+    let server_bin = lore_infer::default_llama_server()
+        .ok_or("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")?;
+    let server = LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Embedding)?;
+    Ok((server, spec.id.to_string()))
+}
+
+/// Start the selected reranker when it is installed. A missing reranker is not
+/// an error: search still returns the fused order.
+fn start_reranker(config: &VaultConfig) -> Option<LlamaServer> {
+    let spec = models::by_id(&config.reranker_model)?;
+    let models_dir = models::default_models_dir();
+    if !spec.installed(&models_dir) {
+        return None;
+    }
+
+    let server_bin = lore_infer::default_llama_server()?;
+    match LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Rerank) {
+        Ok(server) => Some(server),
+        Err(error) => {
+            eprintln!("reranker unavailable, keeping fused order: {error}");
+            None
+        }
+    }
+}
+
+/// Score the candidates, reorder them in place and cut to `limit`.
+fn apply_rerank(
+    server: &LlamaServer,
+    query: &str,
+    hits: &mut Vec<SearchHit>,
+    limit: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
+    let scores = server.rerank(query, &documents)?;
+    lore_core::rerank::reorder(hits, &scores);
+    hits.truncate(limit);
+    Ok(())
+}
+
+fn mode_label(hybrid: bool, reranked: bool) -> &'static str {
+    match (hybrid, reranked) {
+        (true, true) => "hybrid + rerank",
+        (true, false) => "hybrid",
+        (false, true) => "keyword + rerank",
+        (false, false) => "keyword",
     }
 }
 

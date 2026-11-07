@@ -94,6 +94,29 @@ impl ModelSpec {
         self.size_mb + self.mmproj.map(|spec| spec.size_mb).unwrap_or(0)
     }
 
+    /// Bytes actually on disk for this model's files.
+    pub fn disk_bytes(&self, models_dir: &Path) -> u64 {
+        let mut total = 0;
+        for path in std::iter::once(self.path(models_dir)).chain(self.mmproj_path(models_dir)) {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                total += meta.len();
+            }
+        }
+        total
+    }
+
+    /// Delete this model's files. A file that is already gone is not an error.
+    pub fn remove(&self, models_dir: &Path) -> std::io::Result<()> {
+        for path in std::iter::once(self.path(models_dir)).chain(self.mmproj_path(models_dir)) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     pub fn download_url(&self) -> &'static str {
         self.url
     }
@@ -224,6 +247,17 @@ pub static CATALOG: &[ModelSpec] = &[
 
 pub fn catalog() -> &'static [ModelSpec] {
     CATALOG
+}
+
+/// Compact human-readable size, e.g. `2.3 GB` or `610 MB`.
+pub fn human_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else if bytes >= 1_000_000 {
+        format!("{:.0} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1e3)
+    }
 }
 
 pub fn by_id(id: &str) -> Option<&'static ModelSpec> {

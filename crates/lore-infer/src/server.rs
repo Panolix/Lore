@@ -26,6 +26,8 @@ pub enum InferError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Embedding,
+    /// Cross-encoder reranking: scores a query against many passages.
+    Rerank,
     Chat,
 }
 
@@ -78,6 +80,9 @@ impl LlamaServer {
         match mode {
             Mode::Embedding => {
                 command.arg("--embedding").arg("--pooling").arg("last");
+            }
+            Mode::Rerank => {
+                command.arg("--rerank").arg("--pooling").arg("rank");
             }
             Mode::Chat => {
                 command.arg("--jinja");
@@ -202,6 +207,44 @@ impl LlamaServer {
         }
 
         Ok(vectors)
+    }
+
+    /// Score every document against the query and return one score per
+    /// document, in the caller's order. A document the server did not score
+    /// gets `f32::NEG_INFINITY`, so it sinks without being dropped.
+    pub fn rerank(&self, query: &str, documents: &[String]) -> Result<Vec<f32>, InferError> {
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let response: serde_json::Value = ureq::post(&format!("{}/rerank", self.base))
+            .timeout(Duration::from_secs(300))
+            .send_json(json!({ "query": query, "documents": documents }))
+            .map_err(|error| InferError::Msg(format!("rerank request failed: {error}")))?
+            .into_json()?;
+
+        let results = response["results"]
+            .as_array()
+            .ok_or_else(|| InferError::Msg("rerank response has no results".into()))?;
+
+        let mut scores = vec![f32::NEG_INFINITY; documents.len()];
+        for item in results {
+            let Some(index) = item["index"].as_u64() else {
+                continue;
+            };
+            let index = index as usize;
+            if index >= scores.len() {
+                continue;
+            }
+            let score = item["relevance_score"]
+                .as_f64()
+                .or_else(|| item["score"].as_f64());
+            if let Some(score) = score {
+                scores[index] = score as f32;
+            }
+        }
+
+        Ok(scores)
     }
 
     pub fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
