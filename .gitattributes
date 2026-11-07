@@ -1,0 +1,11 @@
+# Normalise line endings so the vault and the code behave the same on
+# Windows, macOS and Linux. The review flagged this explicitly.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.ttf binary
+*.ico binary
+*.zip binary

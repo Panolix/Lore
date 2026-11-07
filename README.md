@@ -119,6 +119,21 @@ vault/
 never data. Chunk files are written atomically (temp file, then rename), and
 `blocks.jsonl` keeps the geometry that `book.md` cannot.
 
+## What stays out of Git
+
+Only the application belongs in this repository. Never commit:
+
+- `vault/` — your books, page images and extracted publisher content
+- `testdata/` — fixtures derived from real books
+- window screenshots, which can contain whole pages
+- `sidecar/.venv`
+
+`.gitignore` enforces these. `.gitattributes` normalises line endings to LF so a
+vault written on Windows reads identically on macOS and Linux.
+
+Sync the **source** with Git; sync the **vault** with Syncthing, a USB drive or a
+plain folder copy. They have different size, privacy and conflict properties.
+
 ## Architecture
 
 ```
