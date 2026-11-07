@@ -57,8 +57,9 @@ macOS. `xdg-open` is wired for "open folder". The sidecar resolves `python3` and
 
 ### MCP serving (review 3.7)
 
-`lore serve` exposes the vault read-only over MCP stdio with five tools:
-`list_books`, `search`, `get_chunk`, `get_related`, `get_figure`. Every search
+`lore serve` exposes the vault read-only over MCP stdio with six tools:
+`list_books`, `search`, `get_chunk`, `get_related`, `get_figure`,
+`get_summaries`. Every search
 result carries `chunk_id`, book, section and pages; `get_chunk` marks text as
 verbatim, and `search` returns a citation rule for the agent. The server name is
 `lore`, so clients can distinguish it from other servers. See `docs/MCP.md`.
@@ -112,6 +113,15 @@ stayed at 0.92. The effect is expected to matter more on a real vault.
 existing vaults. Captions are restored by figure id after re-extraction, and the
 MCP `get_figure` tool marks them as AI-generated.
 
+### Summaries (review 3.5)
+
+`lore summarize` groups chunks by chapter and section, writes one summary per
+section, then builds each chapter overview from its section summaries so a long
+chapter is never sent to the model in one piece. Summaries go to
+`summaries.json` with page ranges, `ai_generated` and the model id. The app's
+Summaries tab renders the hierarchy; MCP exposes `get_summaries`. Thinking is
+disabled for Qwen3.5 (`chat_template_kwargs.enable_thinking = false`).
+
 ## Accepted, not built yet
 
 | Review item | Why it is next | Blocker |
@@ -119,7 +129,7 @@ MCP `get_figure` tool marks them as AI-generated.
 | Embedding-model guard (3.4.6) | Vectors are model-tagged; a switch falls back to keyword until re-embed | Full guard UI |
 | `eval/` CI gate | Run `lore eval --min-recall` in CI | Needs a real question set per vault |
 | Tiered extraction (3.1) | Handles scans and complex layouts | Needs bake-off and model packaging |
-| Summaries and topic index (3.5) | Cross-book planning | Needs local LLM |
+| Cross-book topic index (3.5) | Cross-book planning | Summaries exist; grouping next |
 
 ## Deliberately deferred
 

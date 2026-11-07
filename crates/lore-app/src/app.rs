@@ -52,6 +52,7 @@ pub(crate) enum DetailTab {
     Chunks,
     Blocks,
     Figures,
+    Summaries,
 }
 
 #[derive(Clone)]
@@ -81,6 +82,7 @@ pub(crate) struct Detail {
     pub stages: Vec<lore_core::StageRow>,
     pub chunks: Vec<lore_core::Chunk>,
     pub figures: Vec<FigureRow>,
+    pub summaries: Vec<lore_core::SummaryRow>,
     pub title: String,
     pub subject: String,
     pub grade: String,
@@ -436,6 +438,7 @@ impl LoreApp {
                     "chunks" => DetailTab::Chunks,
                     "blocks" => DetailTab::Blocks,
                     "figures" => DetailTab::Figures,
+                    "summaries" => DetailTab::Summaries,
                     _ => DetailTab::Text,
                 };
             }
@@ -489,6 +492,9 @@ impl LoreApp {
             read_chunks(&self.vault.book_dir(&book.slug).join("chunks.jsonl")).unwrap_or_default()
         });
         let figures = self.store.figures(id).unwrap_or_default();
+        let summaries =
+            lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
+                .unwrap_or_default();
 
         self.selected = Some(id);
         let tab = self
@@ -504,6 +510,7 @@ impl LoreApp {
             stages,
             chunks,
             figures,
+            summaries,
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book

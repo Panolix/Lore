@@ -106,6 +106,22 @@ sends each crop as a data URI, and writes the returned description into
 are skipped unless `--force` is passed. Re-extracting a book keeps AI captions
 by figure id. The model is stopped afterwards, like every other stage.
 
+## Using the summarizer
+
+```bash
+lore summarize
+lore summarize --book mathematik-6-brueche
+lore summarize --force          # replace existing summaries
+```
+
+`lore summarize` starts `llama-server` with the selected text model, groups the
+chunks by chapter and section, and writes `summaries.json`. Section summaries
+are generated first; chapter overviews are generated from those section
+summaries, so long chapters are summarized hierarchically instead of being
+truncated. Requests set `chat_template_kwargs.enable_thinking = false`, because
+Qwen3.5 otherwise emits a reasoning trace before the answer. Books that already
+have summaries are skipped unless `--force` is passed.
+
 ## Using the embedding model
 
 ```bash

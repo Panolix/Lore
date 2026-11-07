@@ -46,6 +46,7 @@ is reserved for the protocol, so never add `println!` to the server path.
 | `get_chunk` | Full text + citation for one chunk |
 | `get_related` | Previous/next chunks in reading order |
 | `get_figure` | Figure crop path, page, dimensions, caption and whether it is AI-generated |
+| `get_summaries` | Chapter and section summaries for one book |
 
 `search` accepts `query`, optional `book` (slug), optional `kind`
 (`explanation`, `exercise`, `solution`, `summary`, `vocabulary`, `assessment`,

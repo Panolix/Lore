@@ -290,7 +290,10 @@ impl LlamaServer {
             .send_json(json!({
                 "messages": [{ "role": "user", "content": prompt }],
                 "max_tokens": max_tokens,
-                "temperature": 0.2
+                "temperature": 0.2,
+                // Qwen3.5 thinks by default; summaries want the answer only.
+                // Templates that do not define the variable ignore it.
+                "chat_template_kwargs": { "enable_thinking": false }
             }))
             .map_err(|error| InferError::Msg(format!("chat request failed: {error}")))?
             .into_json()?;

@@ -4,9 +4,10 @@ use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, BookStatus, CorrectionOp, FigureRow, Hardware, SearchFilters, SearchHit,
-    Stage, StageStatus, Store, Vault, VaultConfig, apply_corrections, default_vault_root,
-    load_corrections, new_correction, read_blocks, read_figures, upsert_correction, write_figures,
-    write_stage_manifest,
+    Stage, StageStatus, Store, SummaryRow, SummarySource, Vault, VaultConfig, apply_corrections,
+    attach_parents, chapter_sources, default_vault_root, load_corrections, new_correction,
+    read_blocks, read_figures, section_sources, upsert_correction, write_figures,
+    write_stage_manifest, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode};
@@ -123,6 +124,16 @@ enum Command {
         #[arg(long)]
         book: Option<String>,
         /// Replace captions that already exist.
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Write chapter and section summaries with the selected summarizer.
+    Summarize {
+        /// Only this book slug.
+        #[arg(long)]
+        book: Option<String>,
+        /// Replace summaries that already exist.
         #[arg(long)]
         force: bool,
     },
@@ -972,6 +983,121 @@ async fn main() -> CliResult {
             );
         }
 
+        Command::Summarize { book, force } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let config = VaultConfig::load(&vault.config_path());
+            let spec = models::by_id(&config.summarizer_model).ok_or_else(|| {
+                format!(
+                    "selected summarizer '{}' is not in the catalog. Run: lore models list",
+                    config.summarizer_model
+                )
+            })?;
+            let models_dir = models::default_models_dir();
+            if !spec.installed(&models_dir) {
+                return Err(format!(
+                    "{} is not downloaded. Run: lore models pull {}",
+                    spec.id, spec.id
+                )
+                .into());
+            }
+
+            let books = if let Some(slug) = book {
+                vec![
+                    store
+                        .find_by_slug(&slug)?
+                        .ok_or_else(|| format!("no book with slug '{slug}'"))?,
+                ]
+            } else {
+                store.list_books()?
+            };
+
+            let mut work = Vec::new();
+            for book in books {
+                let chunks = store.chunks(book.id)?;
+                if chunks.is_empty() {
+                    continue;
+                }
+                let path = vault.book_dir(&book.slug).join("summaries.json");
+                if !force && path.is_file() {
+                    continue;
+                }
+                work.push((book, chunks, path));
+            }
+
+            if work.is_empty() {
+                println!("Every book already has summaries. Use --force to replace them.");
+                return Ok(());
+            }
+
+            let server_bin = lore_infer::default_llama_server().ok_or(
+                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+            )?;
+            let server =
+                LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Chat)?;
+
+            let started = std::time::Instant::now();
+            let mut total = 0usize;
+
+            for (book, chunks, path) in work {
+                store.begin_stage(book.id, Stage::Summarize)?;
+                let sources = section_sources(&chunks);
+                let mut section_rows = Vec::new();
+
+                for (index, source) in sources.iter().enumerate() {
+                    eprintln!(
+                        "  section {}/{}  {}",
+                        index + 1,
+                        sources.len(),
+                        ellipsis(&source.title, 52)
+                    );
+                    let text = summarize_source(&server, &book, source)?;
+                    section_rows.push(summary_row(source, text, spec.id));
+                }
+
+                let chapter_sources = chapter_sources(&sources, &section_rows);
+                let mut chapter_rows = Vec::new();
+                for (index, source) in chapter_sources.iter().enumerate() {
+                    eprintln!(
+                        "  chapter {}/{}  {}",
+                        index + 1,
+                        chapter_sources.len(),
+                        ellipsis(&source.title, 52)
+                    );
+                    let text = summarize_source(&server, &book, source)?;
+                    chapter_rows.push(summary_row(source, text, spec.id));
+                }
+
+                attach_parents(&mut section_rows, &chapter_rows, &sources);
+                let chapter_count = chapter_rows.len();
+                let section_count = section_rows.len();
+                let mut rows = chapter_rows;
+                rows.extend(section_rows);
+                write_summaries(&path, &rows)?;
+
+                let message = format!(
+                    "{chapter_count} chapter(s) · {section_count} section(s) · {}",
+                    spec.label
+                );
+                store.finish_stage(
+                    book.id,
+                    Stage::Summarize,
+                    StageStatus::Done,
+                    Some(&message),
+                    Some(spec.id),
+                )?;
+                write_stage_manifest(&store, book.id, &vault.book_dir(&book.slug));
+                println!("{}: {message}", book.title);
+                total += chapter_count + section_count;
+            }
+
+            println!(
+                "wrote {total} summaries in {:.1}s with {}",
+                started.elapsed().as_secs_f32(),
+                spec.label
+            );
+        }
+
         Command::Models { command } => {
             let vault = open_vault(&cli.vault)?;
             let models_dir = models::default_models_dir();
@@ -1339,6 +1465,133 @@ fn caption_prompt(book: &Book, figure: &FigureRow) -> String {
         page = figure.page,
         language = book.language,
     )
+}
+
+fn summary_row(source: &SummarySource, text: String, model: &str) -> SummaryRow {
+    SummaryRow {
+        id: source.id.clone(),
+        level: source.level.to_string(),
+        parent: None,
+        title: source.title.clone(),
+        pages: source.pages.clone(),
+        text,
+        ai_generated: true,
+        model: Some(model.to_string()),
+    }
+}
+
+fn summarize_source(
+    server: &LlamaServer,
+    book: &Book,
+    source: &SummarySource,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let parts = split_text(&source.text, 12_000);
+
+    if parts.len() == 1 {
+        return Ok(server.chat(&summary_prompt(book, source, &parts[0]), 320)?);
+    }
+
+    let mut partials = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let prompt = format!(
+            "{} (part {} of {})",
+            summary_prompt(book, source, part),
+            index + 1,
+            parts.len()
+        );
+        partials.push(server.chat(&prompt, 220)?);
+    }
+
+    Ok(server.chat(&combine_prompt(book, source, &partials.join("\n")), 320)?)
+}
+
+fn summary_prompt(book: &Book, source: &SummarySource, text: &str) -> String {
+    let language = language_name(&book.language);
+    let grade = book
+        .grade
+        .map(|grade| format!("Grade {grade}. "))
+        .unwrap_or_default();
+
+    format!(
+        "Summarize this {level} from a school textbook for a teacher's planning notes.\n\
+         Book: {title}. Subject: {subject}. {grade}Pages: {pages}. Write in {language}.\n\
+         Use 3-5 sentences. Name the key concepts and what students should take away. \
+         Do not invent facts, do not repeat the book title, and do not add a heading.\n\n\
+         {heading}\n{text}",
+        level = source.level,
+        title = book.title,
+        subject = book.subject,
+        grade = grade,
+        pages = source.pages,
+        language = language,
+        heading = source.title,
+        text = text,
+    )
+}
+
+fn combine_prompt(book: &Book, source: &SummarySource, joined: &str) -> String {
+    let language = language_name(&book.language);
+    format!(
+        "These are partial summaries of one {level} (\"{title}\") from a school textbook.\n\
+         Combine them into 3-5 sentences in {language}. Keep the key concepts and what students \
+         should take away. Do not add facts and do not add a heading.\n\n{joined}",
+        level = source.level,
+        title = source.title,
+        language = language,
+    )
+}
+
+/// Split at paragraph boundaries so a long section can be summarized in parts.
+fn split_text(text: &str, max_chars: usize) -> Vec<String> {
+    if text.chars().count() <= max_chars {
+        return vec![text.to_string()];
+    }
+
+    let mut parts = Vec::new();
+    let mut current = String::new();
+
+    for paragraph in text.split("\n\n") {
+        let length = paragraph.chars().count();
+
+        if length > max_chars {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            let chars: Vec<char> = paragraph.chars().collect();
+            for slice in chars.chunks(max_chars) {
+                parts.push(slice.iter().collect());
+            }
+            continue;
+        }
+
+        if !current.is_empty() && current.chars().count() + length + 2 > max_chars {
+            parts.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+        }
+        current.push_str(paragraph);
+    }
+
+    if !current.is_empty() {
+        parts.push(current);
+    }
+
+    parts
+}
+
+fn language_name(code: &str) -> &'static str {
+    match code.split(['-', '_']).next().unwrap_or(code) {
+        "de" => "German",
+        "en" => "English",
+        "fr" => "French",
+        "es" => "Spanish",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "tr" => "Turkish",
+        _ => "the language of the book",
+    }
 }
 
 fn report(event: PipelineEvent) {

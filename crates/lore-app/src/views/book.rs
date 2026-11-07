@@ -71,6 +71,16 @@ impl LoreApp {
             {
                 detail.tab = DetailTab::Figures;
             }
+            if widgets::tab(
+                ui,
+                "Summaries",
+                Some(detail.summaries.len()),
+                detail.tab == DetailTab::Summaries,
+            )
+            .clicked()
+            {
+                detail.tab = DetailTab::Summaries;
+            }
         });
         ui.add_space(8.0);
 
@@ -81,6 +91,7 @@ impl LoreApp {
             DetailTab::Figures => {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
             }
+            DetailTab::Summaries => summaries_tab(ui, &detail),
         }
 
         if !matches!(block_action, BlockAction::None) {
@@ -460,6 +471,98 @@ fn chunk_detail(ui: &mut Ui, chunk: &Chunk, copy: &mut Option<String>) {
                 .color(theme::TEXT_SOFT),
         ));
     });
+}
+
+fn summaries_tab(ui: &mut Ui, detail: &crate::app::Detail) {
+    if detail.summaries.is_empty() {
+        widgets::empty_state(
+            ui,
+            "No summaries yet",
+            "Run `lore summarize` to write chapter and section summaries with the selected model.",
+        );
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("summary-list")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let chapters: Vec<&lore_core::SummaryRow> = detail
+                .summaries
+                .iter()
+                .filter(|row| row.level == "chapter")
+                .collect();
+            let sections: Vec<&lore_core::SummaryRow> = detail
+                .summaries
+                .iter()
+                .filter(|row| row.level == "section")
+                .collect();
+
+            for chapter in &chapters {
+                summary_card(ui, chapter);
+                for section in sections
+                    .iter()
+                    .filter(|row| row.parent.as_deref() == Some(chapter.id.as_str()))
+                {
+                    summary_card(ui, section);
+                }
+                ui.add_space(10.0);
+            }
+
+            for section in sections.iter().filter(|row| row.parent.is_none()) {
+                summary_card(ui, section);
+            }
+        });
+}
+
+fn summary_card(ui: &mut Ui, row: &lore_core::SummaryRow) {
+    let chapter = row.level == "chapter";
+    let title_size = if chapter { 14.0 } else { 12.5 };
+    let text_size = if chapter { 12.5 } else { 11.5 };
+
+    egui::Frame::new()
+        .fill(if chapter {
+            theme::PANEL
+        } else {
+            theme::PANEL_ELEVATED
+        })
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if chapter { "CHAPTER" } else { "SECTION" })
+                        .size(9.0)
+                        .color(theme::TEXT_SOFT),
+                );
+                ui.label(
+                    RichText::new(&row.title)
+                        .size(title_size)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if row.ai_generated {
+                        ui.label(
+                            RichText::new("AI · verify")
+                                .size(9.0)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    }
+                    if !row.pages.is_empty() {
+                        ui.label(
+                            RichText::new(format!("p. {}", row.pages))
+                                .size(9.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                });
+            });
+            ui.add_space(5.0);
+            ui.label(RichText::new(&row.text).size(text_size).color(theme::TEXT));
+        });
 }
 
 fn figures_tab(

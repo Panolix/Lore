@@ -29,7 +29,7 @@ local inference, and never leaves a background service running.
 | Evaluation harness | **Working** | recall@5, recall@10, MRR |
 | Reranking | **Working** | Top 30 candidates scored by Qwen3-Reranker 0.6B |
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
-| Chapter/section summaries | **Not started** | Summarizer model is catalogued |
+| Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
 | Cross-book catalog / topic index | **Not started** | |
 | OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
 | Packaging and installers | **Not started** | Icons and desktop file exist |
@@ -44,11 +44,12 @@ You can run the whole loop on a normal digital PDF:
    the vault, text and layout blocks are extracted, page images and figure crops
    are written, and the book is chunked and indexed.
 2. **Browse it** — the Library shows every book with chunk and figure counts.
-   The detail screen has four tabs:
+   The detail screen has five tabs:
    - **Text** — the reconstructed readable text
    - **Chunks** — exactly what search and agents will see
    - **Blocks** — the visual correction editor
    - **Figures** — extracted image crops with page references
+   - **Summaries** — chapter and section overviews with page ranges
 3. **Search it** — keyword search works out of the box. Toggle **Hybrid** to add
    semantic search; the first query starts the selected embedding model. With
    **Rerank** on (the default), the local reranker then scores the top 30
@@ -64,8 +65,12 @@ You can run the whole loop on a normal digital PDF:
 6. **Describe figures** — `lore caption` runs the selected vision model over the
    crops and writes searchable descriptions into `figures.json`. The app shows
    them in the Figures tab with an "AI · verify" marker.
-7. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
-   `get_chunk`, `get_related` and `get_figure` over MCP stdio.
+7. **Summarize it** — `lore summarize` writes a chapter overview and one summary
+   per section into `summaries.json`. Chapter summaries are built from the
+   section summaries, so long chapters are never sent in one piece. The app's
+   Summaries tab shows the hierarchy.
+8. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+   `get_chunk`, `get_related`, `get_figure` and `get_summaries` over MCP stdio.
 
 ### The important guarantee
 
@@ -106,10 +111,13 @@ These features exist but are not finished enough to call complete:
   the app, but there is no in-app job with progress yet: generation runs from
   `lore caption`. There is also no review screen that puts the crop and the
   description side by side.
+- **Summaries** — stored in `summaries.json` and shown in the Summaries tab, but
+  generation is CLI-only (`lore summarize`); there is no in-app job or review
+  screen yet.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
-- **MCP server** — read-only and keyword-only. It does not yet expose hybrid
-  search, summaries or captions.
+- **MCP server** — read-only and keyword-only. It exposes summaries and captions,
+  but not hybrid search.
 - **Extraction** — PyMuPDF handles digital PDFs well. There is no OCR tier for
   scans, and vector diagrams without a raster image are skipped.
 - **Cross-platform** — Windows is the tested build machine. CI compiles and
@@ -123,7 +131,6 @@ These features exist but are not finished enough to call complete:
 
 ## What is not started
 
-- **Chapter and section summaries** with the summarizer model.
 - **Cross-book catalog and topic index** for lesson planning across subjects.
 - **OCR tier** for scanned books and image-only pages.
 - **Packaging**: installers, code signing, auto-update, `lore gc`.
@@ -139,7 +146,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 37 passed |
+| Core tests | 39 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -149,6 +156,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 | Hybrid + rerank | recall@5 1.00 · recall@10 1.00 · MRR 1.00 |
 | Embedding speed | 12 chunks in 0.2 s |
 | Captioning (fixtures) | 2 figures in 1.5 s · Qwen3-VL 8B on CUDA |
+| Summaries (fixtures) | 17 summaries in 14.8 s · Qwen3.5 9B on CUDA |
 | App hybrid query | ~1.0 s including query embedding |
 | GPU | `CUDA0: NVIDIA GeForce RTX 4090 (24563 MiB)` |
 | Embedding dimension | 1024 |
@@ -164,6 +172,10 @@ order.
 The fixture figures are synthetic gradients, so the two generated captions prove
 the pipeline runs but say nothing about quality on maps or diagrams. Run
 `lore caption` on a real book before judging the model.
+
+The fixture summaries are real German prose and read correctly, but the fixture
+text is synthetic, so they are a pipeline and format check, not a content
+benchmark.
 
 ---
 
@@ -181,10 +193,11 @@ cargo run -p lore-cli -- --vault ./vault add book.pdf \
 # 3. Check the environment
 cargo run -p lore-cli -- --vault ./vault doctor
 
-# 4. Get a model and embed
+# 4. Get a model, embed, describe figures, summarize
 cargo run -p lore-cli -- --vault ./vault models pull --recommended
 cargo run -p lore-cli -- --vault ./vault embed
 cargo run -p lore-cli -- --vault ./vault caption
+cargo run -p lore-cli -- --vault ./vault summarize
 
 # 5. Search, evaluate, or open the app
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner" --hybrid
@@ -195,11 +208,11 @@ cargo run -p lore-app
 Search reranks by default; add `--no-rerank` to see the fused order instead.
 
 On this machine the installed models are **Qwen3-Embedding 0.6B**,
-**Qwen3-VL 8B** and **Qwen3-Reranker 0.6B** (the older BGE reranker is still on
-disk). The 4090 recommendation is **Qwen3-Embedding 4B**, **Qwen3-VL 8B**,
-**Qwen3.5 9B** and **Qwen3-Reranker 0.6B**; download them from the Models
-screen before summarising. Qwen3-VL 30B-A3B is the maximum-quality captioning
-option on 26 GB+ cards.
+**Qwen3-VL 8B**, **Qwen3.5 9B** and **Qwen3-Reranker 0.6B** (the older BGE
+reranker is still on disk). The 4090 recommendation is **Qwen3-Embedding 4B**,
+**Qwen3-VL 8B**, **Qwen3.5 9B** and **Qwen3-Reranker 0.6B**; download them from
+the Models screen. Qwen3-VL 30B-A3B is the maximum-quality captioning option on
+26 GB+ cards.
 
 llama.cpp binaries are not committed. Fetch them once with:
 
@@ -213,13 +226,14 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Summaries and the catalog.** Use the summarizer model to produce chapter and
-   section summaries, then a cross-book topic index. This is what turns search
-   into lesson planning.
+1. **Cross-book catalog and topic index.** Summaries per book exist; the next
+   step is grouping them by subject and topic so lesson planning can start from
+   "Photosynthese" instead of one book at a time.
 2. **Model manager polish.** Cancel, resume, and a clearer
    "installed / recommended / selected" state.
-3. **Caption review in the app.** Run `lore caption` as a job with progress and
-   show the crop and description side by side for approval.
+3. **Caption and summary review in the app.** Run `lore caption` and
+   `lore summarize` as jobs with progress, and show the source next to the
+   generated text for approval.
 4. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
 5. **Packaging.** Installers, signing and a first-run experience.

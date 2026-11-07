@@ -29,9 +29,9 @@ Working end to end on Windows, macOS and Linux:
   and figure inspectors, live jobs, and a sectioned settings screen.
 - Per-book `stages.json` so the vault explains itself without the cache.
 - Read-only **MCP server** over stdio: `list_books`, `search`, `get_chunk`,
-  `get_related`, `get_figure`. See `docs/MCP.md`.
+  `get_related`, `get_figure`, `get_summaries`. See `docs/MCP.md`.
 
-Not built yet: chapter/section summaries and the cross-book catalog.
+Not built yet: the cross-book catalog and topic index.
 
 ## Requirements
 
@@ -236,6 +236,22 @@ Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
 Qwen3-VL 30B-A3B when 26 GB+ is available. Re-extracting a book preserves AI
 captions by figure id.
 
+## Summaries
+
+```bash
+lore summarize                      # every book without summaries
+lore summarize --book math6
+lore summarize --force              # replace existing summaries
+```
+
+The summarizer writes `summaries.json` per book: one chapter overview and one
+summary for each section, with page ranges and the model id. Chapter summaries
+are built from the section summaries, so a long chapter is never fed to the
+model in one piece. `enable_thinking` is disabled for Qwen3.5, so the file
+contains the answer rather than reasoning traces. The app's **Summaries** tab
+shows the hierarchy with an "AI · verify" marker, and the MCP `get_summaries`
+tool exposes it to agents.
+
 ## Vault layout
 
 ```
@@ -252,7 +268,8 @@ vault/
       book.md                 # generated view of the blocks
       pages/page-0001.png
       figures/p0002-f01.png
-      figures.json
+      figures.json            # crops and AI descriptions
+      summaries.json          # chapter and section summaries
       chunks.jsonl
   catalog/                    # later: CATALOG.md, catalog.json, topics.json
   .lore/
@@ -333,7 +350,7 @@ scans; nothing above the sidecar changes.
 | 1 ✅ | Geometry blocks, figure crops, block-based chunking, FTS5 search |
 | 2 ✅ | MCP server, eval set, correction overlay |
 | 3 ✅ | llama.cpp model manager, CUDA embeddings, figure captioning |
-| 4 ◐ | Hybrid retrieval + embeddings + reranker ✅; model guard, summaries next |
+| 4 ✅ | Hybrid retrieval, reranker, summaries; catalog and topic index next |
 | 5 | Packaging, signing, on-demand page previews, `lore gc` |
 
 See `docs/REVIEW_RESPONSE.md` for the point-by-point answer to the architecture

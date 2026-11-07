@@ -185,6 +185,27 @@ pub fn write_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) {
     }
 }
 
+/// Read `summaries.json`. A missing file is an empty list, not an error.
+pub fn read_summaries(path: &Path) -> Result<Vec<crate::summaries::SummaryRow>> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Write `summaries.json` atomically: temp file, then rename.
+pub fn write_summaries(path: &Path, summaries: &[crate::summaries::SummaryRow]) -> Result<()> {
+    let text = serde_json::to_string_pretty(summaries)?;
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, text)?;
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
 /// Streaming SHA-256 of a file.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let file = File::open(path)?;

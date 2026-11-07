@@ -43,6 +43,12 @@ pub struct FigureArgs {
     pub figure_id: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SummariesArgs {
+    /// Book slug from `list_books`.
+    pub book: String,
+}
+
 fn store_error(error: impl std::fmt::Display) -> ErrorData {
     ErrorData::internal_error(error.to_string(), None)
 }
@@ -245,6 +251,41 @@ impl LoreServer {
             "path": path,
             "exists": exists,
             "note": note
+        });
+
+        Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
+    }
+
+    #[tool(
+        description = "Return the chapter and section summaries for one book. AI-generated summaries carry ai_generated=true; verify them before quoting."
+    )]
+    fn get_summaries(
+        &self,
+        Parameters(args): Parameters<SummariesArgs>,
+    ) -> Result<String, ErrorData> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| store_error("store lock poisoned"))?;
+
+        let Some(book) = store.find_by_slug(&args.book).map_err(store_error)? else {
+            return Ok(not_found(format!("no book with slug {}", args.book)));
+        };
+
+        let summaries =
+            lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
+                .map_err(store_error)?;
+
+        let payload = json!({
+            "book_slug": book.slug,
+            "title": book.title,
+            "count": summaries.len(),
+            "summaries": summaries,
+            "note": if summaries.is_empty() {
+                "No summaries yet. Run `lore summarize`."
+            } else {
+                "AI-generated summaries; verify before quoting."
+            }
         });
 
         Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
