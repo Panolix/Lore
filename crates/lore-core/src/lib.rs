@@ -33,7 +33,8 @@ pub use hardware::{Gpu, Hardware};
 pub use model::{Book, BookStatus, Stage, StageStatus};
 pub use models::{ModelRole, ModelSpec, catalog, default_models_dir, recommended_set};
 pub use summaries::{
-    SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, section_sources,
+    SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,
+    section_sources,
 };
 pub use vault::{
     Vault, default_vault_root, read_figures, read_summaries, sha256_file, slugify, write_figures,

@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS figures (
     width        INTEGER NOT NULL DEFAULT 0,
     height       INTEGER NOT NULL DEFAULT 0,
     caption      TEXT,
+    ai_draft     TEXT,
     reviewed     INTEGER NOT NULL DEFAULT 0,
     ai_generated INTEGER NOT NULL DEFAULT 0
 );
@@ -137,6 +138,9 @@ pub struct FigureRow {
     pub height: u32,
     #[serde(default)]
     pub caption: Option<String>,
+    /// The original AI text, kept when a human edits the caption.
+    #[serde(default)]
+    pub ai_draft: Option<String>,
     #[serde(default)]
     pub reviewed: bool,
     #[serde(default)]
@@ -193,6 +197,19 @@ impl Store {
 
     fn migrate(&mut self) -> Result<()> {
         self.conn.execute_batch(SCHEMA)?;
+
+        // Older vaults predate the AI draft column. SQLite has no
+        // ADD COLUMN IF NOT EXISTS, so check first.
+        let columns: Vec<String> = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(figures)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns.iter().any(|column| column == "ai_draft") {
+            self.conn
+                .execute("ALTER TABLE figures ADD COLUMN ai_draft TEXT", [])?;
+        }
+
         self.fts = self.conn.execute_batch(FTS_SCHEMA).is_ok();
         Ok(())
     }
@@ -514,8 +531,8 @@ impl Store {
         for figure in figures {
             tx.execute(
                 r#"INSERT INTO figures
-                   (book_id, figure_id, page, path, width, height, caption, reviewed, ai_generated)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+                   (book_id, figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
                 params![
                     book_id,
                     figure.figure_id,
@@ -524,6 +541,7 @@ impl Store {
                     figure.width,
                     figure.height,
                     figure.caption,
+                    figure.ai_draft,
                     figure.reviewed as i32,
                     figure.ai_generated as i32,
                 ],
@@ -542,8 +560,24 @@ impl Store {
         ai_generated: bool,
     ) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE figures SET caption = ?2, ai_generated = ?3, reviewed = 0 WHERE figure_id = ?1",
+            "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = ?3, reviewed = 0 WHERE figure_id = ?1",
             params![figure_id, caption, ai_generated as i32],
+        )?)
+    }
+
+    /// Save a human-edited caption and keep the AI draft for comparison/undo.
+    pub fn set_figure_edit(&self, figure_id: &str, caption: &str, ai_draft: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE figures SET caption = ?2, ai_draft = ?3, ai_generated = 1, reviewed = 1 WHERE figure_id = ?1",
+            params![figure_id, caption, ai_draft],
+        )?)
+    }
+
+    /// Undo an edit: restore the AI draft and mark it unreviewed again.
+    pub fn restore_figure_draft(&self, figure_id: &str, caption: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = 1, reviewed = 0 WHERE figure_id = ?1",
+            params![figure_id, caption],
         )?)
     }
 
@@ -557,7 +591,7 @@ impl Store {
 
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT figure_id, page, path, width, height, caption, reviewed, ai_generated
+            "SELECT figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated
              FROM figures WHERE book_id = ?1 ORDER BY page, figure_id",
         )?;
         let rows = stmt.query_map(params![book_id], |row| {
@@ -568,8 +602,9 @@ impl Store {
                 width: row.get::<_, i64>(3)? as u32,
                 height: row.get::<_, i64>(4)? as u32,
                 caption: row.get(5)?,
-                reviewed: row.get::<_, i64>(6)? != 0,
-                ai_generated: row.get::<_, i64>(7)? != 0,
+                ai_draft: row.get(6)?,
+                reviewed: row.get::<_, i64>(7)? != 0,
+                ai_generated: row.get::<_, i64>(8)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -833,7 +868,7 @@ impl Store {
             .conn
             .query_row(
                 r#"SELECT f.figure_id, f.page, f.path, f.width, f.height, f.caption,
-                          f.reviewed, f.ai_generated, b.slug
+                          f.ai_draft, f.reviewed, f.ai_generated, b.slug
                    FROM figures f JOIN books b ON b.id = f.book_id
                    WHERE f.figure_id = ?1"#,
                 params![figure_id],
@@ -846,10 +881,11 @@ impl Store {
                             width: row.get::<_, i64>(3)? as u32,
                             height: row.get::<_, i64>(4)? as u32,
                             caption: row.get(5)?,
-                            reviewed: row.get::<_, i64>(6)? != 0,
-                            ai_generated: row.get::<_, i64>(7)? != 0,
+                            ai_draft: row.get(6)?,
+                            reviewed: row.get::<_, i64>(7)? != 0,
+                            ai_generated: row.get::<_, i64>(8)? != 0,
                         },
-                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
                     ))
                 },
             )
@@ -1188,6 +1224,7 @@ mod tests {
             width: 400,
             height: 300,
             caption: None,
+            ai_draft: None,
             reviewed: false,
             ai_generated: false,
         }];
@@ -1195,6 +1232,20 @@ mod tests {
         assert_eq!(store.replace_figures(id, &figures).unwrap(), 1);
         assert_eq!(store.figure_count(id).unwrap(), 1);
         assert_eq!(store.figures(id).unwrap()[0].page, 4);
+
+        store
+            .set_figure_edit("p0004-f01", "edited", "AI text")
+            .unwrap();
+        let figure = store.figures(id).unwrap().remove(0);
+        assert_eq!(figure.caption.as_deref(), Some("edited"));
+        assert_eq!(figure.ai_draft.as_deref(), Some("AI text"));
+        assert!(figure.reviewed);
+
+        store.restore_figure_draft("p0004-f01", "AI text").unwrap();
+        let figure = store.figures(id).unwrap().remove(0);
+        assert_eq!(figure.caption.as_deref(), Some("AI text"));
+        assert!(figure.ai_draft.is_none());
+        assert!(!figure.reviewed);
     }
 
     #[test]

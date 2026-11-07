@@ -240,7 +240,8 @@ what is visible: labels, values, and what a teacher would use the figure for.
 The MCP `get_figure` tool returns the description with a verification note. The
 same job runs from the **Figures** tab with progress in **Jobs**. Click a crop
 to read the description, **Approve** it, or **Edit** the text; the result is
-stored back in `figures.json` with `reviewed: true`. Unreviewed descriptions also
+stored back in `figures.json` with `reviewed: true`, and the previous AI text is
+kept as a draft with a **Restore AI draft** action. Unreviewed descriptions also
 appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
@@ -263,7 +264,8 @@ model in one piece. `enable_thinking` is disabled for Qwen3.5, so the file
 contains the answer rather than reasoning traces. The app's **Summaries** tab
 shows the hierarchy and runs the same job with progress in **Jobs**, and the MCP
 `get_summaries` tool exposes it to agents. Each card has **Approve** and
-**Edit** actions; reviewed state is stored in `summaries.json`. Unreviewed
+**Edit** actions; reviewed state is stored in `summaries.json`, and the original
+AI text is kept as a draft with a **Restore AI draft** action. Unreviewed
 summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 ## Cross-book catalog
@@ -373,8 +375,8 @@ scans; nothing above the sidecar changes.
   cap. The library sidebar appears only in the book-detail view; the overview is
   the full-width table.
 - **Review screen** (`Ctrl/⌘ 6`): one queue for every AI caption or summary that
-  has not been approved, ordered by book and page, with Approve, Edit and Open
-  source actions.
+  has not been approved, ordered by book and page, with Approve, Edit, Open
+  source and Restore AI draft actions.
 
 ## Platform notes
 

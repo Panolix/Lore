@@ -66,6 +66,7 @@ pub(crate) struct ReviewItem {
     pub pages: String,
     pub order: u32,
     pub text: String,
+    pub draft: Option<String>,
     pub image: Option<PathBuf>,
 }
 
@@ -114,6 +115,7 @@ pub(crate) struct Detail {
     pub summary_draft: String,
     pub summary_approve: Option<String>,
     pub summary_save: Option<String>,
+    pub summary_restore: Option<String>,
     pub title: String,
     pub subject: String,
     pub grade: String,
@@ -606,6 +608,7 @@ impl LoreApp {
             summary_draft: String::new(),
             summary_approve: None,
             summary_save: None,
+            summary_restore: None,
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book
@@ -1105,29 +1108,63 @@ impl LoreApp {
     }
 
     /// Replace a figure description with edited text and mark it reviewed.
+    /// The previous AI text is kept as `ai_draft` for comparison and undo.
     pub(crate) fn save_figure_text(
         &mut self,
         book: &Book,
         figure_id: &str,
         text: &str,
     ) -> Result<(), String> {
-        self.store
-            .set_figure_caption(figure_id, text, true)
-            .map_err(|error| error.to_string())?;
-        self.store
-            .set_figure_reviewed(figure_id, true)
-            .map_err(|error| error.to_string())?;
-
         let path = self.vault.book_dir(&book.slug).join("figures.json");
         let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
-        if let Some(figure) = figures
+        let Some(figure) = figures
             .iter_mut()
             .find(|figure| figure.figure_id == figure_id)
-        {
-            figure.caption = Some(text.to_string());
-            figure.ai_generated = true;
-            figure.reviewed = true;
-        }
+        else {
+            return Err("figure not found".to_string());
+        };
+
+        let draft = figure
+            .ai_draft
+            .clone()
+            .or_else(|| figure.caption.clone())
+            .unwrap_or_default();
+        self.store
+            .set_figure_edit(figure_id, text, &draft)
+            .map_err(|error| error.to_string())?;
+
+        figure.ai_draft = Some(draft);
+        figure.caption = Some(text.to_string());
+        figure.ai_generated = true;
+        figure.reviewed = true;
+        write_figures(&path, &figures).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Undo an edit: restore the AI draft and mark it unreviewed.
+    pub(crate) fn restore_figure_draft(
+        &mut self,
+        book: &Book,
+        figure_id: &str,
+    ) -> Result<(), String> {
+        let path = self.vault.book_dir(&book.slug).join("figures.json");
+        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
+        let Some(figure) = figures
+            .iter_mut()
+            .find(|figure| figure.figure_id == figure_id)
+        else {
+            return Err("figure not found".to_string());
+        };
+        let Some(draft) = figure.ai_draft.clone() else {
+            return Err("no AI draft to restore".to_string());
+        };
+        self.store
+            .restore_figure_draft(figure_id, &draft)
+            .map_err(|error| error.to_string())?;
+        figure.caption = Some(draft);
+        figure.ai_draft = None;
+        figure.ai_generated = true;
+        figure.reviewed = false;
         write_figures(&path, &figures).map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -1143,6 +1180,18 @@ impl LoreApp {
         let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
         if !lore_core::apply_review(&mut rows, id, text) {
             return Err("summary not found".to_string());
+        }
+        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        let _ = self.build_catalog_from_vault();
+        Ok(())
+    }
+
+    /// Undo a summary edit and restore the AI draft.
+    pub(crate) fn restore_summary_file(&mut self, book: &Book, id: &str) -> Result<(), String> {
+        let path = self.vault.book_dir(&book.slug).join("summaries.json");
+        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
+        if !lore_core::restore_draft(&mut rows, id) {
+            return Err("no AI draft to restore".to_string());
         }
         write_summaries(&path, &rows).map_err(|error| error.to_string())?;
         let _ = self.build_catalog_from_vault();

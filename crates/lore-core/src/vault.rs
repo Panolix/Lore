@@ -261,6 +261,7 @@ mod tests {
             width: 640,
             height: 480,
             caption: Some("Ein Querschnitt durch ein Blatt.".into()),
+            ai_draft: None,
             reviewed: false,
             ai_generated: true,
         }];
@@ -292,6 +293,7 @@ mod tests {
             title: "Kapitel 1".into(),
             pages: "1-4".into(),
             text: "Zusammenfassung".into(),
+            ai_draft: None,
             ai_generated: true,
             reviewed: true,
             model: Some("qwen3.5-9b-q4".into()),

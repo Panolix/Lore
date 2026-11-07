@@ -119,11 +119,12 @@ These features exist but are not finished enough to call complete:
   until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and can be
   produced from the Figures tab or `lore caption`. The figure modal and Review
-  queue can approve or edit one description at a time; there is no diff view or
-  edit history, and a running job cannot be cancelled.
+  queue can approve or edit a description and keep the previous AI text as a
+  draft for comparison and restore; there is no multi-step version history, and
+  a running job cannot be cancelled.
 - **Summaries** — stored in `summaries.json` and produced from the Summaries tab
-  or `lore summarize`; each card and the Review queue can approve or edit it
-  inline, but there is no diff view or edit history.
+  or `lore summarize`; approving or editing keeps the AI draft for comparison
+  and restore, but there is no multi-step version history.
 - **Catalog** — topics are grouped from chapter titles and skip exercise or
   solution chapters. There is no embedding-based clustering, manual topic
   editing, or per-topic synthesis yet.
@@ -239,8 +240,8 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Diff and history for generated text.** The Review queue covers approval;
-   showing the AI draft beside the edited text, with undo, is the next step.
+1. **Multi-step version history.** The AI draft is kept beside an edit and can
+   be restored; keeping every revision with timestamps is the next step.
 2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.

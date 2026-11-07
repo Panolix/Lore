@@ -9,6 +9,7 @@ enum Action {
     Approve(ReviewItem),
     Edit(ReviewItem),
     Save(ReviewItem, String),
+    Restore(ReviewItem),
     Cancel,
     Open(ReviewItem),
 }
@@ -40,6 +41,7 @@ impl LoreApp {
                         pages: figure.page.to_string(),
                         order: figure.page,
                         text: caption,
+                        draft: figure.ai_draft,
                         image: Some(base.join(&figure.path)),
                     });
                 }
@@ -61,6 +63,7 @@ impl LoreApp {
                         pages: row.pages.clone(),
                         order: page_start(&row.pages),
                         text: row.text,
+                        draft: row.ai_draft,
                         image: None,
                     });
                 }
@@ -216,6 +219,31 @@ impl LoreApp {
             Action::Cancel => {
                 self.review_editing = None;
             }
+            Action::Restore(item) => {
+                let Some(book) = self
+                    .books
+                    .iter()
+                    .find(|book| book.id == item.book_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let result = match item.kind {
+                    ReviewKind::Figure => self
+                        .restore_figure_draft(&book, &item.ref_id)
+                        .map(|_| "AI draft restored"),
+                    ReviewKind::Summary => self
+                        .restore_summary_file(&book, &item.ref_id)
+                        .map(|_| "AI draft restored"),
+                };
+                match result {
+                    Ok(message) => {
+                        self.review_items = None;
+                        self.set_toast(message, false);
+                    }
+                    Err(error) => self.set_toast(error, true),
+                }
+            }
             Action::Open(item) => {
                 self.screen = Screen::Library;
                 self.selected = Some(item.book_id);
@@ -312,6 +340,17 @@ fn review_body(
     action: &mut Option<Action>,
 ) {
     if editing {
+        if let Some(draft) = &item.draft
+            && draft != &item.text
+        {
+            ui.label(
+                RichText::new(format!("AI draft: {draft}"))
+                    .size(theme::FONT_CAPTION)
+                    .line_height(Some(theme::FONT_CAPTION * 1.4))
+                    .color(theme::TEXT_SOFT),
+            );
+            ui.add_space(4.0);
+        }
         ui.add(
             egui::TextEdit::multiline(&mut app.review_draft)
                 .desired_rows(5)
@@ -332,6 +371,20 @@ fn review_body(
                 .line_height(Some(theme::FONT_SMALL * 1.45))
                 .color(theme::TEXT),
         );
+        if let Some(draft) = &item.draft
+            && draft != &item.text
+        {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("AI draft: {draft}"))
+                    .size(theme::FONT_CAPTION)
+                    .line_height(Some(theme::FONT_CAPTION * 1.4))
+                    .color(theme::TEXT_SOFT),
+            );
+            if ui.button("Restore AI draft").clicked() {
+                *action = Some(Action::Restore(item.clone()));
+            }
+        }
     }
 }
 

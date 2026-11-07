@@ -120,6 +120,20 @@ impl LoreApp {
                 }
             }
         }
+        if let Some(id) = detail.summary_restore.take() {
+            match self.restore_summary_file(&book, &id) {
+                Ok(()) => {
+                    if let Some(row) = detail.summaries.iter_mut().find(|row| row.id == id)
+                        && let Some(draft) = row.ai_draft.take()
+                    {
+                        row.text = draft;
+                        row.reviewed = false;
+                    }
+                    self.set_toast("AI draft restored", false);
+                }
+                Err(error) => self.set_toast(error, true),
+            }
+        }
 
         if !matches!(block_action, BlockAction::None) {
             match apply_block_action(self, &book, &mut detail, block_action) {
@@ -661,6 +675,17 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                         .line_height(Some(text_size * 1.45))
                         .color(theme::TEXT),
                 );
+                if let Some(draft) = &row.ai_draft
+                    && draft != &row.text
+                {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("AI draft: {draft}"))
+                            .size(theme::FONT_CAPTION)
+                            .line_height(Some(theme::FONT_CAPTION * 1.4))
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
                 ui.horizontal(|ui| {
                     if !row.reviewed && ui.button("Approve").clicked() {
                         detail.summary_approve = Some(row.id.clone());
@@ -668,6 +693,9 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                     if ui.button("Edit").clicked() {
                         detail.summary_editing = Some(row.id.clone());
                         detail.summary_draft = row.text.clone();
+                    }
+                    if row.ai_draft.is_some() && ui.button("Restore AI draft").clicked() {
+                        detail.summary_restore = Some(row.id.clone());
                     }
                 });
             }
@@ -1315,6 +1343,7 @@ fn figure_modal(
     let mut start_edit = false;
     let mut save = false;
     let mut cancel = false;
+    let mut restore = false;
 
     egui::Window::new(&figure.figure_id)
         .open(&mut open)
@@ -1389,12 +1418,27 @@ fn figure_modal(
                                 .size(theme::FONT_CAPTION)
                                 .line_height(Some(theme::FONT_CAPTION * 1.45)),
                         );
+                        if let Some(draft) = &figure.ai_draft
+                            && figure.caption.as_deref() != Some(draft.as_str())
+                        {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("AI draft: {draft}"))
+                                    .size(theme::FONT_CAPTION)
+                                    .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                    .color(theme::TEXT_SOFT),
+                            );
+                        }
                         ui.horizontal(|ui| {
                             if !figure.reviewed && ui.button("Approve").clicked() {
                                 approve = true;
                             }
                             if ui.button("Edit").clicked() {
                                 start_edit = true;
+                            }
+                            if figure.ai_draft.is_some() && ui.button("Restore AI draft").clicked()
+                            {
+                                restore = true;
                             }
                         });
                     }
@@ -1445,6 +1489,7 @@ fn figure_modal(
                         .iter_mut()
                         .find(|row| row.figure_id == figure.figure_id)
                     {
+                        row.ai_draft = figure.ai_draft.clone().or_else(|| figure.caption.clone());
                         row.caption = Some(text);
                         row.ai_generated = true;
                         row.reviewed = true;
@@ -1454,6 +1499,23 @@ fn figure_modal(
                 }
                 Err(error) => app.set_toast(error, true),
             }
+        }
+    }
+    if restore {
+        match app.restore_figure_draft(book, &figure.figure_id) {
+            Ok(()) => {
+                if let Some(row) = detail
+                    .figures
+                    .iter_mut()
+                    .find(|row| row.figure_id == figure.figure_id)
+                {
+                    row.caption = figure.ai_draft.clone();
+                    row.ai_draft = None;
+                    row.reviewed = false;
+                }
+                app.set_toast("AI draft restored", false);
+            }
+            Err(error) => app.set_toast(error, true),
         }
     }
 

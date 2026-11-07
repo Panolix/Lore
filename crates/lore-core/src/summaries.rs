@@ -17,6 +17,9 @@ pub struct SummaryRow {
     pub title: String,
     pub pages: String,
     pub text: String,
+    /// The original AI text, kept when a human edits the summary.
+    #[serde(default)]
+    pub ai_draft: Option<String>,
     #[serde(default)]
     pub ai_generated: bool,
     #[serde(default)]
@@ -188,10 +191,26 @@ pub fn apply_review(rows: &mut [SummaryRow], id: &str, text: Option<&str>) -> bo
         return false;
     };
     if let Some(text) = text {
+        if row.ai_draft.is_none() {
+            row.ai_draft = Some(row.text.clone());
+        }
         row.text = text.to_string();
         row.ai_generated = true;
     }
     row.reviewed = true;
+    true
+}
+
+/// Undo an edit: restore the AI draft and mark the summary unreviewed.
+pub fn restore_draft(rows: &mut [SummaryRow], id: &str) -> bool {
+    let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    let Some(draft) = row.ai_draft.take() else {
+        return false;
+    };
+    row.text = draft;
+    row.reviewed = false;
     true
 }
 
@@ -248,6 +267,7 @@ mod tests {
                 title: source.title.clone(),
                 pages: source.pages.clone(),
                 text: format!("summary of {}", source.title),
+                ai_draft: None,
                 ai_generated: true,
                 reviewed: false,
                 model: None,
@@ -273,6 +293,7 @@ mod tests {
                 title: source.title.clone(),
                 pages: source.pages.clone(),
                 text: "chapter summary".into(),
+                ai_draft: None,
                 ai_generated: true,
                 reviewed: false,
                 model: None,
@@ -295,6 +316,7 @@ mod tests {
             title: "Kapitel 1".into(),
             pages: "1-4".into(),
             text: "original".into(),
+            ai_draft: None,
             ai_generated: true,
             reviewed: false,
             model: Some("m".into()),
@@ -307,7 +329,16 @@ mod tests {
 
         assert!(apply_review(&mut rows, "chapter-01", Some("edited")));
         assert_eq!(rows[0].text, "edited");
+        assert!(
+            rows[0].ai_draft.as_deref() == Some("original"),
+            "the AI draft is kept for comparison"
+        );
         assert!(rows[0].reviewed);
+
+        assert!(restore_draft(&mut rows, "chapter-01"));
+        assert_eq!(rows[0].text, "original");
+        assert!(rows[0].ai_draft.is_none());
+        assert!(!rows[0].reviewed);
         assert!(!apply_review(&mut rows, "missing", None));
     }
 }
