@@ -31,7 +31,7 @@ local inference, and never leaves a background service running.
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
 | Review queue | **Working** | Approve/edit AI captions and summaries in one screen |
-| Cross-book catalog / topic index | **Working** | `catalog.json`, `topics.json`, `CATALOG.md`; Catalog screen and MCP tool |
+| Cross-book catalog / topic index | **Working** | Clustered topics, synthesized overviews, `catalog.json`, `topics.json`, `CATALOG.md` |
 | OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
 | Packaging and installers | **Not started** | Icons and desktop file exist |
 
@@ -125,9 +125,10 @@ These features exist but are not finished enough to call complete:
 - **Summaries** — stored in `summaries.json` and produced from the Summaries tab
   or `lore summarize`; approving or editing keeps the AI draft and a revision
   history with restore, both per item.
-- **Catalog** — topics are grouped from chapter titles and skip exercise or
-  solution chapters. There is no embedding-based clustering, manual topic
-  editing, or per-topic synthesis yet.
+- **Catalog** — topics are clustered lexically from chapter titles (exact,
+  spelling variants and token overlap) and can be synthesized into cross-book
+  overviews. There is no embedding-based clustering, manual topic merge, or
+  per-topic editing yet.
 - **Corrections** — conflicts are detected by block id plus original-text hash,
   but there is no side-by-side conflict resolution screen yet.
 - **MCP server** — read-only and keyword-only. It exposes summaries and captions,
@@ -158,7 +159,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 45 passed |
+| Core tests | 46 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -240,12 +241,11 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Topic clustering and synthesis.** The catalog groups chapter titles; using
-   embeddings or the summarizer to merge near-duplicate topics and write a
-   cross-book topic page is the next quality step.
-2. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
+1. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
-3. **Packaging.** Installers, signing and a first-run experience.
+2. **Packaging.** Installers, signing and a first-run experience.
+3. **Catalog polish.** Embedding-based topic clustering and manual topic
+   merges, once a real multi-book vault shows where lexical grouping fails.
 
 ---
 

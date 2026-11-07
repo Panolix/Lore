@@ -528,6 +528,8 @@ impl LoreApp {
                     "caption-force" => app.start_caption(book, true),
                     "summaries" => app.start_summaries(book, false),
                     "summaries-force" => app.start_summaries(book, true),
+                    "catalog" => app.start_catalog_synthesis(false),
+                    "catalog-force" => app.start_catalog_synthesis(true),
                     _ => {}
                 }
             }
@@ -922,16 +924,21 @@ impl LoreApp {
                 }
                 UiEvent::ModelJobDone { run, message } => {
                     let mut summaries = false;
+                    let mut catalog = false;
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Done;
                         job.progress = 1.0;
                         job.message = message.clone();
                         summaries = job.title.starts_with("Summaries");
+                        catalog = job.title.starts_with("Catalog synthesis");
                     }
                     self.set_toast(message, false);
                     reload = true;
                     if summaries {
                         let _ = self.build_catalog_from_vault();
+                    }
+                    if catalog {
+                        self.catalog = None;
                     }
                     ctx.request_repaint();
                 }
@@ -1435,6 +1442,98 @@ impl LoreApp {
                 .map_err(|error| error.to_string())?;
 
                 Ok(format!("{} caption(s) written", outcome.written))
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
+                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                }
+            }
+        });
+    }
+
+    /// Write cross-book topic overviews for the existing catalog.
+    pub(crate) fn start_catalog_synthesis(&mut self, force: bool) {
+        let title = "Catalog synthesis".to_string();
+        if self
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Running && job.title == title)
+        {
+            self.set_toast("Catalog synthesis is already running", false);
+            return;
+        }
+
+        let dir = self.vault.root().join("catalog");
+        let Some(catalog) = lore_core::read_catalog(&dir.join("catalog.json"))
+            .ok()
+            .flatten()
+        else {
+            self.set_toast("Build the catalog first", false);
+            return;
+        };
+        let Some(spec) = models::by_id(&self.vault_config.summarizer_model) else {
+            self.set_toast("Selected summarizer is not in the catalog", true);
+            return;
+        };
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+
+        let run = self.next_run;
+        self.next_run += 1;
+        self.jobs.push(JobView {
+            run,
+            title,
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "starting summarizer".to_string(),
+        });
+
+        let tx = self.tx.clone();
+        let models_dir = self.models_dir.clone();
+        let model_path = spec.path(&models_dir);
+
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let server = lore_infer::LlamaServer::start(
+                    &binary,
+                    &model_path,
+                    None,
+                    lore_infer::Mode::Chat,
+                )
+                .map_err(|error| error.to_string())?;
+
+                let mut catalog = catalog;
+                let written = lore_extract::enrich::synthesize_topics(
+                    &server,
+                    &mut catalog,
+                    force,
+                    &mut |progress, message| {
+                        let _ = tx.send(UiEvent::ModelJob {
+                            run,
+                            progress,
+                            message: message.to_string(),
+                        });
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+
+                lore_core::write_catalog(&dir, &catalog).map_err(|error| error.to_string())?;
+                Ok(format!("{written} topic overview(s) written"))
             })();
 
             match result {

@@ -273,18 +273,21 @@ summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 ## Cross-book catalog
 
 ```bash
-lore catalog            # writes catalog/CATALOG.md, catalog.json, topics.json
-lore catalog --json     # print the catalog instead
+lore catalog                      # writes catalog/CATALOG.md, catalog.json, topics.json
+lore catalog --synthesize         # also writes cross-book topic overviews
+lore catalog --json               # print the catalog instead
 ```
 
 The catalog groups every book by subject and grade, lists its chapters with
 page ranges and summaries, and builds a topic index from chapter titles.
 Chapters that are exercises, solutions or a repeat of the book title are left
-out of the topics. No model runs: the input is `summaries.json` (or chunk
-structure when a book has no summaries yet).
+out of the topics, and spelling variants such as *Photosynthese* /
+*Fotosynthese* are merged. `--synthesize` runs the summarizer over each topic's
+chapter summaries to write a short cross-book overview into `topics.json` and
+`CATALOG.md`; the app has the same **Synthesize topics** action.
 
-The **Catalog** screen (`Ctrl/⌘ 5`) shows the same hierarchy and can rebuild it
-in place. The MCP `get_catalog` tool exposes it to agents.
+The **Catalog** screen (`Ctrl/⌘ 5`) shows the same hierarchy and can rebuild or
+synthesize it in place. The MCP `get_catalog` tool exposes it to agents.
 
 ## Vault layout
 

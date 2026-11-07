@@ -1,5 +1,5 @@
 //! Model-backed enrichment stages shared by the CLI and the desktop app:
-//! figure captions and chapter/section summaries.
+//! figure captions, chapter/section summaries and cross-book topic overviews.
 
 use lore_core::{
     Book, CoreError, Result, Stage, StageStatus, Store, SummaryRow, SummarySource, Vault,
@@ -174,6 +174,71 @@ pub fn summarize_book(
         sections: section_count,
         skipped: false,
     })
+}
+
+/// Write a cross-book overview for each catalog topic that has at least one
+/// chapter summary. Existing overviews are kept unless `force` is set.
+pub fn synthesize_topics(
+    server: &LlamaServer,
+    catalog: &mut lore_core::Catalog,
+    force: bool,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<usize> {
+    let total = catalog.topics.len().max(1);
+    let mut written = 0usize;
+
+    for (index, topic) in catalog.topics.iter_mut().enumerate() {
+        if !force && topic.synthesis.is_some() {
+            continue;
+        }
+        let Some(prompt) = topic_prompt(topic) else {
+            continue;
+        };
+
+        progress(
+            index as f32 / total as f32,
+            &format!("topic {}/{} · {}", index + 1, total, topic.name),
+        );
+
+        let text = server
+            .chat(&prompt, 280)
+            .map_err(|error| CoreError::msg(error.to_string()))?;
+        if !text.is_empty() {
+            topic.synthesis = Some(text);
+            written += 1;
+        }
+    }
+
+    progress(1.0, "topic overviews written");
+    Ok(written)
+}
+
+fn topic_prompt(topic: &lore_core::CatalogTopic) -> Option<String> {
+    let references: Vec<String> = topic
+        .books
+        .iter()
+        .filter_map(|reference| {
+            reference.summary.as_ref().map(|summary| {
+                format!(
+                    "- {} · {} (p. {}): {}",
+                    reference.book_title, reference.chapter, reference.pages, summary
+                )
+            })
+        })
+        .collect();
+
+    if references.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "Write a 3-5 sentence cross-book overview of the topic \"{}\" for a teacher's \
+         planning notes, using these chapter summaries from one or more textbooks. Say what \
+         the topic covers and how the books approach it. Do not invent facts and answer in \
+         the language of the summaries.\n\n{}",
+        topic.name,
+        references.join("\n"),
+    ))
 }
 
 fn summary_row(source: &SummarySource, text: String, model: &str) -> SummaryRow {

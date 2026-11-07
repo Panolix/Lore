@@ -142,6 +142,12 @@ enum Command {
         /// Print JSON instead of writing catalog files.
         #[arg(long)]
         json: bool,
+        /// Write cross-book topic overviews with the selected summarizer.
+        #[arg(long)]
+        synthesize: bool,
+        /// Replace existing topic overviews.
+        #[arg(long)]
+        force: bool,
     },
 
     /// Remove a correction, restoring the extracted text.
@@ -1036,7 +1042,11 @@ async fn main() -> CliResult {
             );
         }
 
-        Command::Catalog { json } => {
+        Command::Catalog {
+            json,
+            synthesize,
+            force,
+        } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let books = store.list_books()?;
@@ -1076,7 +1086,37 @@ async fn main() -> CliResult {
                 });
             }
 
-            let catalog = build_catalog(catalog_books);
+            let mut catalog = build_catalog(catalog_books);
+
+            if synthesize {
+                let config = VaultConfig::load(&vault.config_path());
+                let spec = models::by_id(&config.summarizer_model).ok_or_else(|| {
+                    format!(
+                        "selected summarizer '{}' is not in the catalog. Run: lore models list",
+                        config.summarizer_model
+                    )
+                })?;
+                let models_dir = models::default_models_dir();
+                if !spec.installed(&models_dir) {
+                    return Err(format!(
+                        "{} is not downloaded. Run: lore models pull {}",
+                        spec.id, spec.id
+                    )
+                    .into());
+                }
+                let server_bin = lore_infer::default_llama_server().ok_or(
+                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
+                )?;
+                let server =
+                    LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Chat)?;
+                let written = lore_extract::enrich::synthesize_topics(
+                    &server,
+                    &mut catalog,
+                    force,
+                    &mut |_, message| eprintln!("  {message}"),
+                )?;
+                println!("wrote {written} topic overview(s) with {}", spec.label);
+            }
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&catalog)?);

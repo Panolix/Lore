@@ -45,6 +45,9 @@ pub struct CatalogTopic {
     pub slug: String,
     pub name: String,
     pub books: Vec<TopicRef>,
+    /// Optional cross-book overview written by the summarizer.
+    #[serde(default)]
+    pub synthesis: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -145,8 +148,7 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
                 continue;
             }
 
-            let key = topic_key(&name);
-            if key.is_empty() {
+            if topic_key(&name).is_empty() {
                 continue;
             }
 
@@ -158,7 +160,10 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
                 summary: chapter.summary.clone(),
             };
 
-            if let Some(topic) = topics.iter_mut().find(|topic| topic.slug == key) {
+            if let Some(topic) = topics
+                .iter_mut()
+                .find(|topic| same_topic(&topic.name, &name))
+            {
                 if !topic.books.iter().any(|existing| {
                     existing.book_slug == book.slug && existing.chapter == chapter.title
                 }) {
@@ -166,9 +171,10 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
                 }
             } else {
                 topics.push(CatalogTopic {
-                    slug: key,
+                    slug: crate::vault::slugify(&name),
                     name,
                     books: vec![reference],
+                    synthesis: None,
                 });
             }
         }
@@ -181,6 +187,65 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     topics
+}
+
+/// Whether two chapter titles refer to the same topic. Exact normalized names,
+/// small spelling differences and strong token overlap are accepted.
+pub fn same_topic(a: &str, b: &str) -> bool {
+    let a = normalize_topic(a);
+    let b = normalize_topic(b);
+
+    if a == b {
+        return true;
+    }
+    if a.chars().count() < 4 || b.chars().count() < 4 {
+        return false;
+    }
+    if levenshtein(&a, &b) <= 2 {
+        return true;
+    }
+
+    let a_tokens: std::collections::HashSet<&str> = a.split_whitespace().collect();
+    let b_tokens: std::collections::HashSet<&str> = b.split_whitespace().collect();
+    let intersection = a_tokens.intersection(&b_tokens).count() as f32;
+    let union = a_tokens.union(&b_tokens).count().max(1) as f32;
+    intersection / union >= 0.6
+}
+
+fn normalize_topic(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.to_lowercase().chars() {
+        match ch {
+            'ä' => out.push_str("ae"),
+            'ö' => out.push_str("oe"),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            c if c.is_alphanumeric() => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            current.push(
+                (previous[j + 1] + 1)
+                    .min(current[j] + 1)
+                    .min(previous[j] + cost),
+            );
+        }
+        previous = current;
+    }
+
+    previous[b.len()]
 }
 
 /// Strip chapter numbering and skip non-topics.
@@ -347,6 +412,10 @@ pub fn render_markdown(catalog: &Catalog) -> String {
     }
     for topic in &catalog.topics {
         out.push_str(&format!("### {}\n\n", topic.name));
+        if let Some(synthesis) = &topic.synthesis {
+            out.push_str(synthesis);
+            out.push_str("\n\n");
+        }
         for reference in &topic.books {
             out.push_str(&format!(
                 "- *{}* · {} · p. {}\n",
@@ -413,6 +482,13 @@ mod tests {
             topic_name("Kapitel 2: Photosynthese").as_deref(),
             Some("Photosynthese")
         );
+    }
+
+    #[test]
+    fn spelling_variants_cluster_as_one_topic() {
+        assert!(same_topic("Photosynthese", "Fotosynthese"));
+        assert!(same_topic("Lineare Funktionen", "Lineare Funktion"));
+        assert!(!same_topic("Brüche", "Dezimalzahlen"));
     }
 
     #[test]

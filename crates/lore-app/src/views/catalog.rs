@@ -15,6 +15,12 @@ impl LoreApp {
                     .ok()
                     .flatten();
         }
+        let has_synthesis = self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.topics.iter().any(|topic| topic.synthesis.is_some()))
+            .unwrap_or(false);
+        let mut synthesize = false;
 
         egui::CentralPanel::default()
             .frame(
@@ -29,7 +35,7 @@ impl LoreApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Every book, its chapters and the topics they share. Built from summaries and chunk structure; no model is needed.",
+                                "Every book, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic.",
                             )
                             .size(theme::FONT_SMALL)
                             .color(theme::TEXT_MUTED),
@@ -46,6 +52,17 @@ impl LoreApp {
                         };
                         if ui.button(label).clicked() {
                             build = true;
+                        }
+                        if self.catalog.is_some()
+                            && ui
+                                .button(if has_synthesis {
+                                    "Regenerate overviews"
+                                } else {
+                                    "Synthesize topics"
+                                })
+                                .clicked()
+                        {
+                            synthesize = true;
                         }
                     });
                 });
@@ -142,6 +159,9 @@ impl LoreApp {
                 Ok(message) => self.set_toast(message, false),
                 Err(error) => self.set_toast(error, true),
             }
+        }
+        if synthesize {
+            self.start_catalog_synthesis(has_synthesis);
         }
         if open_folder {
             crate::app::reveal(&self.vault.root().join("catalog"));
@@ -292,6 +312,15 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic) {
                 ))
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),
+            );
+        }
+        if let Some(synthesis) = &topic.synthesis {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(synthesis)
+                    .size(theme::FONT_CAPTION)
+                    .line_height(Some(theme::FONT_CAPTION * 1.45))
+                    .color(theme::TEXT),
             );
         }
     });

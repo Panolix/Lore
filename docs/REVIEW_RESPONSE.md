@@ -126,10 +126,11 @@ disabled for Qwen3.5 (`chat_template_kwargs.enable_thinking = false`).
 
 `lore catalog` groups books by subject and grade, lists each book's chapters
 with page ranges and summaries, and derives a topic index from chapter titles
-(exercise, solution and book-overview chapters are skipped). It writes
-`catalog/catalog.json`, `topics.json` and `CATALOG.md`, and the same build is
-available from the Catalog screen. MCP exposes it as `get_catalog`. No model is
-involved; grouping is deterministic.
+with lexical clustering: exact matches, spelling variants and strong token
+overlap merge. Exercise, solution and book-overview chapters are skipped. A
+`--synthesize` pass (or the Catalog screen button) writes a cross-book topic
+overview from the chapter summaries. It writes `catalog/catalog.json`,
+`topics.json` and `CATALOG.md`; MCP exposes it as `get_catalog`.
 
 ## Accepted, not built yet
 
