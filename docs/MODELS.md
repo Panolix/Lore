@@ -75,6 +75,10 @@ alternative for that role. At app startup a selected-but-missing model is
 replaced the same way; if nothing for the role is installed, the recommendation
 stays visible so the user knows what to download.
 
+Downloads are resumable. Cancel in the Models screen keeps the `.part` file; the
+next Download, or re-running `lore models pull`, sends a `Range` request and
+continues. `lore models remove` deletes partial files as well.
+
 Models are run one at a time; 24 GB is enough for the recommended set. The
 catalog also carries 26 GB+ entries (Qwen3-VL 30B-A3B, Qwen3.5 27B,
 Qwen3-Embedding 8B) for larger cards.

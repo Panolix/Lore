@@ -143,12 +143,14 @@ pub(crate) struct JobView {
 pub(crate) enum DownloadState {
     Running,
     Done,
+    Cancelled,
     Failed(String),
 }
 
 pub(crate) struct ModelDownload {
     received: AtomicU64,
     total: AtomicU64,
+    cancel: std::sync::atomic::AtomicBool,
     state: Mutex<DownloadState>,
 }
 
@@ -157,12 +159,23 @@ impl Default for ModelDownload {
         Self {
             received: AtomicU64::new(0),
             total: AtomicU64::new(0),
+            cancel: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(DownloadState::Running),
         }
     }
 }
 
 impl ModelDownload {
+    /// Ask the download thread to stop after the current 1 MiB block. The
+    /// `.part` file is kept so the next attempt resumes.
+    pub fn cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn fraction(&self) -> f32 {
         let total = self.total.load(Ordering::Relaxed);
         if total == 0 {
@@ -1021,20 +1034,35 @@ impl LoreApp {
         }
 
         let download = Arc::new(ModelDownload::default());
+        let partial = spec.partial_bytes(&self.models_dir);
+        download.received.store(partial, Ordering::Relaxed);
+        download.total.store(
+            spec.total_size_mb().saturating_mul(1_000_000),
+            Ordering::Relaxed,
+        );
         self.downloads.insert(spec.id.to_string(), download.clone());
         let models_dir = self.models_dir.clone();
 
         std::thread::spawn(move || {
-            let result =
-                lore_core::models::download_model(spec, &models_dir, &mut |received, total| {
+            let result = lore_core::models::download_model_with_cancel(
+                spec,
+                &models_dir,
+                &mut |received, total| {
                     download.received.store(received, Ordering::Relaxed);
                     download.total.store(total, Ordering::Relaxed);
-                });
+                },
+                &download.cancel,
+            );
 
-            *download.state.lock().unwrap() = match result {
-                Ok(_) => DownloadState::Done,
-                Err(error) => DownloadState::Failed(error.to_string()),
+            let state = if download.is_cancelled() {
+                DownloadState::Cancelled
+            } else {
+                match result {
+                    Ok(_) => DownloadState::Done,
+                    Err(error) => DownloadState::Failed(error.to_string()),
+                }
             };
+            *download.state.lock().unwrap() = state;
         });
     }
 
@@ -1066,6 +1094,11 @@ impl LoreApp {
                     } else {
                         self.set_toast(format!("{id} downloaded"), false);
                     }
+                }
+                Some(DownloadState::Cancelled) => {
+                    self.downloads.remove(&id);
+                    self.select_after_download.remove(&id);
+                    self.set_toast("Download cancelled · partial file kept for resume", false);
                 }
                 Some(DownloadState::Failed(error)) => {
                     self.downloads.remove(&id);
@@ -1528,6 +1561,12 @@ impl LoreApp {
             });
 
         if confirmed {
+            if self.downloads.contains_key(spec.id) {
+                self.set_toast("Cancel the download before deleting it", true);
+                self.confirm_model_delete = None;
+                return;
+            }
+
             // Windows cannot delete a file an open child process is using, so a
             // running server for this model is stopped first.
             if self.embedding_model.as_deref() == Some(spec.id) {

@@ -22,7 +22,7 @@ local inference, and never leaves a background service running.
 | Keyword search (BM25 / FTS5) | **Working** | Book and content-type filters |
 | Embeddings | **Working** | 1024-dim vectors stored in SQLite |
 | Hybrid search (BM25 + vectors) | **Working** | Fused with reciprocal rank fusion |
-| Model manager | **Working** | 19-model catalog, hardware-aware setup, verified downloads, delete |
+| Model manager | **Working** | 19-model catalog, hardware-aware setup, cancel/resume, delete |
 | GPU inference (CUDA) | **Working** | Verified on an RTX 4090 |
 | Corrections | **Working** | CLI and visual Blocks tab; hash-guarded overlay |
 | MCP server | **Working** | Read-only, keyword search, stdio transport |
@@ -107,11 +107,11 @@ These features exist but are not finished enough to call complete:
     first hybrid query pauses for about a second;
   - switching embedding models requires re-running `lore embed`, otherwise
     search falls back to keyword results for that book.
-- **Model manager** — downloading works and is verified, installed models can be
-  deleted, and "Set up for this machine" downloads the recommended set and makes
-  it active. A selected model that is missing is replaced by the best installed
-  alternative. There is no cancel or resume yet, and the recommended set may
-  include models that are not downloaded until setup runs.
+- **Model manager** — downloading, cancel/resume, deletion and disk usage work,
+  and "Set up for this machine" downloads the recommended set and makes it
+  active. A selected model that is missing is replaced by the best installed
+  alternative. The recommended set may include models that are not downloaded
+  until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and shown in
   the app, but there is no in-app job with progress yet: generation runs from
   `lore caption`. There is also no review screen that puts the crop and the
@@ -143,7 +143,6 @@ These features exist but are not finished enough to call complete:
 - **Packaging**: installers, code signing, auto-update, `lore gc`.
 - **Polish**: light theme, localization, window position persistence,
   background embedding jobs with progress, incremental re-embedding.
-- **Model management polish**: cancel and resume, plus a per-role disk report.
 
 ---
 
@@ -153,7 +152,7 @@ Fixture vault: 2 books, 12 chunks, 2 figures, 12 embeddings.
 
 | Check | Result |
 |---|---|
-| Core tests | 42 passed |
+| Core tests | 43 passed |
 | Protocol tests | 3 passed |
 | Clippy (workspace, all targets) | Clean, and now enforced in CI with `-D warnings` |
 | `cargo fmt --check` | Clean, and now enforced in CI |
@@ -235,17 +234,15 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Model manager polish.** Cancel, resume, and a clearer
-   "installed / recommended / selected" state.
-2. **Caption and summary review in the app.** Run `lore caption` and
+1. **Caption and summary review in the app.** Run `lore caption` and
    `lore summarize` as jobs with progress, and show the source next to the
    generated text for approval.
-3. **Topic clustering and synthesis.** The catalog groups chapter titles; using
+2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.
-4. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
+3. **OCR tier.** Add PaddleOCR-VL behind the existing sidecar contract for
    scanned books. Nothing above the sidecar should change.
-5. **Packaging.** Installers, signing and a first-run experience.
+4. **Packaging.** Installers, signing and a first-run experience.
 
 ---
 

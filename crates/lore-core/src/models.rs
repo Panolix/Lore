@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -94,24 +95,42 @@ impl ModelSpec {
         self.size_mb + self.mmproj.map(|spec| spec.size_mb).unwrap_or(0)
     }
 
-    /// Bytes actually on disk for this model's files.
+    /// Bytes actually on disk for this model's files, including a partial
+    /// download.
     pub fn disk_bytes(&self, models_dir: &Path) -> u64 {
         let mut total = 0;
         for path in std::iter::once(self.path(models_dir)).chain(self.mmproj_path(models_dir)) {
             if let Ok(meta) = std::fs::metadata(&path) {
                 total += meta.len();
             }
+            if let Ok(meta) = std::fs::metadata(partial_path(&path)) {
+                total += meta.len();
+            }
         }
         total
     }
 
-    /// Delete this model's files. A file that is already gone is not an error.
+    /// Bytes already written to `.part` files for this model.
+    pub fn partial_bytes(&self, models_dir: &Path) -> u64 {
+        let mut total = 0;
+        for path in std::iter::once(self.path(models_dir)).chain(self.mmproj_path(models_dir)) {
+            if let Ok(meta) = std::fs::metadata(partial_path(&path)) {
+                total += meta.len();
+            }
+        }
+        total
+    }
+
+    /// Delete this model's files, including a partial download. A file that is
+    /// already gone is not an error.
     pub fn remove(&self, models_dir: &Path) -> std::io::Result<()> {
         for path in std::iter::once(self.path(models_dir)).chain(self.mmproj_path(models_dir)) {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+            for path in [path.clone(), partial_path(&path)] {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(())
@@ -562,8 +581,20 @@ pub fn download_model(
     models_dir: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf> {
+    download_model_with_cancel(spec, models_dir, progress, &AtomicBool::new(false))
+}
+
+/// Same as [`download_model`], but checks `cancel` between 1 MiB reads. A
+/// cancelled or interrupted download keeps its `.part` file, so the next
+/// attempt resumes from where it stopped.
+pub fn download_model_with_cancel(
+    spec: &ModelSpec,
+    models_dir: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
     let path = spec.path(models_dir);
-    download_file(spec.url, &path, spec.size_mb, progress)?;
+    download_file(spec.url, &path, spec.size_mb, progress, cancel)?;
 
     if let Some(mmproj) = spec.mmproj {
         download_file(
@@ -571,10 +602,20 @@ pub fn download_model(
             &models_dir.join(mmproj.file),
             mmproj.size_mb,
             progress,
+            cancel,
         )?;
     }
 
     Ok(path)
+}
+
+/// `foo.gguf` → `foo.gguf.part`.
+fn partial_path(path: &Path) -> PathBuf {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("bin");
+    path.with_extension(format!("{extension}.part"))
 }
 
 fn download_file(
@@ -582,8 +623,11 @@ fn download_file(
     destination: &Path,
     expected_mb: u64,
     progress: &mut dyn FnMut(u64, u64),
+    cancel: &AtomicBool,
 ) -> Result<()> {
+    let part = partial_path(destination);
     if destination.is_file() {
+        let _ = fs::remove_file(&part);
         return Ok(());
     }
 
@@ -591,29 +635,57 @@ fn download_file(
         fs::create_dir_all(parent)?;
     }
 
-    let response = ureq::get(url)
-        .set("User-Agent", "lore/0.1")
+    let mut start = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+
+    let mut request = ureq::get(url).set("User-Agent", "lore/0.1");
+    if start > 0 {
+        request = request.set("Range", &format!("bytes={start}-"));
+    }
+    let response = request
         .call()
         .map_err(|error| CoreError::msg(format!("download failed: {error}")))?;
 
-    let total = response
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
+    let (total, append) = if response.status() == 206 {
+        let total = response
+            .header("Content-Range")
+            .and_then(content_range_total)
+            .or_else(|| {
+                response
+                    .header("Content-Length")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(|length| start + length)
+            })
+            .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
+        (total, true)
+    } else {
+        // The server ignored the Range header; start over.
+        start = 0;
+        let total = response
+            .header("Content-Length")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
+        (total, false)
+    };
 
-    let extension = destination
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("bin");
-    let part = destination.with_extension(format!("{extension}.part"));
-
-    let mut file = fs::File::create(&part)?;
+    let mut file = if append {
+        fs::OpenOptions::new().append(true).open(&part)?
+    } else {
+        fs::File::create(&part)?
+    };
     let mut reader = response.into_reader();
     let mut buffer = vec![0u8; 1 << 20];
-    let mut received = 0u64;
-    let mut last_report = 0u64;
+    let mut received = start;
+    let mut last_report = start;
 
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            file.flush()?;
+            return Err(CoreError::msg(format!(
+                "download cancelled at {:.1} MB; partial file kept",
+                received as f64 / 1e6
+            )));
+        }
+
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -631,9 +703,8 @@ fn download_file(
     drop(file);
 
     if total > 0 && received != total {
-        let _ = fs::remove_file(&part);
         return Err(CoreError::msg(format!(
-            "incomplete download: {received} of {total} bytes"
+            "incomplete download: {received} of {total} bytes; partial file kept"
         )));
     }
 
@@ -641,6 +712,10 @@ fn download_file(
     fs::rename(&part, destination)?;
     progress(received, total);
     Ok(())
+}
+
+fn content_range_total(value: &str) -> Option<u64> {
+    value.rsplit('/').next()?.trim().parse().ok()
 }
 
 #[cfg(test)]
@@ -729,6 +804,24 @@ mod tests {
             best_installed(ModelRole::Embedding, 24_000, &dir).id,
             "qwen3-embedding-0.6b-q8"
         );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn partial_downloads_are_counted_and_removed() {
+        let dir = std::env::temp_dir().join(format!("lore-models-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = by_id("embeddinggemma-2-q8").unwrap();
+        let part = partial_path(&spec.path(&dir));
+
+        std::fs::write(&part, b"12345").unwrap();
+        assert_eq!(spec.partial_bytes(&dir), 5);
+        assert!(!spec.installed(&dir));
+        assert_eq!(spec.disk_bytes(&dir), 5);
+
+        spec.remove(&dir).unwrap();
+        assert!(!part.exists());
 
         std::fs::remove_dir_all(dir).ok();
     }

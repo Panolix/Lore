@@ -155,6 +155,10 @@ those models active; models already on disk are selected immediately, missing
 ones when their download finishes. If a selected model is deleted, the app
 switches to the best model still installed for that role.
 
+Downloads are resumable: the Models screen has a **Cancel** button, and an
+interrupted download keeps a `.part` file. Clicking Download again, or re-running
+`lore models pull`, continues from the saved byte instead of starting over.
+
 On a 24 GB RTX 4090 the recommended set is Qwen3-Embedding 4B, Qwen3-VL 8B,
 Qwen3.5 9B and Qwen3-Reranker 0.6B. Smaller machines fall back automatically;
 `lore models list` shows the full captioning ladder from Qwen3-VL 2B to

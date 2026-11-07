@@ -1224,6 +1224,9 @@ async fn main() -> CliResult {
                             {
                                 marks.push("not downloaded");
                             }
+                            if !spec.installed(&models_dir) && spec.partial_bytes(&models_dir) > 0 {
+                                marks.push("partial");
+                            }
                             println!(
                                 "  {:<26} {:>6} MB  {}",
                                 spec.id,
@@ -1255,6 +1258,10 @@ async fn main() -> CliResult {
                         if spec.installed(&models_dir) {
                             println!("{} already installed", spec.id);
                         } else {
+                            let partial = spec.partial_bytes(&models_dir);
+                            if partial > 0 {
+                                println!("  resuming from {:.1} MB", partial as f64 / 1e6);
+                            }
                             println!("downloading {} ({} MB)", spec.label, spec.total_size_mb());
                             let mut last = 0u64;
                             let path = models::download_model(

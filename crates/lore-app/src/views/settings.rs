@@ -270,6 +270,25 @@ impl LoreApp {
                                                                         .size(theme::FONT_MICRO)
                                                                         .color(color),
                                                                 );
+                                                                let disk: u64 =
+                                                                    lore_core::models::catalog()
+                                                                        .iter()
+                                                                        .filter(|spec| spec.role == role)
+                                                                        .map(|spec| {
+                                                                            spec.disk_bytes(&models_dir)
+                                                                        })
+                                                                        .sum();
+                                                                if disk > 0 {
+                                                                    ui.label(
+                                                                        RichText::new(
+                                                                            lore_core::models::human_bytes(
+                                                                                disk,
+                                                                            ),
+                                                                        )
+                                                                        .size(theme::FONT_MICRO)
+                                                                        .color(theme::TEXT_SOFT),
+                                                                    );
+                                                                }
                                                                 ui.label(
                                                                     RichText::new(
                                                                         spec.map(|spec| spec.label)

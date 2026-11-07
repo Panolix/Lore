@@ -187,6 +187,7 @@ impl LoreApp {
 
     fn model_card(&mut self, ui: &mut egui::Ui, spec: &'static ModelSpec, recommended: bool) {
         let installed = spec.installed(&self.models_dir);
+        let partial = spec.partial_bytes(&self.models_dir);
         let selected = models::selected(&self.vault_config, spec.role) == spec.id;
         let download = self.downloads.get(spec.id).cloned();
 
@@ -280,15 +281,38 @@ impl LoreApp {
             } else if let Some(download) = &download {
                 widgets::progress_bar(ui, download.fraction(), theme::ACCENT);
                 ui.add_space(3.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{:.1} / {:.1} MB",
-                        download.received_mb(),
-                        download.total_mb()
-                    ))
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.1} / {:.1} MB",
+                            download.received_mb(),
+                            download.total_mb()
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        download.cancel();
+                    }
+                });
+            } else if partial > 0 {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(format!(
+                            "Resume · {:.0} / {} MB",
+                            partial as f64 / 1e6,
+                            spec.total_size_mb()
+                        ))
+                        .clicked()
+                    {
+                        download_clicked = true;
+                    }
+                    ui.label(
+                        RichText::new("partial file kept")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
             } else if ui
                 .button(format!("Download · {} MB", spec.total_size_mb()))
                 .clicked()
