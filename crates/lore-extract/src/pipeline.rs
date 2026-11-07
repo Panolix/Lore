@@ -166,6 +166,7 @@ pub fn ingest(
                 job_id,
                 emit,
                 Stage::Extract,
+                &book_dir,
                 error.to_string(),
             );
         }
@@ -230,6 +231,7 @@ pub fn ingest(
                     job_id,
                     emit,
                     Stage::Extract,
+                    &book_dir,
                     message.clone(),
                 );
             }
@@ -247,7 +249,15 @@ pub fn ingest(
             Ok(status) => format!("sidecar exited with {status}: {}", stderr.trim()),
             Err(error) => format!("could not wait for sidecar: {error}; {}", stderr.trim()),
         };
-        return fail(store, book_id, job_id, emit, Stage::Extract, reason);
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            reason,
+        );
     }
 
     let _ = process.wait();
@@ -269,6 +279,7 @@ pub fn ingest(
                 job_id,
                 emit,
                 Stage::Figures,
+                &book_dir,
                 error.to_string(),
             );
         }
@@ -282,6 +293,7 @@ pub fn ingest(
                 job_id,
                 emit,
                 Stage::Figures,
+                &book_dir,
                 error.to_string(),
             );
         }
@@ -321,6 +333,7 @@ pub fn ingest(
                 job_id,
                 emit,
                 Stage::Chunk,
+                &book_dir,
                 error.to_string(),
             );
         }
@@ -333,6 +346,7 @@ pub fn ingest(
             job_id,
             emit,
             Stage::Chunk,
+            &book_dir,
             error.to_string(),
         );
     }
@@ -345,6 +359,7 @@ pub fn ingest(
                 job_id,
                 emit,
                 Stage::Chunk,
+                &book_dir,
                 error.to_string(),
             );
         }
@@ -496,11 +511,20 @@ fn fail(
     job_id: i64,
     emit: &mut dyn FnMut(PipelineEvent),
     stage: Stage,
+    book_dir: &Path,
     message: String,
 ) -> Result<i64> {
-    let _ = store.set_book_status(book_id, BookStatus::Failed);
+    // A failure after extraction still leaves a usable book; say so honestly.
+    let status = if stage == Stage::Extract {
+        BookStatus::Failed
+    } else {
+        BookStatus::Extracted
+    };
+
+    let _ = store.set_book_status(book_id, status);
     let _ = store.finish_stage(book_id, stage, StageStatus::Failed, Some(&message), None);
     let _ = store.end_job(job_id, "failed", Some(&message));
+    write_stage_manifest(store, book_id, book_dir);
     emit(PipelineEvent::Failed {
         book_id,
         message: message.clone(),

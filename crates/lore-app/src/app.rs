@@ -287,19 +287,19 @@ impl LoreApp {
                     _ => Screen::Library,
                 };
             }
-            if std::env::var("LORE_DEBUG_SELECT_FIRST").is_ok() {
-                if let Some(book) = app.books.first().map(|book| book.id) {
-                    app.select(book);
-                }
+            if std::env::var("LORE_DEBUG_SELECT_FIRST").is_ok()
+                && let Some(book) = app.books.first().map(|book| book.id)
+            {
+                app.select(book);
             }
-            if let Ok(kind) = std::env::var("LORE_DEBUG_TAB") {
-                if let Some(detail) = &mut app.detail {
-                    detail.tab = match kind.as_str() {
-                        "chunks" => DetailTab::Chunks,
-                        "figures" => DetailTab::Figures,
-                        _ => DetailTab::Text,
-                    };
-                }
+            if let Ok(kind) = std::env::var("LORE_DEBUG_TAB")
+                && let Some(detail) = &mut app.detail
+            {
+                detail.tab = match kind.as_str() {
+                    "chunks" => DetailTab::Chunks,
+                    "figures" => DetailTab::Figures,
+                    _ => DetailTab::Text,
+                };
             }
             if let Ok(query) = std::env::var("LORE_DEBUG_QUERY") {
                 app.screen = Screen::Search;
@@ -325,11 +325,11 @@ impl LoreApp {
         match self.store.list_books() {
             Ok(books) => {
                 self.books = books;
-                if let Some(id) = self.selected {
-                    if !self.books.iter().any(|book| book.id == id) {
-                        self.selected = None;
-                        self.detail = None;
-                    }
+                if let Some(id) = self.selected
+                    && !self.books.iter().any(|book| book.id == id)
+                {
+                    self.selected = None;
+                    self.detail = None;
                 }
             }
             Err(error) => self.set_toast(error.to_string(), true),
@@ -603,6 +603,11 @@ impl LoreApp {
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+            self.set_toast("Wait for running jobs before switching vaults", true);
+            return;
+        }
+
         match Vault::open(&root) {
             Ok(vault) => match Store::open(vault.db_path()) {
                 Ok(store) => {
@@ -687,6 +692,9 @@ impl LoreApp {
             let mut consumed = false;
             if let Some(detail) = &mut self.detail {
                 if detail.open_figure.take().is_some() {
+                    consumed = true;
+                } else if detail.editing {
+                    detail.editing = false;
                     consumed = true;
                 }
             }
@@ -1002,10 +1010,10 @@ impl LoreApp {
     fn draw_toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|input| input.time);
 
-        if let Some(toast) = &mut self.toast {
-            if toast.expires_at == f64::MAX {
-                toast.expires_at = now + 4.5;
-            }
+        if let Some(toast) = &mut self.toast
+            && toast.expires_at == f64::MAX
+        {
+            toast.expires_at = now + 4.5;
         }
 
         let Some(toast) = &self.toast else {

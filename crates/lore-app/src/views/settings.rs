@@ -507,13 +507,12 @@ impl LoreApp {
             self.rebuild_index();
         }
 
-        if change_vault {
-            if let Some(root) = rfd::FileDialog::new()
+        if change_vault
+            && let Some(root) = rfd::FileDialog::new()
                 .set_title("Choose a vault folder")
                 .pick_folder()
-            {
-                self.switch_vault(root);
-            }
+        {
+            self.switch_vault(root);
         }
         if reveal_vault {
             crate::app::reveal(self.vault.root());

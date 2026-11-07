@@ -64,6 +64,7 @@ impl LoreServer {
         let books = store.list_books().map_err(store_error)?;
 
         let payload = json!({
+            "vault": self.vault.root().display().to_string(),
             "count": books.len(),
             "books": books.iter().map(|book| json!({
                 "slug": book.slug,
@@ -85,6 +86,10 @@ impl LoreServer {
         description = "Search the teaching-material vault. Returns ranked passages with book, section, pages, type and chunk_id. Follow up with get_chunk for the full text."
     )]
     fn search(&self, Parameters(args): Parameters<SearchArgs>) -> Result<String, ErrorData> {
+        if args.query.trim().is_empty() {
+            return Err(ErrorData::invalid_params("query must not be empty", None));
+        }
+
         let store = self
             .store
             .lock()
@@ -188,7 +193,7 @@ impl LoreServer {
 
         let payload = json!({
             "chunk_id": args.chunk_id,
-            "related": chunks[start..end].iter().map(|chunk| json!({
+            "related": chunks[start..end].iter().filter(|chunk| chunk.chunk_id != args.chunk_id).map(|chunk| json!({
                 "chunk_id": chunk.chunk_id,
                 "section": chunk.section,
                 "pages": chunk.pages,
@@ -214,6 +219,7 @@ impl LoreServer {
         };
 
         let path = self.vault.book_dir(&slug).join(&figure.path);
+        let exists = path.is_file();
         let path = path
             .display()
             .to_string()
@@ -229,6 +235,7 @@ impl LoreServer {
             "ai_generated": figure.ai_generated,
             "reviewed": figure.reviewed,
             "path": path,
+            "exists": exists,
             "note": "The printed caption is authoritative. No AI description exists yet."
         });
 

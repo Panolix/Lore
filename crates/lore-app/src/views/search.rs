@@ -45,7 +45,7 @@ impl LoreApp {
                 ui.add_space(12.0);
 
                 ui.horizontal(|ui| {
-                    let width = ((ui.available_width() - 116.0).min(780.0)).max(220.0);
+                    let width = (ui.available_width() - 116.0).clamp(220.0, 780.0);
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.search.query)
                             .hint_text("Brüche mit gemeinsamem Nenner…")
@@ -192,11 +192,10 @@ impl LoreApp {
                         Vec2::new(ui.available_width(), height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            if let Some(index) = selected {
-                                if let Some(hit) = self.search.hits.get(index) {
+                            if let Some(index) = selected
+                                && let Some(hit) = self.search.hits.get(index) {
                                     hit_context(ui, hit, &mut copy);
                                 }
-                            }
                         },
                     );
                 });

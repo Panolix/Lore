@@ -160,8 +160,8 @@ async fn main() -> CliResult {
             }
 
             println!(
-                "{:<28} {:>6} {:>7} {:>7}  {:<10} {}",
-                "SLUG", "PAGES", "CHUNKS", "FIGURES", "STATUS", "TITLE"
+                "{:<28} {:>6} {:>7} {:>7}  {:<10} TITLE",
+                "SLUG", "PAGES", "CHUNKS", "FIGURES", "STATUS"
             );
             for book in books {
                 let slug: String = book.slug.chars().take(28).collect();
@@ -221,6 +221,7 @@ async fn main() -> CliResult {
                     hit.pages,
                     hit.kind
                 );
+                println!("    id   {}", hit.chunk_id);
                 println!("    {location}");
                 println!("    {}", hit.snippet.replace('\n', " "));
                 println!();
@@ -317,14 +318,14 @@ async fn main() -> CliResult {
                 }
             }
 
-            if let Some(minimum) = min_recall {
-                if report.recall_at_5 < minimum {
-                    eprintln!(
-                        "recall@5 {:.2} is below the required {:.2}",
-                        report.recall_at_5, minimum
-                    );
-                    std::process::exit(2);
-                }
+            if let Some(minimum) = min_recall
+                && report.recall_at_5 < minimum
+            {
+                eprintln!(
+                    "recall@5 {:.2} is below the required {:.2}",
+                    report.recall_at_5, minimum
+                );
+                std::process::exit(2);
             }
         }
 
@@ -389,10 +390,10 @@ fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::E
         return Ok(Vault::open(path)?);
     }
     let config = AppConfig::load();
-    if let Some(path) = config.vault {
-        if path.exists() {
-            return Ok(Vault::open(path)?);
-        }
+    if let Some(path) = config.vault
+        && path.exists()
+    {
+        return Ok(Vault::open(path)?);
     }
     Ok(Vault::open(default_vault_root())?)
 }

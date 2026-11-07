@@ -415,18 +415,17 @@ pub fn library_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respo
         theme::TEXT,
     );
 
-    let meta = format!(
-        "{}{}{}",
-        if book.subject.is_empty() {
-            "—".to_string()
-        } else {
-            book.subject.clone()
-        },
-        book.grade
-            .map(|grade| format!("  ·  Grade {grade}"))
-            .unwrap_or_default(),
-        format!("  ·  {}", book.language.to_uppercase()),
-    );
+    let subject = if book.subject.is_empty() {
+        "—".to_string()
+    } else {
+        book.subject.clone()
+    };
+    let grade = book
+        .grade
+        .map(|grade| format!("  ·  Grade {grade}"))
+        .unwrap_or_default();
+    let meta = format!("{subject}{grade}  ·  {}", book.language.to_uppercase());
+
     ui.painter().text(
         Pos2::new(rect.left() + 14.0, rect.center().y + 10.0),
         Align2::LEFT_CENTER,

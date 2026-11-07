@@ -304,10 +304,10 @@ fn chunks_tab(ui: &mut Ui, detail: &mut crate::app::Detail, copy: &mut Option<St
             Vec2::new(ui.available_width(), height),
             Layout::top_down(Align::Min),
             |ui| {
-                if let Some(index) = selected {
-                    if let Some(chunk) = detail.chunks.get(index) {
-                        chunk_detail(ui, chunk, copy);
-                    }
+                if let Some(index) = selected
+                    && let Some(chunk) = detail.chunks.get(index)
+                {
+                    chunk_detail(ui, chunk, copy);
                 }
             },
         );
@@ -668,7 +668,7 @@ fn figure_modal(
         .show(ctx, |ui| {
             if let Some(texture) = texture {
                 let size = texture.size_vec2();
-                let scale = (ui.available_width() / size.x).min(1.0).max(0.2);
+                let scale = (ui.available_width() / size.x).clamp(0.2, 1.0);
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(
                     texture.id(),
                     size * scale,
