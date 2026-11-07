@@ -15,7 +15,7 @@ local inference, and never leaves a background service running.
 
 | Area | State | Notes |
 |---|---|---|
-| Desktop app (Rust + egui) | **Working** | Library, book detail, search, catalog, jobs, settings, models |
+| Desktop app (Rust + egui) | **Working** | Library, book detail, search, catalog, review, jobs, settings, models |
 | PDF ingestion | **Working** | Digital PDFs through a PyMuPDF sidecar |
 | Text, block and figure extraction | **Working** | Blocks keep page, bounding box and reading order |
 | Chunking | **Working** | Page ranges, exercise/solution classification |
@@ -30,6 +30,7 @@ local inference, and never leaves a background service running.
 | Reranking | **Working** | Top 30 candidates scored by Qwen3-Reranker 0.6B |
 | Figure captioning | **Working** | CLI stage with Qwen3-VL 8B, writes `ai_generated` descriptions |
 | Chapter/section summaries | **Working** | Qwen3.5 9B; chapter overviews built from section summaries |
+| Review queue | **Working** | Approve/edit AI captions and summaries in one screen |
 | Cross-book catalog / topic index | **Working** | `catalog.json`, `topics.json`, `CATALOG.md`; Catalog screen and MCP tool |
 | OCR / scanned PDFs | **Not started** | PyMuPDF text layer only |
 | Packaging and installers | **Not started** | Icons and desktop file exist |
@@ -75,9 +76,11 @@ You can run the whole loop on a normal digital PDF:
    lists their chapters, and derives a topic index from chapter titles into
    `catalog/`. The Catalog screen (`Ctrl/⌘ 5`) shows and rebuilds it without a
    model.
-9. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
-   `get_chunk`, `get_related`, `get_figure`, `get_summaries` and `get_catalog`
-   over MCP stdio.
+9. **Review AI text** — the Review screen (`Ctrl/⌘ 6`) collects every unapproved
+   caption and summary with Approve, Edit and Open source actions.
+10. **Let an agent use it** — `lore serve` exposes `list_books`, `search`,
+    `get_chunk`, `get_related`, `get_figure`, `get_summaries` and `get_catalog`
+    over MCP stdio.
 
 ### The important guarantee
 
@@ -115,12 +118,12 @@ These features exist but are not finished enough to call complete:
   alternative. The recommended set may include models that are not downloaded
   until setup runs.
 - **Captions** — generated captions are stored in `figures.json` and can be
-  produced from the Figures tab or `lore caption`. The figure modal can approve
-  or edit one description at a time; there is no bulk review queue or diff view,
-  and a running job cannot be cancelled.
+  produced from the Figures tab or `lore caption`. The figure modal and Review
+  queue can approve or edit one description at a time; there is no diff view or
+  edit history, and a running job cannot be cancelled.
 - **Summaries** — stored in `summaries.json` and produced from the Summaries tab
-  or `lore summarize`; each card can be approved or edited inline, but there is
-  no bulk review queue or diff view.
+  or `lore summarize`; each card and the Review queue can approve or edit it
+  inline, but there is no diff view or edit history.
 - **Catalog** — topics are grouped from chapter titles and skip exercise or
   solution chapters. There is no embedding-based clustering, manual topic
   editing, or per-topic synthesis yet.
@@ -236,9 +239,8 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
 
 In order of value per unit of work:
 
-1. **Bulk review queue and diff for generated text.** Captions and summaries can
-   be approved or edited one at a time; a queue that shows unreviewed items and
-   the AI/original difference is the next step.
+1. **Diff and history for generated text.** The Review queue covers approval;
+   showing the AI draft beside the edited text, with undo, is the next step.
 2. **Topic clustering and synthesis.** The catalog groups chapter titles; using
    embeddings or the summarizer to merge near-duplicate topics and write a
    cross-book topic page is the next quality step.

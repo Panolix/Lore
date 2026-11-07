@@ -1,0 +1,344 @@
+use egui::{Align, Layout, RichText, ScrollArea};
+
+use crate::app::{DetailTab, LoreApp, ReviewItem, ReviewKind, Screen};
+use crate::theme;
+use crate::widgets;
+
+enum Action {
+    Refresh,
+    Approve(ReviewItem),
+    Edit(ReviewItem),
+    Save(ReviewItem, String),
+    Cancel,
+    Open(ReviewItem),
+}
+
+impl LoreApp {
+    /// Collect every AI-generated caption or summary that has not been reviewed.
+    pub(crate) fn refresh_review(&mut self) {
+        let mut items = Vec::new();
+
+        for book in &self.books {
+            let base = self.vault.book_dir(&book.slug);
+
+            if let Ok(figures) = lore_core::read_figures(&base.join("figures.json")) {
+                for figure in figures {
+                    if !figure.ai_generated || figure.reviewed {
+                        continue;
+                    }
+                    let Some(caption) = figure.caption else {
+                        continue;
+                    };
+                    items.push(ReviewItem {
+                        kind: ReviewKind::Figure,
+                        key: format!("figure:{}:{}", book.slug, figure.figure_id),
+                        book_id: book.id,
+                        book_title: book.title.clone(),
+                        ref_id: figure.figure_id.clone(),
+                        title: format!("Figure {}", figure.figure_id),
+                        badge: "figure".to_string(),
+                        pages: figure.page.to_string(),
+                        order: figure.page,
+                        text: caption,
+                        image: Some(base.join(&figure.path)),
+                    });
+                }
+            }
+
+            if let Ok(summaries) = lore_core::read_summaries(&base.join("summaries.json")) {
+                for row in summaries {
+                    if !row.ai_generated || row.reviewed || row.text.trim().is_empty() {
+                        continue;
+                    }
+                    items.push(ReviewItem {
+                        kind: ReviewKind::Summary,
+                        key: format!("summary:{}:{}", book.slug, row.id),
+                        book_id: book.id,
+                        book_title: book.title.clone(),
+                        ref_id: row.id.clone(),
+                        title: row.title.clone(),
+                        badge: row.level.clone(),
+                        pages: row.pages.clone(),
+                        order: page_start(&row.pages),
+                        text: row.text,
+                        image: None,
+                    });
+                }
+            }
+        }
+
+        items.sort_by(|a, b| {
+            a.book_title
+                .to_lowercase()
+                .cmp(&b.book_title.to_lowercase())
+                .then(a.order.cmp(&b.order))
+                .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+
+        self.review_editing = None;
+        self.review_items = Some(items);
+    }
+
+    pub(crate) fn review_view(&mut self, ctx: &egui::Context) {
+        let mut action = None;
+
+        if self.review_items.is_none() {
+            self.refresh_review();
+        }
+        let items = self.review_items.clone().unwrap_or_default();
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Review").size(theme::FONT_DISPLAY).strong());
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(
+                                "AI-generated captions and summaries that have not been approved. Approve, edit, or open the source.",
+                            )
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Refresh").clicked() {
+                            action = Some(Action::Refresh);
+                        }
+                        widgets::pill(
+                            ui,
+                            &format!("{} open", items.len()),
+                            if items.is_empty() {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::AMBER
+                            },
+                            theme::PANEL,
+                        );
+                    });
+                });
+
+                ui.add_space(14.0);
+
+                if items.is_empty() {
+                    widgets::empty_state(
+                        ui,
+                        "Nothing to review",
+                        "Generated captions and summaries appear here until they are approved.",
+                    );
+                    return;
+                }
+
+                ScrollArea::vertical()
+                    .id_salt("review-queue")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for item in &items {
+                            review_card(ui, ctx, self, item, &mut action);
+                            ui.add_space(10.0);
+                        }
+                    });
+            });
+
+        let Some(action) = action else {
+            return;
+        };
+
+        match action {
+            Action::Refresh => {
+                self.review_items = None;
+            }
+            Action::Approve(item) => {
+                let Some(book) = self
+                    .books
+                    .iter()
+                    .find(|book| book.id == item.book_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let result = match item.kind {
+                    ReviewKind::Figure => self
+                        .approve_figure(&book, &item.ref_id)
+                        .map(|_| "Figure description approved"),
+                    ReviewKind::Summary => self
+                        .review_summary_file(&book, &item.ref_id, None)
+                        .map(|_| "Summary approved"),
+                };
+                match result {
+                    Ok(message) => {
+                        self.review_items = None;
+                        self.set_toast(message, false);
+                    }
+                    Err(error) => self.set_toast(error, true),
+                }
+            }
+            Action::Edit(item) => {
+                self.review_editing = Some(item.key.clone());
+                self.review_draft = item.text.clone();
+            }
+            Action::Save(item, text) => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    self.set_toast("Text cannot be empty", true);
+                    return;
+                }
+                let Some(book) = self
+                    .books
+                    .iter()
+                    .find(|book| book.id == item.book_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let result = match item.kind {
+                    ReviewKind::Figure => self
+                        .save_figure_text(&book, &item.ref_id, &text)
+                        .map(|_| "Figure description saved"),
+                    ReviewKind::Summary => self
+                        .review_summary_file(&book, &item.ref_id, Some(&text))
+                        .map(|_| "Summary saved"),
+                };
+                match result {
+                    Ok(message) => {
+                        self.review_editing = None;
+                        self.review_items = None;
+                        self.set_toast(message, false);
+                    }
+                    Err(error) => self.set_toast(error, true),
+                }
+            }
+            Action::Cancel => {
+                self.review_editing = None;
+            }
+            Action::Open(item) => {
+                self.screen = Screen::Library;
+                self.selected = Some(item.book_id);
+                self.select(item.book_id);
+                if let Some(detail) = &mut self.detail {
+                    match item.kind {
+                        ReviewKind::Figure => {
+                            detail.tab = DetailTab::Figures;
+                            detail.open_figure = Some(item.ref_id.clone());
+                        }
+                        ReviewKind::Summary => {
+                            detail.tab = DetailTab::Summaries;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn review_card(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    app: &mut LoreApp,
+    item: &ReviewItem,
+    action: &mut Option<Action>,
+) {
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width().min(1000.0));
+
+        ui.horizontal(|ui| {
+            let (label, fg) = match item.kind {
+                ReviewKind::Figure => ("figure", theme::PURPLE),
+                ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
+            };
+            widgets::pill(ui, label, fg, theme::PANEL_ELEVATED);
+            ui.label(
+                RichText::new(&item.title)
+                    .size(theme::FONT_BODY + 0.5)
+                    .strong(),
+            );
+            ui.label(
+                RichText::new(format!("{} · p. {}", item.book_title, item.pages))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+            );
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Open source").clicked() {
+                    *action = Some(Action::Open(item.clone()));
+                }
+                if ui.button("Edit").clicked() {
+                    *action = Some(Action::Edit(item.clone()));
+                }
+                if ui.button("Approve").clicked() {
+                    *action = Some(Action::Approve(item.clone()));
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        let editing = app.review_editing.as_deref() == Some(item.key.as_str());
+        match (&item.image, editing) {
+            (Some(path), _) => {
+                let texture = app.images.get(ctx, path, 360);
+                ui.horizontal_top(|ui| {
+                    if let Some(texture) = texture {
+                        let size = texture.size_vec2();
+                        let scale = (200.0 / size.x).min(130.0 / size.y).min(1.0);
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                            texture.id(),
+                            size * scale,
+                        )));
+                        ui.add_space(8.0);
+                    }
+                    ui.vertical(|ui| {
+                        review_body(ui, app, item, editing, action);
+                    });
+                });
+            }
+            (None, _) => {
+                review_body(ui, app, item, editing, action);
+            }
+        }
+    });
+}
+
+fn review_body(
+    ui: &mut egui::Ui,
+    app: &mut LoreApp,
+    item: &ReviewItem,
+    editing: bool,
+    action: &mut Option<Action>,
+) {
+    if editing {
+        ui.add(
+            egui::TextEdit::multiline(&mut app.review_draft)
+                .desired_rows(5)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                *action = Some(Action::Save(item.clone(), app.review_draft.clone()));
+            }
+            if ui.button("Cancel").clicked() {
+                *action = Some(Action::Cancel);
+            }
+        });
+    } else {
+        ui.label(
+            RichText::new(&item.text)
+                .size(theme::FONT_SMALL)
+                .line_height(Some(theme::FONT_SMALL * 1.45))
+                .color(theme::TEXT),
+        );
+    }
+}
+
+fn page_start(pages: &str) -> u32 {
+    pages
+        .split('-')
+        .next()
+        .and_then(|page| page.trim().parse().ok())
+        .unwrap_or(0)
+}

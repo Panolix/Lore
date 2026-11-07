@@ -240,7 +240,8 @@ what is visible: labels, values, and what a teacher would use the figure for.
 The MCP `get_figure` tool returns the description with a verification note. The
 same job runs from the **Figures** tab with progress in **Jobs**. Click a crop
 to read the description, **Approve** it, or **Edit** the text; the result is
-stored back in `figures.json` with `reviewed: true`.
+stored back in `figures.json` with `reviewed: true`. Unreviewed descriptions also
+appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 The model ladder is hardware-aware: Qwen3-VL 2B on CPU, 4B on small GPUs,
 Gemma 4 12B for natural German, Qwen3-VL 8B on a 24 GB card, and
@@ -262,7 +263,8 @@ model in one piece. `enable_thinking` is disabled for Qwen3.5, so the file
 contains the answer rather than reasoning traces. The app's **Summaries** tab
 shows the hierarchy and runs the same job with progress in **Jobs**, and the MCP
 `get_summaries` tool exposes it to agents. Each card has **Approve** and
-**Edit** actions; reviewed state is stored in `summaries.json`.
+**Edit** actions; reviewed state is stored in `summaries.json`. Unreviewed
+summaries also appear in the **Review** screen (`Ctrl/⌘ 6`).
 
 ## Cross-book catalog
 
@@ -355,8 +357,8 @@ scans; nothing above the sidecar changes.
 - Table numbers use the monospace face so columns align.
 - Reading panes are capped at a comfortable measure (~760 px) instead of running
   the full width of the window.
-- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3/4/5`
-  library, jobs, settings, models, catalog, `↑/↓` browse books, `Esc` close.
+- Keyboard: `Ctrl/⌘ K` search, `Ctrl/⌘ O` add a book, `Ctrl/⌘ 1/2/3/4/5/6`
+  library, jobs, settings, models, catalog, review, `↑/↓` browse books, `Esc` close.
 - Custom-painted rows expose accessibility labels through AccessKit.
 - **Readability floor**: 11.5 px at the default 115% UI scale; body text 14 px.
   No label is smaller than that. Text colours meet the 4.5:1 contrast minimum
@@ -370,6 +372,9 @@ scans; nothing above the sidecar changes.
 - **Layout**: 24 px page margins, an 8 px spacing grid, and a reading measure
   cap. The library sidebar appears only in the book-detail view; the overview is
   the full-width table.
+- **Review screen** (`Ctrl/⌘ 6`): one queue for every AI caption or summary that
+  has not been approved, ordered by book and page, with Approve, Edit and Open
+  source actions.
 
 ## Platform notes
 

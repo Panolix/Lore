@@ -43,8 +43,30 @@ pub(crate) enum Screen {
     Jobs,
     Search,
     Catalog,
+    Review,
     Models,
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewKind {
+    Figure,
+    Summary,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReviewItem {
+    pub kind: ReviewKind,
+    pub key: String,
+    pub book_id: i64,
+    pub book_title: String,
+    pub ref_id: String,
+    pub title: String,
+    pub badge: String,
+    pub pages: String,
+    pub order: u32,
+    pub text: String,
+    pub image: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -316,6 +338,9 @@ pub struct LoreApp {
     pub(crate) detail: Option<Detail>,
     pub(crate) screen: Screen,
     pub(crate) catalog: Option<lore_core::Catalog>,
+    pub(crate) review_items: Option<Vec<ReviewItem>>,
+    pub(crate) review_editing: Option<String>,
+    pub(crate) review_draft: String,
     pub(crate) sort_by: SortBy,
     pub(crate) settings_section: SettingsSection,
     pub(crate) filter: String,
@@ -416,6 +441,9 @@ impl LoreApp {
             detail: None,
             screen: Screen::Library,
             catalog: None,
+            review_items: None,
+            review_editing: None,
+            review_draft: String::new(),
             sort_by: SortBy::Recent,
             settings_section: SettingsSection::Vault,
             filter: String::new(),
@@ -461,6 +489,7 @@ impl LoreApp {
                     "settings" => Screen::Settings,
                     "search" => Screen::Search,
                     "catalog" => Screen::Catalog,
+                    "review" => Screen::Review,
                     "models" => Screen::Models,
                     _ => Screen::Library,
                 };
@@ -1103,12 +1132,10 @@ impl LoreApp {
         Ok(())
     }
 
-    /// Approve a summary, or replace its text and approve it. `text == None`
-    /// keeps the generated text.
-    pub(crate) fn review_summary(
+    /// Approve a summary in the vault, or replace its text and approve it.
+    pub(crate) fn review_summary_file(
         &mut self,
         book: &Book,
-        detail: &mut Detail,
         id: &str,
         text: Option<&str>,
     ) -> Result<(), String> {
@@ -1118,8 +1145,21 @@ impl LoreApp {
             return Err("summary not found".to_string());
         }
         write_summaries(&path, &rows).map_err(|error| error.to_string())?;
-        lore_core::apply_review(&mut detail.summaries, id, text);
         let _ = self.build_catalog_from_vault();
+        Ok(())
+    }
+
+    /// Approve a summary, or replace its text and approve it. `text == None`
+    /// keeps the generated text.
+    pub(crate) fn review_summary(
+        &mut self,
+        book: &Book,
+        detail: &mut Detail,
+        id: &str,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        self.review_summary_file(book, id, text)?;
+        lore_core::apply_review(&mut detail.summaries, id, text);
         Ok(())
     }
 
@@ -1492,8 +1532,8 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, escape) =
-            ctx.input_mut(|input| {
+        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
+            .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
                     input.consume_key(Modifiers::COMMAND, Key::K),
@@ -1502,6 +1542,7 @@ impl LoreApp {
                     input.consume_key(Modifiers::COMMAND, Key::Num4),
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
                     input.consume_key(Modifiers::COMMAND, Key::Num5),
+                    input.consume_key(Modifiers::COMMAND, Key::Num6),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -1535,6 +1576,10 @@ impl LoreApp {
         if catalog {
             self.screen = Screen::Catalog;
             self.catalog = None;
+        }
+        if review {
+            self.screen = Screen::Review;
+            self.review_items = None;
         }
         if escape {
             let mut consumed = false;
@@ -1782,6 +1827,11 @@ impl LoreApp {
                             format!("Catalog  {}5", mod_key()),
                         ),
                         (
+                            Icon::Review,
+                            Screen::Review,
+                            format!("Review  {}6", mod_key()),
+                        ),
+                        (
                             Icon::Models,
                             Screen::Models,
                             format!("Models  {}4", mod_key()),
@@ -1794,6 +1844,7 @@ impl LoreApp {
                         {
                             self.screen = screen;
                             self.catalog = None;
+                            self.review_items = None;
                             if screen == Screen::Search {
                                 self.focus_search = true;
                             }
@@ -2047,6 +2098,7 @@ impl LoreApp {
             Screen::Jobs => self.jobs_view(ctx),
             Screen::Search => self.search_view(ctx),
             Screen::Catalog => self.catalog_view(ctx),
+            Screen::Review => self.review_view(ctx),
             Screen::Models => self.models_view(ctx),
             Screen::Settings => self.settings_view(ctx),
         }
