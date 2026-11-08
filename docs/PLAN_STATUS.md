@@ -53,8 +53,10 @@ tree and covered by tests where the test can run without a model or a real book.
 
 ## Phase 2 — real material
 
-- [ ] Extraction bake-off: PyMuPDF vs Docling; Tesseract vs Docling OCR vs
-      PaddleOCR-VL.
+- [x] Docling bake-off on three real pages (two-column exercise, grammar table,
+      dictionary); see `docs/EXTRACTION_BAKEOFF.md`. Tesseract remains the
+      default because Docling is slower on CPU and worse on dense dictionaries.
+- [ ] PaddleOCR-VL and GPU-backed Docling on the same pages.
 - [ ] Spread splitting; the health report flags possible spreads.
 - [x] Exercise labels, solution links and unit-level printed pages (when the
       text or margin OCR provides them).

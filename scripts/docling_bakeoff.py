@@ -1,0 +1,60 @@
+"""Run Docling on selected pages so its layout can be compared with Tesseract.
+
+This is a research helper, not part of the Lore sidecar. Use a separate
+environment because Docling pulls in PyTorch and layout/OCR models:
+
+    python -m venv .venv-docling
+    .venv-docling\Scripts\python -m pip install docling
+    .venv-docling\Scripts\python scripts\docling_bakeoff.py \
+        --pdf book.pdf --pages 18,158,208 --out bakeoff
+
+The output is Markdown with Docling's tables and figures. Compare it with the
+same pages in the vault's book.md; keep Tesseract as the default when Docling
+is slower or loses a dense dictionary's line structure.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pymupdf
+from docling.document_converter import DocumentConverter
+
+
+def parse_pages(value: str) -> list[int]:
+    pages = [int(part.strip()) for part in value.split(",") if part.strip()]
+    if not pages or any(page < 1 for page in pages):
+        raise argparse.ArgumentTypeError("pages must be 1-based numbers")
+    return pages
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pdf", required=True, type=Path)
+    parser.add_argument("--pages", required=True, type=parse_pages)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+
+    if not args.pdf.is_file():
+        raise SystemExit(f"PDF not found: {args.pdf}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    subset = args.out / "selected-pages.pdf"
+
+    source = pymupdf.open(args.pdf)
+    selected = pymupdf.open()
+    for page in args.pages:
+        if page > source.page_count:
+            raise SystemExit(f"page {page} is beyond {source.page_count}")
+        selected.insert_pdf(source, from_page=page - 1, to_page=page - 1)
+    selected.save(subset)
+
+    result = DocumentConverter().convert(subset)
+    markdown = result.document.export_to_markdown()
+    output = args.out / "docling.md"
+    output.write_text(markdown, encoding="utf-8")
+    print(f"pages {args.pages} -> {output} ({len(markdown)} characters)")
+
+
+if __name__ == "__main__":
+    main()
