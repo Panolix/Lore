@@ -257,6 +257,16 @@ def compact_table(text: str) -> str:
 TABLE_CHUNK_CHARS = 1800
 
 
+def needs_tesseract_fallback(blocks: list[dict], threshold: int = 40) -> bool:
+    """True when an extractor returned (almost) no text for a page.
+
+    Docling's layout model drops the three dense glossary columns on some
+    pages. A page below the same 40-character threshold the health report uses
+    is retried with Tesseract instead of being stored empty.
+    """
+    return sum(len(block.get("text", "")) for block in blocks) < threshold
+
+
 def split_table_text(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[str]:
     """Split a Markdown table into row groups that keep the header.
 
@@ -1107,17 +1117,19 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     if args.figures:
         (out / "figures").mkdir(parents=True, exist_ok=True)
 
-    tesseract: str | None = None
+    tesseract: str | None = find_tesseract()
     tessdata: Path | None = None
+    ocr_language = args.ocr_language
+    if tesseract is not None:
+        tessdata, available = pick_tessdata(tesseract, args.ocr_language)
+        ocr_language = pick_ocr_language(args.ocr_language, available)
     if args.ocr_engine == "tesseract":
-        tesseract = find_tesseract()
         if tesseract is None:
             emit(
                 event="error",
                 message="Docling's Tesseract OCR needs the Tesseract binary",
             )
             return 3
-        tessdata, _available = pick_tessdata(tesseract, args.ocr_language)
         args.tesseract = tesseract
         args.tessdata = str(tessdata) if tessdata else None
 
@@ -1141,6 +1153,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     pages: list[dict] = []
     rendered = 0
     ocr_pages = 0
+    fallback_pages = 0
     for index in range(first_page, last_page + 1):
         page = doc[index - 1]
         height = float(page.rect.height)
@@ -1168,6 +1181,41 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     }
                 )
 
+        # Docling sometimes returns nothing for a dense page (its layout model
+        # drops the three glossary columns). Never let that page lose its text:
+        # fall back to Tesseract for that page only.
+        classified = True
+        confidence = None
+        ocr_dpi = None
+        if (
+            args.ocr
+            and tesseract is not None
+            and needs_tesseract_fallback(blocks)
+        ):
+            docling_chars = sum(len(block["text"]) for block in blocks)
+            ocr_dpi = recommended_ocr_dpi(page, args.ocr_dpi)
+            ocr_blocks, confidence = tesseract_ocr_blocks(
+                page,
+                ocr_dpi,
+                ocr_language,
+                tesseract,
+                args.ocr_psm,
+                tessdata,
+            )
+            if ocr_blocks:
+                blocks = ocr_blocks
+                classified = False
+                fallback_pages += 1
+                emit(
+                    event="warn",
+                    page=index,
+                    code="docling_no_text",
+                    message=(
+                        f"page {index}: Docling found {docling_chars} characters; "
+                        "used Tesseract for this page"
+                    ),
+                )
+
         try:
             printed_page = page.get_label()
         except Exception:  # noqa: BLE001
@@ -1186,15 +1234,17 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "page": index,
                 "printed_page": printed_page or None,
                 "printed_from_pdf": printed_from_pdf,
-                "ocr_confidence": None,
-                "ocr_dpi": None,
+                "ocr_confidence": confidence,
+                "ocr_dpi": ocr_dpi,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(height, 1),
                 "ocr": ocr_used,
                 # Docling labels are already meaningful; do not re-guess them
-                # from font sizes or numbered-text heuristics.
-                "classified": True,
+                # from font sizes or numbered-text heuristics. A Tesseract
+                # fallback page has no labels, so it goes through the normal
+                # OCR classifier.
+                "classified": classified,
             }
         )
 
@@ -1202,6 +1252,17 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             pixmap = page.get_pixmap(dpi=args.dpi, alpha=False)
             pixmap.save(page_dir / f"page-{index:04d}.png")
             rendered += 1
+
+    if fallback_pages:
+        emit(
+            event="warn",
+            page=None,
+            code="docling_fallback",
+            message=(
+                f"{fallback_pages} page(s) had no Docling text; "
+                "Tesseract extracted them instead"
+            ),
+        )
 
     return _finalize(
         ExtractRun(
@@ -1225,9 +1286,13 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             sizes=[],
             rendered=rendered,
             ocr_pages=ocr_pages,
-            ocr_backend="docling" if ocr_pages else None,
-            ocr_language=args.ocr_language,
-            ocr_language_available=True,
+            ocr_backend=(
+                "docling+tesseract"
+                if fallback_pages
+                else ("docling" if ocr_pages else None)
+            ),
+            ocr_language=ocr_language,
+            ocr_language_available=ocr_language == args.ocr_language,
             ocr_tessdata=tessdata,
         )
     )

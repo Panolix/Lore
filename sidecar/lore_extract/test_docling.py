@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lore_extract import docling_backend  # noqa: E402
 from lore_extract.main import (  # noqa: E402
     compact_table,
+    needs_tesseract_fallback,
     pick_extractor,
     split_table_text,
 )
@@ -51,6 +52,20 @@ class TableLayoutTests(unittest.TestCase):
     def test_split_table_leaves_a_short_table_alone(self):
         table = "| a | b |\n| --- | --- |\n| 1 | 2 |"
         self.assertEqual(split_table_text(table, limit=2000), [table])
+
+
+class FallbackTests(unittest.TestCase):
+    def test_empty_docling_page_needs_tesseract(self):
+        self.assertTrue(needs_tesseract_fallback([]))
+        self.assertTrue(needs_tesseract_fallback([{"text": "short"}]))
+        self.assertTrue(
+            needs_tesseract_fallback([{"text": ""}, {"text": "14 chars here"}])
+        )
+
+    def test_real_text_does_not_need_tesseract(self):
+        self.assertFalse(
+            needs_tesseract_fallback([{"text": "a full paragraph of real text" * 3}])
+        )
 
 
 class ExtractorSelectionTests(unittest.TestCase):
