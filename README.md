@@ -50,7 +50,8 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
 - Per-book `health.json` and a Health screen: OCR confidence, missing text,
   printed-page and exercise gaps, tiny/oversized units and truncated endings.
 - Curriculum YAML import from Settings, rule-based tag suggestions from the book
-  screen, and a Suggestions queue in Review with approve/reject.
+  screen, and a Suggestions queue in Review with approve/reject. See
+  [`docs/CURRICULUM.md`](docs/CURRICULUM.md).
 - A local assistant that only writes proposals (`proposals.jsonl`); the book
   screen can ask for metadata suggestions and Review approves or rejects them.
 - Export dialog in the app: choose folder, books, AI/image/vector/source options
@@ -95,6 +96,7 @@ cargo run -p lore-cli -- --vault ./vault add material.pdf \
     --subject mathematics --grade 6 --type worksheet --language auto
 # add --no-embed to skip the automatic embedding step
 # add --no-ocr-confidence for a faster OCR run without confidence scores
+# add --first-page 9 --last-page 24 to test part of a large scan
 
 # 3. Check the environment
 cargo run -p lore-cli -- --vault ./vault doctor

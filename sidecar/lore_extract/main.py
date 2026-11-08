@@ -272,6 +272,8 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
             level = 1
         elif re.match(r"^part\s+[a-c]\b", lower) and len(words) <= 5:
             level = 2
+        elif re.match(r"^\d{1,2}\s+[A-Z].{2,60}$", text) and 2 <= len(words) <= 8:
+            level = 2
         elif lower in OCR_HEADINGS:
             level = 2
 
@@ -321,11 +323,13 @@ def detect_printed_page(blocks: list[dict], page_height: float) -> str | None:
     return candidates[-1] if candidates else None
 
 
-def tesseract_confidence(page, dpi: int, language: str, tesseract: str) -> float | None:
-    """Median Tesseract word confidence for one page, 0-100.
+def tesseract_ocr_blocks(
+    page, dpi: int, language: str, tesseract: str, psm: int = 3
+) -> tuple[list[dict] | None, float | None]:
+    """OCR one page with Tesseract and return paragraph blocks plus confidence.
 
-    PyMuPDF's OCR path does not expose confidence, so this runs Tesseract once
-    more on the page image. It is slower; pass --no-ocr-confidence to skip it.
+    One TSV pass gives geometry, text and word confidence together, so scans do
+    not need a second OCR pass just to measure quality.
     """
     handle, name = tempfile.mkstemp(suffix=".png")
     os.close(handle)
@@ -333,6 +337,7 @@ def tesseract_confidence(page, dpi: int, language: str, tesseract: str) -> float
     try:
         pixmap = page.get_pixmap(dpi=dpi, alpha=False)
         pixmap.save(path)
+
         def run(lang: str):
             return subprocess.run(
                 [
@@ -342,12 +347,12 @@ def tesseract_confidence(page, dpi: int, language: str, tesseract: str) -> float
                     "-l",
                     lang,
                     "--psm",
-                    "3",
+                    str(psm),
                     "tsv",
                 ],
                 capture_output=True,
                 text=True,
-                timeout=180,
+                timeout=240,
                 check=False,
             )
 
@@ -355,22 +360,88 @@ def tesseract_confidence(page, dpi: int, language: str, tesseract: str) -> float
         if proc.returncode != 0 and language != "eng":
             proc = run("eng")
         if proc.returncode != 0:
-            return None
-        values: list[float] = []
-        for row in csv.DictReader(proc.stdout.splitlines(), delimiter="\t"):
+            return None, None
+
+        rows = list(csv.DictReader(proc.stdout.splitlines(), delimiter="\t"))
+        scale = 72.0 / dpi
+        words: dict[tuple[str, str, str], list[tuple[list[float], str, float]]] = {}
+        confidence: list[float] = []
+
+        for row in rows:
             if row.get("level") != "5":
                 continue
+            text = (row.get("text") or "").strip()
+            if not text:
+                continue
             try:
-                value = float(row.get("conf", "-1"))
+                conf = float(row.get("conf", "-1"))
+                left = float(row.get("left", 0))
+                top = float(row.get("top", 0))
+                width = float(row.get("width", 0))
+                height = float(row.get("height", 0))
             except ValueError:
                 continue
-            if value >= 0:
-                values.append(value)
-        return round(statistics.median(values), 1) if values else None
+            if conf >= 0:
+                confidence.append(conf)
+            key = (
+                row.get("block_num", "0"),
+                row.get("par_num", "0"),
+                row.get("line_num", "0"),
+            )
+            words.setdefault(key, []).append(
+                ([left, top, left + width, top + height], text, conf)
+            )
+
+        if not words:
+            return None, None
+
+        lines: list[tuple[float, float, str, list[float], float]] = []
+        for key, items in words.items():
+            bbox = [
+                min(item[0][0] for item in items),
+                min(item[0][1] for item in items),
+                max(item[0][2] for item in items),
+                max(item[0][3] for item in items),
+            ]
+            text = " ".join(item[1] for item in items)
+            lines.append((bbox[1], bbox[0], text, bbox, bbox[3] - bbox[1]))
+
+        lines.sort(key=lambda item: (item[0], item[1]))
+        blocks: list[dict] = []
+        current: list[tuple[float, float, str, list[float], float]] = []
+        last_top = None
+        for line in lines:
+            if last_top is not None and line[0] - last_top > 18 * dpi / 72:
+                if current:
+                    blocks.append(_ocr_paragraph(current, scale))
+                current = []
+            current.append(line)
+            last_top = line[0]
+        if current:
+            blocks.append(_ocr_paragraph(current, scale))
+
+        return blocks, round(statistics.median(confidence), 1) if confidence else None
     except Exception:  # noqa: BLE001
-        return None
+        return None, None
     finally:
         path.unlink(missing_ok=True)
+
+
+def _ocr_paragraph(
+    lines: list[tuple[float, float, str, list[float], float]], scale: float
+) -> dict:
+    bbox = [
+        min(line[3][0] for line in lines),
+        min(line[3][1] for line in lines),
+        max(line[3][2] for line in lines),
+        max(line[3][3] for line in lines),
+    ]
+    return {
+        "text": " ".join(line[2] for line in lines),
+        "bbox": [round(value * scale, 1) for value in bbox],
+        "size": round(statistics.median(line[4] for line in lines) * scale, 1),
+        "bold": False,
+    }
 
 
 # ------------------------------------------------------------------ extract
@@ -383,6 +454,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
     # Keep a malformed command from asking Tesseract for a 20,000 dpi page.
     args.dpi = max(72, min(args.dpi, 600))
     args.ocr_dpi = max(150, min(args.ocr_dpi, 600))
+    args.ocr_psm = max(1, min(args.ocr_psm, 13))
     args.figure_dpi = max(72, min(args.figure_dpi, 600))
 
     if not pdf.is_file():
@@ -417,16 +489,22 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
-    pages_total = doc.page_count
-    if pages_total > args.max_pages:
+    source_pages = doc.page_count
+    if source_pages > args.max_pages:
         emit(
             event="error",
             message=(
-                f"PDF has {pages_total} pages; the configured limit is {args.max_pages}. "
+                f"PDF has {source_pages} pages; the configured limit is {args.max_pages}. "
                 "Raise --max-pages if this is intentional."
             ),
         )
         return 6
+    first_page = max(1, args.first_page or 1)
+    last_page = min(source_pages, args.last_page or source_pages)
+    if last_page < first_page:
+        emit(event="error", message="the page range is empty")
+        return 7
+    pages_total = last_page - first_page + 1
     version = "unknown"
     try:
         import pymupdf as _pm
@@ -449,7 +527,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         figure_dir.mkdir(parents=True, exist_ok=True)
 
     emit(event="start", pages=pages_total, backend="pymupdf", tool=f"pymupdf {version}")
-    log(f"extracting {pages_total} pages from {pdf.name}")
+    log(
+        f"extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}"
+    )
 
     # The outline is often the best structure a PDF has; keep it even when the
     # font-size heuristics guessed wrong.
@@ -479,26 +559,43 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
     for index, page in enumerate(doc, start=1):
+        if index < first_page or index > last_page:
+            continue
         blocks, sizes = page_blocks(page)
         ocr_used = False
+        ocr_confidence = None
 
         if args.ocr and ocr_available and sum(len(b["text"]) for b in blocks) < 40:
-            # Digital text is missing or tiny: try the OCR text layer. PyMuPDF
-            # shells out to Tesseract; if language data is missing we fall back
-            # to English once, then disable OCR for the rest of the book.
-            for language in (args.ocr_language, "eng"):
-                try:
-                    textpage = page.get_textpage_ocr(
-                        language=language, dpi=args.ocr_dpi, full=True
-                    )
-                    blocks, sizes = page_blocks(page, textpage)
+            # Preferred path: one Tesseract TSV pass gives paragraph geometry,
+            # text and word confidence together. If that fails, fall back to
+            # PyMuPDF's OCR text layer (no confidence).
+            if args.ocr_confidence and tesseract:
+                ocr_blocks, ocr_confidence = tesseract_ocr_blocks(
+                    page,
+                    args.ocr_dpi,
+                    args.ocr_language,
+                    tesseract,
+                    args.ocr_psm,
+                )
+                if ocr_blocks:
+                    blocks = ocr_blocks
                     ocr_used = True
                     ocr_pages += 1
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    if language == args.ocr_language:
-                        log(f"OCR ({language}) failed on page {index}: {exc}")
-                    continue
+
+            if not ocr_used:
+                for language in (args.ocr_language, "eng"):
+                    try:
+                        textpage = page.get_textpage_ocr(
+                            language=language, dpi=args.ocr_dpi, full=True
+                        )
+                        blocks, sizes = page_blocks(page, textpage)
+                        ocr_used = True
+                        ocr_pages += 1
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        if language == args.ocr_language:
+                            log(f"OCR ({language}) failed on page {index}: {exc}")
+                        continue
             if not ocr_used and not ocr_warned:
                 ocr_warned = True
                 ocr_available = False
@@ -519,12 +616,6 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         if not printed_page:
             printed_page = detect_printed_page(blocks, float(page.rect.height))
 
-        ocr_confidence = None
-        if ocr_used and args.ocr_confidence and tesseract:
-            ocr_confidence = tesseract_confidence(
-                page, args.ocr_dpi, args.ocr_language, tesseract
-            )
-
         pages.append(
             {
                 "page": index,
@@ -543,7 +634,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             pixmap.save(page_dir / f"page-{index:04d}.png")
             rendered += 1
 
-        emit(event="progress", page=index, total=pages_total)
+        emit(event="progress", page=index - first_page + 1, total=pages_total)
 
     body_size = statistics.median(all_sizes) if all_sizes else 10.0
     margins = repeated_margins(pages, pages_total)
@@ -656,6 +747,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "needs_ocr": page_chars < 40,
                 "ocr": ocr,
                 "ocr_confidence": page.get("ocr_confidence"),
+                "width": page["width"],
+                "height": page["height"],
                 "blocks": len(kept),
             }
         )
@@ -690,6 +783,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "title": title,
         "author": author,
         "pages": pages_total,
+        "source_pages": source_pages,
+        "first_page": first_page,
+        "last_page": last_page,
         "chars": total_chars,
         "needs_ocr": needs_ocr,
         "ocr_pages": ocr_pages,
@@ -837,6 +933,8 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--pdf", required=True)
     extract.add_argument("--out", required=True)
     extract.add_argument("--title", default=None, help="display title for book.md and meta.json")
+    extract.add_argument("--first-page", type=int, default=None)
+    extract.add_argument("--last-page", type=int, default=None)
     extract.add_argument("--dpi", type=int, default=140)
     extract.add_argument("--ocr-dpi", type=int, default=300)
     extract.add_argument("--figure-dpi", type=int, default=170)
@@ -849,8 +947,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--ocr-confidence",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="run Tesseract a second time to record a median confidence per OCR page",
+        help="use Tesseract TSV for OCR geometry and confidence; disable to use PyMuPDF's OCR text layer",
     )
+    extract.add_argument("--ocr-psm", type=int, default=3, help="Tesseract page segmentation mode")
     extract.add_argument("--ocr-language", default="deu+eng")
     extract.set_defaults(page_images=True, figures=True, ocr=True)
     extract.set_defaults(func=cmd_extract)

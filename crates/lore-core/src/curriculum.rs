@@ -58,7 +58,13 @@ impl CurriculumNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagSuggestion {
+    /// First unit in the section; approval applies to the whole section.
     pub unit_id: String,
+    /// Stable `chapter || section` key, so a review decision is section-wide.
+    #[serde(default)]
+    pub section_key: String,
+    #[serde(default)]
+    pub unit_count: usize,
     pub node_id: String,
     pub label: String,
     pub score: f32,
@@ -166,11 +172,17 @@ pub fn suggest(curriculum: &Curriculum, heading: &str) -> Vec<(String, String, f
             if label_tokens.is_empty() {
                 continue;
             }
-            let intersection = heading_tokens
+            let matched = heading_tokens
                 .iter()
                 .filter(|token| label_tokens.contains(*token))
-                .count() as f32;
-            let score = intersection / label_tokens.len() as f32;
+                .count();
+            // One shared word is not enough for a multi-word label. Textbook
+            // headings such as "Part A Practice" would otherwise match
+            // "part-time jobs" or "modal verbs" through a stopword.
+            if matched < 2 && label_tokens.len() > 1 {
+                continue;
+            }
+            let score = matched as f32 / label_tokens.len() as f32;
             best = best.max(score.min(1.0));
         }
         if best > 0.0 {
@@ -193,21 +205,61 @@ pub fn suggest_for_book(
         return Err(crate::CoreError::msg(format!("no book with slug '{slug}'")));
     };
     let chunks = store.chunks(book.id)?;
-    let mut suggestions = Vec::new();
+    // One suggestion per section and node, not one per unit. Approving a
+    // section applies the decision to every unit that shares the key.
+    // (node id, label, score, source)
+    type NodeMatch = (String, String, f32, String);
+    type SectionGroup = (Vec<String>, Vec<NodeMatch>);
+    let mut groups: std::collections::BTreeMap<String, SectionGroup> =
+        std::collections::BTreeMap::new();
 
     for chunk in &chunks {
-        let heading = format!(
-            "{} {}",
-            chunk.chapter.as_deref().unwrap_or_default(),
-            chunk.section.as_deref().unwrap_or_default()
-        );
-        for (node_id, label, score) in suggest(curriculum, &heading) {
+        let chapter = chunk.chapter.as_deref().unwrap_or_default();
+        let section = chunk.section.as_deref().unwrap_or_default();
+        let section_key = format!("{chapter}\u{1f}{section}");
+        let heading = format!("{chapter} {section}");
+        let entry = groups.entry(section_key).or_default();
+        entry.0.push(chunk.chunk_id.clone());
+        if entry.1.is_empty() {
+            // An untitled unit has no section to approve. Guessing from its
+            // body would attach broad tags to the whole book.
+            if chapter.trim().is_empty() && section.trim().is_empty() {
+                continue;
+            }
+            let mut matches: Vec<NodeMatch> = suggest(curriculum, &heading)
+                .into_iter()
+                .map(|(id, label, score)| (id, label, score, "rule".to_string()))
+                .collect();
+            // A section heading is often generic ("Part A Practice"). The
+            // first part of the text is a weaker but useful signal, kept at a
+            // lower score so a heading match always wins.
+            let sample: String = chunk.text.chars().take(1_200).collect();
+            for (id, label, score) in suggest(curriculum, &format!("{heading} {sample}")) {
+                if matches.iter().any(|(existing, _, _, _)| existing == &id) {
+                    continue;
+                }
+                matches.push((id, label, score * 0.6, "rule-text".to_string()));
+            }
+            matches.sort_by(|a, b| b.2.total_cmp(&a.2));
+            matches.truncate(4);
+            entry.1 = matches;
+        }
+    }
+
+    let mut suggestions = Vec::new();
+    for (section_key, (units, nodes)) in groups {
+        let Some(first) = units.first() else {
+            continue;
+        };
+        for (node_id, label, score, source) in nodes {
             suggestions.push(TagSuggestion {
-                unit_id: chunk.chunk_id.clone(),
+                unit_id: first.clone(),
+                section_key: section_key.clone(),
+                unit_count: units.len(),
                 node_id,
                 label,
                 score,
-                source: "rule".to_string(),
+                source,
                 status: "suggested".to_string(),
                 model: None,
                 decided_at: None,
@@ -257,16 +309,26 @@ pub fn approve_tag(
 ) -> Result<bool> {
     let mut file = read_tags(vault, slug)?;
     let mut approved_label = None;
-    for suggestion in &mut file.suggestions {
+    let mut section_key = String::new();
+    for suggestion in &file.suggestions {
         if suggestion.unit_id == unit_id && suggestion.node_id == node_id {
-            suggestion.status = "approved".to_string();
-            suggestion.decided_at = Some(now());
             approved_label = Some(suggestion.label.clone());
+            section_key = suggestion.section_key.clone();
+            break;
         }
     }
     let Some(label) = approved_label else {
         return Ok(false);
     };
+    for suggestion in &mut file.suggestions {
+        if suggestion.node_id == node_id
+            && (suggestion.unit_id == unit_id
+                || (!section_key.is_empty() && suggestion.section_key == section_key))
+        {
+            suggestion.status = "approved".to_string();
+            suggestion.decided_at = Some(now());
+        }
+    }
     save_tags(vault, slug, &file)?;
 
     if let Some(book) = store.find_by_slug(slug)? {
@@ -302,9 +364,18 @@ pub fn decide(
     status: &str,
 ) -> Result<bool> {
     let mut file = read_tags(vault, slug)?;
+    let section_key = file
+        .suggestions
+        .iter()
+        .find(|suggestion| suggestion.unit_id == unit_id && suggestion.node_id == node_id)
+        .map(|suggestion| suggestion.section_key.clone())
+        .unwrap_or_default();
     let mut found = false;
     for suggestion in &mut file.suggestions {
-        if suggestion.unit_id == unit_id && suggestion.node_id == node_id {
+        if suggestion.node_id == node_id
+            && (suggestion.unit_id == unit_id
+                || (!section_key.is_empty() && suggestion.section_key == section_key))
+        {
             suggestion.status = status.to_string();
             suggestion.decided_at = Some(now());
             found = true;
@@ -329,10 +400,65 @@ pub fn summary(curriculum: &Curriculum) -> String {
     )
 }
 
+const STOPWORDS: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "for",
+    "with",
+    "by",
+    "from",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "do",
+    "does",
+    "did",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "its",
+    "their",
+    "his",
+    "her",
+    "our",
+    "your",
+    "my",
+    "part",
+    "unit",
+    "chapter",
+    "section",
+    "practice",
+    "exercise",
+    "task",
+    "page",
+    "looking",
+    "reading",
+    "listening",
+    "speaking",
+    "writing",
+    "more",
+    "about",
+];
+
 fn tokens(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| token.chars().count() >= 2)
+        .filter(|token| token.chars().count() >= 2 && !STOPWORDS.contains(token))
         .map(str::to_string)
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
@@ -380,6 +506,13 @@ mod tests {
         assert!(hits.iter().any(|(id, _, _)| id == "GY-EN-9-LB2-1"));
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn generic_textbook_words_do_not_create_tags() {
+        let curriculum = sample();
+        assert!(suggest(&curriculum, "Part A Practice 1").is_empty());
+        assert!(suggest(&curriculum, "Access to cultures").is_empty());
     }
 
     #[test]

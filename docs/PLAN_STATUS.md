@@ -55,13 +55,14 @@ tree and covered by tests where the test can run without a model or a real book.
 
 - [ ] Extraction bake-off: PyMuPDF vs Docling; Tesseract vs Docling OCR vs
       PaddleOCR-VL.
-- [ ] Spread splitting and per-page printed/scan-side mapping.
+- [ ] Spread splitting; the health report flags possible spreads.
 - [x] Exercise labels, solution links and unit-level printed pages (when the
       text or margin OCR provides them).
 - [x] OCR confidence per page and the per-book `health.json` report.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
 - [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
-      30 units, health report, keyword recall@5 1.00 on 10 gold questions.
+      41 units, health report, keyword recall@5 1.00 on 10 gold questions.
+- [x] Partial ingest ranges (`lore add --first-page/--last-page`) for large scans.
 - [ ] 5–10 real pages per book type as private fixtures.
 - [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
 - [ ] Checkpoint: one grade 7 history book through opencode.

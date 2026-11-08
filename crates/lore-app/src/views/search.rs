@@ -234,9 +234,17 @@ impl LoreApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             if let Some(index) = selected
-                                && let Some(hit) = self.search.hits.get(index) {
-                                    hit_context(ui, hit, &mut copy);
-                                }
+                                && let Some(hit) = self.search.hits.get(index).cloned()
+                            {
+                                hit_context(
+                                    ui,
+                                    ctx,
+                                    &hit,
+                                    &mut copy,
+                                    &mut self.images,
+                                    &self.vault,
+                                );
+                            }
                         },
                     );
                 });
@@ -322,15 +330,27 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
         .clicked()
 }
 
-fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String>) {
+fn hit_context(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    hit: &lore_core::SearchHit,
+    copy: &mut Option<String>,
+    images: &mut crate::images::ImageCache,
+    vault: &lore_core::Vault,
+) {
     let (fg, bg) = kind_style(&hit.kind);
 
     ui.horizontal(|ui| {
         pill(ui, &hit.kind, fg, bg);
         ui.label(
-            RichText::new(format!("{} · p. {}", hit.book_title, hit.pages))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_MUTED),
+            RichText::new(format!(
+                "{} · scan p.{} · printed p.{}",
+                hit.book_title,
+                hit.pages,
+                hit.printed_pages.as_deref().unwrap_or("?")
+            ))
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_MUTED),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Copy text").clicked() {
@@ -357,6 +377,44 @@ fn hit_context(ui: &mut Ui, hit: &lore_core::SearchHit, copy: &mut Option<String
     }
 
     ui.add_space(8.0);
+
+    let start_page = hit
+        .pages
+        .split('-')
+        .next()
+        .and_then(|page| page.parse::<u32>().ok());
+    if let Some(page) = start_page {
+        let image_path = vault
+            .book_dir(&hit.book_slug)
+            .join("pages")
+            .join(format!("page-{page:04}.png"));
+        if image_path.is_file() {
+            egui::CollapsingHeader::new(
+                RichText::new(format!("Page image · scan {page}"))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+            )
+            .id_salt("hit-page-image")
+            .show(ui, |ui| {
+                if let Some(texture) = images.get(ctx, &image_path, 1000) {
+                    let width = ui.available_width().min(520.0);
+                    let height = width * texture.size_vec2().y / texture.size_vec2().x;
+                    ui.add(
+                        egui::Image::new(&texture)
+                            .max_size(Vec2::new(width, height))
+                            .corner_radius(6),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Page image could not be read")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
+            });
+            ui.add_space(6.0);
+        }
+    }
 
     egui::Frame::new()
         .fill(theme::PANEL)

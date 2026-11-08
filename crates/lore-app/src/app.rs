@@ -412,6 +412,7 @@ pub struct LoreApp {
     pub(crate) upload_type: String,
     pub(crate) upload_language: String,
     pub(crate) upload_title: String,
+    pub(crate) upload_pages: String,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -551,6 +552,7 @@ impl LoreApp {
             upload_type: "book".to_string(),
             upload_language: String::new(),
             upload_title: String::new(),
+            upload_pages: String::new(),
             focus_search: false,
             toast: None,
             tx,
@@ -1065,6 +1067,7 @@ impl LoreApp {
             "book".to_string(),
             String::new(),
             None,
+            None,
         );
     }
 
@@ -1077,6 +1080,7 @@ impl LoreApp {
         material_type: String,
         language: String,
         title: Option<String>,
+        pages: Option<(u32, u32)>,
     ) {
         if !self.sidecar.available() {
             self.set_toast(
@@ -1122,7 +1126,8 @@ impl LoreApp {
         request.ocr_dpi = self.vault_config.ocr_dpi;
         request.page_images = self.vault_config.page_images;
         request.figures = self.vault_config.figures;
-        request.figures = self.vault_config.figures;
+        request.first_page = pages.map(|(first, _)| first);
+        request.last_page = pages.map(|(_, last)| last);
 
         let vault = self.vault.clone();
         let sidecar = self.sidecar.clone();
@@ -1397,6 +1402,18 @@ impl LoreApp {
                                 .desired_width(f32::INFINITY),
                         );
                         ui.end_row();
+
+                        ui.label(
+                            RichText::new("Pages")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_pages)
+                                .hint_text("all pages, or 1-24 for a partial test")
+                                .desired_width(180.0),
+                        );
+                        ui.end_row();
                     });
 
                 ui.add_space(6.0);
@@ -1471,6 +1488,13 @@ impl LoreApp {
         } else {
             Some(self.upload_title.trim().to_string())
         };
+        let pages = match parse_page_range(&self.upload_pages) {
+            Ok(pages) => pages,
+            Err(message) => {
+                self.set_toast(message, true);
+                return;
+            }
+        };
 
         let Some(path) = rfd::FileDialog::new()
             .set_title("Add material")
@@ -1481,7 +1505,7 @@ impl LoreApp {
         };
 
         self.upload_open = false;
-        self.queue_ingest_with(path, subject, grade, material_type, language, title);
+        self.queue_ingest_with(path, subject, grade, material_type, language, title, pages);
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
@@ -3104,6 +3128,36 @@ impl eframe::App for LoreApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.07, 0.07, 0.07, 1.0]
     }
+}
+
+fn parse_page_range(value: &str) -> Result<Option<(u32, u32)>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let (first, last) = match value.split_once('-') {
+        Some((first, last)) => {
+            let first = first
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| "Pages must look like 1-24".to_string())?;
+            let last = last
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| "Pages must look like 1-24".to_string())?;
+            (first, last)
+        }
+        None => {
+            let page = value
+                .parse::<u32>()
+                .map_err(|_| "Pages must look like 1-24".to_string())?;
+            (page, page)
+        }
+    };
+    if first == 0 || last < first {
+        return Err("Pages must look like 1-24".to_string());
+    }
+    Ok(Some((first, last)))
 }
 
 pub(crate) fn mod_key() -> &'static str {

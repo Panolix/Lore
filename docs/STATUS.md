@@ -28,9 +28,10 @@ is an RTX 4090 with a 21 GB VRAM budget.
 
 - Only PDFs are ingested. Word, PowerPoint, images and tables need Docling or a
   similar backend.
-- Spread splitting is not finished. Printed-page citations and exercise labels
-  are stored when the PDF labels or OCR margins provide them; a per-book offset
-  fills gaps when several pages agree.
+- Spread splitting is not finished. The health report flags landscape pages
+  that may be spreads. Printed-page citations and exercise labels are stored
+  when the PDF labels or OCR margins provide them; a per-book offset fills gaps
+  when several pages agree.
 - Curriculum import and rule-based tag suggestions exist; embedding similarity
   and model re-ranking are not wired in yet.
 - The local assistant writes metadata proposals and the app's Review screen
@@ -52,7 +53,7 @@ is an RTX 4090 with a 21 GB VRAM budget.
 A 24-page sample of a scanned English textbook (Cornelsen, grade 9) was ingested
 with Tesseract OCR at 300 dpi:
 
-- 24 pages, 45,065 characters, 31 units, no full-page false figures
+- 24 pages, 41,770 characters, 41 units, no full-page false figures
 - printed-page offset detected as −2 and applied to 22 pages
 - health report: 1 page with too little text, 1 low-confidence OCR page, 1 tiny unit
 - 10 real gold questions: keyword recall@5 1.00, recall@10 1.00, MRR 1.00

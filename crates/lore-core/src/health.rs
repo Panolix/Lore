@@ -39,6 +39,7 @@ pub struct HealthMetrics {
     pub ocr_pages: usize,
     pub low_confidence_pages: usize,
     pub printed_pages_found: usize,
+    pub landscape_pages: usize,
     pub chunks: usize,
     pub tiny_chunks: usize,
     pub oversized_chunks: usize,
@@ -73,6 +74,10 @@ struct PageLabel {
     ocr: bool,
     #[serde(default)]
     ocr_confidence: Option<f64>,
+    #[serde(default)]
+    width: f64,
+    #[serde(default)]
+    height: f64,
 }
 
 const LOW_CONFIDENCE: f64 = 75.0;
@@ -105,6 +110,30 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .collect();
 
     let mut issues = Vec::new();
+
+    let landscape: Vec<&PageLabel> = labels
+        .iter()
+        .filter(|label| label.height > 0.0 && label.width > label.height * 1.25)
+        .collect();
+    if !landscape.is_empty() {
+        issues.push(HealthIssue {
+            code: "possible_spreads".to_string(),
+            severity: "low".to_string(),
+            message: format!(
+                "{} landscape page(s) may be two-page spreads; verify the crop",
+                landscape.len()
+            ),
+            count: landscape.len(),
+            pages: landscape
+                .iter()
+                .map(|label| label.page.to_string())
+                .collect(),
+            units: Vec::new(),
+            fix: Some(
+                "Split the spread before OCR, or confirm it is a single landscape page.".into(),
+            ),
+        });
+    }
 
     if !needs_ocr.is_empty() {
         issues.push(HealthIssue {
@@ -380,6 +409,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         ocr_pages,
         low_confidence_pages: low.len(),
         printed_pages_found: printed_numbers.len(),
+        landscape_pages: landscape.len(),
         chunks: chunks.len(),
         tiny_chunks: tiny_count(&chunks),
         oversized_chunks: oversized_count(&chunks),

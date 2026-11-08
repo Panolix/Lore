@@ -22,6 +22,8 @@ pub struct IngestRequest {
     pub dpi: u32,
     pub ocr_dpi: u32,
     pub ocr_confidence: bool,
+    pub first_page: Option<u32>,
+    pub last_page: Option<u32>,
     pub page_images: bool,
     pub figures: bool,
 }
@@ -39,6 +41,8 @@ impl IngestRequest {
             dpi: 140,
             ocr_dpi: 300,
             ocr_confidence: true,
+            first_page: None,
+            last_page: None,
             page_images: true,
             figures: true,
         }
@@ -227,6 +231,8 @@ pub fn ingest(
         dpi: request.dpi,
         ocr_dpi: request.ocr_dpi,
         ocr_confidence: request.ocr_confidence,
+        first_page: request.first_page,
+        last_page: request.last_page,
         render_pages: request.page_images,
         figures: request.figures,
     };

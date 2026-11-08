@@ -118,8 +118,11 @@ impl LoreApp {
                     book_slug: book.slug.clone(),
                     headline: format!("{} · {}", suggestion.label, book.title),
                     detail: format!(
-                        "node {} · unit {} · score {:.2}",
-                        suggestion.node_id, suggestion.unit_id, suggestion.score
+                        "node {} · {} unit(s) · score {:.2} · {}",
+                        suggestion.node_id,
+                        suggestion.unit_count.max(1),
+                        suggestion.score,
+                        suggestion.section_key.replace('\u{1f}', " / ")
                     ),
                     unit_id: suggestion.unit_id,
                     node_id: suggestion.node_id,

@@ -53,9 +53,15 @@ enum Command {
         /// Skip automatic embeddings after ingest.
         #[arg(long)]
         no_embed: bool,
-        /// Skip the second Tesseract pass that records OCR confidence.
+        /// Skip the Tesseract TSV pass that records OCR confidence.
         #[arg(long)]
         no_ocr_confidence: bool,
+        /// First PDF page to ingest (1-based).
+        #[arg(long)]
+        first_page: Option<u32>,
+        /// Last PDF page to ingest (1-based, inclusive).
+        #[arg(long)]
+        last_page: Option<u32>,
     },
 
     /// List books in the vault.
@@ -454,6 +460,8 @@ async fn main() -> CliResult {
             material_type,
             no_embed,
             no_ocr_confidence,
+            first_page,
+            last_page,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -475,6 +483,8 @@ async fn main() -> CliResult {
             request.dpi = vault_config.dpi;
             request.ocr_dpi = vault_config.ocr_dpi;
             request.ocr_confidence = !no_ocr_confidence;
+            request.first_page = first_page;
+            request.last_page = last_page;
             request.page_images = vault_config.page_images;
             request.figures = vault_config.figures;
 
@@ -1904,13 +1914,14 @@ async fn main() -> CliResult {
                         file.suggestions.len(),
                         curriculum.id
                     );
-                    for suggestion in file.suggestions.iter().take(20) {
+                    for suggestion in file.suggestions.iter().take(30) {
                         println!(
-                            "  {:.2}  {}  {}  {}",
+                            "  {:.2}  {:<22} {:>3} unit(s)  {} · {}",
                             suggestion.score,
                             suggestion.node_id,
-                            suggestion.unit_id,
-                            suggestion.label
+                            suggestion.unit_count.max(1),
+                            suggestion.label,
+                            suggestion.section_key.replace('\u{1f}', " / ")
                         );
                     }
                 }
@@ -1921,11 +1932,12 @@ async fn main() -> CliResult {
                     }
                     for suggestion in file.suggestions {
                         println!(
-                            "{:<8} {:.2}  {:<22} {:<26} {}",
+                            "{:<8} {:.2}  {:<22} {:>3} unit(s)  {:<28} {}",
                             suggestion.status,
                             suggestion.score,
                             suggestion.node_id,
-                            suggestion.unit_id,
+                            suggestion.unit_count.max(1),
+                            suggestion.section_key.replace('\u{1f}', " / "),
                             suggestion.label
                         );
                     }
