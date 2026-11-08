@@ -13,6 +13,29 @@ master copy; SQLite is a rebuildable cache.
 For what works now and what is still ahead, see [`docs/STATUS.md`](docs/STATUS.md)
 and [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
 
+## Today (8 November 2026)
+
+- Re-OCR'd the complete 252-page scanned English textbook with Tesseract
+  `deu+eng`: **673,603 characters, 460 units, 250/252 printed pages, 4 pages
+  with no text (cover/blank/two photo pages), 4 low-confidence, 8 tiny and 0
+  oversized units**. No mojibake, no replacement characters, no raw TSV rows.
+- Fixed UTF-8 decoding, missing German language data, Tesseract block order,
+  two-column exercise reading order, CSV quote swallowing and photo-page
+  gibberish. German gender forms such as `Verkäufer/in` and IPA dotless-i are
+  normalized for search.
+- Added `structure.json` and a **Structure** tab so chapter boundaries survive
+  re-extraction; the full book now cites Unit 1–4 and the back matter correctly.
+- Added the collapsible sidebar and Tools group, a page reader, scan/printed
+  page citations, the Suggestions filters/bulk actions and re-extract from the
+  book menu.
+- Downloaded and selected **Qwen3-Embedding 4B**: 460 vectors in 16.7 s at
+  2560 dimensions. Hybrid recall@5 is **1.00** and MRR **0.94**. The 4B reranker
+  download returns 401; the installed 0.6B reranker scored below hybrid order
+  (recall@5 0.94 / MRR 0.90), so rerank is opt-in.
+- Ran Docling on CPU and CUDA: better table structure, 32 s for three pages on
+  the RTX 4090, but still slower than Tesseract and worse for dense
+  dictionaries. The bake-off is in [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
+
 ## Status (v0.2)
 
 Built for Windows, macOS and Linux; Windows is the tested production machine.
@@ -25,18 +48,23 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   `structure.json`, `blocks.jsonl`, `chunks.jsonl`, `figures.json`,
   `summaries.json`, `corrections.jsonl` and `machine.toml`.
 - `lore rescan` rebuilds the library from those files. Losing `.lore/` no longer
-  loses metadata, tags or the book list.
+  loses metadata, tags or the book list. The optional `structure.json` stores
+  chapter boundaries and applies them after every chunk/rechunk/rescan.
 - PDF ingestion through a Python sidecar: text, blocks with geometry, page
   images, figure crops, repeated header/footer removal with a log, heading
-  detection, PDF page labels, the PDF outline, and a Tesseract fallback at
-  300 dpi for low-text scans. OCR pages get a median confidence score, and a
-  stable page offset fills printed page numbers where margin OCR missed them.
+  detection, PDF page labels, the PDF outline, and a Tesseract `deu+eng`
+  fallback at an adaptive 150–300 dpi. OCR pages get a median confidence score;
+  a stable page offset fills printed page numbers where margin OCR missed them.
+  Two-column lines are split at a wide gutter; photo/blank pages stay empty
+  instead of falling back to PyMuPDF gibberish.
 - Content-addressed passage IDs and a text hash beside every vector, so a
   correction or rechunk cannot silently keep a stale embedding.
 - Exercise/solution/vocabulary/assessment classification uses whole words, not
   substrings, and a numbered body of items counts as an exercise.
 - Keyword search (SQLite FTS5 + BM25), embeddings, hybrid retrieval with RRF and
-  local cross-encoder reranking.
+  optional local cross-encoder reranking. The verified Qwen3-Embedding 4B path
+  reaches hybrid MRR 0.94 on the full-book set; the 0.6B reranker is not a lift,
+  so rerank starts off.
 - One `llama-server` router for interactive search and batch jobs, with
   per-model context, KV cache, pooling, prefixes, speculative decoding and a
   two-model memory limit.
@@ -52,17 +80,21 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   `reviewed` flags. AI text is editable, and a regeneration keeps reviewed rows.
 - Per-book `health.json` and a Health screen: OCR confidence, missing text,
   printed-page and exercise gaps, tiny/oversized units and truncated endings.
-- Curriculum YAML import from Settings, rule-based tag suggestions from the book
-  screen, and a Suggestions queue in Review with approve/reject. See
+- Curriculum YAML import from Settings, rule-based tag suggestions collapsed to
+  one book-level row per node, and a Suggestions queue in Review with
+  heading/text and book filters plus approve/reject visible sets. See
   [`docs/CURRICULUM.md`](docs/CURRICULUM.md).
 - A local assistant that only writes proposals (`proposals.jsonl`); the book
   screen can ask for metadata suggestions and Review approves or rejects them.
 - Export dialog in the app: choose folder, books, AI/image/vector/source options
   and an opencode/Claude Desktop harness snippet.
 
-Not built yet: Word/PowerPoint/image ingestion, spread splitting, printed-page
-citations in every result, curriculum taxonomy and approved tags, the local
-assistant, and installers. The roadmap is tracked in `docs/PLAN_STATUS.md`.
+Still open: Word/PowerPoint/image ingestion, spread splitting, map/region
+cropping, embedding similarity and model re-ranking for tag suggestions,
+PaddleOCR-VL comparison, a CUDA ONNX OCR provider, parallel OCR, a per-book
+Docling/layout mode, real classroom validation, installers, and the PyMuPDF
+AGPL decision before distributing binaries. The detailed roadmap is in
+[`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
 
 ## Requirements
 
@@ -127,8 +159,10 @@ cargo run -p lore-cli -- --vault ./vault doctor
 # 4. Search from the terminal
 cargo run -p lore-cli -- --vault ./vault search "gemeinsamer Nenner"
 
-# 5. Download the models picked for this machine
-cargo run -p lore-cli -- --vault ./vault models pull --recommended
+# 5. Download the verified embedding model (hybrid search)
+cargo run -p lore-cli -- --vault ./vault models pull qwen3-embedding-4b-q4
+# optional helper/vision/OCR models: lore models pull --recommended
+# the Qwen3-Reranker 4B GGUF currently returns HTTP 401
 
 # 6. Summarize and build the cross-material catalog
 cargo run -p lore-cli -- --vault ./vault summarize
@@ -235,6 +269,11 @@ Downloads are resumable, pin the catalog revision in the URL, and verify the
 SHA-256 when the catalog records one. Fill in a hash with the output of
 `models verify` after the first trusted download.
 
+Measured on the full book: Qwen3-Embedding 4B produced 460 vectors in 16.7 s
+and hybrid MRR 0.94. The 0.6B reranker produced 0.90 MRR and is opt-in; the 4B
+reranker download returns HTTP 401. The embedding model still uses
+`revision: "main"` and no SHA-256 until a trusted download is pinned.
+
 `scripts/fetch-llama.ps1` reads the asset names from the selected llama.cpp
 release, supports CUDA 12 and 13, and accepts an `-ExpectedSha256` table. The
 release build is machine-specific; see `docs/MODELS.md` for router mode, MTP and
@@ -273,7 +312,8 @@ cargo test --workspace --locked
 ```
 
 CI runs on Ubuntu and Windows for every push; macOS runs on tags and manual
-dispatches. The Python sidecar is syntax-checked in CI.
+dispatches. The Python sidecar is syntax-checked and its OCR tests run in CI.
+The `cargo audit` job is non-blocking while advisories are triaged.
 
 ## Licence
 

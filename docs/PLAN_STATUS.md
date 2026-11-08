@@ -3,6 +3,22 @@
 This tracks the audit and plan from 8 November 2026. A checked item is in the
 tree and covered by tests where the test can run without a model or a real book.
 
+## Today — 8 November 2026
+
+- [x] Full 252-page English textbook OCR corrected and rerun: 673,603 chars,
+      460 units, 250 printed pages, 0 mojibake/TSV rows, 0 oversized units.
+- [x] UTF-8 Tesseract parsing, local `deu` pack, block-order reading, gutter
+      splitting for two-column exercises, photo-page no-fallback, German
+      gender-form search and IPA normalization.
+- [x] `structure.json` plus the Structure tab; chapter boundaries survive
+      re-extraction and are included in bundles.
+- [x] Collapsible sidebar/Tools group, page reader, scan/printed citations,
+      book filter and bulk actions in Suggestions.
+- [x] Qwen3-Embedding 4B selected; 460 vectors in 16.7 s, hybrid MRR 0.94.
+      The 0.6B reranker is no lift and is opt-in; the 4B reranker is 401.
+- [x] Docling CPU/GPU bake-off; CUDA takes 32 s for three pages, but Tesseract
+      remains the default because it is faster and better on dictionaries.
+
 ## Phase 0 — stop the bleeding
 
 - [x] B1 figure ids are scoped with the book slug; two books can share a page.
@@ -80,7 +96,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Chapter boundaries live in `structure.json`, are editable from the
       Structure tab, and survive `rechunk` and `rescan`.
 - [ ] 5–10 real pages per book type as private fixtures.
-- [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
+- [x] 10–20 real questions for the 24-page sample and the full book:
+      16 questions across all units and the grammar file.
 - [ ] Checkpoint: one grade 7 history book through opencode.
 
 ## Phase 3 — curriculum, tags, assistant, model checks
@@ -95,9 +112,10 @@ tree and covered by tests where the test can run without a model or a real book.
 - [ ] Embedding similarity and model re-rank for tag suggestions.
 - [x] Qwen3-Embedding 4B checked on the full book: 460 vectors, 2560 dims,
       hybrid MRR 0.94.
-- [ ] Reranker check: the 4B download is unavailable (401) and the 0.6B fallback
-      scored below hybrid order, so rerank is opt-in. Helper/vision and
-      PaddleOCR-VL checks remain.
+- [x] Reranker check: the 4B download is unavailable (401); the 0.6B fallback
+      scored recall@5 0.94 / MRR 0.90 against 1.00 / 0.94 for hybrid, so rerank
+      is opt-in.
+- [ ] Helper/vision JSON-compliance and PaddleOCR-VL accuracy checks.
 - [ ] Curriculum-node filters and `list_topics` from the taxonomy (the current
       endpoint reads the cross-book catalog).
 - [ ] Map tagging from title, legend and caption.
@@ -105,7 +123,8 @@ tree and covered by tests where the test can run without a model or a real book.
 ## Phase 4 — access and export
 
 - [x] MCP upgraded with materials, pages, outlines and topics.
-- [ ] MCP resources by URI (`lore://…`).
+- [x] MCP resources deliberately not built; one local `stdio` server with tools
+      is enough for this machine.
 - [ ] `lore serve` warms embeddings lazily for hybrid MCP search.
 - [x] JSON CLI lookups: `search`, `list`, `unit`, `page`, `outline`,
       `exercise`, `topics`, `health`, `eval`, `catalog`.
@@ -146,8 +165,7 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] One collapsible sidebar (Ctrl+B) with an icon rail; Library, Search and
       Review are always visible and Catalog/Health/Models/Jobs sit in a
       collapsible Tools group.
-- [x] Compact five-size scale, smaller controls, reduced padding and a smaller
-      default window.
+- [x] Smaller controls, reduced padding and a smaller default window.
 - [x] Distinct rail icons and a compact status bar.
 - [ ] Move model loading and catalog builds off the UI thread.
 - [x] Screenshot review (library and selected-material states).
@@ -161,3 +179,27 @@ tree and covered by tests where the test can run without a model or a real book.
 
 - [ ] OpenAI-compatible assistant provider with preview, audit log and caps.
 - [ ] macOS/Linux sidecar bundles and per-system llama.cpp builds.
+
+## What still needs to be done
+
+1. **OCR layout.** Compare PaddleOCR-VL and a CUDA ONNX provider for RapidOCR
+   on the same three pages. GPU Docling is promising but slower than Tesseract
+   and worse on the dictionary; do not make it the global default.
+2. **Per-book layout mode.** If Docling is added, expose it as a per-book
+   "high-quality layout" extractor rather than changing every ingest.
+3. **Tag enrichment.** Add embedding similarity and model re-rank for tag
+   suggestions, curriculum-node filters and `list_topics` from the taxonomy.
+4. **Parallel OCR.** `--ocr-workers` for page-level Tesseract would cut the
+   252-page run below 13 minutes.
+5. **Page-image storage.** 140 dpi produces ~20 MB pages for this scan; 100 dpi
+   or adaptive DPI would save several GB.
+6. **Real classroom validation.** Ask 20 actual lesson questions through the
+   GUI/opencode and check citations; add 5–10 private pages per book type.
+7. **UI thread work.** Move first-model warm-up and catalog builds off the
+   event loop.
+8. **More formats and layout.** Word/PowerPoint/image ingestion, spread
+   splitting, map/vector-region cropping.
+9. **Model hygiene.** Pin embedding revisions/SHA-256, find a working source
+   for the 4B reranker or keep rerank off, and run the helper/vision check.
+10. **Release work.** Installers, per-system sidecar bundles, the PyMuPDF AGPL
+    decision, `main` protection and the repository description.
