@@ -97,7 +97,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-At the time of writing: 72 core tests, 6 extractor tests, 1 MCP test and 9
+At the time of writing: 75 core tests, 6 extractor tests, 1 MCP test and 9
 sidecar OCR tests pass.
 An end-to-end `lore rescan`, `lore list --json`, `lore export` and `lore import`
 roundtrip was run against the local fixture vault. A real 24-page scanned

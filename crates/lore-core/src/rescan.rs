@@ -153,20 +153,30 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
 }
 
 fn chunks_from_files(book_dir: &Path, slug: &str) -> Result<Vec<crate::chunk::Chunk>> {
-    let blocks_path = book_dir.join("blocks.jsonl");
-    if blocks_path.is_file() {
-        let mut pages = read_blocks(&blocks_path)?;
+    let mut chunks = if book_dir.join("blocks.jsonl").is_file() {
+        let mut pages = read_blocks(&book_dir.join("blocks.jsonl"))?;
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         apply_corrections(&mut pages, &corrections);
-        return Ok(chunk_book(slug, &pages, &ChunkOptions::default()));
-    }
+        chunk_book(slug, &pages, &ChunkOptions::default())
+    } else {
+        let chunks_path = book_dir.join("chunks.jsonl");
+        if chunks_path.is_file() {
+            crate::chunk::read_chunks(&chunks_path)?
+        } else {
+            return Ok(Vec::new());
+        }
+    };
 
-    let chunks_path = book_dir.join("chunks.jsonl");
-    if chunks_path.is_file() {
-        return crate::chunk::read_chunks(&chunks_path);
-    }
+    apply_structure_from_dir(book_dir, &mut chunks);
+    Ok(chunks)
+}
 
-    Ok(Vec::new())
+fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [crate::chunk::Chunk]) {
+    if let Ok(Some(structure)) =
+        crate::structure::read_structure(&crate::structure::structure_path(book_dir))
+    {
+        crate::structure::apply(&structure, chunks);
+    }
 }
 
 #[cfg(test)]

@@ -101,6 +101,7 @@ pub(crate) enum DetailTab {
     Text,
     Figures,
     Summaries,
+    Structure,
 }
 
 #[derive(Clone)]
@@ -110,6 +111,8 @@ pub(crate) struct Detail {
     pub preview: String,
     pub preview_start: u32,
     pub text_len: usize,
+    pub structure: lore_core::StructureFile,
+    pub structure_save: bool,
     pub stages: Vec<lore_core::StageRow>,
     pub figures: Vec<FigureRow>,
     pub summaries: Vec<lore_core::SummaryRow>,
@@ -608,6 +611,7 @@ impl LoreApp {
                 detail.tab = match kind.as_str() {
                     "figures" => DetailTab::Figures,
                     "summaries" => DetailTab::Summaries,
+                    "structure" => DetailTab::Structure,
                     _ => DetailTab::Text,
                 };
             }
@@ -722,7 +726,31 @@ impl LoreApp {
                 })
                 .min()
         };
-        let first_content_page = unit_page(true).or_else(|| unit_page(false)).unwrap_or(1);
+        let numbered_section_page = chunks
+            .iter()
+            .filter(|chunk| {
+                chunk
+                    .chapter
+                    .as_deref()
+                    .is_some_and(|chapter| chapter.starts_with("Unit"))
+                    && chunk
+                        .section
+                        .as_deref()
+                        .and_then(|section| section.trim().chars().next())
+                        .is_some_and(|first| first.is_ascii_digit())
+            })
+            .filter_map(|chunk| {
+                chunk
+                    .pages
+                    .split('-')
+                    .next()
+                    .and_then(|page| page.trim().parse::<u32>().ok())
+            })
+            .min();
+        let first_content_page = numbered_section_page
+            .or_else(|| unit_page(true))
+            .or_else(|| unit_page(false))
+            .unwrap_or(1);
         let marker = format!("<!-- lore:page {first_content_page} -->");
         let preview: String = text
             .find(&marker)
@@ -751,6 +779,11 @@ impl LoreApp {
         let summaries =
             lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
                 .unwrap_or_default();
+        let structure =
+            lore_core::read_structure(&lore_core::structure_path(&self.vault.book_dir(&book.slug)))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
 
         self.selected = Some(id);
         let tab = self
@@ -764,6 +797,8 @@ impl LoreApp {
             preview,
             preview_start: first_content_page,
             text_len,
+            structure,
+            structure_save: false,
             stages,
             figures,
             summaries,

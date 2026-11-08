@@ -19,8 +19,8 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
 
 - Native Rust desktop app (egui + wgpu).
 - Vault with plain-file master data: `vault.json`, per-book `book.json`,
-  `blocks.jsonl`, `chunks.jsonl`, `figures.json`, `summaries.json`,
-  `corrections.jsonl` and `machine.toml`.
+  `structure.json`, `blocks.jsonl`, `chunks.jsonl`, `figures.json`,
+  `summaries.json`, `corrections.jsonl` and `machine.toml`.
 - `lore rescan` rebuilds the library from those files. Losing `.lore/` no longer
   loses metadata, tags or the book list.
 - PDF ingestion through a Python sidecar: text, blocks with geometry, page
@@ -157,6 +157,7 @@ cargo run -p lore-app
   machine.toml               # fixed machine profile (GPU, VRAM budget, CUDA build)
   books/<slug>/
     book.json                # master copy: title, subject, grade, tags, counts
+    structure.json           # chapter boundaries: start page -> chapter title
     source.pdf
     meta.json                # tool versions, outline, page labels and OCR stats
     blocks.jsonl             # canonical blocks: id, page, type, bbox, order, text
@@ -176,7 +177,9 @@ cargo run -p lore-app
     state.sqlite             # rebuildable cache (books, chunks, vectors, jobs)
 ```
 
-`book.json` is the master copy. If the database is lost or you copy the vault to
+`book.json` is the master copy. `structure.json` is optional and records the
+start page and title of each chapter; edit it from the book's **Structure** tab
+and it survives re-extraction. If the database is lost or you copy the vault to
 another machine, run `lore rescan`.
 
 ## Sync and backup

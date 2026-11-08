@@ -725,10 +725,20 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
         let mut blocks = read_blocks(&blocks_path)?;
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut blocks, &corrections);
-        return Ok((chunk_book(slug, &blocks, &ChunkOptions::default()), report));
+        let mut chunks = chunk_book(slug, &blocks, &ChunkOptions::default());
+        apply_structure_from_dir(book_dir, &mut chunks);
+        return Ok((chunks, report));
     }
 
     Ok((Vec::new(), ApplyReport::default()))
+}
+
+fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [Chunk]) {
+    if let Ok(Some(structure)) =
+        lore_core::structure::read_structure(&lore_core::structure::structure_path(book_dir))
+    {
+        lore_core::structure::apply(&structure, chunks);
+    }
 }
 
 /// Copy the source PDF into the vault and verify its hash. A crash in the

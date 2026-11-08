@@ -6,7 +6,8 @@ is an RTX 4090 with a 21 GB VRAM budget.
 ## Works
 
 - Vault as plain files, with `vault.json` and per-book `book.json` as the master
-  copy. `lore rescan` rebuilds the database.
+  copy. `structure.json` records chapter boundaries and is editable in the
+  book's Structure tab; `lore rescan` rebuilds the database.
 - PDF extraction through PyMuPDF: blocks with geometry, page images, figure
   crops, repeated margin removal with a warning, font-size headings, PDF page
   labels and outline, OCR fallback at an adaptive 150–300 dpi.
@@ -98,11 +99,11 @@ the German pack and layout fixes:
   by default and hides text-only matches behind "All matches"
 - no figure crops: this scan is one full-page image per page, which is kept as
   the page image and deliberately not duplicated as a figure.
-- unit boundaries for this book are recorded as structural headings in
-  `blocks.jsonl` (Unit 1 Australia, Unit 2 Relationships, Unit 3 Big dreams,
-  Unit 4 Connecting in English, Skills File, Grammar File, Vocabulary,
-  Dictionary) so citations do not inherit the "Unit 4" entry from the contents
-  page. Automatic unit-opener detection is still future work.
+- unit boundaries for this book are recorded in `structure.json` (Unit 1
+  Australia, Unit 2 Relationships, Unit 3 Big dreams, Unit 4 Connecting in
+  English, Skills File, Grammar File, Vocabulary, Dictionary), so citations do
+  not inherit the "Unit 4" entry from the contents page and a forced re-extract
+  keeps them. Automatic unit-opener detection is still future work.
 
 ## Verify it yourself
 

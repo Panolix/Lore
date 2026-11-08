@@ -72,6 +72,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] The complete 252-page run: 458 units, 250 printed pages, health report,
       and keyword recall@5 1.00 / MRR 0.95 on 16 gold questions across all units.
 - [x] Partial ingest ranges (`lore add --first-page/--last-page`) for large scans.
+- [x] Chapter boundaries live in `structure.json`, are editable from the
+      Structure tab, and survive `rechunk` and `rescan`.
 - [ ] 5–10 real pages per book type as private fixtures.
 - [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
 - [ ] Checkpoint: one grade 7 history book through opencode.
@@ -126,6 +128,8 @@ tree and covered by tests where the test can run without a model or a real book.
       with heading/all and book filters plus approve/reject visible sets.
 - [x] Book preview starts at the first unit; search citations show scan and
       printed page; page images open at full size.
+- [x] Structure tab edits chapter start pages and titles, saves
+      `structure.json`, and rebuilds chunks immediately.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
 - [x] Export dialog with folder, book filter, AI/image/vector/source options and
       harness snippets.

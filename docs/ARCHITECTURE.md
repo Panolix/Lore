@@ -36,6 +36,7 @@ to the consumer.
   machine.toml               # fixed machine profile
   books/<slug>/
     book.json                # master metadata: title, subject, grade, tags, counts
+    structure.json           # chapter boundaries: scan start page -> title
     source.pdf
     meta.json                # tool, outline, page labels and per-page OCR stats
     blocks.jsonl             # canonical blocks: id, page, printed page, bbox, text
@@ -61,7 +62,8 @@ to the consumer.
 ```
 
 `book.json` is authoritative for the library list, metadata, tags and stage
-status. The sidecar's `meta.json` is a report about one extraction, not the
+status. `structure.json` is optional; it overrides chapter names by scan page
+and is applied after every chunk and rechunk. The sidecar's `meta.json` is a report about one extraction, not the
 library record.
 
 ## Health report

@@ -20,6 +20,7 @@ pub mod models;
 pub mod rerank;
 pub mod rescan;
 pub mod revision;
+pub mod structure;
 pub mod summaries;
 pub mod vault;
 
@@ -70,6 +71,10 @@ pub use models::{
 };
 pub use rescan::{RescanReport, rescan, scope_figures};
 pub use revision::Revision;
+pub use structure::{
+    ChapterBoundary, STRUCTURE_SCHEMA_VERSION, StructureFile, apply as apply_structure,
+    chapter_for_page, read_structure, structure_path, write_structure,
+};
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,
     restore_revision, section_sources,

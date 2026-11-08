@@ -158,6 +158,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("curriculum_tags.json"),
             true,
         )?;
+        copy_if(
+            &book_dir.join("structure.json"),
+            &out_dir.join("structure.json"),
+            true,
+        )?;
 
         let mut figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
         if options.exclude_ai {
@@ -815,6 +820,17 @@ mod tests {
             }],
         )
         .unwrap();
+        crate::structure::write_structure(
+            &crate::structure::structure_path(&book_dir),
+            &crate::structure::StructureFile {
+                schema_version: 1,
+                chapters: vec![crate::structure::ChapterBoundary {
+                    start_page: 4,
+                    title: "Kapitel 1".into(),
+                }],
+            },
+        )
+        .unwrap();
 
         let out = base.join("bundle");
         let report = export(&vault, &store, &ExportOptions::new(&out)).unwrap();
@@ -823,6 +839,7 @@ mod tests {
         assert!(out.join("manifest.json").is_file());
         assert!(out.join("manifest.sha256").is_file());
         assert!(out.join("books/math6/units.jsonl").is_file());
+        assert!(out.join("books/math6/structure.json").is_file());
         assert!(
             std::fs::read_to_string(out.join("books/math6/units.jsonl"))
                 .unwrap()
@@ -836,6 +853,16 @@ mod tests {
         let book = store2.find_by_slug("math6").unwrap().unwrap();
         assert_eq!(book.tags, vec!["grade 6".to_string(), "brüche".to_string()]);
         assert_eq!(store2.chunk_count(book.id).unwrap(), 1);
+        let structure = crate::structure::read_structure(&crate::structure::structure_path(
+            &vault2.book_dir("math6"),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(structure.chapters[0].title, "Kapitel 1");
+        assert_eq!(
+            store2.chunks(book.id).unwrap()[0].chapter.as_deref(),
+            Some("Kapitel 1")
+        );
 
         std::fs::remove_dir_all(base).ok();
     }

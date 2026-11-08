@@ -54,6 +54,9 @@ impl LoreApp {
             {
                 detail.tab = DetailTab::Summaries;
             }
+            if widgets::tab(ui, "Structure", detail.tab == DetailTab::Structure).clicked() {
+                detail.tab = DetailTab::Structure;
+            }
         });
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
@@ -66,6 +69,7 @@ impl LoreApp {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
             }
             DetailTab::Summaries => summaries_tab(ui, &mut detail),
+            DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count),
         }
 
         if let Some(force) = detail.request_caption.take() {
@@ -134,6 +138,27 @@ impl LoreApp {
         if saved {
             self.reload();
             self.select(book.id);
+            return;
+        }
+
+        if detail.structure_save {
+            detail.structure_save = false;
+            let path = lore_core::structure_path(&self.vault.book_dir(&book.slug));
+            let result = lore_core::write_structure(&path, &detail.structure)
+                .and_then(|_| lore_extract::rechunk(&self.vault, &self.store, book.id));
+            match result {
+                Ok(count) => {
+                    detail.tab = DetailTab::Structure;
+                    self.detail = Some(detail);
+                    self.reload();
+                    self.select(book.id);
+                    self.set_toast(format!("Structure saved · {count} units"), false);
+                }
+                Err(error) => {
+                    self.detail = Some(detail);
+                    self.set_toast(error.to_string(), true);
+                }
+            }
             return;
         }
 
@@ -405,6 +430,69 @@ fn render_preview(ui: &mut Ui, text: &str) {
                 .line_height(Some(theme::FONT_BODY * 1.5))
                 .color(theme::TEXT),
         );
+    }
+}
+
+fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) {
+    ui.horizontal(|ui| {
+        if widgets::primary_button(ui, "Save structure").clicked() {
+            detail.structure_save = true;
+        }
+        if widgets::ghost_button(ui, "Add chapter").clicked() {
+            detail.structure.chapters.push(lore_core::ChapterBoundary {
+                start_page: 1,
+                title: String::new(),
+            });
+        }
+        ui.label(
+            RichText::new("Page numbers are scan positions, not the printed page.")
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        );
+    });
+    ui.add_space(8.0);
+
+    if detail.structure.chapters.is_empty() {
+        widgets::empty_state(
+            ui,
+            "No chapter boundaries",
+            "Add the first page of each unit, then save; chunks are rebuilt immediately.",
+        );
+        return;
+    }
+
+    let mut remove = None;
+    ScrollArea::vertical()
+        .id_salt("book-structure")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (index, chapter) in detail.structure.chapters.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{:>2}", index + 1))
+                            .monospace()
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut chapter.start_page)
+                            .range(1..=page_count.max(1))
+                            .speed(1.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut chapter.title)
+                            .hint_text("Unit 1 · Australia")
+                            .desired_width(420.0),
+                    );
+                    if widgets::ghost_button(ui, "Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+    if let Some(index) = remove {
+        detail.structure.chapters.remove(index);
     }
 }
 
