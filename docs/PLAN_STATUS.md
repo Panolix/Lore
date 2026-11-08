@@ -114,7 +114,10 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
 - [x] Export dialog with folder, book filter, AI/image/vector/source options and
       harness snippets.
-- [x] Three-pane Library: areas/tags, material list, detail pane.
+- [x] Unified collapsible Library sidebar with Materials/Areas/Tags tabs and a
+      resizable detail pane.
+- [x] Compact five-size scale, smaller controls, reduced padding and a smaller
+      default window.
 - [x] Distinct rail icons and a compact status bar.
 - [ ] Move model loading and catalog builds off the UI thread.
 - [x] Screenshot review (library and selected-material states).

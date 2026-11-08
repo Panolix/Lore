@@ -73,6 +73,13 @@ pub(crate) struct ReviewItem {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LibraryTab {
+    Materials,
+    Areas,
+    Tags,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewMode {
     Content,
     Suggestions,
@@ -383,6 +390,8 @@ pub struct LoreApp {
     pub(crate) settings_section: SettingsSection,
     pub(crate) library_area: Option<(String, Option<u8>)>,
     pub(crate) library_tag: Option<String>,
+    pub(crate) library_tab: LibraryTab,
+    pub(crate) show_sidebar: bool,
     pub(crate) filter: String,
     pub(crate) jobs: Vec<JobView>,
     pub(crate) next_run: u64,
@@ -529,6 +538,8 @@ impl LoreApp {
             settings_section: SettingsSection::Vault,
             library_area: None,
             library_tag: None,
+            library_tab: LibraryTab::Materials,
+            show_sidebar: true,
             filter: String::new(),
             jobs: Vec::new(),
             next_run: 1,
@@ -2324,7 +2335,7 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
+        let (open, search, library, jobs, models, settings, catalog, review, sidebar, escape) = ctx
             .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
@@ -2335,6 +2346,7 @@ impl LoreApp {
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
                     input.consume_key(Modifiers::COMMAND, Key::Num5),
                     input.consume_key(Modifiers::COMMAND, Key::Num6),
+                    input.consume_key(Modifiers::COMMAND, Key::B),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -2372,6 +2384,9 @@ impl LoreApp {
         if review {
             self.screen = Screen::Review;
             self.review_items = None;
+        }
+        if sidebar && self.screen == Screen::Library {
+            self.show_sidebar = !self.show_sidebar;
         }
         if escape {
             let mut consumed = false;
@@ -2460,7 +2475,7 @@ impl LoreApp {
 
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
-            .exact_height(54.0)
+            .exact_height(46.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
@@ -2474,18 +2489,28 @@ impl LoreApp {
                             .strong()
                             .color(theme::TEXT),
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(6.0);
+                    let vault_label = self
+                        .vault
+                        .root()
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("vault");
                     ui.label(
-                        RichText::new("knowledge base")
+                        RichText::new(widgets::truncate(vault_label, 28))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
-                    );
-                    ui.add_space(14.0);
-                    ui.label(
-                        RichText::new(widgets::truncate(&short_path(self.vault.root()), 46))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
+                    )
+                    .on_hover_text(self.vault.root().display().to_string());
+                    if self.screen == Screen::Library && !self.show_sidebar {
+                        ui.add_space(4.0);
+                        if widgets::icon_button(ui, "☰")
+                            .on_hover_text("Show sidebar  Ctrl+B")
+                            .clicked()
+                        {
+                            self.show_sidebar = true;
+                        }
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = self.sidecar.available();
@@ -2569,7 +2594,7 @@ impl LoreApp {
         });
 
         egui::TopBottomPanel::bottom("statusbar")
-            .exact_height(30.0)
+            .exact_height(26.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
@@ -2607,7 +2632,7 @@ impl LoreApp {
 
     fn rail(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("rail")
-            .exact_width(58.0)
+            .exact_width(48.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme::BG_APP))
             .show(ctx, |ui| {
@@ -2656,7 +2681,7 @@ impl LoreApp {
                                 self.focus_search = true;
                             }
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                     }
                 });
 

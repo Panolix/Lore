@@ -38,14 +38,14 @@ pub const BUTTON_BORDER_HOVER: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
 // Typography scale. Everything in the UI should come from here. 11.5 is the
 // floor: smaller labels become hard to read on a 1x display even with the
 // default 115% UI scale.
-// Five sizes: display, title, section, body, meta.
-pub const FONT_DISPLAY: f32 = 28.0;
-pub const FONT_TITLE: f32 = 21.0;
-pub const FONT_H2: f32 = 16.0;
-pub const FONT_BODY: f32 = 14.0;
-pub const FONT_SMALL: f32 = 12.0;
-pub const FONT_CAPTION: f32 = 12.0;
-pub const FONT_MICRO: f32 = 12.0;
+// Five compact sizes: display, title, section, body, meta.
+pub const FONT_DISPLAY: f32 = 24.0;
+pub const FONT_TITLE: f32 = 18.0;
+pub const FONT_H2: f32 = 15.0;
+pub const FONT_BODY: f32 = 13.0;
+pub const FONT_SMALL: f32 = 11.5;
+pub const FONT_CAPTION: f32 = 11.5;
+pub const FONT_MICRO: f32 = 11.5;
 
 /// Three corner-radius tokens: small controls, cards and large panels.
 pub const RADIUS_SM: u8 = 8;
@@ -83,7 +83,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// User-controlled UI scale. Applied with the context zoom so every widget,
 /// including custom-painted ones, scales consistently.
 pub fn apply_scale(ctx: &egui::Context, scale: f32) {
-    ctx.set_zoom_factor(scale.clamp(0.9, 1.6));
+    ctx.set_zoom_factor(scale.clamp(0.85, 1.6));
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -122,10 +122,10 @@ pub fn apply(ctx: &egui::Context) {
     visuals.hyperlink_color = ACCENT_HOVER;
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.interact_size = egui::vec2(28.0, 32.0);
-    style.spacing.slider_width = 180.0;
+    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+    style.spacing.interact_size = egui::vec2(24.0, 28.0);
+    style.spacing.slider_width = 150.0;
 
     style.text_styles.insert(
         TextStyle::Heading,
@@ -137,7 +137,7 @@ pub fn apply(ctx: &egui::Context) {
     );
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.5, FontFamily::Proportional),
+        FontId::new(FONT_SMALL, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Small,

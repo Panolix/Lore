@@ -1,4 +1,4 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea};
+use egui::{Align, Layout, RichText, ScrollArea};
 use lore_core::models::{self, ModelRole, ModelSpec};
 
 use crate::app::LoreApp;
@@ -39,7 +39,7 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(24, 20)),
+                    .inner_margin(egui::Margin::symmetric(16, 14)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -207,14 +207,14 @@ impl LoreApp {
                         ui,
                         "installed",
                         theme::GREEN,
-                        Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 0x20),
+                        theme::tint(theme::GREEN, 0x20),
                     );
                 }
                 if selected {
                     widgets::badge(ui, "in use", theme::TEXT, theme::PANEL_ELEVATED);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if installed && ui.button("Delete").clicked() {
+                    if installed && widgets::danger_button(ui, "Delete").clicked() {
                         delete_clicked = true;
                     }
                     let size = if installed {
@@ -233,39 +233,41 @@ impl LoreApp {
                 });
             });
 
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(&spec.notes)
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.label(
+            egui::CollapsingHeader::new(
                 RichText::new(format!("{} · {}", spec.id, spec.license))
-                    .size(theme::FONT_MICRO)
+                    .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_SOFT),
-            );
-            let need = if spec.min_memory_mb() == 0 {
-                "runs on CPU".to_string()
-            } else {
-                format!(
-                    "typically uses ≥ {:.0} GB VRAM",
-                    spec.min_memory_mb() as f64 / 1024.0
-                )
-            };
-            ui.label(
-                RichText::new(need)
-                    .size(theme::FONT_MICRO)
-                    .color(theme::TEXT_SOFT),
-            );
-            if let Some(mmproj) = &spec.mmproj {
+            )
+            .id_salt(format!("model-details-{}", spec.id))
+            .show(ui, |ui| {
                 ui.label(
-                    RichText::new(format!("includes vision projector · {} MB", mmproj.size_mb))
+                    RichText::new(&spec.notes)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+                let need = if spec.min_memory_mb() == 0 {
+                    "runs on CPU".to_string()
+                } else {
+                    format!(
+                        "typically uses ≥ {:.0} GB VRAM",
+                        spec.min_memory_mb() as f64 / 1024.0
+                    )
+                };
+                ui.label(
+                    RichText::new(need)
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
-            }
+                if let Some(mmproj) = &spec.mmproj {
+                    ui.label(
+                        RichText::new(format!("includes vision projector · {} MB", mmproj.size_mb))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
+            });
 
-            ui.add_space(8.0);
+            ui.add_space(6.0);
 
             if installed {
                 if selected {

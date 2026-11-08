@@ -18,7 +18,7 @@ impl Default for AppConfig {
         Self {
             vault: None,
             recent_vaults: Vec::new(),
-            ui_scale: 1.15,
+            ui_scale: 1.0,
         }
     }
 }

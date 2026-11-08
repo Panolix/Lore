@@ -11,8 +11,8 @@ use eframe::egui;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1320.0, 840.0])
-            .with_min_inner_size([1100.0, 700.0])
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([1000.0, 640.0])
             .with_title("Lore"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()

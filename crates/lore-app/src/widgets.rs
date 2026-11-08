@@ -202,7 +202,7 @@ pub fn filter_row(
 }
 
 pub fn rail_button(ui: &mut Ui, icon: Icon, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
 
     let bg = if selected {
         theme::ACCENT_SOFT
@@ -376,7 +376,7 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(theme::RADIUS_LG)
-        .inner_margin(egui::Margin::same(16))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.vertical(|ui| add(ui));
         })
@@ -402,10 +402,10 @@ pub fn stat_card(ui: &mut Ui, label: &str, value: &str, hint: &str, accent: Colo
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(13)
-        .inner_margin(egui::Margin::symmetric(16, 14))
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
-            ui.set_min_width(164.0);
+            ui.set_min_width(140.0);
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(value)
@@ -437,7 +437,7 @@ pub fn tab(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Re
     let galley = ui
         .painter()
         .layout_no_wrap(text.clone(), font.clone(), theme::TEXT_MUTED);
-    let size = Vec2::new(galley.size().x + 26.0, 36.0);
+    let size = Vec2::new(galley.size().x + 18.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if selected {
@@ -498,7 +498,7 @@ pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
 /// Compact row for the library sidebar.
 pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 66.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::click());
 
     if !ui.is_rect_visible(rect) {
         return response;
@@ -519,16 +519,16 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
 
     if selected {
         let bar = egui::Rect::from_min_size(
-            Pos2::new(rect.left() + 1.0, rect.center().y - 12.0),
-            Vec2::new(2.0, 24.0),
+            Pos2::new(rect.left() + 1.0, rect.center().y - 10.0),
+            Vec2::new(2.0, 20.0),
         );
         ui.painter()
             .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
     }
 
     let cover = egui::Rect::from_min_size(
-        Pos2::new(rect.left() + 12.0, rect.center().y - 19.0),
-        Vec2::splat(38.0),
+        Pos2::new(rect.left() + 10.0, rect.center().y - 15.0),
+        Vec2::splat(30.0),
     );
     ui.painter().rect_filled(
         cover,
@@ -560,9 +560,9 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
     );
 
     ui.painter().text(
-        Pos2::new(rect.left() + 62.0, rect.center().y - 10.0),
+        Pos2::new(rect.left() + 50.0, rect.center().y - 8.0),
         Align2::LEFT_CENTER,
-        truncate(&book.title, 30),
+        truncate(&book.title, 34),
         FontId::proportional(theme::FONT_BODY),
         theme::TEXT,
     );
@@ -579,9 +579,9 @@ pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response
     };
 
     ui.painter().text(
-        Pos2::new(rect.left() + 62.0, rect.center().y + 10.0),
+        Pos2::new(rect.left() + 50.0, rect.center().y + 8.0),
         Align2::LEFT_CENTER,
-        truncate(&meta, 30),
+        truncate(&meta, 34),
         FontId::proportional(theme::FONT_CAPTION),
         theme::TEXT_MUTED,
     );
