@@ -33,7 +33,10 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - Compact Library with one collapsible sidebar (Ctrl+B): Library, Search and
   Review stay visible, secondary tools sit in a collapsible Tools group, and a
   narrow icon rail gives the content the full width. Re-extract from the book
-  menu, and the preview starts at the first unit instead of the cover.
+  menu.
+- Book detail starts on a page reader at the first unit: previous/next page,
+  scan and printed page numbers, the page image and the OCR text. The page
+  image opens at full size in the system viewer.
 - Search citations show scan and printed page on separate lines; the page image
   can be opened at full size in the system viewer.
 - Re-extraction keeps the book's existing language and tags; `lore add --force`

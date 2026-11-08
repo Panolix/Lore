@@ -108,9 +108,9 @@ pub(crate) enum DetailTab {
 pub(crate) struct Detail {
     pub book_id: i64,
     pub tab: DetailTab,
-    pub preview: String,
-    pub preview_start: u32,
-    pub text_len: usize,
+    pub pages: Vec<(u32, String)>,
+    pub page: u32,
+    pub printed_pages: std::collections::HashMap<u32, String>,
     pub structure: lore_core::StructureFile,
     pub structure_save: bool,
     pub stages: Vec<lore_core::StageRow>,
@@ -703,7 +703,8 @@ impl LoreApp {
 
         let path = self.vault.book_markdown(&book.slug);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let text_len = text.chars().count();
+        let pages = parse_book_pages(&text);
+        let printed_pages = read_printed_pages(&self.vault.book_dir(&book.slug));
         // Start at the first unit, not at the cover and table of contents. A
         // scanned textbook's first pages are mostly ISBNs and dotted leaders.
         let chunks = self.store.chunks(id).unwrap_or_default();
@@ -755,11 +756,6 @@ impl LoreApp {
             .or_else(|| unit_page(true))
             .or_else(|| unit_page(false))
             .unwrap_or(1);
-        let marker = format!("<!-- lore:page {first_content_page} -->");
-        let preview: String = text
-            .find(&marker)
-            .map(|index| text[index..].chars().take(12_000).collect())
-            .unwrap_or_else(|| text.chars().take(12_000).collect());
 
         let stages = self.store.stages(id).unwrap_or_default();
         let figures = {
@@ -798,9 +794,9 @@ impl LoreApp {
         self.detail = Some(Detail {
             book_id: id,
             tab,
-            preview,
-            preview_start: first_content_page,
-            text_len,
+            pages,
+            page: first_content_page,
+            printed_pages,
             structure,
             structure_save: false,
             stages,
@@ -3317,6 +3313,52 @@ pub(crate) fn mod_key() -> &'static str {
     } else {
         "Ctrl+"
     }
+}
+
+fn parse_book_pages(text: &str) -> Vec<(u32, String)> {
+    let mut pages = Vec::new();
+    let mut current: Option<(u32, String)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let marker = trimmed
+            .strip_prefix(lore_core::chunk::PAGE_MARKER_PREFIX)
+            .and_then(|rest| rest.strip_suffix(lore_core::chunk::PAGE_MARKER_SUFFIX));
+        if let Some(number) = marker.and_then(|number| number.trim().parse::<u32>().ok()) {
+            if let Some((page, body)) = current.take() {
+                pages.push((page, body.trim().to_string()));
+            }
+            current = Some((number, String::new()));
+        } else if let Some((_, body)) = current.as_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    if let Some((page, body)) = current {
+        pages.push((page, body.trim().to_string()));
+    }
+    pages
+}
+
+fn read_printed_pages(book_dir: &Path) -> HashMap<u32, String> {
+    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
+        return HashMap::new();
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    let mut printed = HashMap::new();
+    if let Some(labels) = meta.get("page_labels").and_then(|value| value.as_array()) {
+        for label in labels {
+            let Some(page) = label.get("page").and_then(|value| value.as_u64()) else {
+                continue;
+            };
+            let Some(number) = label.get("printed_page").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            printed.insert(page as u32, number.to_string());
+        }
+    }
+    printed
 }
 
 pub(crate) fn plural(count: usize, singular: &str) -> String {

@@ -126,8 +126,9 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Health screen with per-book issues and metrics.
 - [x] Suggestions queue in the Review screen for tags and assistant proposals,
       with heading/all and book filters plus approve/reject visible sets.
-- [x] Book preview starts at the first unit; search citations show scan and
-      printed page; page images open at full size.
+- [x] Book page reader starts at the first unit with previous/next, scan and
+      printed page labels, page image and OCR text; search citations show scan
+      and printed page; page images open at full size.
 - [x] Structure tab edits chapter start pages and titles, saves
       `structure.json`, and rebuilds chunks immediately.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.

@@ -33,7 +33,7 @@ impl LoreApp {
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
-            if widgets::tab(ui, "Text", detail.tab == DetailTab::Text).clicked() {
+            if widgets::tab(ui, "Pages", detail.tab == DetailTab::Text).clicked() {
                 detail.tab = DetailTab::Text;
             }
             if widgets::tab(
@@ -64,7 +64,11 @@ impl LoreApp {
         ui.add_space(theme::SPACE_MD);
 
         match detail.tab {
-            DetailTab::Text => text_tab(ui, &detail, &mut copy),
+            DetailTab::Text => {
+                let vault = &self.vault;
+                let images = &mut self.images;
+                text_tab(ui, ctx, &book, vault, images, &mut detail, &mut copy);
+            }
             DetailTab::Figures => {
                 figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
             }
@@ -339,25 +343,107 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
     });
 }
 
-fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>) {
-    ui.horizontal(|ui| {
-        let preview_len = detail.preview.chars().count();
-        ui.label(
-            RichText::new(format!(
-                "Preview from page {} · first {preview_len} of {} characters",
-                detail.preview_start, detail.text_len
-            ))
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_SOFT),
+fn text_tab(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    book: &Book,
+    vault: &lore_core::Vault,
+    images: &mut ImageCache,
+    detail: &mut crate::app::Detail,
+    copy: &mut Option<String>,
+) {
+    if detail.pages.is_empty() {
+        widgets::empty_state(
+            ui,
+            "No extracted pages yet",
+            "Add the material again, or check the extraction log in Jobs.",
         );
+        return;
+    }
+
+    let index = detail
+        .pages
+        .iter()
+        .position(|(page, _)| *page == detail.page)
+        .unwrap_or(0);
+    let page = detail.pages[index].0;
+    detail.page = page;
+    let text = detail.pages[index].1.clone();
+    let page_count = book.page_count.max(1);
+    let printed = detail.printed_pages.get(&page).cloned();
+
+    ui.horizontal(|ui| {
+        if widgets::ghost_button(ui, "‹ Prev").clicked() && index > 0 {
+            detail.page = detail.pages[index - 1].0;
+        }
+        let mut value = detail.page as i32;
+        if ui
+            .add(
+                egui::DragValue::new(&mut value)
+                    .range(1..=page_count as i32)
+                    .speed(1.0),
+            )
+            .changed()
+        {
+            detail.page = value as u32;
+        }
+        ui.label(
+            RichText::new(format!("/ {page_count}"))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        );
+        if widgets::ghost_button(ui, "Next ›").clicked() && index + 1 < detail.pages.len() {
+            detail.page = detail.pages[index + 1].0;
+        }
+        if let Some(printed) = &printed {
+            ui.label(
+                RichText::new(format!("printed page {printed}"))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+            );
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, "Copy preview").clicked() {
-                *copy = Some(detail.preview.clone());
+            if widgets::secondary_button(ui, "Copy page").clicked() {
+                *copy = Some(text.clone());
             }
         });
     });
 
     ui.add_space(theme::SPACE_SM);
+    let image_path = vault
+        .book_dir(&book.slug)
+        .join("pages")
+        .join(format!("page-{page:04}.png"));
+    if image_path.is_file() {
+        egui::CollapsingHeader::new(
+            RichText::new("Page image")
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        )
+        .id_salt("book-page-image")
+        .show(ui, |ui| {
+            if let Some(texture) = images.get(ctx, &image_path, 1600) {
+                let width = ui.available_width().min(720.0);
+                let height = width * texture.size_vec2().y / texture.size_vec2().x;
+                ui.add(
+                    egui::Image::new(&texture)
+                        .max_size(Vec2::new(width, height))
+                        .corner_radius(6),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Page image could not be read")
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
+                );
+            }
+            if widgets::ghost_button(ui, "Open full size").clicked() {
+                crate::app::reveal(&image_path);
+            }
+        });
+        ui.add_space(theme::SPACE_SM);
+    }
+
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::NONE)
@@ -372,14 +458,14 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                 .max_height(max_height)
                 .show(ui, |ui| {
                     ui.set_max_width(theme::MEASURE);
-                    if detail.preview.trim().is_empty() {
+                    if text.trim().is_empty() {
                         widgets::empty_state(
                             ui,
-                            "No extracted text yet",
-                            "Add the material again, or check the extraction log in Jobs.",
+                            "No OCR text on this page",
+                            "The page image is the source; this may be a photo, a blank page or a cover.",
                         );
                     } else {
-                        render_preview(ui, &detail.preview);
+                        render_preview(ui, &text);
                     }
                 });
         });

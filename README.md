@@ -19,6 +19,8 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
 
 - Native Rust desktop app (egui + wgpu), with one collapsible sidebar (Ctrl+B)
   and a compact Tools group instead of a long menu list.
+- Per-book page reader with scan and printed page labels, the page image and
+  the OCR text; the page image can be opened at full size.
 - Vault with plain-file master data: `vault.json`, per-book `book.json`,
   `structure.json`, `blocks.jsonl`, `chunks.jsonl`, `figures.json`,
   `summaries.json`, `corrections.jsonl` and `machine.toml`.
