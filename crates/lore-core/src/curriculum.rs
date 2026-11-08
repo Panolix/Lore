@@ -5,6 +5,7 @@
 //! are deterministic heading matches; an embedding or model re-rank can be
 //! added later without changing the file format.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,13 @@ pub struct TagSuggestion {
     pub section_key: String,
     #[serde(default)]
     pub unit_count: usize,
+    /// How many sections contributed to a book-level suggestion.
+    #[serde(default)]
+    pub section_count: usize,
+    /// One suggestion per book and curriculum node; approving adds the tag to
+    /// the whole book, so section-level duplicates are noise.
+    #[serde(default)]
+    pub book_level: bool,
     pub node_id: String,
     pub label: String,
     pub score: f32,
@@ -245,13 +253,14 @@ pub fn suggest_for_book(
         return Err(crate::CoreError::msg(format!("no book with slug '{slug}'")));
     };
     let chunks = store.chunks(book.id)?;
-    // One suggestion per section and node, not one per unit. Approving a
-    // section applies the decision to every unit that shares the key.
+    // One suggestion per section and node first, so a generic heading and a
+    // strong body passage each get their own match. Then collapse to one
+    // suggestion per book and node: approving a tag adds it to the whole book
+    // anyway, and 229 section-level cards for one textbook is just noise.
     // (node id, label, score, source)
     type NodeMatch = (String, String, f32, String);
     type SectionGroup = (Vec<String>, Vec<NodeMatch>);
-    let mut groups: std::collections::BTreeMap<String, SectionGroup> =
-        std::collections::BTreeMap::new();
+    let mut groups: BTreeMap<String, SectionGroup> = BTreeMap::new();
 
     for chunk in &chunks {
         let chapter = chunk.chapter.as_deref().unwrap_or_default();
@@ -286,26 +295,26 @@ pub fn suggest_for_book(
         }
     }
 
-    let mut suggestions = Vec::new();
+    let mut raw = Vec::new();
     for (section_key, (units, nodes)) in groups {
         let Some(first) = units.first() else {
             continue;
         };
         for (node_id, label, score, source) in nodes {
-            suggestions.push(TagSuggestion {
-                unit_id: first.clone(),
+            raw.push(RawSuggestion {
                 section_key: section_key.clone(),
+                unit_id: first.clone(),
                 unit_count: units.len(),
                 node_id,
                 label,
                 score,
                 source,
-                status: "suggested".to_string(),
-                model: None,
-                decided_at: None,
             });
         }
     }
+
+    let previous = read_tags(vault, slug).unwrap_or_default();
+    let suggestions = aggregate_suggestions(raw, &previous.suggestions);
 
     let file = TagFile {
         schema_version: 1,
@@ -315,6 +324,119 @@ pub fn suggest_for_book(
     };
     save_tags(vault, slug, &file)?;
     Ok(file)
+}
+
+/// A match before book-level collapse. Internal to `suggest_for_book`.
+#[derive(Debug, Clone)]
+struct RawSuggestion {
+    section_key: String,
+    unit_id: String,
+    unit_count: usize,
+    node_id: String,
+    label: String,
+    score: f32,
+    source: String,
+}
+
+#[derive(Debug, Clone)]
+struct TagAggregate {
+    node_id: String,
+    label: String,
+    score: f32,
+    source: String,
+    unit_count: usize,
+    sections: BTreeSet<String>,
+    representative_section: String,
+    representative_unit: String,
+    representative_score: f32,
+}
+
+/// Collapse section matches to one suggestion per curriculum node and keep a
+/// previous approval or rejection. Without the carry-over, every regeneration
+/// resurrects a suggestion the teacher already dismissed.
+fn aggregate_suggestions(
+    raw: Vec<RawSuggestion>,
+    previous: &[TagSuggestion],
+) -> Vec<TagSuggestion> {
+    let decisions: HashMap<&str, (&str, Option<&str>)> = previous
+        .iter()
+        .filter(|suggestion| suggestion.status != "suggested")
+        .map(|suggestion| {
+            (
+                suggestion.node_id.as_str(),
+                (suggestion.status.as_str(), suggestion.decided_at.as_deref()),
+            )
+        })
+        .collect();
+
+    let mut by_node: BTreeMap<String, TagAggregate> = BTreeMap::new();
+    for item in raw {
+        let aggregate = by_node
+            .entry(item.node_id.clone())
+            .or_insert_with(|| TagAggregate {
+                node_id: item.node_id.clone(),
+                label: item.label.clone(),
+                score: 0.0,
+                source: String::new(),
+                unit_count: 0,
+                sections: BTreeSet::new(),
+                representative_section: String::new(),
+                representative_unit: String::new(),
+                representative_score: -1.0,
+            });
+        aggregate.unit_count += item.unit_count;
+        aggregate.sections.insert(item.section_key.clone());
+
+        // Prefer the strongest match; at equal score a heading beats text.
+        if item.score > aggregate.score
+            || (item.score == aggregate.score
+                && item.source == "rule"
+                && aggregate.source != "rule")
+        {
+            aggregate.label = item.label.clone();
+            aggregate.score = item.score;
+            aggregate.source = item.source.clone();
+        }
+        if item.score > aggregate.representative_score
+            || (item.score == aggregate.representative_score && item.source == "rule")
+        {
+            aggregate.representative_score = item.score;
+            aggregate.representative_section = item.section_key.clone();
+            aggregate.representative_unit = item.unit_id.clone();
+        }
+    }
+
+    let mut suggestions: Vec<TagSuggestion> = by_node
+        .into_values()
+        .map(|aggregate| {
+            let (status, decided_at) = decisions
+                .get(aggregate.node_id.as_str())
+                .copied()
+                .map(|(status, decided_at)| (status.to_string(), decided_at.map(str::to_string)))
+                .unwrap_or_else(|| ("suggested".to_string(), None));
+            TagSuggestion {
+                unit_id: aggregate.representative_unit,
+                section_key: aggregate.representative_section,
+                unit_count: aggregate.unit_count,
+                section_count: aggregate.sections.len(),
+                book_level: true,
+                node_id: aggregate.node_id,
+                label: aggregate.label,
+                score: aggregate.score,
+                source: aggregate.source,
+                status,
+                model: None,
+                decided_at,
+            }
+        })
+        .collect();
+
+    suggestions.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    suggestions
 }
 
 pub fn tags_path(vault: &Vault, slug: &str) -> PathBuf {
@@ -561,5 +683,70 @@ mod tests {
         let flat = flatten(&curriculum);
         assert_eq!(flat.len(), 2);
         assert_eq!(flat[1].0, 1);
+    }
+
+    #[test]
+    fn suggestions_collapse_to_one_book_level_row_per_node() {
+        let raw = vec![
+            RawSuggestion {
+                section_key: "Unit 1\u{1f}Vocabulary".into(),
+                unit_id: "u1".into(),
+                unit_count: 2,
+                node_id: "N1".into(),
+                label: "Wortschatz".into(),
+                score: 1.0,
+                source: "rule".into(),
+            },
+            RawSuggestion {
+                section_key: "Unit 2\u{1f}Vocabulary".into(),
+                unit_id: "u2".into(),
+                unit_count: 3,
+                node_id: "N1".into(),
+                label: "Wortschatz".into(),
+                score: 0.6,
+                source: "rule-text".into(),
+            },
+            RawSuggestion {
+                section_key: "Unit 1\u{1f}Grammar".into(),
+                unit_id: "u3".into(),
+                unit_count: 4,
+                node_id: "N2".into(),
+                label: "Passiv".into(),
+                score: 0.8,
+                source: "rule-text".into(),
+            },
+        ];
+        let previous = vec![TagSuggestion {
+            unit_id: "old".into(),
+            section_key: String::new(),
+            unit_count: 0,
+            section_count: 0,
+            book_level: false,
+            node_id: "N1".into(),
+            label: "Wortschatz".into(),
+            score: 0.0,
+            source: "rule".into(),
+            status: "rejected".into(),
+            model: None,
+            decided_at: Some("2026-11-08T00:00:00Z".into()),
+        }];
+
+        let out = aggregate_suggestions(raw, &previous);
+        assert_eq!(out.len(), 2);
+        let vocabulary = out.iter().find(|item| item.node_id == "N1").unwrap();
+        assert_eq!(vocabulary.section_count, 2);
+        assert_eq!(vocabulary.unit_count, 5);
+        assert_eq!(vocabulary.score, 1.0);
+        assert_eq!(vocabulary.source, "rule");
+        assert!(vocabulary.book_level);
+        assert_eq!(vocabulary.status, "rejected");
+        assert_eq!(
+            vocabulary.decided_at.as_deref(),
+            Some("2026-11-08T00:00:00Z")
+        );
+
+        let passive = out.iter().find(|item| item.node_id == "N2").unwrap();
+        assert_eq!(passive.status, "suggested");
+        assert_eq!(passive.section_count, 1);
     }
 }

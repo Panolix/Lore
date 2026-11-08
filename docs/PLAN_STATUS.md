@@ -59,11 +59,18 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Exercise labels, solution links and unit-level printed pages (when the
       text or margin OCR provides them).
 - [x] OCR confidence per page and the per-book `health.json` report.
+- [x] OCR TSV is decoded as UTF-8, parsed with `QUOTE_NONE`, keeps Tesseract
+      block order (two-column pages no longer interleave), discovers a local
+      `deu` pack and caps upscaling at twice the scan's native resolution.
+- [x] A successful Tesseract pass with no words stays empty; photo pages no
+      longer get PyMuPDF OCR gibberish.
+- [x] German dictionary gender forms (`Verkäufer/in`) are expanded for search;
+      IPA dotless-i is normalized to small capital I.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
 - [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
       41 units, health report, keyword recall@5 1.00 on 10 gold questions.
-- [x] The complete 252-page run: 483 units, 250 printed pages, health report,
-      and keyword recall@5 0.90 / MRR 0.72 on the full-book gold questions.
+- [x] The complete 252-page run: 458 units, 250 printed pages, health report,
+      and keyword recall@5 1.00 / MRR 0.95 on 16 gold questions across all units.
 - [x] Partial ingest ranges (`lore add --first-page/--last-page`) for large scans.
 - [ ] 5–10 real pages per book type as private fixtures.
 - [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
@@ -72,7 +79,9 @@ tree and covered by tests where the test can run without a model or a real book.
 ## Phase 3 — curriculum, tags, assistant, model checks
 
 - [x] Import curricula as editable YAML with German/English aliases.
-- [x] Rule-based tag suggestions with approve/reject (CLI).
+- [x] Rule-based tag suggestions with approve/reject (CLI), collapsed to one
+      book-level row per curriculum node; the app hides text-only matches by
+      default and can approve or reject the visible set.
 - [x] Local assistant with typed metadata jobs and `proposals.jsonl`.
 - [x] Shared in-app Suggestions queue for tag suggestions and assistant
       proposals.
@@ -109,10 +118,14 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Radius tokens and a `tint` helper.
 - [x] "Run a job" removed and passage-length copy corrected.
 - [x] Unified pill/badge sizing and one selected-state style.
-- [x] Collapsed the type scale to five sizes and removed `+ 0.5` literals.
+- [x] One compact type scale (26/20/15.5/14/13/12.5/11.5) with no `+ 0.5`
+      literals; 11.5 is reserved for uppercase labels, status and page markers.
 - [x] Neutral passage-kind chips.
 - [x] Health screen with per-book issues and metrics.
-- [x] Suggestions queue in the Review screen for tags and assistant proposals.
+- [x] Suggestions queue in the Review screen for tags and assistant proposals,
+      with heading/all and book filters plus approve/reject visible sets.
+- [x] Book preview starts at the first unit; search citations show scan and
+      printed page; page images open at full size.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
 - [x] Export dialog with folder, book filter, AI/image/vector/source options and
       harness snippets.

@@ -36,8 +36,8 @@ pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x8c, 0xe8);
 pub const BUTTON_BG: Color32 = Color32::from_rgb(0x23, 0x25, 0x2a);
 pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(0x2c, 0x2f, 0x35);
 
-/// Four type sizes, each doing one job. If a label needs a fifth size, it is
-/// probably a different kind of thing, not a different size.
+// A compact desktop scale. Body is 14 px at 100% zoom; 11.5 px is reserved
+// for uppercase labels, status and page markers, never running prose.
 pub const FONT_DISPLAY: f32 = 26.0;
 pub const FONT_TITLE: f32 = 20.0;
 pub const FONT_H2: f32 = 15.5;

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -65,6 +66,10 @@ def find_tesseract() -> str | None:
     if found:
         return found
 
+    return _find_tesseract_in_default_locations()
+
+
+def _find_tesseract_in_default_locations() -> str | None:
     candidates: list[Path] = []
     if sys.platform == "win32":
         for root in (
@@ -94,6 +99,119 @@ def find_tesseract() -> str | None:
     return None
 
 
+def tessdata_dirs(tesseract: str) -> list[Path]:
+    """Places a downloaded language pack may live, most specific first."""
+    dirs: list[Path] = []
+    override = os.environ.get("LORE_TESSDATA")
+    if override:
+        dirs.append(Path(override).expanduser())
+
+    # A checkout can carry its own tessdata without touching Program Files.
+    dirs.append(Path(__file__).resolve().parent.parent / "tessdata")
+
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            dirs.append(Path(local) / "Lore" / "tessdata")
+    elif sys.platform == "darwin":
+        dirs.append(Path.home() / "Library" / "Application Support" / "Lore" / "tessdata")
+    else:
+        data = os.environ.get("XDG_DATA_HOME")
+        dirs.append((Path(data) if data else Path.home() / ".local" / "share") / "lore" / "tessdata")
+
+    dirs.append(Path(tesseract).resolve().parent / "tessdata")
+
+    unique: list[Path] = []
+    for directory in dirs:
+        if directory not in unique:
+            unique.append(directory)
+    return unique
+
+
+def tessdata_languages(tesseract: str, tessdata: Path | None) -> set[str]:
+    command = [tesseract]
+    if tessdata is not None:
+        command.extend(["--tessdata-dir", str(tessdata)])
+    command.append("--list-langs")
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001
+        return set()
+    if proc.returncode != 0:
+        return set()
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return {line for line in lines[1:] if re.fullmatch(r"[A-Za-z0-9_]+", line)}
+
+
+def pick_tessdata(tesseract: str, language: str) -> tuple[Path | None, set[str]]:
+    """Choose a tessdata folder that contains every requested language.
+
+    A German pack downloaded into Lore's data folder must not hide the
+    English pack that ships with Tesseract, so a candidate is accepted only
+    when the whole `deu+eng` request is present there.
+    """
+    wanted = {part for part in language.split("+") if part}
+    for directory in tessdata_dirs(tesseract):
+        if not directory.is_dir():
+            continue
+        # `tsv` is a config file, not a built-in output mode. A language folder
+        # without configs/tsv makes Tesseract exit before writing any rows.
+        if not (directory / "configs" / "tsv").is_file():
+            continue
+        available = tessdata_languages(tesseract, directory)
+        if wanted and wanted.issubset(available):
+            return directory, available
+
+    fallback = Path(tesseract).resolve().parent / "tessdata"
+    return None, tessdata_languages(tesseract, fallback if fallback.is_dir() else None)
+
+
+def pick_ocr_language(requested: str, available: set[str]) -> str:
+    parts = [part for part in requested.split("+") if part]
+    if parts and all(part in available for part in parts):
+        return requested
+    if "eng" in available:
+        return "eng"
+    return next(iter(sorted(available)), "eng")
+
+
+def recommended_ocr_dpi(page, requested: int) -> int:
+    """Cap OCR upscaling at about twice the scan's native resolution.
+
+    A 72 dpi full-page image rendered at 300 dpi is four times larger but
+    contains no extra detail; Tesseract's accuracy is unchanged and the pass
+    costs four times the pixels. Real 300 dpi scans still get the configured
+    DPI.
+    """
+    requested = max(150, min(requested, 600))
+    try:
+        images = [
+            (int(image[2]), int(image[3]))
+            for image in page.get_images(full=True)
+            if int(image[2]) > 0 and int(image[3]) > 0
+        ]
+    except Exception:  # noqa: BLE001
+        return requested
+    if not images:
+        return requested
+
+    width_px, height_px = max(images, key=lambda size: size[0] * size[1])
+    width_in = page.rect.width / 72.0
+    height_in = page.rect.height / 72.0
+    if width_in <= 0 or height_in <= 0:
+        return requested
+    native_dpi = max(width_px / width_in, height_px / height_in)
+    return max(150, min(requested, int(round(native_dpi * 2))))
+
+
 def pymupdf_version(module) -> str:
     version = getattr(module, "__version__", None)
     if version:
@@ -111,13 +229,20 @@ def normalize(text: str) -> str:
 
 def cmd_probe(_args: argparse.Namespace) -> int:
     module = load_pymupdf()
+    tesseract = find_tesseract()
+    languages: set[str] = set()
+    tessdata: Path | None = None
+    if tesseract:
+        tessdata, languages = pick_tessdata(tesseract, "deu+eng")
     emit(
         event="probe",
         ok=module is not None,
         python=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         executable=sys.executable,
         pymupdf=None if module is None else pymupdf_version(module),
-        ocr=find_tesseract() is not None,
+        ocr=tesseract is not None,
+        ocr_languages=sorted(languages),
+        ocr_tessdata=str(tessdata) if tessdata else None,
     )
     return 0
 
@@ -261,6 +386,22 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
     """Text-only headings for OCR pages where font sizes are meaningless."""
     result: list[tuple[bool, int]] = [(False, 0)] * len(blocks)
 
+    # Contents pages list "Unit 4" and similar entries. Treating those as
+    # chapter headings poisons the chapter of every following page, so a page
+    # full of dotted leaders is a table of contents, not structure.
+    page_text = "\n".join(block.get("text", "") for block in blocks)
+    unit_mentions = len(re.findall(r"(?im)^unit\s+[0-9a-z]\b", page_text))
+    overview_markers = sum(
+        marker in page_text.lower() for marker in ("skills file", "grammar file", "dictionary")
+    )
+    if (
+        page_text.count("....") >= 4
+        or page_text.count("…") >= 8
+        or unit_mentions >= 2
+        or overview_markers >= 3
+    ):
+        return result
+
     for index, block in enumerate(blocks):
         text = block.get("text", "").strip()
         if not text or len(text) > 70:
@@ -270,7 +411,15 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
         level = 0
         if re.match(r"^unit\s+[0-9a-z]\b", lower) and len(words) <= 8:
             level = 1
+        elif lower.startswith(("grammar file", "skills file", "dictionary", "wordbank")) and len(
+            words
+        ) <= 8:
+            level = 1
         elif re.match(r"^part\s+[a-c]\b", lower) and len(words) <= 5:
+            level = 2
+        elif re.match(r"^gf\s+\d", lower) and len(words) <= 12:
+            level = 2
+        elif re.match(r"^\d{1,2}\.\d{1,2}\s+[A-Z]", text) and 2 <= len(words) <= 10:
             level = 2
         elif re.match(r"^\d{1,2}\s+[A-Z].{2,60}$", text) and 2 <= len(words) <= 8:
             level = 2
@@ -324,12 +473,21 @@ def detect_printed_page(blocks: list[dict], page_height: float) -> str | None:
 
 
 def tesseract_ocr_blocks(
-    page, dpi: int, language: str, tesseract: str, psm: int = 3
+    page,
+    dpi: int,
+    language: str,
+    tesseract: str,
+    psm: int = 3,
+    tessdata: Path | None = None,
 ) -> tuple[list[dict] | None, float | None]:
     """OCR one page with Tesseract and return paragraph blocks plus confidence.
 
     One TSV pass gives geometry, text and word confidence together, so scans do
     not need a second OCR pass just to measure quality.
+
+    Tesseract's own block and paragraph numbers are the page reading order.
+    Sorting every line by its y coordinate mixes the left and right columns of
+    a two-column grammar table into one stream, so keep the layout groups.
     """
     handle, name = tempfile.mkstemp(suffix=".png")
     os.close(handle)
@@ -339,19 +497,24 @@ def tesseract_ocr_blocks(
         pixmap.save(path)
 
         def run(lang: str):
+            command = [
+                tesseract,
+                str(path),
+                "stdout",
+                "-l",
+                lang,
+                "--psm",
+                str(psm),
+            ]
+            if tessdata is not None:
+                command.extend(["--tessdata-dir", str(tessdata)])
+            command.append("tsv")
             return subprocess.run(
-                [
-                    tesseract,
-                    str(path),
-                    "stdout",
-                    "-l",
-                    lang,
-                    "--psm",
-                    str(psm),
-                    "tsv",
-                ],
+                command,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=240,
                 check=False,
             )
@@ -362,84 +525,119 @@ def tesseract_ocr_blocks(
         if proc.returncode != 0:
             return None, None
 
-        rows = list(csv.DictReader(proc.stdout.splitlines(), delimiter="\t"))
-        scale = 72.0 / dpi
-        words: dict[tuple[str, str, str], list[tuple[list[float], str, float]]] = {}
-        confidence: list[float] = []
-
-        for row in rows:
-            if row.get("level") != "5":
-                continue
-            text = (row.get("text") or "").strip()
-            if not text:
-                continue
-            try:
-                conf = float(row.get("conf", "-1"))
-                left = float(row.get("left", 0))
-                top = float(row.get("top", 0))
-                width = float(row.get("width", 0))
-                height = float(row.get("height", 0))
-            except ValueError:
-                continue
-            if conf >= 0:
-                confidence.append(conf)
-            key = (
-                row.get("block_num", "0"),
-                row.get("par_num", "0"),
-                row.get("line_num", "0"),
-            )
-            words.setdefault(key, []).append(
-                ([left, top, left + width, top + height], text, conf)
-            )
-
-        if not words:
-            return None, None
-
-        lines: list[tuple[float, float, str, list[float], float]] = []
-        for key, items in words.items():
-            bbox = [
-                min(item[0][0] for item in items),
-                min(item[0][1] for item in items),
-                max(item[0][2] for item in items),
-                max(item[0][3] for item in items),
-            ]
-            text = " ".join(item[1] for item in items)
-            lines.append((bbox[1], bbox[0], text, bbox, bbox[3] - bbox[1]))
-
-        lines.sort(key=lambda item: (item[0], item[1]))
-        blocks: list[dict] = []
-        current: list[tuple[float, float, str, list[float], float]] = []
-        last_top = None
-        for line in lines:
-            if last_top is not None and line[0] - last_top > 18 * dpi / 72:
-                if current:
-                    blocks.append(_ocr_paragraph(current, scale))
-                current = []
-            current.append(line)
-            last_top = line[0]
-        if current:
-            blocks.append(_ocr_paragraph(current, scale))
-
-        return blocks, round(statistics.median(confidence), 1) if confidence else None
+        return _ocr_blocks_from_rows(parse_tesseract_tsv(proc.stdout), dpi)
     except Exception:  # noqa: BLE001
         return None, None
     finally:
         path.unlink(missing_ok=True)
 
 
+def parse_tesseract_tsv(text: str) -> list[dict]:
+    """Parse TSV without CSV quote rules.
+
+    Tesseract word text can start with a quotation mark. With the default CSV
+    dialect that opens a quoted field and swallows the following TSV rows, so
+    raw rows with tabs and confidence numbers appear inside a paragraph.
+    """
+    return list(
+        csv.DictReader(
+            io.StringIO(text.lstrip("\ufeff")),
+            delimiter="\t",
+            quoting=csv.QUOTE_NONE,
+        )
+    )
+
+
+def _ocr_blocks_from_rows(
+    rows: list[dict], dpi: int
+) -> tuple[list[dict] | None, float | None]:
+    """Turn Tesseract TSV rows into paragraphs, preserving page layout.
+
+    The important part is `block_num`/`par_num`: they carry Tesseract's reading
+    order. Sorting every line by its y coordinate puts the left and right
+    columns of a two-column page into one interleaved stream.
+    """
+    scale = 72.0 / dpi
+    # key -> words in the order Tesseract emitted them (left to right)
+    lines: dict[tuple[int, int, int], list[tuple[float, float, str, float, float]]] = {}
+    confidence: list[float] = []
+
+    for row in rows:
+        if row.get("level") != "5":
+            continue
+        text = (row.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            conf = float(row.get("conf", "-1"))
+            left = float(row.get("left", 0))
+            top = float(row.get("top", 0))
+            width = float(row.get("width", 0))
+            height = float(row.get("height", 0))
+            block = int(row.get("block_num", "0"))
+            paragraph = int(row.get("par_num", "0"))
+            line = int(row.get("line_num", "0"))
+        except ValueError:
+            continue
+        if conf >= 0:
+            confidence.append(conf)
+        lines.setdefault((block, paragraph, line), []).append(
+            (left, top, text, width, height)
+        )
+
+    if not lines:
+        # Tesseract succeeded but found no words: this is a photo, a blank page
+        # or a page number too small to read. Do not fall back to PyMuPDF OCR;
+        # on a full-page photo that only produces lines of random characters.
+        return [], None
+
+    paragraphs: dict[tuple[int, int], list[tuple[int, list[float], str, float]]] = {}
+    for (block, paragraph, line), words in lines.items():
+        words.sort(key=lambda word: word[0])
+        left = min(word[0] for word in words)
+        top = min(word[1] for word in words)
+        right = max(word[0] + word[3] for word in words)
+        bottom = max(word[1] + word[4] for word in words)
+        text = " ".join(word[2] for word in words)
+        paragraphs.setdefault((block, paragraph), []).append(
+            (line, [left, top, right, bottom], text, bottom - top)
+        )
+
+    blocks: list[dict] = []
+    for key in sorted(paragraphs):
+        group = sorted(
+            paragraphs[key],
+            key=lambda item: (item[0], item[1][1], item[1][0]),
+        )
+        blocks.append(_ocr_paragraph(group, scale))
+
+    return blocks, round(statistics.median(confidence), 1) if confidence else None
+
+
 def _ocr_paragraph(
-    lines: list[tuple[float, float, str, list[float], float]], scale: float
+    lines: list[tuple[int, list[float], str, float]], scale: float
 ) -> dict:
     bbox = [
-        min(line[3][0] for line in lines),
-        min(line[3][1] for line in lines),
-        max(line[3][2] for line in lines),
-        max(line[3][3] for line in lines),
+        min(line[1][0] for line in lines),
+        min(line[1][1] for line in lines),
+        max(line[1][2] for line in lines),
+        max(line[1][3] for line in lines),
     ]
+    text = " ".join(line[2] for line in lines)
+    # The German model writes the IPA short-i as dotless i (U+0131). Inside a
+    # pronunciation bracket the correct symbol is small capital I (U+026A).
+    text = re.sub(
+        r"\[[^\]]*\]", lambda match: match.group(0).replace("\u0131", "\u026a"), text
+    )
+    # German dictionaries write "Verkäufer/in" and "Schüler/innen". FTS splits
+    # on the slash, so a search for "Verkäuferin" would miss the page. Expand
+    # the gender form; the page image remains the authority for the print form.
+    text = re.sub(r"(?<=[A-Za-zÄÖÜäöüß])/innen\b", "innen", text)
+    text = re.sub(r"(?<=[A-Za-zÄÖÜäöüß])/in\b", "in", text)
     return {
-        "text": " ".join(line[2] for line in lines),
+        "text": text,
         "bbox": [round(value * scale, 1) for value in bbox],
-        "size": round(statistics.median(line[4] for line in lines) * scale, 1),
+        "size": round(statistics.median(line[3] for line in lines) * scale, 1),
         "bold": False,
     }
 
@@ -548,6 +746,29 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     tesseract = find_tesseract()
     ocr_available = tesseract is not None
     ocr_warned = False
+    ocr_tessdata: Path | None = None
+    ocr_language = args.ocr_language
+    ocr_language_available = True
+
+    if args.ocr and tesseract:
+        ocr_tessdata, available = pick_tessdata(tesseract, args.ocr_language)
+        ocr_language = pick_ocr_language(args.ocr_language, available)
+        if ocr_language != args.ocr_language:
+            ocr_language_available = False
+            log(
+                f"OCR language '{args.ocr_language}' is not installed "
+                f"(available: {', '.join(sorted(available)) or 'none'}); "
+                f"using '{ocr_language}'. Run scripts/fetch-tessdata.ps1 to add German."
+            )
+            emit(
+                event="warn",
+                page=None,
+                code="ocr_language_missing",
+                message=(
+                    f"OCR language '{args.ocr_language}' is not installed; "
+                    f"using '{ocr_language}'. German umlauts and ß will be unreliable."
+                ),
+            )
 
     if args.ocr and not ocr_available:
         ocr_warned = True
@@ -564,36 +785,39 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         blocks, sizes = page_blocks(page)
         ocr_used = False
         ocr_confidence = None
+        ocr_page_dpi = None
 
         if args.ocr and ocr_available and sum(len(b["text"]) for b in blocks) < 40:
             # Preferred path: one Tesseract TSV pass gives paragraph geometry,
             # text and word confidence together. If that fails, fall back to
             # PyMuPDF's OCR text layer (no confidence).
+            ocr_page_dpi = recommended_ocr_dpi(page, args.ocr_dpi)
             if args.ocr_confidence and tesseract:
                 ocr_blocks, ocr_confidence = tesseract_ocr_blocks(
                     page,
-                    args.ocr_dpi,
-                    args.ocr_language,
+                    ocr_page_dpi,
+                    ocr_language,
                     tesseract,
                     args.ocr_psm,
+                    ocr_tessdata,
                 )
-                if ocr_blocks:
+                if ocr_blocks is not None:
                     blocks = ocr_blocks
                     ocr_used = True
                     ocr_pages += 1
 
             if not ocr_used:
-                for language in (args.ocr_language, "eng"):
+                for language in (ocr_language, "eng"):
                     try:
                         textpage = page.get_textpage_ocr(
-                            language=language, dpi=args.ocr_dpi, full=True
+                            language=language, dpi=ocr_page_dpi, full=True
                         )
                         blocks, sizes = page_blocks(page, textpage)
                         ocr_used = True
                         ocr_pages += 1
                         break
                     except Exception as exc:  # noqa: BLE001
-                        if language == args.ocr_language:
+                        if language == ocr_language:
                             log(f"OCR ({language}) failed on page {index}: {exc}")
                         continue
             if not ocr_used and not ocr_warned:
@@ -622,6 +846,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "printed_page": printed_page or None,
                 "printed_from_pdf": printed_from_pdf,
                 "ocr_confidence": ocr_confidence,
+                "ocr_dpi": ocr_page_dpi,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(float(page.rect.height), 1),
@@ -747,6 +972,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "needs_ocr": page_chars < 40,
                 "ocr": ocr,
                 "ocr_confidence": page.get("ocr_confidence"),
+                "ocr_dpi": page.get("ocr_dpi"),
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),
@@ -799,6 +1025,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "dpi": args.dpi,
         "page_images": rendered,
         "ocr_dpi": args.ocr_dpi,
+        "ocr_language": ocr_language,
+        "ocr_language_available": ocr_language_available,
+        "ocr_tessdata": str(ocr_tessdata) if ocr_tessdata else None,
         "page_offset": page_offset,
         "outline": outline,
         "page_labels": page_labels,

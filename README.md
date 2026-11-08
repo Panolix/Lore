@@ -67,11 +67,30 @@ assistant, and installers. The roadmap is tracked in `docs/PLAN_STATUS.md`.
 |---|---|
 | Rust | 1.92+ (edition 2024) |
 | Python | 3.10+ with `pymupdf==2.1` (`python -m pip install -r sidecar/requirements.txt`) |
-| OCR | Tesseract with the languages you need, for example `deu` and `eng` |
+| OCR | Tesseract 5 with `deu` and `eng`; run `scripts/fetch-tessdata.ps1` to add the German pack and put it in Lore's data folder |
 | GPU | Optional. The fixed profile in `machine.toml` targets an RTX 4090; CPU and other GPUs build and run, but the model picks are tuned for that machine. |
 
 The app finds the sidecar automatically and falls back to a system Python.
 Set `LORE_PYTHON` to force an interpreter, or create `sidecar/.venv` to isolate it.
+
+### OCR
+
+Tesseract's Windows installer ships English only. German text needs `deu`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/fetch-tessdata.ps1
+```
+
+The script puts `deu`, `eng`, `osd` and the `tsv` config in
+`%LOCALAPPDATA%\Lore\tessdata`, so Program Files is not changed. `lore doctor`
+prints the languages it found and warns when German is missing. In the app,
+open a book's ⋯ menu and choose **Re-extract with current settings** after
+installing the pack; the CLI equivalent is `lore add <pdf> --force`.
+On a re-extract the CLI can keep the existing page images and skip figure
+cropping with `LORE_SKIP_PAGE_IMAGES=1` and `LORE_SKIP_FIGURES=1`. The sidecar
+decodes Tesseract's TSV as UTF-8, keeps Tesseract's block order (so two-column
+grammar tables do not interleave), and caps OCR at twice the scan's native
+resolution.
 
 ### Linux
 
@@ -97,6 +116,7 @@ cargo run -p lore-cli -- --vault ./vault add material.pdf \
 # add --no-embed to skip the automatic embedding step
 # add --no-ocr-confidence for a faster OCR run without confidence scores
 # add --first-page 9 --last-page 24 to test part of a large scan
+# add --force to re-extract an already finished book in place
 
 # 3. Check the environment
 cargo run -p lore-cli -- --vault ./vault doctor

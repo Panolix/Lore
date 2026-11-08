@@ -61,6 +61,11 @@ jobs:
       - name: Sidecar syntax
         run: python -m py_compile sidecar/lore_extract/main.py
 
+      - name: Sidecar tests
+        run: python -m unittest discover -s sidecar/lore_extract -p "test_*.py"
+        env:
+          PYTHONPATH: sidecar
+
       - name: Format
         run: cargo fmt --all --check
 

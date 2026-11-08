@@ -151,6 +151,7 @@ impl LoreApp {
             }
             DetailAction::OpenFolder => crate::app::reveal(&self.vault.book_dir(&book.slug)),
             DetailAction::Delete => self.confirm_delete = Some(book.id),
+            DetailAction::Reextract => self.reingest_book(&book),
             DetailAction::SuggestTags => self.suggest_tags(&book),
             DetailAction::AssistMetadata => self.start_metadata_assist(book.clone()),
             DetailAction::None => {}
@@ -224,6 +225,14 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                     }
                     if ui.button("Open folder").clicked() {
                         *action = DetailAction::OpenFolder;
+                        ui.close();
+                    }
+                    if ui
+                        .button("Re-extract with current settings")
+                        .on_hover_text("Runs OCR again with the installed languages and DPI")
+                        .clicked()
+                    {
+                        *action = DetailAction::Reextract;
                         ui.close();
                     }
                     ui.separator();
@@ -307,13 +316,17 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
 
 fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>) {
     ui.horizontal(|ui| {
+        let preview_len = detail.preview.chars().count();
         ui.label(
-            RichText::new(format!("Preview · {} characters", detail.text_len))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(format!(
+                "Preview from page {} · first {preview_len} of {} characters",
+                detail.preview_start, detail.text_len
+            ))
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_SOFT),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, "Copy text").clicked() {
+            if widgets::secondary_button(ui, "Copy preview").clicked() {
                 *copy = Some(detail.preview.clone());
             }
         });

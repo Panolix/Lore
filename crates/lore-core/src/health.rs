@@ -91,6 +91,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .unwrap_or_else(|| crate::bookfile::BookFile::from_book(&book, env!("CARGO_PKG_VERSION")));
 
     let labels = read_page_labels(&book_dir).unwrap_or_default();
+    let ocr_language_missing = read_ocr_language_missing(&book_dir);
     let chunks = store.chunks(book.id)?;
     let figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
     let summaries = read_summaries(&book_dir.join("summaries.json")).unwrap_or_default();
@@ -110,6 +111,21 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .collect();
 
     let mut issues = Vec::new();
+
+    if ocr_language_missing && ocr_pages > 0 {
+        issues.push(HealthIssue {
+            code: "ocr_language_missing".to_string(),
+            severity: "high".to_string(),
+            message: "OCR ran without the German language pack; umlauts and ß may be wrong"
+                .to_string(),
+            count: ocr_pages,
+            pages: Vec::new(),
+            units: Vec::new(),
+            fix: Some(
+                "Run scripts/fetch-tessdata.ps1, then re-add the book with --force.".to_string(),
+            ),
+        });
+    }
 
     let landscape: Vec<&PageLabel> = labels
         .iter()
@@ -140,7 +156,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             code: "needs_ocr".to_string(),
             severity: "high".to_string(),
             message: format!(
-                "{} page(s) have too little text; OCR did not recover them",
+                "{} page(s) have too little text; some may be photo or blank pages",
                 needs_ocr.len()
             ),
             count: needs_ocr.len(),
@@ -149,7 +165,10 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
                 .map(|label| label.page.to_string())
                 .collect(),
             units: Vec::new(),
-            fix: Some("Check the scan quality and OCR language, then re-add the book.".into()),
+            fix: Some(
+                "Check the scan and OCR language; photo and blank pages are expected to have no text. Page images are still available."
+                    .into(),
+            ),
         });
     }
 
@@ -459,6 +478,19 @@ fn read_page_labels(book_dir: &std::path::Path) -> Option<Vec<PageLabel>> {
     serde_json::from_value(meta.get("page_labels")?.clone()).ok()
 }
 
+/// Older extraction outputs have no field, so only an explicit `false` counts.
+fn read_ocr_language_missing(book_dir: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    meta.get("ocr_language_available")
+        .and_then(|value| value.as_bool())
+        == Some(false)
+}
+
 fn chunk_overlaps_ocr(chunk: &crate::chunk::Chunk, ocr_pages: &HashSet<u32>) -> bool {
     if ocr_pages.is_empty() {
         return false;
@@ -576,5 +608,23 @@ mod tests {
     fn label_gaps_find_missing_exercise_numbers() {
         let gaps = label_gaps(vec!["5.1".into(), "5.2".into(), "5.4".into(), "6.1".into()]);
         assert_eq!(gaps, vec!["5.3".to_string()]);
+    }
+
+    #[test]
+    fn missing_german_pack_is_only_reported_when_explicitly_false() {
+        let dir = std::env::temp_dir().join(format!("lore-health-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("meta.json");
+
+        std::fs::write(&path, r#"{"ocr_language_available": false}"#).unwrap();
+        assert!(read_ocr_language_missing(&dir));
+
+        std::fs::write(&path, r#"{"ocr_language_available": true}"#).unwrap();
+        assert!(!read_ocr_language_missing(&dir));
+
+        std::fs::write(&path, "{}").unwrap();
+        assert!(!read_ocr_language_missing(&dir));
+
+        std::fs::remove_dir_all(dir).ok();
     }
 }

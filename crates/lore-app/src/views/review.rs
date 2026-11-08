@@ -17,6 +17,7 @@ enum Action {
     Open(ReviewItem),
     ApproveSuggestion(SuggestionItem),
     RejectSuggestion(SuggestionItem),
+    Bulk(Vec<SuggestionItem>, bool),
     RefreshSuggestions,
 }
 
@@ -103,6 +104,7 @@ impl LoreApp {
                 unit_id: String::new(),
                 node_id: String::new(),
                 proposal_id: proposal.id,
+                source: String::new(),
             });
         }
 
@@ -113,20 +115,34 @@ impl LoreApp {
                 if suggestion.status != "suggested" {
                     continue;
                 }
+                let scope = if suggestion.book_level {
+                    format!(
+                        "book-wide · {} section(s) · {} unit(s)",
+                        suggestion.section_count.max(1),
+                        suggestion.unit_count.max(1)
+                    )
+                } else {
+                    format!("{} unit(s)", suggestion.unit_count.max(1))
+                };
+                let source = if suggestion.source == "rule" {
+                    "heading match"
+                } else {
+                    "inferred from text"
+                };
                 items.push(SuggestionItem {
                     kind: SuggestionKind::Tag,
                     book_slug: book.slug.clone(),
                     headline: format!("{} · {}", suggestion.label, book.title),
                     detail: format!(
-                        "node {} · {} unit(s) · score {:.2} · {}",
-                        suggestion.node_id,
-                        suggestion.unit_count.max(1),
+                        "{scope} · score {:.2} · {source} · node {} · {}",
                         suggestion.score,
+                        suggestion.node_id,
                         suggestion.section_key.replace('\u{1f}', " / ")
                     ),
                     unit_id: suggestion.unit_id,
                     node_id: suggestion.node_id,
                     proposal_id: String::new(),
+                    source: suggestion.source,
                 });
             }
         }
@@ -155,11 +171,41 @@ impl LoreApp {
                     )),
             )
             .show(ctx, |ui| {
-                let suggestions = self.suggestion_items.clone().unwrap_or_default();
+                let all_suggestions = self.suggestion_items.clone().unwrap_or_default();
+                let book_options: Vec<(String, String)> = self
+                    .books
+                    .iter()
+                    .map(|book| (book.slug.clone(), book.title.clone()))
+                    .collect();
+                let suggestions: Vec<SuggestionItem> = all_suggestions
+                    .into_iter()
+                    .filter(|item| {
+                        self.suggestion_book
+                            .as_ref()
+                            .is_none_or(|slug| &item.book_slug == slug)
+                    })
+                    .collect();
+                let heading_count = suggestions
+                    .iter()
+                    .filter(|item| {
+                        item.kind == SuggestionKind::Proposal || item.source != "rule-text"
+                    })
+                    .count();
+                let visible: Vec<SuggestionItem> = if self.suggestion_all {
+                    suggestions.clone()
+                } else {
+                    suggestions
+                        .iter()
+                        .filter(|item| {
+                            item.kind == SuggestionKind::Proposal || item.source != "rule-text"
+                        })
+                        .cloned()
+                        .collect()
+                };
                 let open = if self.review_mode == ReviewMode::Content {
                     items.len()
                 } else {
-                    suggestions.len()
+                    visible.len()
                 };
                 widgets::content(ui, |ui| {
                     widgets::page_header(
@@ -218,11 +264,100 @@ impl LoreApp {
                             );
                             return;
                         }
+
+                        ui.horizontal(|ui| {
+                            let current_book = self
+                                .suggestion_book
+                                .as_ref()
+                                .and_then(|slug| {
+                                    book_options
+                                        .iter()
+                                        .find(|(candidate, _)| candidate == slug)
+                                        .map(|(_, title)| title.clone())
+                                })
+                                .unwrap_or_else(|| "All books".to_string());
+                            egui::ComboBox::from_id_salt("suggestion-book")
+                                .selected_text(
+                                    RichText::new(widgets::truncate(&current_book, 22))
+                                        .size(theme::FONT_CAPTION),
+                                )
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            self.suggestion_book.is_none(),
+                                            "All books",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.suggestion_book = None;
+                                    }
+                                    for (slug, title) in &book_options {
+                                        if ui
+                                            .selectable_label(
+                                                self.suggestion_book.as_ref() == Some(slug),
+                                                widgets::truncate(title, 40),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.suggestion_book = Some(slug.clone());
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                            if widgets::tab(
+                                ui,
+                                &format!("Headings ({heading_count})"),
+                                !self.suggestion_all,
+                            )
+                            .clicked()
+                            {
+                                self.suggestion_all = false;
+                            }
+                            if widgets::tab(
+                                ui,
+                                &format!("All matches ({})", suggestions.len()),
+                                self.suggestion_all,
+                            )
+                            .clicked()
+                            {
+                                self.suggestion_all = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if !visible.is_empty()
+                                        && widgets::secondary_button(
+                                            ui,
+                                            format!("Approve shown ({})", visible.len()),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(Action::Bulk(visible.clone(), true));
+                                    }
+                                    if !visible.is_empty()
+                                        && widgets::ghost_button(ui, "Reject shown").clicked()
+                                    {
+                                        action = Some(Action::Bulk(visible.clone(), false));
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(theme::SPACE_MD);
+
+                        if visible.is_empty() {
+                            widgets::empty_state(
+                                ui,
+                                "No heading matches",
+                                "Switch to All matches to see suggestions inferred from the text.",
+                            );
+                            return;
+                        }
+
                         ScrollArea::vertical()
                             .id_salt("suggestion-queue")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                for item in &suggestions {
+                                for item in &visible {
                                     suggestion_card(ui, item, &mut action);
                                     ui.add_space(theme::SPACE_MD);
                                 }
@@ -387,6 +522,80 @@ impl LoreApp {
                     }
                     Err(error) => self.set_toast(error.to_string(), true),
                 }
+            }
+            Action::Bulk(items, approve) => {
+                let total = items.len();
+                let proposals = lore_core::read_proposals(&self.vault).unwrap_or_default();
+                let mut changed = 0usize;
+                let mut failed = 0usize;
+                for item in items {
+                    let result: Result<(), String> = match item.kind {
+                        SuggestionKind::Tag => {
+                            let changed = if approve {
+                                lore_core::approve_tag(
+                                    &self.vault,
+                                    &self.store,
+                                    &item.book_slug,
+                                    &item.unit_id,
+                                    &item.node_id,
+                                )
+                            } else {
+                                lore_core::decide_tag(
+                                    &self.vault,
+                                    &item.book_slug,
+                                    &item.unit_id,
+                                    &item.node_id,
+                                    "rejected",
+                                )
+                            };
+                            match changed {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err("suggestion no longer exists".to_string()),
+                                Err(error) => Err(error.to_string()),
+                            }
+                        }
+                        SuggestionKind::Proposal => {
+                            match proposals
+                                .iter()
+                                .find(|proposal| proposal.id == item.proposal_id)
+                            {
+                                Some(proposal) if approve => {
+                                    lore_core::apply_proposal(&self.vault, &self.store, proposal)
+                                        .and_then(|_| {
+                                            lore_core::mark_proposal(
+                                                &self.vault,
+                                                &item.proposal_id,
+                                                "approved",
+                                            )
+                                            .map(|_| ())
+                                        })
+                                        .map_err(|error| error.to_string())
+                                }
+                                Some(_) => lore_core::mark_proposal(
+                                    &self.vault,
+                                    &item.proposal_id,
+                                    "rejected",
+                                )
+                                .map(|_| ())
+                                .map_err(|error| error.to_string()),
+                                None => Err("proposal not found".to_string()),
+                            }
+                        }
+                    };
+                    if result.is_ok() {
+                        changed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                self.suggestion_items = None;
+                self.set_toast(
+                    format!(
+                        "{} {changed} of {total} suggestions",
+                        if approve { "Approved" } else { "Rejected" }
+                    ),
+                    failed > 0,
+                );
             }
             Action::Edit(item) => {
                 self.review_editing = Some(item.key.clone());

@@ -93,6 +93,7 @@ pub(crate) struct SuggestionItem {
     pub unit_id: String,
     pub node_id: String,
     pub proposal_id: String,
+    pub source: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,6 +108,7 @@ pub(crate) struct Detail {
     pub book_id: i64,
     pub tab: DetailTab,
     pub preview: String,
+    pub preview_start: u32,
     pub text_len: usize,
     pub stages: Vec<lore_core::StageRow>,
     pub figures: Vec<FigureRow>,
@@ -332,6 +334,7 @@ pub(crate) enum DetailAction {
     Back,
     OpenFolder,
     Delete,
+    Reextract,
     SuggestTags,
     AssistMetadata,
 }
@@ -376,6 +379,10 @@ pub struct LoreApp {
     pub(crate) review_items: Option<Vec<ReviewItem>>,
     pub(crate) review_mode: ReviewMode,
     pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
+    /// Suggestions default to heading matches; text-only matches are noisier.
+    pub(crate) suggestion_all: bool,
+    /// Optional book slug filter for the global suggestions queue.
+    pub(crate) suggestion_book: Option<String>,
     pub(crate) health_reports: Option<Vec<lore_core::BookHealth>>,
     pub(crate) review_editing: Option<String>,
     pub(crate) review_draft: String,
@@ -520,6 +527,8 @@ impl LoreApp {
             review_items: None,
             review_mode: ReviewMode::Content,
             suggestion_items: None,
+            suggestion_all: false,
+            suggestion_book: None,
             health_reports: None,
             review_editing: None,
             review_draft: String::new(),
@@ -687,7 +696,38 @@ impl LoreApp {
         let path = self.vault.book_markdown(&book.slug);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let text_len = text.chars().count();
-        let preview: String = text.chars().take(12_000).collect();
+        // Start at the first unit, not at the cover and table of contents. A
+        // scanned textbook's first pages are mostly ISBNs and dotted leaders.
+        let chunks = self.store.chunks(id).unwrap_or_default();
+        let unit_page = |require_section: bool| {
+            chunks
+                .iter()
+                .filter(|chunk| {
+                    chunk
+                        .chapter
+                        .as_deref()
+                        .is_some_and(|chapter| chapter.starts_with("Unit"))
+                        && (!require_section
+                            || chunk
+                                .section
+                                .as_deref()
+                                .is_some_and(|section| !section.trim().is_empty()))
+                })
+                .filter_map(|chunk| {
+                    chunk
+                        .pages
+                        .split('-')
+                        .next()
+                        .and_then(|page| page.trim().parse::<u32>().ok())
+                })
+                .min()
+        };
+        let first_content_page = unit_page(true).or_else(|| unit_page(false)).unwrap_or(1);
+        let marker = format!("<!-- lore:page {first_content_page} -->");
+        let preview: String = text
+            .find(&marker)
+            .map(|index| text[index..].chars().take(12_000).collect())
+            .unwrap_or_else(|| text.chars().take(12_000).collect());
 
         let stages = self.store.stages(id).unwrap_or_default();
         let figures = {
@@ -722,6 +762,7 @@ impl LoreApp {
             book_id: id,
             tab,
             preview,
+            preview_start: first_content_page,
             text_len,
             stages,
             figures,
@@ -1068,7 +1109,43 @@ impl LoreApp {
             String::new(),
             None,
             None,
+            false,
         );
+    }
+
+    /// Re-run extraction for a book from its vault copy. The source hash makes
+    /// this idempotent, and `force` bypasses the "already ready" shortcut.
+    pub(crate) fn reingest_book(&mut self, book: &Book) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+            self.set_toast("Wait for the running job to finish first", true);
+            return;
+        }
+        let book_dir = self.vault.book_dir(&book.slug);
+        let source = book_dir.join("source.pdf");
+        if !source.is_file() {
+            self.set_toast("The vault copy of this PDF is missing", true);
+            return;
+        }
+        // Preserve a partial ingest range recorded by the original extraction.
+        let pages = std::fs::read_to_string(book_dir.join("meta.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|meta| {
+                let first = meta.get("first_page")?.as_u64()? as u32;
+                let last = meta.get("last_page")?.as_u64()? as u32;
+                Some((first, last))
+            });
+        self.queue_ingest_with(
+            source,
+            book.subject.clone(),
+            book.grade,
+            book.material_type.clone(),
+            book.language.clone(),
+            Some(book.title.clone()),
+            pages,
+            true,
+        );
+        self.screen = Screen::Jobs;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1081,6 +1158,7 @@ impl LoreApp {
         language: String,
         title: Option<String>,
         pages: Option<(u32, u32)>,
+        force: bool,
     ) {
         if !self.sidecar.available() {
             self.set_toast(
@@ -1128,6 +1206,7 @@ impl LoreApp {
         request.figures = self.vault_config.figures;
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
+        request.force = force;
 
         let vault = self.vault.clone();
         let sidecar = self.sidecar.clone();
@@ -1505,7 +1584,16 @@ impl LoreApp {
         };
 
         self.upload_open = false;
-        self.queue_ingest_with(path, subject, grade, material_type, language, title, pages);
+        self.queue_ingest_with(
+            path,
+            subject,
+            grade,
+            material_type,
+            language,
+            title,
+            pages,
+            false,
+        );
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
@@ -1768,6 +1856,7 @@ impl LoreApp {
             Ok(file) => {
                 self.review_mode = ReviewMode::Suggestions;
                 self.suggestion_items = None;
+                self.suggestion_book = Some(book.slug.clone());
                 self.screen = Screen::Review;
                 self.set_toast(
                     format!(
@@ -3109,12 +3198,27 @@ pub(crate) fn plural(count: usize, singular: &str) -> String {
 
 pub(crate) fn probe_summary(sidecar: &Sidecar) -> Option<String> {
     match sidecar.probe() {
-        Ok(probe) => Some(format!(
-            "Python {} · PyMuPDF {} · OCR {}",
-            probe.python,
-            probe.pymupdf.unwrap_or_else(|| "missing".to_string()),
-            if probe.ocr { "ready" } else { "not installed" }
-        )),
+        Ok(probe) => {
+            let languages: Vec<&str> = probe
+                .ocr_languages
+                .iter()
+                .map(String::as_str)
+                .filter(|lang| *lang != "osd")
+                .collect();
+            let ocr = if !probe.ocr {
+                "not installed".to_string()
+            } else if languages.contains(&"deu") {
+                format!("ready ({})", languages.join(", "))
+            } else {
+                "ready, German pack missing".to_string()
+            };
+            Some(format!(
+                "Python {} · PyMuPDF {} · OCR {}",
+                probe.python,
+                probe.pymupdf.unwrap_or_else(|| "missing".to_string()),
+                ocr
+            ))
+        }
         Err(error) => Some(format!("probe failed: {error}")),
     }
 }

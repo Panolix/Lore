@@ -62,6 +62,9 @@ enum Command {
         /// Last PDF page to ingest (1-based, inclusive).
         #[arg(long)]
         last_page: Option<u32>,
+        /// Re-extract a finished book in place instead of returning it unchanged.
+        #[arg(long)]
+        force: bool,
     },
 
     /// List books in the vault.
@@ -420,8 +423,24 @@ enum ModelsCommand {
     Dir,
 }
 
+fn main() -> CliResult {
+    // The command match is large enough to sit close to the default Windows
+    // main-thread stack limit. Run it on a worker with a generous stack so a
+    // new subcommand or option cannot turn `lore --version` into a stack
+    // overflow.
+    let worker = std::thread::Builder::new()
+        .name("lore".to_string())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| real_main().map_err(|error| error.to_string()))
+        .map_err(|error| error.to_string())?;
+    worker
+        .join()
+        .map_err(|_| "lore worker thread panicked".to_string())?
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+}
+
 #[tokio::main]
-async fn main() -> CliResult {
+async fn real_main() -> CliResult {
     let cli = Cli::parse();
 
     match cli.command {
@@ -462,6 +481,7 @@ async fn main() -> CliResult {
             no_ocr_confidence,
             first_page,
             last_page,
+            force,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -478,15 +498,21 @@ async fn main() -> CliResult {
             request.title = title;
             request.subject = subject.unwrap_or_default();
             request.grade = grade;
-            request.language = language.unwrap_or(vault_config.language);
+            // "auto" keeps an existing book's language on a forced re-add and
+            // detects it for a new book. Passing the vault default here used to
+            // relabel an English textbook as German.
+            request.language = language.unwrap_or_else(|| "auto".to_string());
             request.material_type = material_type.unwrap_or_default();
             request.dpi = vault_config.dpi;
             request.ocr_dpi = vault_config.ocr_dpi;
             request.ocr_confidence = !no_ocr_confidence;
             request.first_page = first_page;
             request.last_page = last_page;
-            request.page_images = vault_config.page_images;
-            request.figures = vault_config.figures;
+            request.page_images =
+                vault_config.page_images && std::env::var_os("LORE_SKIP_PAGE_IMAGES").is_none();
+            request.figures =
+                vault_config.figures && std::env::var_os("LORE_SKIP_FIGURES").is_none();
+            request.force = force;
 
             println!("vault   {}", vault.root().display());
             println!("adding  {}", pdf.display());
@@ -1914,12 +1940,21 @@ async fn main() -> CliResult {
                         file.suggestions.len(),
                         curriculum.id
                     );
-                    for suggestion in file.suggestions.iter().take(30) {
+                    for suggestion in file.suggestions.iter().take(40) {
+                        let scope = if suggestion.book_level {
+                            format!(
+                                "book-wide · {} section(s) · {} unit(s)",
+                                suggestion.section_count.max(1),
+                                suggestion.unit_count.max(1)
+                            )
+                        } else {
+                            format!("{} unit(s)", suggestion.unit_count.max(1))
+                        };
                         println!(
-                            "  {:.2}  {:<22} {:>3} unit(s)  {} · {}",
+                            "  {:.2}  {:<22} {:<38} {} · {}",
                             suggestion.score,
                             suggestion.node_id,
-                            suggestion.unit_count.max(1),
+                            scope,
                             suggestion.label,
                             suggestion.section_key.replace('\u{1f}', " / ")
                         );
@@ -1931,12 +1966,21 @@ async fn main() -> CliResult {
                         println!("No suggestions yet. Run: lore tags suggest --book {book}");
                     }
                     for suggestion in file.suggestions {
+                        let scope = if suggestion.book_level {
+                            format!(
+                                "book-wide · {} section(s) · {} unit(s)",
+                                suggestion.section_count.max(1),
+                                suggestion.unit_count.max(1)
+                            )
+                        } else {
+                            format!("{} unit(s)", suggestion.unit_count.max(1))
+                        };
                         println!(
-                            "{:<8} {:.2}  {:<22} {:>3} unit(s)  {:<28} {}",
+                            "{:<8} {:.2}  {:<22} {:<38} {:<28} {}",
                             suggestion.status,
                             suggestion.score,
                             suggestion.node_id,
-                            suggestion.unit_count.max(1),
+                            scope,
                             suggestion.section_key.replace('\u{1f}', " / "),
                             suggestion.label
                         );
@@ -2301,6 +2345,24 @@ async fn main() -> CliResult {
                             "Tesseract not installed"
                         }
                     );
+                    if probe.ocr {
+                        println!(
+                            "ocr langs    {}",
+                            if probe.ocr_languages.is_empty() {
+                                "unknown".to_string()
+                            } else {
+                                probe.ocr_languages.join(", ")
+                            }
+                        );
+                        if !probe.ocr_languages.iter().any(|lang| lang == "deu") {
+                            println!(
+                                "warning      German OCR pack missing; run scripts/fetch-tessdata.ps1"
+                            );
+                        }
+                        if let Some(path) = &probe.ocr_tessdata {
+                            println!("ocr data     {path}");
+                        }
+                    }
                 }
                 Err(error) => println!("probe        {error}"),
             }

@@ -9,7 +9,15 @@ is an RTX 4090 with a 21 GB VRAM budget.
   copy. `lore rescan` rebuilds the database.
 - PDF extraction through PyMuPDF: blocks with geometry, page images, figure
   crops, repeated margin removal with a warning, font-size headings, PDF page
-  labels and outline, OCR fallback at 300 dpi.
+  labels and outline, OCR fallback at an adaptive 150–300 dpi.
+- OCR reads Tesseract TSV as UTF-8 and preserves Tesseract's block/paragraph
+  order, so German umlauts, ß, curly quotes and two-column grammar tables stay
+  readable. Tesseract's own paragraph groups become blocks instead of a global
+  y-sort that interleaved columns. TSV is parsed without CSV quote rules, so a
+  quotation mark in one word cannot swallow the following rows.
+- A Tesseract run that succeeds with no words (a photo or blank page) produces
+  no OCR text. It no longer falls back to PyMuPDF OCR, which turned full-page
+  photos into lines of random characters; the page image is kept.
 - Content-addressed units, corrections overlay with conflict reports, and a
   text hash beside every vector.
 - Whole-word exercise/solution/vocabulary/assessment classification; numbered
@@ -21,9 +29,16 @@ is an RTX 4090 with a 21 GB VRAM budget.
   known), optional SHA-256 verification and resumable downloads.
 - Review queues for captions and summaries; AI text is labelled, editable and
   preserved across regeneration.
-- Compact Library with one collapsible sidebar (Materials/Areas/Tags) and a
-  detail pane, five-size type scale, shared buttons and a consistent selected
-  state.
+- Compact Library with one labelled sidebar and a detail pane, a compact type
+  scale, shared buttons and a consistent selected state. Re-extract from the
+  book menu, and the preview starts at the first unit instead of the cover.
+- Search citations show scan and printed page on separate lines; the page image
+  can be opened at full size in the system viewer.
+- Re-extraction keeps the book's existing language and tags; `lore add --force`
+  no longer relabels an English textbook with the vault's German default.
+- Suggestions default to heading matches, hide text-only matches behind an
+  "All matches" tab, filter by book, and can approve or reject the visible set
+  in bulk.
 - Read-only MCP with materials, search, units, pages, outlines, figures,
   summaries and topics.
 
@@ -31,6 +46,8 @@ is an RTX 4090 with a 21 GB VRAM budget.
 
 - Only PDFs are ingested. Word, PowerPoint, images and tables need Docling or a
   similar backend.
+- German OCR needs the `deu` pack. The sidecar falls back to English with a
+  warning if it is missing; run `scripts/fetch-tessdata.ps1` once.
 - Spread splitting is not finished. The health report flags landscape pages
   that may be spreads. Printed-page citations and exercise labels are stored
   when the PDF labels or OCR margins provide them; a per-book offset fills gaps
@@ -48,8 +65,8 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - `lore caption` and `lore summarize` keep working through the router, but the
   background ingest thread still starts a single-model server for automatic
   embedding.
-- The local evaluation set is still synthetic; real-book gold questions are the
-  next quality gate.
+- The fixture evaluation set is still synthetic. The real-book set now has 16
+  questions across all four units and the grammar file.
 
 ## Real-book check (8 November 2026)
 
@@ -63,17 +80,29 @@ with Tesseract OCR at 300 dpi:
 - OCR text is usable for search but still noisy on image-heavy pages; this is the
   baseline before Docling/PaddleOCR-VL.
 
-The complete 252-page book was then ingested in one run:
+The complete 252-page book was then ingested in one run, then re-OCR'd after
+the German pack and layout fixes:
 
-- 252 pages, 830,855 characters, 483 units
+- 252 pages, 673,651 characters, 458 units
 - 250 of 252 pages have a printed page number; no landscape/spread pages
-- health: 1 page with too little text, 7 low-confidence OCR pages, 11 tiny units
-  and 6 oversized units
-- 10 questions on the full book: keyword recall@5 0.90, recall@10 0.90, MRR 0.72
-- 229 rule-based curriculum tag candidates (many vocabulary sections; the queue
-  needs filtering or book-level tag suggestions before it feels small)
+- OCR `deu+eng` at an adaptive 150 dpi (the scan's native image is 72 dpi at the
+  PDF page size), 13 minutes on one Tesseract core
+- health: 4 pages with too little text (cover, blank, and two full-page photo
+  pages 10/11), 4 low-confidence pages, 9 tiny units and 0 oversized units
+- no mojibake, no replacement characters and no raw TSV rows; German umlauts,
+  ß, curly quotes and the pound sign survive. Dictionary forms such as
+  `Verkäufer/in` are indexed as `Verkäuferin`, so the obvious search works.
+- 16 questions across all four units and the grammar file: keyword recall@5
+  1.00, recall@10 1.00, MRR 0.95
+- 25 book-level curriculum tag candidates; the app shows the 12 heading matches
+  by default and hides text-only matches behind "All matches"
 - no figure crops: this scan is one full-page image per page, which is kept as
   the page image and deliberately not duplicated as a figure.
+- unit boundaries for this book are recorded as structural headings in
+  `blocks.jsonl` (Unit 1 Australia, Unit 2 Relationships, Unit 3 Big dreams,
+  Unit 4 Connecting in English, Skills File, Grammar File, Vocabulary,
+  Dictionary) so citations do not inherit the "Unit 4" entry from the contents
+  page. Automatic unit-opener detection is still future work.
 
 ## Verify it yourself
 

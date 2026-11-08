@@ -26,6 +26,8 @@ pub struct IngestRequest {
     pub last_page: Option<u32>,
     pub page_images: bool,
     pub figures: bool,
+    /// Re-extract a finished book in place instead of returning the existing id.
+    pub force: bool,
 }
 
 impl IngestRequest {
@@ -45,6 +47,7 @@ impl IngestRequest {
             last_page: None,
             page_images: true,
             figures: true,
+            force: false,
         }
     }
 }
@@ -101,7 +104,7 @@ pub fn ingest(
     // instead of creating a duplicate slug.
     if let Some(book) = &existing {
         let chunks = store.chunk_count(book.id).unwrap_or(0);
-        if book.status == BookStatus::Ready && chunks > 0 {
+        if !request.force && book.status == BookStatus::Ready && chunks > 0 {
             // Re-adding a finished book is idempotent, but explicit metadata
             // edits must still be applied instead of silently ignored.
             if !request.subject.trim().is_empty()
@@ -837,7 +840,14 @@ fn detect_language(text: &str) -> String {
 }
 
 fn push_tag(tags: &mut Vec<String>, tag: String) {
-    let tag = tag.trim().to_lowercase();
+    // OCR headings occasionally contain underscores from gap lines. They are
+    // not meaningful in a tag and make the Library filter look broken.
+    let tag = tag
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     if tag.len() >= 2 && tag.len() <= 48 && !tags.iter().any(|existing| existing == &tag) {
         tags.push(tag);
     }
@@ -963,6 +973,13 @@ mod tests {
             "en"
         );
         assert!(detect_language("12345").is_empty());
+    }
+
+    #[test]
+    fn tags_clean_ocr_underscores_and_spaces() {
+        let mut tags = Vec::new();
+        push_tag(&mut tags, "Unit 2 _ Vocabulary".to_string());
+        assert_eq!(tags, ["unit 2 vocabulary"]);
     }
 
     #[test]

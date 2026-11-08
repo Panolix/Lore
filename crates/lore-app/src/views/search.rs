@@ -310,7 +310,7 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
             ui.add_space(3.0);
             ui.label(
                 RichText::new(widgets::truncate(&clean_snippet(&hit.snippet), 120))
-                    .size(theme::FONT_CAPTION)
+                    .size(theme::FONT_SMALL)
                     .color(if selected {
                         theme::TEXT_MUTED
                     } else {
@@ -347,21 +347,25 @@ fn hit_context(
     ui.horizontal(|ui| {
         pill(ui, &hit.kind, fg, bg);
         ui.label(
-            RichText::new(format!(
-                "{} · scan p.{} · printed p.{}",
-                hit.book_title,
-                hit.pages,
-                hit.printed_pages.as_deref().unwrap_or("?")
-            ))
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_MUTED),
+            RichText::new(widgets::truncate(&hit.book_title, 30))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_MUTED),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Copy text").clicked() {
+            if widgets::ghost_button(ui, "Copy text").clicked() {
                 *copy = Some(hit.text.clone());
             }
         });
     });
+    ui.label(
+        RichText::new(format!(
+            "scan p.{} · printed p.{}",
+            hit.pages,
+            hit.printed_pages.as_deref().unwrap_or("?")
+        ))
+        .size(theme::FONT_MICRO)
+        .color(theme::TEXT_SOFT),
+    );
 
     ui.add_space(4.0);
 
@@ -400,8 +404,8 @@ fn hit_context(
             )
             .id_salt("hit-page-image")
             .show(ui, |ui| {
-                if let Some(texture) = images.get(ctx, &image_path, 1000) {
-                    let width = ui.available_width().min(520.0);
+                if let Some(texture) = images.get(ctx, &image_path, 1600) {
+                    let width = ui.available_width().min(900.0);
                     let height = width * texture.size_vec2().y / texture.size_vec2().x;
                     ui.add(
                         egui::Image::new(&texture)
@@ -414,6 +418,10 @@ fn hit_context(
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
+                }
+                ui.add_space(4.0);
+                if widgets::ghost_button(ui, "Open full size").clicked() {
+                    crate::app::reveal(&image_path);
                 }
             });
             ui.add_space(6.0);

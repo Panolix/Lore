@@ -67,6 +67,8 @@ pub struct Probe {
     pub executable: String,
     pub pymupdf: Option<String>,
     pub ocr: bool,
+    pub ocr_languages: Vec<String>,
+    pub ocr_tessdata: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -78,6 +80,10 @@ struct ProbePayload {
     pymupdf: Option<String>,
     #[serde(default)]
     ocr: bool,
+    #[serde(default)]
+    ocr_languages: Vec<String>,
+    #[serde(default)]
+    ocr_tessdata: Option<String>,
 }
 
 /// The Python extraction sidecar.
@@ -159,6 +165,8 @@ impl Sidecar {
             executable: payload.executable,
             pymupdf: payload.pymupdf,
             ocr: payload.ocr,
+            ocr_languages: payload.ocr_languages,
+            ocr_tessdata: payload.ocr_tessdata,
         })
     }
 
