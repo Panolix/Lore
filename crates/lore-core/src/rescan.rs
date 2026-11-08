@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::bookfile::{
     SCHEMA_VERSION, ensure_vault_file, legacy_book_file, read_book_file, write_book_file,
 };
-use crate::chunk::{ChunkOptions, chunk_book, read_blocks};
+use crate::chunk::{ChunkOptions, chunk_book, read_blocks, write_chunks};
 use crate::corrections::{apply_corrections, load_corrections};
 use crate::db::{FigureRow, Store};
 use crate::error::Result;
@@ -109,6 +109,8 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
         let chunks = chunks_from_files(&book_dir, &slug)?;
         if !chunks.is_empty() {
             store.replace_chunks(book_id, &chunks)?;
+            // The file is the master copy; keep it in sync with the cache.
+            write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
         }
 
         let current = store.get_book(book_id)?.unwrap_or(book);
