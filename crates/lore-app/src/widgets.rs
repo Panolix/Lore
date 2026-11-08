@@ -152,6 +152,21 @@ pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     )
 }
 
+/// A square, low-emphasis control for a glyph such as a chevron.
+pub fn icon_button(ui: &mut Ui, glyph: &str) -> Response {
+    paint_button(
+        ui,
+        glyph,
+        theme::TEXT_MUTED,
+        theme::TEXT,
+        Color32::TRANSPARENT,
+        theme::BUTTON_BG,
+        Stroke::NONE,
+        28.0,
+        Some(28.0),
+    )
+}
+
 /// Destructive actions only, and only behind a confirmation.
 pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
@@ -288,7 +303,7 @@ pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
 /// A labelled navigation row in the app sidebar.
 pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
 
     let bg = if selected {
         theme::ACCENT_SOFT
@@ -330,6 +345,46 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
 
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Icon-only navigation row for the collapsed rail. The tooltip carries the
+/// label and the same selected state as the expanded row.
+pub fn nav_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+
+    let bg = if selected {
+        theme::ACCENT_SOFT
+    } else if response.hovered() {
+        theme::PANEL
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    }
+
+    let color = if selected || response.hovered() {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+    paint_icon(ui.painter(), rect.center(), icon, color);
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Underline tabs. One row, no counts in bubbles, selected state is a rule.

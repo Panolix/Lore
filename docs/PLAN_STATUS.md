@@ -133,8 +133,9 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
 - [x] Export dialog with folder, book filter, AI/image/vector/source options and
       harness snippets.
-- [x] Unified collapsible Library sidebar with Materials/Areas/Tags tabs and a
-      resizable detail pane.
+- [x] One collapsible sidebar (Ctrl+B) with an icon rail; Library, Search and
+      Review are always visible and Catalog/Health/Models/Jobs sit in a
+      collapsible Tools group.
 - [x] Compact five-size scale, smaller controls, reduced padding and a smaller
       default window.
 - [x] Distinct rail icons and a compact status bar.

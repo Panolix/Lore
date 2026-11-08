@@ -30,9 +30,10 @@ is an RTX 4090 with a 21 GB VRAM budget.
   known), optional SHA-256 verification and resumable downloads.
 - Review queues for captions and summaries; AI text is labelled, editable and
   preserved across regeneration.
-- Compact Library with one labelled sidebar and a detail pane, a compact type
-  scale, shared buttons and a consistent selected state. Re-extract from the
-  book menu, and the preview starts at the first unit instead of the cover.
+- Compact Library with one collapsible sidebar (Ctrl+B): Library, Search and
+  Review stay visible, secondary tools sit in a collapsible Tools group, and a
+  narrow icon rail gives the content the full width. Re-extract from the book
+  menu, and the preview starts at the first unit instead of the cover.
 - Search citations show scan and printed page on separate lines; the page image
   can be opened at full size in the system viewer.
 - Re-extraction keeps the book's existing language and tags; `lore add --force`

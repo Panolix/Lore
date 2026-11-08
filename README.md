@@ -17,7 +17,8 @@ and [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
 
 Built for Windows, macOS and Linux; Windows is the tested production machine.
 
-- Native Rust desktop app (egui + wgpu).
+- Native Rust desktop app (egui + wgpu), with one collapsible sidebar (Ctrl+B)
+  and a compact Tools group instead of a long menu list.
 - Vault with plain-file master data: `vault.json`, per-book `book.json`,
   `structure.json`, `blocks.jsonl`, `chunks.jsonl`, `figures.json`,
   `summaries.json`, `corrections.jsonl` and `machine.toml`.

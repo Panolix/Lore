@@ -369,6 +369,8 @@ pub struct LoreApp {
     pub(crate) vault_config: VaultConfig,
     pub(crate) machine: MachineProfile,
     pub(crate) ui_scale: f32,
+    pub(crate) show_sidebar: bool,
+    pub(crate) tools_open: bool,
     pub(crate) fatal_error: Option<String>,
     pub(crate) sidecar: Sidecar,
     pub(crate) sidecar_probe: Option<String>,
@@ -518,6 +520,8 @@ impl LoreApp {
             vault_config,
             machine,
             ui_scale: config.ui_scale,
+            show_sidebar: true,
+            tools_open: false,
             fatal_error,
             sidecar,
             sidecar_probe,
@@ -2444,7 +2448,7 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
+        let (open, search, library, jobs, models, settings, catalog, review, sidebar, escape) = ctx
             .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
@@ -2455,6 +2459,7 @@ impl LoreApp {
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
                     input.consume_key(Modifiers::COMMAND, Key::Num5),
                     input.consume_key(Modifiers::COMMAND, Key::Num6),
+                    input.consume_key(Modifiers::COMMAND, Key::B),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -2478,9 +2483,11 @@ impl LoreApp {
         }
         if jobs {
             self.screen = Screen::Jobs;
+            self.tools_open = true;
         }
         if models {
             self.screen = Screen::Models;
+            self.tools_open = true;
         }
         if settings {
             self.screen = Screen::Settings;
@@ -2488,10 +2495,14 @@ impl LoreApp {
         if catalog {
             self.screen = Screen::Catalog;
             self.catalog = None;
+            self.tools_open = true;
         }
         if review {
             self.screen = Screen::Review;
             self.review_items = None;
+        }
+        if sidebar {
+            self.show_sidebar = !self.show_sidebar;
         }
         if escape {
             let mut consumed = false;
@@ -2579,28 +2590,34 @@ impl LoreApp {
     // -------------------------------------------------------------- chrome
 
     fn sidebar(&mut self, ctx: &egui::Context) {
+        let width = if self.show_sidebar { 200.0 } else { 48.0 };
+        let margin = if self.show_sidebar { 8 } else { 6 };
         egui::SidePanel::left("nav")
-            .exact_width(216.0)
+            .exact_width(width)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
-                    .inner_margin(egui::Margin::symmetric(10, 14)),
+                    .inner_margin(egui::Margin::symmetric(margin, 12)),
             )
             .show(ctx, |ui| {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new("Lore")
-                            .size(theme::FONT_TITLE)
-                            .strong()
-                            .color(theme::TEXT),
-                    );
-                });
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(2.0);
+                if self.show_sidebar {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Lore")
+                                .size(theme::FONT_TITLE)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(ui, "«")
+                                .on_hover_text("Collapse sidebar  Ctrl+B")
+                                .clicked()
+                            {
+                                self.show_sidebar = false;
+                            }
+                        });
+                    });
                     let vault_label = self
                         .vault
                         .root()
@@ -2613,62 +2630,141 @@ impl LoreApp {
                             .color(theme::TEXT_SOFT),
                     )
                     .on_hover_text(self.vault.root().display().to_string());
-                });
 
-                ui.add_space(theme::SPACE_XL);
-                widgets::section_label(ui, "Workspace");
-                ui.add_space(theme::SPACE_XS);
-
-                for (icon, screen, label) in [
-                    (Icon::Library, Screen::Library, "Library"),
-                    (Icon::Search, Screen::Search, "Search"),
-                    (Icon::Review, Screen::Review, "Review"),
-                    (Icon::Catalog, Screen::Catalog, "Catalog"),
-                    (Icon::Health, Screen::Health, "Health"),
-                    (Icon::Models, Screen::Models, "Models"),
-                    (Icon::Jobs, Screen::Jobs, "Jobs"),
-                ] {
-                    if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
-                        self.screen = screen;
-                        self.catalog = None;
-                        self.review_items = None;
-                        if screen == Screen::Health {
-                            self.health_reports = None;
+                    ui.add_space(theme::SPACE_XL);
+                    widgets::section_label(ui, "Workspace");
+                    for (icon, screen, label) in [
+                        (Icon::Library, Screen::Library, "Library"),
+                        (Icon::Search, Screen::Search, "Search"),
+                        (Icon::Review, Screen::Review, "Review"),
+                    ] {
+                        if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
+                            self.navigate(screen);
                         }
-                        if screen == Screen::Search {
-                            self.focus_search = true;
-                        }
+                        ui.add_space(2.0);
                     }
-                    ui.add_space(2.0);
-                }
 
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.add_space(theme::SPACE_SM);
-                    if widgets::nav_item(
-                        ui,
-                        Icon::Settings,
-                        "Settings",
-                        self.screen == Screen::Settings,
-                    )
-                    .clicked()
-                    {
-                        self.screen = Screen::Settings;
-                    }
-                    ui.add_space(theme::SPACE_SM);
+                    ui.add_space(theme::SPACE_MD);
                     ui.horizontal(|ui| {
-                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "{} · v{}",
-                                widgets::truncate(&self.machine.llama_cpp_build, 18),
-                                env!("CARGO_PKG_VERSION")
-                            ))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
+                            RichText::new("TOOLS")
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_SOFT)
+                                .extra_letter_spacing(theme::TRACKING),
                         );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let glyph = if self.tools_open { "−" } else { "+" };
+                            if widgets::icon_button(ui, glyph)
+                                .on_hover_text("Show or hide tools")
+                                .clicked()
+                            {
+                                self.tools_open = !self.tools_open;
+                            }
+                        });
                     });
-                });
+                    ui.add_space(theme::SPACE_XS);
+                    if self.tools_open {
+                        for (icon, screen, label) in [
+                            (Icon::Catalog, Screen::Catalog, "Catalog"),
+                            (Icon::Health, Screen::Health, "Health"),
+                            (Icon::Models, Screen::Models, "Models"),
+                            (Icon::Jobs, Screen::Jobs, "Jobs"),
+                        ] {
+                            if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
+                                self.navigate(screen);
+                            }
+                            ui.add_space(2.0);
+                        }
+                    }
+
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        ui.add_space(theme::SPACE_SM);
+                        if widgets::nav_item(
+                            ui,
+                            Icon::Settings,
+                            "Settings",
+                            self.screen == Screen::Settings,
+                        )
+                        .clicked()
+                        {
+                            self.navigate(Screen::Settings);
+                        }
+                        ui.add_space(theme::SPACE_SM);
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · v{}",
+                                    widgets::truncate(&self.machine.llama_cpp_build, 18),
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_SOFT),
+                            );
+                        });
+                    });
+                } else {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("L")
+                                .size(theme::FONT_TITLE)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        if widgets::icon_button(ui, "»")
+                            .on_hover_text("Expand sidebar  Ctrl+B")
+                            .clicked()
+                        {
+                            self.show_sidebar = true;
+                        }
+                    });
+                    ui.add_space(theme::SPACE_MD);
+                    for (icon, screen, label) in [
+                        (Icon::Library, Screen::Library, "Library"),
+                        (Icon::Search, Screen::Search, "Search"),
+                        (Icon::Review, Screen::Review, "Review"),
+                        (Icon::Catalog, Screen::Catalog, "Catalog"),
+                        (Icon::Health, Screen::Health, "Health"),
+                        (Icon::Models, Screen::Models, "Models"),
+                        (Icon::Jobs, Screen::Jobs, "Jobs"),
+                    ] {
+                        if widgets::nav_icon(ui, icon, label, self.screen == screen).clicked() {
+                            self.navigate(screen);
+                        }
+                        ui.add_space(2.0);
+                    }
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        if widgets::nav_icon(
+                            ui,
+                            Icon::Settings,
+                            "Settings",
+                            self.screen == Screen::Settings,
+                        )
+                        .clicked()
+                        {
+                            self.navigate(Screen::Settings);
+                        }
+                    });
+                }
             });
+    }
+
+    fn navigate(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.catalog = None;
+        self.review_items = None;
+        if screen == Screen::Health {
+            self.health_reports = None;
+        }
+        if screen == Screen::Search {
+            self.focus_search = true;
+        }
+        if matches!(
+            screen,
+            Screen::Catalog | Screen::Health | Screen::Models | Screen::Jobs
+        ) {
+            self.tools_open = true;
+        }
     }
 
     /// A single quiet line at the bottom. It earns its space only by reporting
