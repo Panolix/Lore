@@ -91,9 +91,9 @@ open a book's ⋯ menu and choose **Re-extract with current settings** after
 installing the pack; the CLI equivalent is `lore add <pdf> --force`.
 On a re-extract the CLI can keep the existing page images and skip figure
 cropping with `LORE_SKIP_PAGE_IMAGES=1` and `LORE_SKIP_FIGURES=1`. The sidecar
-decodes Tesseract's TSV as UTF-8, keeps Tesseract's block order (so two-column
-grammar tables do not interleave), and caps OCR at twice the scan's native
-resolution.
+decodes Tesseract's TSV as UTF-8, keeps Tesseract's block order, splits lines at
+wide gutters (so two-column exercises stay readable), and caps OCR at twice the
+scan's native resolution.
 
 ### Linux
 

@@ -52,6 +52,27 @@ class OcrLayoutTests(unittest.TestCase):
         blocks, _ = _ocr_blocks_from_rows(rows, 72)
         self.assertEqual(blocks[0]["text"], "hello world")
 
+    def test_multiline_wide_gap_splits_columns(self):
+        rows = [
+            word(1, 1, 1, 10, 100, "left1", width=40),
+            word(1, 1, 1, 900, 100, "right1", width=40),
+            word(1, 1, 2, 10, 140, "left2", width=40),
+            word(1, 1, 2, 900, 140, "right2", width=40),
+        ]
+        blocks, _ = _ocr_blocks_from_rows(rows, 72)
+        self.assertEqual(
+            [block["text"] for block in blocks],
+            ["left1 left2", "right1 right2"],
+        )
+
+    def test_single_line_wide_gap_is_not_a_table(self):
+        rows = [
+            word(1, 1, 1, 10, 100, "1", width=30),
+            word(1, 1, 1, 900, 100, "Para Practice", width=200),
+        ]
+        blocks, _ = _ocr_blocks_from_rows(rows, 72)
+        self.assertEqual([block["text"] for block in blocks], ["1 Para Practice"])
+
     def test_german_umlauts_survive_tsv_parsing(self):
         rows = [word(1, 1, 1, 10, 100, "Übung für Länder")]
         blocks, _ = _ocr_blocks_from_rows(rows, 72)

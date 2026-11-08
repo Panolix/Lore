@@ -591,9 +591,15 @@ def _ocr_blocks_from_rows(
         # on a full-page photo that only produces lines of random characters.
         return [], None
 
+    # A line can still span both columns when the gutter is narrow. Split a
+    # line at a gap much wider than a word space, then group the resulting
+    # segments by column inside each Tesseract paragraph.
+    gap_threshold = 120.0 * dpi / 150.0
     paragraphs: dict[tuple[int, int], list[tuple[int, list[float], str, float]]] = {}
-    for (block, paragraph, line), words in lines.items():
-        words.sort(key=lambda word: word[0])
+
+    def add_segment(line: int, words: list[tuple[float, float, str, float, float]]) -> None:
+        if not words:
+            return
         left = min(word[0] for word in words)
         top = min(word[1] for word in words)
         right = max(word[0] + word[3] for word in words)
@@ -603,13 +609,76 @@ def _ocr_blocks_from_rows(
             (line, [left, top, right, bottom], text, bottom - top)
         )
 
+    for (block, paragraph, line), words in lines.items():
+        words.sort(key=lambda word: word[0])
+        current: list[tuple[float, float, str, float, float]] = []
+        for word in words:
+            if current and word[0] - (current[-1][0] + current[-1][3]) > gap_threshold:
+                add_segment(line, current)
+                current = []
+            current.append(word)
+        add_segment(line, current)
+
+    def split_point(segments: list[tuple[int, list[float], str, float]]) -> float | None:
+        if len(segments) < 2:
+            return None
+        by_left = sorted(segments, key=lambda item: item[1][0])
+        widest = 0.0
+        split_at = 0.0
+        for previous, following in zip(by_left, by_left[1:]):
+            gap = following[1][0] - previous[1][2]
+            if gap > widest:
+                widest = gap
+                split_at = (previous[1][2] + following[1][0]) / 2
+        return split_at if widest > gap_threshold else None
+
+    ordered = sorted(paragraphs.items())
     blocks: list[dict] = []
-    for key in sorted(paragraphs):
-        group = sorted(
-            paragraphs[key],
-            key=lambda item: (item[0], item[1][1], item[1][0]),
+    index = 0
+    while index < len(ordered):
+        group = ordered[index][1]
+        split_at = split_point(group)
+        if split_at is None:
+            group.sort(key=lambda item: (item[1][1], item[1][0]))
+            blocks.append(_ocr_paragraph(group, scale))
+            index += 1
+            continue
+
+        # Adjacent multi-column paragraphs form one table-like run. Keep all
+        # left-column lines together, then the right column, instead of
+        # alternating row by row. A single header line with a wide space
+        # ("1   Para Practice") is not a table, so it stays whole.
+        run: list[tuple[int, list[float], str, float]] = []
+        end = index
+        while end < len(ordered) and split_point(ordered[end][1]) is not None:
+            run.extend(ordered[end][1])
+            end += 1
+        has_multiline = any(
+            len({item[0] for item in ordered[position][1]}) >= 2
+            for position in range(index, end)
         )
-        blocks.append(_ocr_paragraph(group, scale))
+        if not has_multiline:
+            for position in range(index, end):
+                paragraph = ordered[position][1]
+                paragraph.sort(key=lambda item: (item[0], item[1][0], item[1][1]))
+                blocks.append(_ocr_paragraph(paragraph, scale))
+            index = end
+            continue
+
+        run_split = split_point(run)
+        if run_split is None:
+            run_split = split_at
+        left = [item for item in run if item[1][0] < run_split]
+        right = [item for item in run if item[1][0] >= run_split]
+        if left and right:
+            for column in (left, right):
+                column.sort(key=lambda item: (item[1][1], item[1][0]))
+                blocks.append(_ocr_paragraph(column, scale))
+            index = end
+        else:
+            group.sort(key=lambda item: (item[1][1], item[1][0]))
+            blocks.append(_ocr_paragraph(group, scale))
+            index += 1
 
     return blocks, round(statistics.median(confidence), 1) if confidence else None
 

@@ -21,7 +21,7 @@ or download the models; model and speed claims remain untested on this machine.
 | B23 page marker drift | preview looked for `folio:page`, sidecar wrote `lore:page` | One Rust constant, used by the preview |
 | B24 OCR dpi | OCR used the 140 dpi page-image setting | Separate `ocr_dpi` setting; the sidecar now caps it at twice the scan's native resolution (150 dpi for the 72 dpi full-page images) |
 | OCR encoding | `subprocess.run(text=True)` decoded Tesseract's UTF-8 stdout with the Windows ANSI code page, producing `â€”`, `Ã¤` and lost umlauts | Tesseract is read as UTF-8; regression test for `Übung für Länder` |
-| OCR column order | All TSV lines were sorted by y, so left and right columns of a grammar table interleaved | Keep Tesseract's block/paragraph order; regression test with two blocks at the same y |
+| OCR column order | All TSV lines were sorted by y, so left and right columns of a grammar table interleaved | Keep Tesseract's block/paragraph order; split lines at a wide gutter and emit adjacent table paragraphs left column first; regression tests |
 | OCR language | The system Tesseract had only `eng`/`osd`; `deu+eng` silently fell back to English | `scripts/fetch-tessdata.ps1`, local tessdata discovery, `lore doctor` language report and a warning on fallback |
 | OCR TSV quoting | A quotation mark at the start of a word made CSV swallow following rows; 20 lines in the real book contained raw tabs and confidence numbers | Parse TSV with `csv.QUOTE_NONE`; regression test with a quoted first word |
 | OCR photo pages | Tesseract succeeded with no words, then PyMuPDF OCR produced 1,503 characters of noise for a full-page photo of Uluru | A successful empty Tesseract pass stays empty; the page image is authoritative |
@@ -97,15 +97,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-At the time of writing: 75 core tests, 6 extractor tests, 1 MCP test and 9
+At the time of writing: 75 core tests, 6 extractor tests, 1 MCP test and 11
 sidecar OCR tests pass.
 An end-to-end `lore rescan`, `lore list --json`, `lore export` and `lore import`
 roundtrip was run against the local fixture vault. A real 24-page scanned
 English textbook was imported with OCR: 41 units, printed-page offset detection,
 a health report and 10 gold questions (keyword recall@5 1.00, MRR 1.00). The
 complete 252-page scan was then processed again with `deu+eng`, UTF-8 TSV and
-preserved column order: 673,651 characters, 458 units, 250 printed pages,
-0 oversized units, 0 mojibake and 0 raw TSV rows. The 16-question full-book
+preserved column order, including two-column exercise pages: 673,603
+characters, 460 units, 250 printed pages, 0 oversized units, 0 mojibake and 0
+raw TSV rows. The 16-question full-book
 keyword set covers all four units and the grammar file and scores recall@5
 1.00, recall@10 1.00 and MRR 0.95. Two full-page photo pages (10/11) correctly
 produce no OCR text; their page images remain.

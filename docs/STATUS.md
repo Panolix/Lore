@@ -14,8 +14,10 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - OCR reads Tesseract TSV as UTF-8 and preserves Tesseract's block/paragraph
   order, so German umlauts, ß, curly quotes and two-column grammar tables stay
   readable. Tesseract's own paragraph groups become blocks instead of a global
-  y-sort that interleaved columns. TSV is parsed without CSV quote rules, so a
-  quotation mark in one word cannot swallow the following rows.
+  y-sort that interleaved columns. Lines that still span both columns are split
+  at the gutter, and adjacent table paragraphs are emitted left column first.
+  TSV is parsed without CSV quote rules, so a quotation mark in one word cannot
+  swallow the following rows.
 - A Tesseract run that succeeds with no words (a photo or blank page) produces
   no OCR text. It no longer falls back to PyMuPDF OCR, which turned full-page
   photos into lines of random characters; the page image is kept.
@@ -88,12 +90,12 @@ with Tesseract OCR at 300 dpi:
 The complete 252-page book was then ingested in one run, then re-OCR'd after
 the German pack and layout fixes:
 
-- 252 pages, 673,651 characters, 458 units
+- 252 pages, 673,603 characters, 460 units
 - 250 of 252 pages have a printed page number; no landscape/spread pages
 - OCR `deu+eng` at an adaptive 150 dpi (the scan's native image is 72 dpi at the
   PDF page size), 13 minutes on one Tesseract core
 - health: 4 pages with too little text (cover, blank, and two full-page photo
-  pages 10/11), 4 low-confidence pages, 9 tiny units and 0 oversized units
+  pages 10/11), 4 low-confidence pages, 8 tiny units and 0 oversized units
 - no mojibake, no replacement characters and no raw TSV rows; German umlauts,
   ß, curly quotes and the pound sign survive. Dictionary forms such as
   `Verkäufer/in` are indexed as `Verkäuferin`, so the obvious search works.

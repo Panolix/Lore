@@ -60,8 +60,9 @@ tree and covered by tests where the test can run without a model or a real book.
       text or margin OCR provides them).
 - [x] OCR confidence per page and the per-book `health.json` report.
 - [x] OCR TSV is decoded as UTF-8, parsed with `QUOTE_NONE`, keeps Tesseract
-      block order (two-column pages no longer interleave), discovers a local
-      `deu` pack and caps upscaling at twice the scan's native resolution.
+      block order, splits lines at a wide gutter so two-column exercises stay
+      readable, discovers a local `deu` pack and caps upscaling at twice the
+      scan's native resolution.
 - [x] A successful Tesseract pass with no words stays empty; photo pages no
       longer get PyMuPDF OCR gibberish.
 - [x] German dictionary gender forms (`Verkäufer/in`) are expanded for search;
@@ -69,7 +70,7 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
 - [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
       41 units, health report, keyword recall@5 1.00 on 10 gold questions.
-- [x] The complete 252-page run: 458 units, 250 printed pages, health report,
+- [x] The complete 252-page run: 460 units, 250 printed pages, health report,
       and keyword recall@5 1.00 / MRR 0.95 on 16 gold questions across all units.
 - [x] Partial ingest ranges (`lore add --first-page/--last-page`) for large scans.
 - [x] Chapter boundaries live in `structure.json`, are editable from the
