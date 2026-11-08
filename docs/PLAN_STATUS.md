@@ -106,17 +106,18 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Shared primary/secondary/ghost/danger/icon button helpers.
 - [x] Radius tokens and a `tint` helper.
 - [x] "Run a job" removed and passage-length copy corrected.
-- [ ] Merge `pill`, `badge` and the inline status pill.
-- [ ] Collapse the type scale and remove `+ 0.5` literals.
-- [ ] Neutral passage-kind chips and one selected style.
+- [x] Unified pill/badge sizing and one selected-state style.
+- [x] Collapsed the type scale to five sizes and removed `+ 0.5` literals.
+- [x] Neutral passage-kind chips.
 - [x] Health screen with per-book issues and metrics.
 - [x] Suggestions queue in the Review screen for tags and assistant proposals.
 - [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
 - [x] Export dialog with folder, book filter, AI/image/vector/source options and
       harness snippets.
-- [ ] Three-pane Library.
+- [x] Three-pane Library: areas/tags, material list, detail pane.
+- [x] Distinct rail icons and a compact status bar.
 - [ ] Move model loading and catalog builds off the UI thread.
-- [ ] Screenshot review at 1100×700.
+- [x] Screenshot review (library and selected-material states).
 
 ## Phase 7 — more formats
 

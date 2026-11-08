@@ -1,4 +1,4 @@
-use egui::{Align, Layout, RichText, ScrollArea, Sense, Stroke, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Sense, Vec2};
 
 use crate::app::{LoreApp, Screen, SortBy};
 use crate::theme;
@@ -6,11 +6,10 @@ use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn library_view(&mut self, ctx: &egui::Context) {
-        // The sidebar is a book switcher for the detail view. On the overview
-        // the table is the only list, so the whole width goes to it.
-        if self.selected.is_some() {
-            self.library_sidebar(ctx);
-        }
+        // Zotero-like three panes: areas and tags, the material list, and the
+        // selected material. The detail screen is the right-hand pane.
+        self.library_areas(ctx);
+        self.library_books(ctx);
 
         egui::CentralPanel::default()
             .frame(
@@ -22,17 +21,120 @@ impl LoreApp {
                 if let Some(id) = self.selected {
                     self.book_detail(ui, ctx, id);
                 } else {
-                    self.library_overview(ui);
+                    self.library_placeholder(ui);
                 }
             });
     }
 
-    fn library_sidebar(&mut self, ctx: &egui::Context) {
+    fn library_areas(&mut self, ctx: &egui::Context) {
+        let mut selected_area = self.library_area.clone();
+        let mut selected_tag = self.library_tag.clone();
+
+        let areas: Vec<(String, Option<u8>, usize)> = {
+            let mut areas: Vec<(String, Option<u8>, usize)> = Vec::new();
+            for book in &self.books {
+                if let Some(area) = areas
+                    .iter_mut()
+                    .find(|area| area.0 == book.subject && area.1 == book.grade)
+                {
+                    area.2 += 1;
+                } else {
+                    areas.push((book.subject.clone(), book.grade, 1));
+                }
+            }
+            areas.sort_by(|a, b| {
+                a.0.to_lowercase()
+                    .cmp(&b.0.to_lowercase())
+                    .then(a.1.cmp(&b.1))
+            });
+            areas
+        };
+        let tags: Vec<(String, usize)> = {
+            let mut tags: Vec<(String, usize)> = Vec::new();
+            for book in &self.books {
+                for tag in &book.tags {
+                    if let Some(entry) = tags.iter_mut().find(|entry| entry.0 == *tag) {
+                        entry.1 += 1;
+                    } else {
+                        tags.push((tag.clone(), 1));
+                    }
+                }
+            }
+            tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            tags.truncate(12);
+            tags
+        };
+
+        egui::SidePanel::left("library-areas")
+            .exact_width(208.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG_APP)
+                    .inner_margin(egui::Margin::symmetric(12, 16)),
+            )
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Library").size(theme::FONT_TITLE).strong());
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Areas and tags")
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
+                );
+                ui.add_space(12.0);
+
+                if widgets::nav_row(
+                    ui,
+                    "All materials",
+                    self.books.len(),
+                    selected_area.is_none() && selected_tag.is_none(),
+                ) {
+                    selected_area = None;
+                    selected_tag = None;
+                }
+
+                ui.add_space(10.0);
+                widgets::section_label(ui, "Areas");
+                for (subject, grade, count) in &areas {
+                    let title = if subject.is_empty() {
+                        "Uncategorised".to_string()
+                    } else {
+                        capitalize(subject)
+                    };
+                    let subtitle = grade.map(|grade| format!("Grade {grade}"));
+                    let active = selected_area
+                        .as_ref()
+                        .is_some_and(|(s, g)| s == subject && g == grade);
+                    if widgets::filter_row(ui, &title, subtitle.as_deref(), *count, active) {
+                        selected_area = Some((subject.clone(), *grade));
+                        selected_tag = None;
+                    }
+                }
+
+                if !tags.is_empty() {
+                    ui.add_space(10.0);
+                    widgets::section_label(ui, "Tags");
+                    for (tag, count) in &tags {
+                        let active = selected_tag.as_deref() == Some(tag.as_str());
+                        if widgets::filter_row(ui, tag, None, *count, active) {
+                            selected_tag = Some(tag.clone());
+                            selected_area = None;
+                        }
+                    }
+                }
+            });
+
+        self.library_area = selected_area;
+        self.library_tag = selected_tag;
+    }
+
+    fn library_books(&mut self, ctx: &egui::Context) {
         let mut add = false;
         let mut clicked = None;
+        let mut run_search = false;
 
-        egui::SidePanel::left("books")
-            .exact_width(300.0)
+        egui::SidePanel::left("library-books")
+            .exact_width(310.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -73,27 +175,93 @@ impl LoreApp {
                     });
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("Filter materials…")
                         .desired_width(f32::INFINITY)
                         .margin(Vec2::new(9.0, 7.0)),
                 );
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Sort")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    egui::ComboBox::from_id_salt("sort-books")
+                        .selected_text(
+                            RichText::new(self.sort_by.label()).size(theme::FONT_CAPTION),
+                        )
+                        .show_ui(ui, |ui| {
+                            for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
+                                ui.selectable_value(&mut self.sort_by, sort, sort.label());
+                            }
+                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::ghost_button(ui, "Search").clicked() {
+                            run_search = true;
+                        }
+                    });
+                });
+                if let Some((subject, grade)) = &self.library_area {
+                    ui.add_space(6.0);
+                    let title = if subject.is_empty() {
+                        "Uncategorised".to_string()
+                    } else {
+                        capitalize(subject)
+                    };
+                    let label = match grade {
+                        Some(grade) => format!("{title} · Grade {grade}"),
+                        None => title,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::badge(ui, &label, theme::ACCENT, theme::ACCENT_SOFT);
+                        if widgets::ghost_button(ui, "Clear").clicked() {
+                            self.library_area = None;
+                        }
+                    });
+                } else if let Some(tag) = self.library_tag.clone() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::badge(ui, &tag, theme::ACCENT, theme::ACCENT_SOFT);
+                        if widgets::ghost_button(ui, "Clear").clicked() {
+                            self.library_tag = None;
+                        }
+                    });
+                }
+                ui.add_space(8.0);
 
                 let needle = self.filter.trim().to_lowercase();
-                let visible: Vec<i64> = self
+                let area = self.library_area.clone();
+                let tag = self.library_tag.clone();
+                let mut visible: Vec<_> = self
                     .books
                     .iter()
                     .filter(|book| {
-                        needle.is_empty()
+                        let area_match = area.as_ref().is_none_or(|(subject, grade)| {
+                            book.subject == *subject && book.grade == *grade
+                        });
+                        let tag_match = tag
+                            .as_deref()
+                            .is_none_or(|tag| book.tags.iter().any(|value| value == tag));
+                        let text_match = needle.is_empty()
                             || book.title.to_lowercase().contains(&needle)
                             || book.subject.to_lowercase().contains(&needle)
-                            || book.slug.contains(&needle)
+                            || book.slug.contains(&needle);
+                        area_match && tag_match && text_match
                     })
-                    .map(|book| book.id)
                     .collect();
+                match self.sort_by {
+                    SortBy::Recent => {}
+                    SortBy::Title => visible.sort_by_key(|book| book.title.to_lowercase()),
+                    SortBy::Subject => visible.sort_by(|a, b| {
+                        a.subject
+                            .to_lowercase()
+                            .cmp(&b.subject.to_lowercase())
+                            .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    }),
+                }
 
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -114,12 +282,10 @@ impl LoreApp {
                             return;
                         }
 
-                        for id in &visible {
-                            let Some(book) = self.books.iter().find(|book| book.id == *id) else {
-                                continue;
-                            };
-                            if widgets::book_row(ui, book, self.selected == Some(*id)).clicked() {
-                                clicked = Some(*id);
+                        for book in visible {
+                            if widgets::book_row(ui, book, self.selected == Some(book.id)).clicked()
+                            {
+                                clicked = Some(book.id);
                             }
                         }
                     });
@@ -128,28 +294,27 @@ impl LoreApp {
         if add {
             self.add_book_dialog();
         }
+        if run_search {
+            self.screen = Screen::Search;
+            self.focus_search = true;
+        }
         if let Some(id) = clicked {
             self.select(id);
         }
     }
 
-    fn library_overview(&mut self, ui: &mut egui::Ui) {
+    fn library_placeholder(&mut self, ui: &mut egui::Ui) {
         let stats = self.stats.clone();
 
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Library").size(theme::FONT_DISPLAY).strong());
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("Your teaching material, extracted, indexed and ready to cite.")
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                );
-            });
-        });
+        ui.label(RichText::new("Library").size(theme::FONT_DISPLAY).strong());
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("Your teaching material, extracted, indexed and ready to cite.")
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+        );
 
         ui.add_space(18.0);
-
         ui.horizontal_wrapped(|ui| {
             widgets::stat_card(
                 ui,
@@ -172,166 +337,26 @@ impl LoreApp {
                 "cropped from pages",
                 theme::PURPLE,
             );
-            widgets::stat_card(
-                ui,
-                "Needs attention",
-                &stats.failed.to_string(),
-                if stats.failed > 0 {
-                    "open Jobs"
-                } else {
-                    "all clear"
-                },
-                if stats.failed > 0 {
-                    theme::RED
-                } else {
-                    theme::GREEN
-                },
-            );
         });
 
         ui.add_space(22.0);
 
         if self.books.is_empty() {
             self.empty_library(ui);
-            return;
-        }
-
-        let areas: Vec<(String, Option<u8>, usize)> = {
-            let mut areas: Vec<(String, Option<u8>, usize)> = Vec::new();
-            for book in &self.books {
-                if let Some(area) = areas
-                    .iter_mut()
-                    .find(|area| area.0 == book.subject && area.1 == book.grade)
-                {
-                    area.2 += 1;
-                } else {
-                    areas.push((book.subject.clone(), book.grade, 1));
-                }
-            }
-            areas.sort_by(|a, b| {
-                a.0.to_lowercase()
-                    .cmp(&b.0.to_lowercase())
-                    .then(a.1.cmp(&b.1))
-            });
-            areas
-        };
-
-        if !areas.is_empty() {
-            widgets::section_label(ui, "Areas");
-            ui.horizontal_wrapped(|ui| {
-                for (subject, grade, count) in &areas {
-                    let title = if subject.is_empty() {
-                        "Uncategorised".to_string()
-                    } else {
-                        capitalize(subject)
-                    };
-                    let materials = if *count == 1 { "material" } else { "materials" };
-                    let subtitle = match grade {
-                        Some(grade) => format!("Grade {grade} · {count} {materials}"),
-                        None => format!("{count} {materials}"),
-                    };
-                    egui::Frame::new()
-                        .fill(theme::PANEL)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(12, 9))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&title).size(theme::FONT_SMALL).strong(),
-                                    );
-                                    ui.label(
-                                        RichText::new(&subtitle)
-                                            .size(theme::FONT_MICRO)
-                                            .color(theme::TEXT_SOFT),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                if ui.button("Upload").clicked() {
-                                    self.upload_subject = subject.clone();
-                                    self.upload_grade =
-                                        grade.map(|grade| grade.to_string()).unwrap_or_default();
-                                    self.upload_title.clear();
-                                    self.upload_open = true;
-                                }
-                            });
-                        });
-                }
-            });
-            ui.add_space(18.0);
-        }
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("All materials  ·  {}", self.books.len()))
-                    .size(theme::FONT_H2)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("sort-books")
-                    .selected_text(RichText::new(self.sort_by.label()).size(theme::FONT_SMALL))
-                    .show_ui(ui, |ui| {
-                        for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                            ui.selectable_value(&mut self.sort_by, sort, sort.label());
-                        }
-                    });
+        } else {
+            widgets::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::section_label(ui, "Select a material");
                 ui.label(
-                    RichText::new("Sort")
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
+                    RichText::new("Pick a material to inspect its preview, figures and summaries.")
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
                 );
-            });
-        });
-
-        ui.add_space(6.0);
-        widgets::table_header(ui);
-
-        let mut books = self.books.clone();
-        match self.sort_by {
-            SortBy::Recent => {}
-            SortBy::Title => books.sort_by_key(|book| book.title.to_lowercase()),
-            SortBy::Subject => books.sort_by(|a, b| {
-                a.subject
-                    .to_lowercase()
-                    .cmp(&b.subject.to_lowercase())
-                    .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            }),
-        }
-
-        let mut clicked = None;
-
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut current_subject: Option<String> = None;
-
-                for book in &books {
-                    if self.sort_by == SortBy::Subject {
-                        let subject = if book.subject.is_empty() {
-                            "Unfiled".to_string()
-                        } else {
-                            book.subject.clone()
-                        };
-                        if current_subject.as_deref() != Some(subject.as_str()) {
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(subject.to_uppercase())
-                                    .size(theme::FONT_MICRO)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                            current_subject = Some(subject);
-                        }
-                    }
-
-                    if widgets::library_row(ui, book, self.selected == Some(book.id)).clicked() {
-                        clicked = Some(book.id);
-                    }
+                ui.add_space(10.0);
+                if widgets::primary_button(ui, "Add material").clicked() {
+                    self.add_book_dialog();
                 }
             });
-
-        if let Some(id) = clicked {
-            self.select(id);
         }
     }
 

@@ -495,11 +495,7 @@ fn review_card(
                 ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
             };
             widgets::pill(ui, label, fg, theme::PANEL_ELEVATED);
-            ui.label(
-                RichText::new(&item.title)
-                    .size(theme::FONT_BODY + 0.5)
-                    .strong(),
-            );
+            ui.label(RichText::new(&item.title).size(theme::FONT_H2).strong());
             ui.label(
                 RichText::new(format!("{} · p. {}", item.book_title, item.pages))
                     .size(theme::FONT_CAPTION)

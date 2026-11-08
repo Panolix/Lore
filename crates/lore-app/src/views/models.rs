@@ -198,11 +198,7 @@ impl LoreApp {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width().min(1100.0));
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&spec.label)
-                        .size(theme::FONT_BODY + 0.5)
-                        .strong(),
-                );
+                ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
                 if recommended {
                     widgets::badge(ui, "recommended", theme::ACCENT, theme::ACCENT_SOFT);
                 }

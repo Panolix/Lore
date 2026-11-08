@@ -21,6 +21,8 @@ is an RTX 4090 with a 21 GB VRAM budget.
   known), optional SHA-256 verification and resumable downloads.
 - Review queues for captions and summaries; AI text is labelled, editable and
   preserved across regeneration.
+- Three-pane Library (areas/tags, materials, detail), five-size type scale,
+  shared buttons and a consistent selected state.
 - Read-only MCP with materials, search, units, pages, outlines, figures,
   summaries and topics.
 

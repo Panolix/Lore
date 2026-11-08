@@ -405,11 +405,7 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1000.0));
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(&book.title)
-                    .size(theme::FONT_BODY + 0.5)
-                    .strong(),
-            );
+            ui.label(RichText::new(&book.title).size(theme::FONT_H2).strong());
             ui.label(
                 RichText::new(&book.slug)
                     .size(theme::FONT_MICRO)
@@ -465,11 +461,7 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic) -> boo
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1000.0));
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(&topic.name)
-                    .size(theme::FONT_SMALL + 0.5)
-                    .strong(),
-            );
+            ui.label(RichText::new(&topic.name).size(theme::FONT_SMALL).strong());
             ui.label(
                 RichText::new(format!("{} reference(s)", topic.books.len()))
                     .size(theme::FONT_MICRO)

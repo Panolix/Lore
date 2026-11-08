@@ -164,7 +164,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             .rect_filled(rect, CornerRadius::same(9), theme::PANEL_ELEVATED);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(9),
+            CornerRadius::same(theme::RADIUS_SM),
             Stroke::new(1.0_f32, theme::BORDER),
             StrokeKind::Inside,
         );
@@ -370,7 +370,7 @@ fn render_preview(ui: &mut Ui, text: &str) {
             let size = if hashes == 1 {
                 theme::FONT_H2
             } else {
-                theme::FONT_BODY + 0.5
+                theme::FONT_BODY
             };
             ui.add_space(7.0);
             ui.label(RichText::new(title).size(size).strong().color(theme::TEXT));
@@ -724,7 +724,7 @@ fn figure_card(
     if response.hovered() {
         ui.painter().rect_stroke(
             response.rect,
-            CornerRadius::same(10),
+            CornerRadius::same(theme::RADIUS_MD),
             Stroke::new(1.0_f32, theme::BORDER_SOFT),
             StrokeKind::Inside,
         );

@@ -38,13 +38,14 @@ pub const BUTTON_BORDER_HOVER: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
 // Typography scale. Everything in the UI should come from here. 11.5 is the
 // floor: smaller labels become hard to read on a 1x display even with the
 // default 115% UI scale.
+// Five sizes: display, title, section, body, meta.
 pub const FONT_DISPLAY: f32 = 28.0;
 pub const FONT_TITLE: f32 = 21.0;
-pub const FONT_H2: f32 = 16.5;
+pub const FONT_H2: f32 = 16.0;
 pub const FONT_BODY: f32 = 14.0;
-pub const FONT_SMALL: f32 = 13.0;
+pub const FONT_SMALL: f32 = 12.0;
 pub const FONT_CAPTION: f32 = 12.0;
-pub const FONT_MICRO: f32 = 11.5;
+pub const FONT_MICRO: f32 = 12.0;
 
 /// Three corner-radius tokens: small controls, cards and large panels.
 pub const RADIUS_SM: u8 = 8;
@@ -98,15 +99,15 @@ pub fn apply(ctx: &egui::Context) {
     visuals.selection.bg_fill = ACCENT_SOFT;
     visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.window_corner_radius = CornerRadius::same(13);
-    visuals.menu_corner_radius = CornerRadius::same(11);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
 
     let widget = |fill: Color32, stroke: Color32, fg: Color32| egui::style::WidgetVisuals {
         bg_fill: fill,
         weak_bg_fill: fill,
         bg_stroke: Stroke::new(1.0_f32, stroke),
         fg_stroke: Stroke::new(1.0_f32, fg),
-        corner_radius: CornerRadius::same(8),
+        corner_radius: CornerRadius::same(RADIUS_SM),
         expansion: 0.0,
     };
 

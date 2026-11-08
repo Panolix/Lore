@@ -320,7 +320,7 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
     if response.hovered() {
         ui.painter().rect_stroke(
             response.rect,
-            CornerRadius::same(8),
+            CornerRadius::same(theme::RADIUS_SM),
             Stroke::new(1.0_f32, theme::BORDER_SOFT),
             StrokeKind::Inside,
         );
