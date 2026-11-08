@@ -66,6 +66,7 @@ from the official Saxony `Curriculum Englisch` PDF:
 - `GY-EN-7-8-2019.yaml`
 - `GY-EN-9-10-2019.yaml`
 
+The source PDF is kept at `vault/curriculum/source/Curriculum Englisch.pdf`.
 They are local material, not part of the source repository.
 
 ## What is not automatic
