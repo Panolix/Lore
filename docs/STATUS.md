@@ -56,9 +56,9 @@ is an RTX 4090 with a 21 GB VRAM budget.
 
 - Only PDFs are ingested. Word, PowerPoint, images and tables need Docling or a
   similar backend. Docling was tested on three real pages
-  (`docs/EXTRACTION_BAKEOFF.md`): better table structure, slower on CPU and
-  worse for dense dictionaries, so it is not the default yet. PaddleOCR-VL is
-  still untested.
+  (`docs/EXTRACTION_BAKEOFF.md`): better table structure, 32 seconds for three
+  pages with CUDA torch, and worse for dense dictionaries, so it is not the
+  default yet. PaddleOCR-VL is still untested.
 - German OCR needs the `deu` pack. The sidecar falls back to English with a
   warning if it is missing; run `scripts/fetch-tessdata.ps1` once.
 - Spread splitting is not finished. The health report flags landscape pages

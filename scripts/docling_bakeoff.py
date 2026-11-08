@@ -5,8 +5,11 @@ environment because Docling pulls in PyTorch and layout/OCR models:
 
     python -m venv .venv-docling
     .venv-docling\Scripts\python -m pip install docling
+    .venv-docling\Scripts\python -m pip install --force-reinstall \
+        torch==2.14.1+cu130 torchvision==0.29.1+cu130 \
+        --index-url https://download.pytorch.org/whl/cu130
     .venv-docling\Scripts\python scripts\docling_bakeoff.py \
-        --pdf book.pdf --pages 18,158,208 --out bakeoff
+        --pdf book.pdf --pages 18,158,208 --out bakeoff --device cuda
 
 The output is Markdown with Docling's tables and figures. Compare it with the
 same pages in the vault's book.md; keep Tesseract as the default when Docling
@@ -19,7 +22,10 @@ import argparse
 from pathlib import Path
 
 import pymupdf
-from docling.document_converter import DocumentConverter
+from docling.datamodel.accelerator_options import AcceleratorOptions
+from docling.datamodel.base_models import InputFormat
+from docling.datamodel.pipeline_options import PdfPipelineOptions
+from docling.document_converter import DocumentConverter, PdfFormatOption
 
 
 def parse_pages(value: str) -> list[int]:
@@ -34,6 +40,12 @@ def main() -> None:
     parser.add_argument("--pdf", required=True, type=Path)
     parser.add_argument("--pages", required=True, type=parse_pages)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Docling inference device; cuda uses the first NVIDIA GPU",
+    )
     args = parser.parse_args()
 
     if not args.pdf.is_file():
@@ -49,11 +61,19 @@ def main() -> None:
         selected.insert_pdf(source, from_page=page - 1, to_page=page - 1)
     selected.save(subset)
 
-    result = DocumentConverter().convert(subset)
+    pipeline = PdfPipelineOptions()
+    pipeline.accelerator_options = AcceleratorOptions(device=args.device)
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline)}
+    )
+    result = converter.convert(subset)
     markdown = result.document.export_to_markdown()
     output = args.out / "docling.md"
     output.write_text(markdown, encoding="utf-8")
-    print(f"pages {args.pages} -> {output} ({len(markdown)} characters)")
+    print(
+        f"pages {args.pages} on {args.device} -> {output} "
+        f"({len(markdown)} characters)"
+    )
 
 
 if __name__ == "__main__":

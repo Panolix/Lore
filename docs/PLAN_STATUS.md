@@ -55,8 +55,10 @@ tree and covered by tests where the test can run without a model or a real book.
 
 - [x] Docling bake-off on three real pages (two-column exercise, grammar table,
       dictionary); see `docs/EXTRACTION_BAKEOFF.md`. Tesseract remains the
-      default because Docling is slower on CPU and worse on dense dictionaries.
-- [ ] PaddleOCR-VL and GPU-backed Docling on the same pages.
+      default because Docling is slower and worse on dense dictionaries.
+- [x] Docling with CUDA torch on the RTX 4090: 32 seconds for the three pages,
+      effectively the same output; RapidOCR still runs on CPU.
+- [ ] PaddleOCR-VL and a CUDA ONNX provider for RapidOCR on the same pages.
 - [ ] Spread splitting; the health report flags possible spreads.
 - [x] Exercise labels, solution links and unit-level printed pages (when the
       text or margin OCR provides them).
