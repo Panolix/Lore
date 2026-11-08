@@ -82,8 +82,9 @@ Evidence that the dictionary collapse is **not** an OCR-engine problem:
   pages/chars/chunks before quoting numbers, and delete that temp vault freely.
   The real vault was **not** re-extracted.
 - A 9-page batch-boundary check ran the sidecar directly on pages 156–164 into
-  `%TEMP%\sidecar-batch-test` (crosses the 8-page Docling batch); confirm that
-  every page marker 156–164 is present and no page appears twice.
+  `%TEMP%\sidecar-batch-test` and passed: every page marker 156–164 appears
+  exactly once (9 pages, 27,124 chars, 93.6 s including model load), so the
+  8-page Docling batching does not duplicate or renumber pages.
 
 ## Current machine/vault state
 
