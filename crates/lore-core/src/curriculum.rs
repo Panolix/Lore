@@ -164,8 +164,23 @@ pub fn suggest(curriculum: &Curriculum, heading: &str) -> Vec<(String, String, f
         return Vec::new();
     }
 
+    let flat = flatten(curriculum);
+    let mut parent_of: std::collections::HashMap<&str, Option<&str>> =
+        std::collections::HashMap::new();
+    fn parents<'a>(
+        nodes: &'a [CurriculumNode],
+        parent: Option<&'a str>,
+        out: &mut std::collections::HashMap<&'a str, Option<&'a str>>,
+    ) {
+        for node in nodes {
+            out.insert(node.id.as_str(), parent);
+            parents(&node.children, Some(node.id.as_str()), out);
+        }
+    }
+    parents(&curriculum.nodes, None, &mut parent_of);
+
     let mut matches = Vec::new();
-    for (_, node) in flatten(curriculum) {
+    for (_, node) in flat {
         let mut best = 0.0f32;
         for label in node.labels() {
             let label_tokens = tokens(&label);
@@ -191,8 +206,33 @@ pub fn suggest(curriculum: &Curriculum, heading: &str) -> Vec<(String, String, f
     }
 
     matches.sort_by(|a, b| b.2.total_cmp(&a.2));
+    // A child match is more specific than its parent. "Unit 1 Vocabulary"
+    // should suggest Wortschatz, not both Wortschatz and Linguistische
+    // Grundlagen.
+    let matched_ids: std::collections::HashSet<String> =
+        matches.iter().map(|(id, _, _)| id.clone()).collect();
+    matches.retain(|(id, _, _)| {
+        !matched_ids
+            .iter()
+            .any(|other| other != id && is_ancestor(id, other, &parent_of))
+    });
     matches.truncate(3);
     matches
+}
+
+fn is_ancestor(
+    ancestor: &str,
+    descendant: &str,
+    parent_of: &std::collections::HashMap<&str, Option<&str>>,
+) -> bool {
+    let mut current = parent_of.get(descendant).copied().flatten();
+    while let Some(node) = current {
+        if node == ancestor {
+            return true;
+        }
+        current = parent_of.get(node).copied().flatten();
+    }
+    false
 }
 
 pub fn suggest_for_book(
@@ -241,7 +281,7 @@ pub fn suggest_for_book(
                 matches.push((id, label, score * 0.6, "rule-text".to_string()));
             }
             matches.sort_by(|a, b| b.2.total_cmp(&a.2));
-            matches.truncate(4);
+            matches.truncate(3);
             entry.1 = matches;
         }
     }

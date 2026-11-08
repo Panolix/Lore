@@ -46,6 +46,7 @@ pub struct EvalReport {
 }
 
 pub fn parse_questions(text: &str) -> Result<Vec<EvalQuestion>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut questions = Vec::new();
 
     for (index, line) in text.lines().enumerate() {
