@@ -262,6 +262,11 @@ TABLE_CHUNK_CHARS = 1800
 TABLE_SECTION = re.compile(r"^\d{1,2}\.\d{1,2}\s*[A-Z].{0,60}$")
 
 
+def section_label(cell: str) -> str:
+    """Normalise a table section label: `3.2The passive` -> `3.2 The passive`."""
+    return re.sub(r"^(\d{1,2}\.\d{1,2})\s*", r"\1 ", cell.strip()).strip()
+
+
 def needs_tesseract_fallback(blocks: list[dict], threshold: int = 40) -> bool:
     """True when an extractor returned (almost) no text for a page.
 
@@ -297,7 +302,8 @@ def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
     # The first line is often the section label itself ("3.1 Active and passive").
     header_cells = [cell.strip() for cell in header[0].strip("|").split("|")]
     heading: str | None = next(
-        (cell for cell in header_cells if TABLE_SECTION.match(cell)), None
+        (section_label(cell) for cell in header_cells if TABLE_SECTION.match(cell)),
+        None,
     )
     groups: list[tuple[str | None, list[str]]] = []
     rows: list[str] = []
@@ -308,7 +314,7 @@ def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
             if rows:
                 groups.append((heading, rows))
                 rows = []
-            heading = section
+            heading = section_label(section)
         rows.append(row)
     if rows:
         groups.append((heading, rows))
@@ -600,7 +606,7 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
             level = 2
         elif re.match(r"^gf\s+\d", lower) and len(words) <= 12:
             level = 2
-        elif re.match(r"^\d{1,2}\.\d{1,2}\s+[A-Z]", text) and 2 <= len(words) <= 10:
+        elif re.match(r"^\d{1,2}\.\d{1,2}\s*[A-Z]", text) and 2 <= len(words) <= 10:
             level = 2
         elif re.match(r"^\d{1,2}\s+[A-Z].{2,60}$", text) and 2 <= len(words) <= 8:
             level = 2
