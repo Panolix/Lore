@@ -1,14 +1,26 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
+use crate::fsutil::write_text_atomic;
 
-/// Per-machine settings: which vault is open.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+/// Per-machine settings: which vault is open and how the window is scaled.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
-    #[serde(default)]
     pub vault: Option<PathBuf>,
-    #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
+    /// 1.0 = 100%. Machine-local, so it does not live in the vault.
+    pub ui_scale: f32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            vault: None,
+            recent_vaults: Vec::new(),
+            ui_scale: 1.15,
+        }
+    }
 }
 
 impl AppConfig {
@@ -16,23 +28,28 @@ impl AppConfig {
         app_config_dir().join("config.toml")
     }
 
-    /// Never fails: a corrupt config falls back to defaults.
+    /// Never fails: a corrupt config falls back to defaults, but the old file
+    /// is kept as `.corrupt` so the next save does not silently destroy it.
     pub fn load() -> Self {
         let path = Self::path();
-        std::fs::read_to_string(path)
-            .ok()
-            .map(|text| strip_bom(&text).to_string())
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        let text = strip_bom(&text);
+        match toml::from_str(text) {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("warning: {} is not valid TOML: {error}", path.display());
+                let backup = path.with_extension("toml.corrupt");
+                let _ = std::fs::rename(&path, backup);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, toml::to_string_pretty(self)?)?;
-        Ok(())
+        write_text_atomic(&path, &toml::to_string_pretty(self)?)
     }
 
     pub fn remember_vault(&mut self, root: &Path) {
@@ -49,61 +66,111 @@ impl AppConfig {
 pub struct VaultConfig {
     pub version: u32,
     pub language: String,
-    /// `pymupdf` (fast, digital PDFs) or `paddleocr` (scans, later).
-    pub extractor: String,
+    /// Page-image DPI for the UI and `get_page`.
     #[serde(default = "default_dpi")]
     pub dpi: u32,
+    /// OCR runs separately at 300 dpi; Tesseract degrades quickly below it.
+    #[serde(default = "default_ocr_dpi")]
+    pub ocr_dpi: u32,
     #[serde(default = "default_true")]
     pub page_images: bool,
     #[serde(default = "default_true")]
     pub figures: bool,
-    /// 1.0 = 100%. Applies to the whole UI.
-    #[serde(default = "default_ui_scale")]
-    pub ui_scale: f32,
-    pub caption_model: String,
-    pub summarizer_model: String,
+    #[serde(default = "default_embedding_model")]
     pub embedding_model: String,
+    #[serde(default = "default_reranker_model")]
     pub reranker_model: String,
+    /// One multimodal model for assistant tasks, summaries, captions and maps.
+    #[serde(default = "default_helper_model", alias = "summarizer_model")]
+    pub helper_model: String,
+    #[serde(default = "default_ocr_model")]
+    pub ocr_model: String,
+    /// The assistant proposes edits; it never applies them without approval.
+    #[serde(default)]
+    pub assistant_enabled: bool,
 }
 
 impl Default for VaultConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             language: "de".to_string(),
-            extractor: "pymupdf".to_string(),
             dpi: 140,
+            ocr_dpi: 300,
             page_images: true,
             figures: true,
-            ui_scale: 1.15,
-            caption_model: "qwen3-vl-8b-q4".to_string(),
-            summarizer_model: "qwen3.5-9b-q4".to_string(),
-            embedding_model: "qwen3-embedding-4b-q4".to_string(),
-            reranker_model: "qwen3-reranker-0.6b-q8".to_string(),
+            embedding_model: default_embedding_model(),
+            reranker_model: default_reranker_model(),
+            helper_model: default_helper_model(),
+            ocr_model: default_ocr_model(),
+            assistant_enabled: false,
         }
     }
 }
 
 impl VaultConfig {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .map(|text| strip_bom(&text).to_string())
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let text = strip_bom(&text);
+        match toml::from_str(text) {
+            Ok(config) => Self::repair_model_ids(config),
+            Err(error) => {
+                eprintln!("warning: {} is not valid TOML: {error}", path.display());
+                let backup = path.with_extension("toml.corrupt");
+                let _ = std::fs::rename(path, backup);
+                Self::default()
+            }
+        }
+    }
+
+    /// Old vaults may name models that are no longer in the catalog. Replace
+    /// only unknown ids, so an existing valid selection is never overwritten.
+    fn repair_model_ids(mut config: Self) -> Self {
+        if crate::models::by_id(&config.embedding_model).is_none() {
+            config.embedding_model = default_embedding_model();
+        }
+        if crate::models::by_id(&config.reranker_model).is_none() {
+            config.reranker_model = default_reranker_model();
+        }
+        if crate::models::by_id(&config.helper_model).is_none() {
+            config.helper_model = default_helper_model();
+        }
+        if crate::models::by_id(&config.ocr_model).is_none() {
+            config.ocr_model = default_ocr_model();
+        }
+        config.version = 2;
+        config
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, toml::to_string_pretty(self)?)?;
-        Ok(())
+        write_text_atomic(path, &toml::to_string_pretty(self)?)
     }
 }
 
 fn default_dpi() -> u32 {
     140
+}
+
+fn default_ocr_dpi() -> u32 {
+    300
+}
+
+fn default_embedding_model() -> String {
+    "qwen3-embedding-4b-q4".to_string()
+}
+
+fn default_reranker_model() -> String {
+    "qwen3-reranker-4b-q4".to_string()
+}
+
+fn default_helper_model() -> String {
+    "qwen3.8-27b-ud-q4-xl".to_string()
+}
+
+fn default_ocr_model() -> String {
+    "paddleocr-vl-1.6-q8".to_string()
 }
 
 /// Some Windows editors write a UTF-8 BOM; TOML does not accept it.
@@ -113,10 +180,6 @@ fn strip_bom(text: &str) -> &str {
 
 fn default_true() -> bool {
     true
-}
-
-fn default_ui_scale() -> f32 {
-    1.15
 }
 
 pub fn app_config_dir() -> PathBuf {
@@ -142,4 +205,21 @@ pub fn app_config_dir() -> PathBuf {
         }
     }
     PathBuf::from(".lore-config")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_summarizer_key_maps_to_the_helper_model() {
+        let text = r#"
+version = 1
+language = "de"
+summarizer_model = "qwen3.5-9b-q4"
+"#;
+        let config: VaultConfig = toml::from_str(text).unwrap();
+        assert_eq!(config.helper_model, "qwen3.5-9b-q4");
+        assert_eq!(config.ocr_dpi, 300);
+    }
 }

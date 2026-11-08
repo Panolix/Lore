@@ -1,4 +1,4 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, Color32, Layout, RichText, ScrollArea};
 use lore_core::models::{self, ModelRole, ModelSpec};
 
 use crate::app::LoreApp;
@@ -10,9 +10,9 @@ impl LoreApp {
         let mut open_folder = false;
         let mut setup_recommended = false;
 
-        let memory = self.hardware.memory_mb();
+        let memory = self.machine.memory_mb();
         let recommended = models::recommended_set(memory);
-        let recommended_ids: Vec<&str> = recommended.iter().map(|spec| spec.id).collect();
+        let recommended_ids: Vec<&str> = recommended.iter().map(|spec| spec.id.as_str()).collect();
         let disk_bytes: u64 = models::catalog()
             .iter()
             .map(|spec| spec.disk_bytes(&self.models_dir))
@@ -55,20 +55,10 @@ impl LoreApp {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Open folder").clicked() {
+                        if widgets::secondary_button(ui, "Open folder").clicked() {
                             open_folder = true;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(setup_label)
-                                        .size(theme::FONT_SMALL)
-                                        .color(theme::ON_ACCENT),
-                                )
-                                .fill(theme::ACCENT),
-                            )
-                            .clicked()
-                        {
+                        if widgets::primary_button(ui, setup_label).clicked() {
                             setup_recommended = true;
                         }
                     });
@@ -89,14 +79,13 @@ impl LoreApp {
                             ui.label(
                                 RichText::new(format!(
                                     "{} · {}",
-                                    self.hardware.os_label(),
-                                    self.hardware.backend()
+                                    self.machine.os, self.machine.llama_cpp_build
                                 ))
                                 .size(theme::FONT_SMALL)
                                 .color(theme::TEXT_MUTED),
                             );
                             ui.label(
-                                RichText::new(self.hardware.device_name())
+                                RichText::new(&self.machine.gpu)
                                     .size(theme::FONT_SMALL)
                                     .color(theme::TEXT),
                             );
@@ -117,7 +106,7 @@ impl LoreApp {
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Recommended for this hardware")
+                        RichText::new("Recommended for this machine profile")
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
@@ -126,7 +115,7 @@ impl LoreApp {
                         for spec in &recommended {
                             widgets::badge(
                                 ui,
-                                spec.label,
+                                &spec.label,
                                 theme::ACCENT,
                                 theme::ACCENT_SOFT,
                             );
@@ -177,7 +166,8 @@ impl LoreApp {
                                 .iter()
                                 .filter(|spec| spec.role == role)
                             {
-                                let is_recommended = recommended_ids.contains(&spec.id);
+                                let is_recommended =
+                                    recommended_ids.contains(&spec.id.as_str());
                                 self.model_card(ui, spec, is_recommended);
                             }
 
@@ -199,7 +189,7 @@ impl LoreApp {
         let installed = spec.installed(&self.models_dir);
         let partial = spec.partial_bytes(&self.models_dir);
         let selected = models::selected(&self.vault_config, spec.role) == spec.id;
-        let download = self.downloads.get(spec.id).cloned();
+        let download = self.downloads.get(&spec.id).cloned();
 
         let mut use_clicked = false;
         let mut download_clicked = false;
@@ -209,7 +199,7 @@ impl LoreApp {
             ui.set_width(ui.available_width().min(1100.0));
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(spec.label)
+                    RichText::new(&spec.label)
                         .size(theme::FONT_BODY + 0.5)
                         .strong(),
                 );
@@ -249,7 +239,7 @@ impl LoreApp {
 
             ui.add_space(2.0);
             ui.label(
-                RichText::new(spec.notes)
+                RichText::new(&spec.notes)
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
             );
@@ -258,17 +248,20 @@ impl LoreApp {
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
-            let need = if spec.min_memory_mb == 0 {
+            let need = if spec.min_memory_mb() == 0 {
                 "runs on CPU".to_string()
             } else {
-                format!("needs ≥ {:.0} GB VRAM", spec.min_memory_mb as f64 / 1024.0)
+                format!(
+                    "typically uses ≥ {:.0} GB VRAM",
+                    spec.min_memory_mb() as f64 / 1024.0
+                )
             };
             ui.label(
                 RichText::new(need)
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
-            if let Some(mmproj) = spec.mmproj {
+            if let Some(mmproj) = &spec.mmproj {
                 ui.label(
                     RichText::new(format!("includes vision projector · {} MB", mmproj.size_mb))
                         .size(theme::FONT_MICRO)
@@ -342,6 +335,3 @@ impl LoreApp {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: Vec2) {}

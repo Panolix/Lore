@@ -1,0 +1,115 @@
+# Roadmap status
+
+This tracks the audit and plan from 8 November 2026. A checked item is in the
+tree and covered by tests where the test can run without a model or a real book.
+
+## Phase 0 — stop the bleeding
+
+- [x] B1 figure ids are scoped with the book slug; two books can share a page.
+- [x] B2 uppercase umlauts transliterate (`Übungen` → `uebungen`).
+- [x] B3 all vault writers use unique temporary files and rename; no delete
+      window.
+- [x] B6 the source PDF is copied to a `.part` file, hashed, then renamed.
+- [x] B8 unit ids are content-addressed; a text hash sits beside every vector;
+      changed units drop their old vector.
+- [x] B23 the preview uses the same `<!-- lore:page N -->` marker as the sidecar.
+- [x] B29 a database error shows an error screen; no silent in-memory fallback.
+- [x] CI has `permissions: contents: read` and a pinned Rust toolchain.
+- [ ] Protect `main` and fix the repository description (GitHub settings, not
+      code).
+
+## Phase 1 — self-contained vault and lean models
+
+- [x] B18 `vault.json`, per-book `book.json`, and `lore rescan`.
+- [x] B34 README excludes `.lore/` from live sync.
+- [x] B19/B20 whole-word classification and bold-label lookahead.
+- [x] B37 `machine.toml` replaces hardware detection.
+- [x] B4/B35/B36/B22 data-file catalog with revisions, hashes, settings and
+      per-model prefixes/pooling.
+- [x] B40 `fetch-llama.ps1` reads release assets, supports CUDA 12/13 and
+      optional hash verification.
+- [x] B41/B42 one router, per-model presets and contexts; batch jobs use it.
+- [x] B21 embedding batch/ubatch size is in the catalog.
+- [x] B38 4B reranker default; B39 BGE-M3 kept as the small fallback.
+- [x] B5 embedding parsing rejects non-numbers, empty vectors and empty replies.
+- [x] B7 correction conflicts are reported.
+- [x] B9 a sidecar that stalls for 180 s is killed.
+- [x] B10 post-extraction errors route through `fail()`.
+- [x] B12 metadata edits refresh FTS immediately; FTS creation errors are logged.
+- [x] B13 margin removal is conservative and logged.
+- [x] B14 release builds do not execute a sidecar from the current directory.
+- [x] B15 random API key, unique log names, log cleanup, longer readiness limit.
+- [x] B16 page/figure/DPI limits and data-not-instructions wording.
+- [x] B17 MCP opens SQLite read-only, caps sizes, validates figure paths and
+      reads the crate version.
+- [x] B24 OCR runs at 300 dpi, separate from page images.
+- [x] B25 captions and summaries save incrementally; reviewed rows survive
+      `--force`; summaries carry a source hash.
+- [x] B26 summary ids derive from content instead of position.
+- [x] B27 short titles no longer fuzzy-merge (`Satz` ≠ `Salz`); synthesis carries
+      an AI flag.
+- [x] B28 `expect_pages` requires a book.
+- [x] B33 Settings copy no longer claims page images are unused.
+
+## Phase 2 — real material
+
+- [ ] Extraction bake-off: PyMuPDF vs Docling; Tesseract vs Docling OCR vs
+      PaddleOCR-VL.
+- [ ] Spread splitting and per-page printed/scan-side mapping.
+- [ ] Exercise labels, solution links and unit-level printed pages.
+- [ ] OCR confidence per page and the per-book health report.
+- [x] Figure, two-book and German false-positive regression tests (synthetic).
+- [ ] 5–10 real pages per book type as private fixtures.
+- [ ] 10–20 real questions per book in `lore eval`.
+- [ ] Checkpoint: one grade 7 history book through opencode.
+
+## Phase 3 — curriculum, tags, assistant, model checks
+
+- [ ] Import Saxon curricula as editable YAML with German/English aliases.
+- [ ] Tag suggestions with approve/reject and a shared queue.
+- [ ] Local assistant with typed JSON jobs and `proposals.jsonl`.
+- [ ] Role-specific model check recorded in the catalog.
+- [ ] Curriculum-node filters and `list_topics` from the taxonomy (the current
+      endpoint reads the cross-book catalog).
+- [ ] Map tagging from title, legend and caption.
+
+## Phase 4 — access and export
+
+- [x] MCP upgraded with materials, pages, outlines and topics.
+- [ ] MCP resources by URI (`lore://…`).
+- [ ] `lore serve` warms embeddings lazily for hybrid MCP search.
+- [ ] `--json` on every CLI command that returns data.
+- [x] `lore export` / `lore import` with a manifest, hashes, tags and citations.
+- [x] Harness snippets for opencode and Claude Desktop (`--for`).
+
+## Phase 5 — trim
+
+- [x] Installers and packaging scripts removed.
+- [x] Duplicate `structure.jsonl`/`pages.jsonl` outputs removed; `blocks.jsonl`
+      and `meta.json` are canonical.
+- [x] Dead `_unused` stub and "Run a job" button removed.
+- [x] `pymupdf` pinned to 2.1.
+- [ ] `cargo audit` in CI.
+- [ ] Decide the PyMuPDF AGPL question before distributing binaries.
+
+## Phase 6 — UI consolidation
+
+- [x] Shared primary/secondary/ghost/danger/icon button helpers.
+- [x] Radius tokens and a `tint` helper.
+- [x] "Run a job" removed and passage-length copy corrected.
+- [ ] Merge `pill`, `badge` and the inline status pill.
+- [ ] Collapse the type scale and remove `+ 0.5` literals.
+- [ ] Neutral passage-kind chips and one selected style.
+- [ ] Three-pane Library, Health screen, Suggestions screen, Export screen.
+- [ ] Move model loading and catalog builds off the UI thread.
+- [ ] Screenshot review at 1100×700.
+
+## Phase 7 — more formats
+
+- [ ] Word, PowerPoint, images and tables through the chosen backend.
+- [ ] Region cropping for maps and vector diagrams.
+
+## Phase 8 — optional
+
+- [ ] OpenAI-compatible assistant provider with preview, audit log and caps.
+- [ ] macOS/Linux sidecar bundles and per-system llama.cpp builds.

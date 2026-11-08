@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::chunk::Chunk;
 use crate::error::{CoreError, Result};
@@ -66,23 +66,25 @@ CREATE TABLE IF NOT EXISTS figures (
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
-    id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    book_id  INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-    chunk_id TEXT NOT NULL UNIQUE,
-    chapter  TEXT,
-    section  TEXT,
-    pages    TEXT NOT NULL,
-    kind     TEXT NOT NULL,
-    tokens   INTEGER NOT NULL DEFAULT 0,
-    text     TEXT NOT NULL
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id   INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chunk_id  TEXT NOT NULL UNIQUE,
+    chapter   TEXT,
+    section   TEXT,
+    pages     TEXT NOT NULL,
+    kind      TEXT NOT NULL,
+    tokens    INTEGER NOT NULL DEFAULT 0,
+    text      TEXT NOT NULL,
+    text_hash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS embeddings (
-    chunk_id TEXT PRIMARY KEY,
-    book_id  INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-    model    TEXT NOT NULL,
-    dim      INTEGER NOT NULL,
-    vector   BLOB NOT NULL
+    chunk_id  TEXT PRIMARY KEY,
+    book_id   INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    model     TEXT NOT NULL,
+    dim       INTEGER NOT NULL,
+    vector    BLOB NOT NULL,
+    text_hash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_book ON jobs(book_id);
@@ -159,7 +161,7 @@ pub struct SearchFilters {
     pub kind: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchHit {
     pub chunk_id: String,
     pub book_id: i64,
@@ -169,6 +171,7 @@ pub struct SearchHit {
     pub section: Option<String>,
     pub pages: String,
     pub kind: String,
+    #[serde(skip_serializing)]
     pub text: String,
     pub snippet: String,
     pub score: f64,
@@ -199,6 +202,24 @@ impl Store {
         };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Open an existing vault read-only. MCP must never run migrations or
+    /// write to the user's library.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path.as_ref(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let fts = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        Ok(Self { conn, fts })
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -235,7 +256,38 @@ impl Store {
             )?;
         }
 
-        self.fts = self.conn.execute_batch(FTS_SCHEMA).is_ok();
+        // Content-addressed unit ids and embedding freshness hashes were added
+        // after the first vaults.
+        let chunk_columns: Vec<String> = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(chunks)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !chunk_columns.iter().any(|column| column == "text_hash") {
+            self.conn.execute(
+                "ALTER TABLE chunks ADD COLUMN text_hash TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let embedding_columns: Vec<String> = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(embeddings)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !embedding_columns.iter().any(|column| column == "text_hash") {
+            self.conn.execute(
+                "ALTER TABLE embeddings ADD COLUMN text_hash TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+
+        self.fts = match self.conn.execute_batch(FTS_SCHEMA) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("warning: SQLite FTS5 is unavailable ({error}); using LIKE search");
+                false
+            }
+        };
         Ok(())
     }
 
@@ -371,6 +423,22 @@ impl Store {
                 now()
             ],
         )?;
+
+        // `chunks_fts` copies title and subject at chunk time, so a metadata
+        // edit must refresh the rows for this book immediately.
+        if self.fts {
+            self.conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            )?;
+            self.conn.execute(
+                r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                   FROM chunks c JOIN books b ON b.id = c.book_id
+                   WHERE c.book_id = ?1"#,
+                params![id],
+            )?;
+        }
         Ok(())
     }
 
@@ -695,12 +763,18 @@ impl Store {
             )?;
         }
         tx.execute("DELETE FROM chunks WHERE book_id = ?1", params![book_id])?;
+        // A content-addressed chunk that changed produces a new id; drop the
+        // vector that belonged to the old text instead of leaving a stale hit.
+        tx.execute(
+            "DELETE FROM embeddings WHERE book_id = ?1 AND chunk_id NOT IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+            params![book_id],
+        )?;
 
         for chunk in chunks {
             tx.execute(
                 r#"INSERT INTO chunks
-                   (book_id, chunk_id, chapter, section, pages, kind, tokens, text)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+                   (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
                 params![
                     book_id,
                     chunk.chunk_id,
@@ -710,6 +784,7 @@ impl Store {
                     chunk.kind,
                     chunk.tokens,
                     chunk.text,
+                    chunk.text_hash,
                 ],
             )?;
 
@@ -735,7 +810,7 @@ impl Store {
 
     pub fn chunks(&self, book_id: i64) -> Result<Vec<Chunk>> {
         let mut stmt = self.conn.prepare(
-            "SELECT chunk_id, chapter, section, pages, kind, tokens, text
+            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash
              FROM chunks WHERE book_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![book_id], |row| {
@@ -747,6 +822,7 @@ impl Store {
                 kind: row.get(4)?,
                 tokens: row.get::<_, i64>(5)? as u32,
                 text: row.get(6)?,
+                text_hash: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -767,7 +843,7 @@ impl Store {
         book_id: i64,
         model: &str,
         dim: u32,
-        vectors: &[(String, Vec<f32>)],
+        vectors: &[(String, String, Vec<f32>)],
     ) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
@@ -775,7 +851,7 @@ impl Store {
             params![book_id],
         )?;
 
-        for (chunk_id, vector) in vectors {
+        for (chunk_id, text_hash, vector) in vectors {
             if vector.len() != dim as usize {
                 return Err(CoreError::msg(format!(
                     "embedding dimension mismatch for {chunk_id}: {} vs {dim}",
@@ -783,9 +859,16 @@ impl Store {
                 )));
             }
             tx.execute(
-                "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![chunk_id, book_id, model, dim, vector_to_blob(vector)],
+                "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector, text_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    chunk_id,
+                    book_id,
+                    model,
+                    dim,
+                    vector_to_blob(vector),
+                    text_hash
+                ],
             )?;
         }
 
@@ -835,6 +918,7 @@ impl Store {
                    c.pages, c.kind, c.text, e.vector
             FROM embeddings e
             JOIN chunks c ON c.chunk_id = e.chunk_id
+                AND (e.text_hash = '' OR e.text_hash = c.text_hash)
             JOIN books b ON b.id = e.book_id
             WHERE e.model = ?1
               AND (?2 IS NULL OR e.book_id = ?2)
@@ -922,7 +1006,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT chunk_id, chapter, section, pages, kind, tokens, text
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash
                  FROM chunks WHERE chunk_id = ?1",
                 params![chunk_id],
                 |row| {
@@ -934,6 +1018,7 @@ impl Store {
                         kind: row.get(4)?,
                         tokens: row.get::<_, i64>(5)? as u32,
                         text: row.get(6)?,
+                        text_hash: row.get(7)?,
                     })
                 },
             )
@@ -1193,6 +1278,7 @@ mod tests {
             kind: kind.to_string(),
             tokens: 20,
             text: text.to_string(),
+            text_hash: crate::chunk::content_hash(text),
         }
     }
 
@@ -1373,6 +1459,44 @@ mod tests {
     }
 
     #[test]
+    fn two_books_can_have_a_figure_on_the_same_page() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.upsert_book(&sample()).unwrap();
+
+        let mut other = sample();
+        other.slug = "bio6".into();
+        other.title = "Biologie 6".into();
+        other.source_sha256 = "def456".into();
+        let second = store.upsert_book(&other).unwrap();
+
+        let mut figure = FigureRow {
+            figure_id: "geschichte-7-p0004-f01".into(),
+            page: 4,
+            path: "figures/p0004-f01.png".into(),
+            width: 640,
+            height: 480,
+            caption: None,
+            ai_draft: None,
+            revisions: Vec::new(),
+            reviewed: false,
+            ai_generated: false,
+        };
+        store.replace_figures(first, &[figure.clone()]).unwrap();
+
+        figure.figure_id = "bio6-p0004-f01".into();
+        store.replace_figures(second, &[figure]).unwrap();
+
+        assert_eq!(
+            store.figures(first).unwrap()[0].figure_id,
+            "geschichte-7-p0004-f01"
+        );
+        assert_eq!(
+            store.figures(second).unwrap()[0].figure_id,
+            "bio6-p0004-f01"
+        );
+    }
+
+    #[test]
     fn deleting_a_book_removes_its_chunks_from_fts() {
         let store = Store::open_in_memory().unwrap();
         let id = store.upsert_book(&sample()).unwrap();
@@ -1437,8 +1561,16 @@ mod tests {
                 "test-model",
                 2,
                 &[
-                    ("c1".to_string(), vec![1.0, 0.0]),
-                    ("c2".to_string(), vec![0.0, 1.0]),
+                    (
+                        "c1".to_string(),
+                        crate::chunk::content_hash("alpha"),
+                        vec![1.0, 0.0],
+                    ),
+                    (
+                        "c2".to_string(),
+                        crate::chunk::content_hash("beta"),
+                        vec![0.0, 1.0],
+                    ),
                 ],
             )
             .unwrap();
@@ -1472,7 +1604,12 @@ mod tests {
 
         assert!(
             store
-                .replace_embeddings(id, "test-model", 3, &[("c1".into(), vec![1.0, 0.0])])
+                .replace_embeddings(
+                    id,
+                    "test-model",
+                    3,
+                    &[("c1".into(), String::new(), vec![1.0, 0.0])]
+                )
                 .is_err()
         );
     }

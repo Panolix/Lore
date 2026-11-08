@@ -89,11 +89,7 @@ pub fn write_corrections(path: &Path, corrections: &[Correction]) -> Result<()> 
         output.push('\n');
     }
 
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, output)?;
-    let _ = std::fs::remove_file(path);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::fsutil::write_text_atomic(path, &output)
 }
 
 /// Add a correction, replacing any earlier correction for the same block.

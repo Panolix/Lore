@@ -66,6 +66,12 @@ pub fn parse_questions(text: &str) -> Result<Vec<EvalQuestion>> {
                 index + 1
             )));
         }
+        if !question.expect_pages.is_empty() && question.book.is_none() {
+            return Err(CoreError::msg(format!(
+                "line {}: expect_pages needs a book, otherwise a page in any book counts",
+                index + 1
+            )));
+        }
 
         questions.push(question);
     }
@@ -137,6 +143,8 @@ fn evaluate_inner(
                 "unknown book '{}'",
                 question.book.as_deref().unwrap_or_default()
             ))
+        } else if !question.expect_pages.is_empty() && question.book.is_none() {
+            Some("expect_pages requires a book".to_string())
         } else {
             None
         };
@@ -260,6 +268,7 @@ mod tests {
             kind: kind.to_string(),
             tokens: 10,
             text: text.to_string(),
+            text_hash: crate::chunk::content_hash(text),
         }
     }
 
@@ -366,7 +375,10 @@ mod tests {
         let bad = r#"{"query":"Nenner"}"#;
         assert!(parse_questions(bad).is_err());
 
-        let good = r#"{"query":"Nenner","expect_pages":["57"]}"#;
+        let missing_book = r#"{"query":"Nenner","expect_pages":["57"]}"#;
+        assert!(parse_questions(missing_book).is_err());
+
+        let good = r#"{"query":"Nenner","book":"math6","expect_pages":["57"]}"#;
         assert_eq!(parse_questions(good).unwrap().len(), 1);
     }
 
@@ -380,8 +392,16 @@ mod tests {
                 "m",
                 2,
                 &[
-                    ("c1".to_string(), vec![1.0, 0.0]),
-                    ("c2".to_string(), vec![0.0, 1.0]),
+                    (
+                        "c1".to_string(),
+                        crate::chunk::content_hash("Brüche addieren mit gemeinsamem Nenner"),
+                        vec![1.0, 0.0],
+                    ),
+                    (
+                        "c2".to_string(),
+                        crate::chunk::content_hash("Aufgabe: Addiere 1/2 und 1/3"),
+                        vec![0.0, 1.0],
+                    ),
                 ],
             )
             .unwrap();

@@ -48,6 +48,9 @@ pub struct CatalogTopic {
     /// Optional cross-book overview written by the summarizer.
     #[serde(default)]
     pub synthesis: Option<String>,
+    /// True when `synthesis` was written by a local model.
+    #[serde(default)]
+    pub synthesis_ai_generated: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -234,6 +237,7 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
                     name,
                     books: vec![reference],
                     synthesis: None,
+                    synthesis_ai_generated: false,
                 });
             }
         }
@@ -339,10 +343,14 @@ pub fn same_topic(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    if a.chars().count() < 4 || b.chars().count() < 4 {
+    let shortest = a.chars().count().min(b.chars().count());
+    if shortest < 5 {
+        // "Satz" and "Salz" are one edit apart but unrelated. Short names need
+        // an exact match or strong token overlap, never fuzzy matching.
         return false;
     }
-    if levenshtein(&a, &b) <= 2 {
+    let distance = levenshtein(&a, &b);
+    if (shortest >= 8 && distance <= 2) || distance <= 1 {
         return true;
     }
 
@@ -589,13 +597,7 @@ pub fn render_markdown(catalog: &Catalog) -> String {
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, text)?;
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(temp, path)?;
-    Ok(())
+    crate::fsutil::write_text_atomic(path, text)
 }
 
 #[cfg(test)]
@@ -611,6 +613,7 @@ mod tests {
             kind: "explanation".into(),
             tokens: 10,
             text: "text".into(),
+            text_hash: String::new(),
         }
     }
 
@@ -649,6 +652,7 @@ mod tests {
         assert!(same_topic("Photosynthese", "Fotosynthese"));
         assert!(same_topic("Lineare Funktionen", "Lineare Funktion"));
         assert!(!same_topic("Brüche", "Dezimalzahlen"));
+        assert!(!same_topic("Satz", "Salz"));
     }
 
     #[test]

@@ -6,8 +6,11 @@ pub mod event;
 pub mod pipeline;
 pub mod runner;
 
-pub use embed::{EmbedOutcome, embed_book};
-pub use enrich::{CaptionOutcome, SummaryOutcome, caption_book, summarize_book, synthesize_topics};
+pub use embed::{EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book};
+pub use enrich::{
+    CaptionOutcome, ModelClient, RouterHelper, SummaryOutcome, caption_book, summarize_book,
+    synthesize_topics,
+};
 pub use event::ExtractEvent;
 pub use pipeline::{IngestRequest, PipelineEvent, ingest, rechunk};
 pub use runner::{ExtractOptions, ExtractProcess, Probe, Sidecar, SidecarError};

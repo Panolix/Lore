@@ -1,8 +1,14 @@
-//! Local GGUF model catalog, hardware-aware recommendations, and downloads.
+//! Versioned model catalog and downloader.
+//!
+//! The catalog is data, not code: `assets/models.json` ships with Lore and can
+//! be replaced without a rebuild. The code understands roles and capabilities,
+//! never a specific model. Every entry carries the server flags, memory budget,
+//! source and revision the catalog needs to be reproducible.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -14,72 +20,165 @@ use crate::error::{CoreError, Result};
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {
     Embedding,
-    Caption,
-    Summarizer,
     Reranker,
+    HelperVision,
+    Ocr,
 }
 
 impl ModelRole {
     pub const ALL: [ModelRole; 4] = [
         ModelRole::Embedding,
-        ModelRole::Caption,
-        ModelRole::Summarizer,
         ModelRole::Reranker,
+        ModelRole::HelperVision,
+        ModelRole::Ocr,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
             ModelRole::Embedding => "Embedding",
-            ModelRole::Caption => "Captioning",
-            ModelRole::Summarizer => "Summaries",
             ModelRole::Reranker => "Reranking",
+            ModelRole::HelperVision => "Helper and vision",
+            ModelRole::Ocr => "Document OCR",
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
-            ModelRole::Embedding => "Turns chunks and queries into vectors for semantic search.",
-            ModelRole::Caption => "Describes figures, maps and diagrams from their crops.",
-            ModelRole::Summarizer => "Writes chapter and section summaries from source text.",
+            ModelRole::Embedding => "Turns units and queries into vectors for hybrid search.",
             ModelRole::Reranker => {
-                "Reorders the top search candidates before they reach the agent."
+                "Reorders the top search candidates before they reach a consumer."
             }
+            ModelRole::HelperVision => {
+                "Assistant tasks, summaries, tag re-ranking, captions, maps and OCR checks."
+            }
+            ModelRole::Ocr => "Reads scanned and photographed pages during ingest.",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MmprojSpec {
-    pub file: &'static str,
-    pub url: &'static str,
+    pub file: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
     pub size_mb: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryUsage {
+    /// Approximate weight file size in MiB.
+    pub weights: u64,
+    /// Weights plus KV cache, projector and runtime overhead.
+    pub typical_total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Measured {
+    #[serde(default)]
+    pub tokens_per_s: Option<f64>,
+    #[serde(default)]
+    pub gold_set: Option<f64>,
+}
+
+/// Per-model llama-server flags. The router reads its defaults from these and
+/// the preset writer turns them into an INI file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerSettings {
+    pub ngl: u32,
+    pub ctx: u32,
+    pub kv: String,
+    pub batch: Option<u32>,
+    pub ubatch: Option<u32>,
+    pub pooling: Option<String>,
+    pub embedding: bool,
+    pub reranking: bool,
+    pub jinja: bool,
+    pub parallel: Option<u32>,
+    pub spec_type: Option<String>,
+    pub spec_draft_n_max: Option<u32>,
+    pub reasoning: Option<String>,
+    pub query_prefix: String,
+    pub document_prefix: String,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self {
+            ngl: 99,
+            ctx: 8192,
+            kv: "f16".to_string(),
+            batch: None,
+            ubatch: None,
+            pooling: None,
+            embedding: false,
+            reranking: false,
+            jinja: false,
+            parallel: None,
+            spec_type: None,
+            spec_draft_n_max: None,
+            reasoning: None,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelSpec {
-    pub id: &'static str,
+    pub id: String,
     pub role: ModelRole,
-    pub label: &'static str,
-    pub file: &'static str,
-    pub url: &'static str,
+    pub label: String,
+    pub repo: String,
+    pub file: String,
+    #[serde(default = "default_revision")]
+    pub revision: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    pub license: String,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
     pub size_mb: u64,
-    /// Minimum accelerator memory in MiB. 0 means it also runs on CPU.
-    pub min_memory_mb: u64,
-    /// 1 = smallest, higher numbers are better quality that still fits.
-    pub tier: u8,
+    #[serde(default)]
     pub dim: Option<u32>,
+    #[serde(default)]
     pub mmproj: Option<MmprojSpec>,
-    pub notes: &'static str,
-    pub license: &'static str,
+    #[serde(default)]
+    pub server: ServerSettings,
+    pub memory_mb: MemoryUsage,
+    #[serde(default)]
+    pub released: String,
+    #[serde(default)]
+    pub reviewed: String,
+    #[serde(default = "default_status")]
+    pub status: String,
+    #[serde(default)]
+    pub measured: Option<Measured>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_revision() -> String {
+    "main".to_string()
+}
+
+fn default_status() -> String {
+    "experimental".to_string()
 }
 
 impl ModelSpec {
     pub fn path(&self, models_dir: &Path) -> PathBuf {
-        models_dir.join(self.file)
+        models_dir.join(&self.file)
     }
 
     pub fn mmproj_path(&self, models_dir: &Path) -> Option<PathBuf> {
-        self.mmproj.map(|spec| models_dir.join(spec.file))
+        self.mmproj
+            .as_ref()
+            .map(|projector| models_dir.join(&projector.file))
     }
 
     pub fn installed(&self, models_dir: &Path) -> bool {
@@ -92,7 +191,15 @@ impl ModelSpec {
     }
 
     pub fn total_size_mb(&self) -> u64 {
-        self.size_mb + self.mmproj.map(|spec| spec.size_mb).unwrap_or(0)
+        self.size_mb + self.mmproj.as_ref().map(|spec| spec.size_mb).unwrap_or(0)
+    }
+
+    pub fn min_memory_mb(&self) -> u64 {
+        self.memory_mb.typical_total
+    }
+
+    pub fn is_recommended(&self) -> bool {
+        self.status == "recommended"
     }
 
     /// Bytes actually on disk for this model's files, including a partial
@@ -136,310 +243,45 @@ impl ModelSpec {
         Ok(())
     }
 
-    pub fn download_url(&self) -> &'static str {
-        self.url
+    /// Pinned Hugging Face URL. `revision` should be a commit SHA; `main` is
+    /// accepted only for a model that has not been verified locally yet.
+    pub fn download_url(&self) -> String {
+        format!(
+            "https://huggingface.co/{}/resolve/{}/{}",
+            self.repo, self.revision, self.file
+        )
+    }
+
+    pub fn mmproj_url(&self) -> Option<String> {
+        self.mmproj.as_ref().map(|projector| {
+            format!(
+                "https://huggingface.co/{}/resolve/{}/{}",
+                self.repo, self.revision, projector.file
+            )
+        })
     }
 }
 
-pub static CATALOG: &[ModelSpec] = &[
-    ModelSpec {
-        id: "embeddinggemma-2-q8",
-        role: ModelRole::Embedding,
-        label: "EmbeddingGemma 2",
-        file: "embeddinggemma-2-Q8_0.gguf",
-        url: "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf",
-        size_mb: 310,
-        min_memory_mb: 0,
-        tier: 1,
-        dim: Some(768),
-        mmproj: None,
-        notes: "Newest on-device embedding: 768-dim, multilingual, very fast. Best pick for CPU and small machines.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-embedding-0.6b-q8",
-        role: ModelRole::Embedding,
-        label: "Qwen3-Embedding 0.6B",
-        file: "Qwen3-Embedding-0.6B-Q8_0.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf",
-        size_mb: 609,
-        min_memory_mb: 0,
-        tier: 2,
-        dim: Some(1024),
-        mmproj: None,
-        notes: "Fast and multilingual. The safe choice for CPU or small GPUs.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "bge-m3-q8",
-        role: ModelRole::Embedding,
-        label: "BGE-M3 (legacy)",
-        file: "bge-m3-Q8_0.gguf",
-        url: "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf",
-        size_mb: 605,
-        min_memory_mb: 0,
-        tier: 0,
-        dim: Some(1024),
-        mmproj: None,
-        notes: "Kept for existing vaults; superseded by Qwen3-Embedding and EmbeddingGemma 2.",
-        license: "MIT",
-    },
-    ModelSpec {
-        id: "qwen3-embedding-4b-q4",
-        role: ModelRole::Embedding,
-        label: "Qwen3-Embedding 4B",
-        file: "Qwen3-Embedding-4B-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-Embedding-4B-GGUF/resolve/main/Qwen3-Embedding-4B-Q4_K_M.gguf",
-        size_mb: 2381,
-        min_memory_mb: 6000,
-        tier: 3,
-        dim: Some(2560),
-        mmproj: None,
-        notes: "Best retrieval quality that comfortably fits a 24 GB card.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-embedding-8b-q4",
-        role: ModelRole::Embedding,
-        label: "Qwen3-Embedding 8B",
-        file: "Qwen3-Embedding-8B-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/resolve/main/Qwen3-Embedding-8B-Q4_K_M.gguf",
-        size_mb: 4680,
-        min_memory_mb: 26000,
-        tier: 4,
-        dim: Some(4096),
-        mmproj: None,
-        notes: "Maximum embedding quality on 32 GB+ cards; 4096-dim doubles index size.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-vl-2b-q4",
-        role: ModelRole::Caption,
-        label: "Qwen3-VL 2B",
-        file: "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
-        size_mb: 1110,
-        min_memory_mb: 0,
-        tier: 1,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-Qwen3VL-2B-Instruct-F16.gguf",
-            url: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
-            size_mb: 820,
-        }),
-        notes: "Newest generation. Runs on CPU; good for simple diagrams, weaker on dense maps.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-vl-4b-q4",
-        role: ModelRole::Caption,
-        label: "Qwen3-VL 4B",
-        file: "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        size_mb: 2500,
-        min_memory_mb: 6000,
-        tier: 2,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
-            url: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
-            size_mb: 840,
-        }),
-        notes: "Strong small VLM for diagrams, charts and labels. The safe GPU choice.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "gemma-4-12b-q4",
-        role: ModelRole::Caption,
-        label: "Gemma 4 12B (QAT)",
-        file: "gemma-4-12b-it-qat-q4_0.gguf",
-        url: "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf/resolve/main/gemma-4-12b-it-qat-q4_0.gguf",
-        size_mb: 6980,
-        min_memory_mb: 10_000,
-        tier: 3,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
-            url: "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf/resolve/main/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
-            size_mb: 180,
-        }),
-        notes: "Quantisation-aware official build. Excellent German prose; pick this over Qwen3-VL when captions read like sentences matter more than diagram text.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-vl-8b-q4",
-        role: ModelRole::Caption,
-        label: "Qwen3-VL 8B",
-        file: "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf",
-        size_mb: 5030,
-        min_memory_mb: 14_000,
-        tier: 4,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
-            url: "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
-            size_mb: 1160,
-        }),
-        notes: "Best balance on a 24 GB card: strong OCR and chart reading, 256K context.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-vl-30b-a3b-q4",
-        role: ModelRole::Caption,
-        label: "Qwen3-VL 30B-A3B",
-        file: "Qwen3VL-30B-A3B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF/resolve/main/Qwen3VL-30B-A3B-Instruct-Q4_K_M.gguf",
-        size_mb: 18560,
-        min_memory_mb: 26_000,
-        tier: 5,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-Qwen3VL-30B-A3B-Instruct-F16.gguf",
-            url: "https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-30B-A3B-Instruct-F16.gguf",
-            size_mb: 1080,
-        }),
-        notes: "Mixture of experts with 3B active: near-32B quality at 8B speed, 20 GB download.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "gemma-3-4b-q4",
-        role: ModelRole::Caption,
-        label: "Gemma 3 4B (legacy)",
-        file: "gemma-3-4b-it-Q4_K_M.gguf",
-        url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
-        size_mb: 2374,
-        min_memory_mb: 0,
-        tier: 0,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-model-f16.gguf",
-            url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/mmproj-model-f16.gguf",
-            size_mb: 811,
-        }),
-        notes: "Kept for existing vaults; prefer the Qwen3-VL or Gemma 4 entries.",
-        license: "Gemma Terms of Use",
-    },
-    ModelSpec {
-        id: "qwen2.5-vl-3b-q4",
-        role: ModelRole::Caption,
-        label: "Qwen2.5-VL 3B (legacy)",
-        file: "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
-        size_mb: 1841,
-        min_memory_mb: 6000,
-        tier: 0,
-        dim: None,
-        mmproj: Some(MmprojSpec {
-            file: "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
-            url: "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
-            size_mb: 1276,
-        }),
-        notes: "Kept for existing vaults; superseded by Qwen3-VL.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen2.5-7b-q4",
-        role: ModelRole::Summarizer,
-        label: "Qwen2.5 7B Instruct (legacy)",
-        file: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        size_mb: 4466,
-        min_memory_mb: 0,
-        tier: 0,
-        dim: None,
-        mmproj: None,
-        notes: "Kept for existing vaults; superseded by Qwen3.5.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen2.5-14b-q4",
-        role: ModelRole::Summarizer,
-        label: "Qwen2.5 14B Instruct (legacy)",
-        file: "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-        url: "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-        size_mb: 8571,
-        min_memory_mb: 14000,
-        tier: 0,
-        dim: None,
-        mmproj: None,
-        notes: "Kept for existing vaults; superseded by Qwen3.5.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3.5-4b-q4",
-        role: ModelRole::Summarizer,
-        label: "Qwen3.5 4B",
-        file: "Qwen3.5-4B-Q4_K_M.gguf",
-        url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
-        size_mb: 2740,
-        min_memory_mb: 0,
-        tier: 2,
-        dim: None,
-        mmproj: None,
-        notes: "Current 4B; runs on CPU and small GPUs. Disable thinking for summaries.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3.5-9b-q4",
-        role: ModelRole::Summarizer,
-        label: "Qwen3.5 9B",
-        file: "Qwen3.5-9B-Q4_K_M.gguf",
-        url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
-        size_mb: 5680,
-        min_memory_mb: 10000,
-        tier: 4,
-        dim: None,
-        mmproj: None,
-        notes: "Best summary quality per second on a 24 GB card. Disable thinking for summaries.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3.5-27b-q4",
-        role: ModelRole::Summarizer,
-        label: "Qwen3.5 27B",
-        file: "Qwen3.5-27B-Q4_K_M.gguf",
-        url: "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/main/Qwen3.5-27B-Q4_K_M.gguf",
-        size_mb: 16740,
-        min_memory_mb: 26000,
-        tier: 5,
-        dim: None,
-        mmproj: None,
-        notes: "Maximum summary quality on 32 GB+ cards; slow and a 17 GB download.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "bge-reranker-v2-m3-q8",
-        role: ModelRole::Reranker,
-        label: "BGE Reranker v2 m3 (legacy)",
-        file: "bge-reranker-v2-m3-Q8_0.gguf",
-        url: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/bge-reranker-v2-m3-Q8_0.gguf",
-        size_mb: 606,
-        min_memory_mb: 0,
-        tier: 1,
-        dim: None,
-        mmproj: None,
-        notes: "Kept for existing vaults; superseded by Qwen3-Reranker.",
-        license: "Apache-2.0",
-    },
-    ModelSpec {
-        id: "qwen3-reranker-0.6b-q8",
-        role: ModelRole::Reranker,
-        label: "Qwen3-Reranker 0.6B",
-        file: "qwen3-reranker-0.6b-q8_0.gguf",
-        url: "https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/main/qwen3-reranker-0.6b-q8_0.gguf",
-        size_mb: 640,
-        min_memory_mb: 0,
-        tier: 4,
-        dim: None,
-        mmproj: None,
-        notes: "Current multilingual reranker. Returns calibrated 0-1 scores; sharper than the legacy BGE model.",
-        license: "Apache-2.0",
-    },
-];
+#[derive(Debug, Deserialize)]
+struct CatalogFile {
+    #[allow(dead_code)]
+    schema_version: u32,
+    #[allow(dead_code)]
+    catalog_version: String,
+    models: Vec<ModelSpec>,
+}
+
+static CATALOG: OnceLock<Vec<ModelSpec>> = OnceLock::new();
 
 pub fn catalog() -> &'static [ModelSpec] {
     CATALOG
+        .get_or_init(|| {
+            let text = include_str!("../assets/models.json");
+            let file: CatalogFile = serde_json::from_str(text)
+                .expect("the bundled models.json must be valid; run cargo test");
+            file.models
+        })
+        .as_slice()
 }
 
 /// Compact human-readable size, e.g. `2.3 GB` or `610 MB`.
@@ -454,21 +296,46 @@ pub fn human_bytes(bytes: u64) -> String {
 }
 
 pub fn by_id(id: &str) -> Option<&'static ModelSpec> {
-    CATALOG.iter().find(|spec| spec.id == id)
+    catalog().iter().find(|spec| spec.id == id)
 }
 
-/// The best model for this role that fits the available accelerator memory.
-/// Falls back to the smallest model for CPU-only machines.
+fn fits(spec: &ModelSpec, memory_mb: u64) -> bool {
+    memory_mb == 0 || spec.memory_mb.typical_total <= memory_mb
+}
+
+/// The catalog's recommended model for a role, if it fits the fixed machine
+/// profile. No hardware detection and no tier ladder.
 pub fn recommended(role: ModelRole, memory_mb: u64) -> &'static ModelSpec {
-    CATALOG
+    let candidates: Vec<&'static ModelSpec> = catalog()
         .iter()
-        .filter(|spec| spec.role == role && spec.min_memory_mb <= memory_mb)
-        .max_by_key(|spec| spec.tier)
+        .filter(|spec| spec.role == role && spec.status != "deprecated")
+        .collect();
+
+    if memory_mb == 0 {
+        // CPU-only fallback: smallest weights, even if slow.
+        return candidates
+            .iter()
+            .copied()
+            .min_by_key(|spec| spec.memory_mb.typical_total)
+            .expect("every role has at least one model");
+    }
+
+    candidates
+        .iter()
+        .copied()
+        .find(|spec| spec.is_recommended() && fits(spec, memory_mb))
         .or_else(|| {
-            CATALOG
+            candidates
                 .iter()
-                .filter(|spec| spec.role == role)
-                .min_by_key(|spec| spec.tier)
+                .copied()
+                .filter(|spec| fits(spec, memory_mb))
+                .min_by_key(|spec| spec.memory_mb.typical_total)
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .min_by_key(|spec| spec.memory_mb.typical_total)
         })
         .expect("every role has at least one model")
 }
@@ -486,53 +353,41 @@ pub fn apply_recommendations(config: &mut VaultConfig, memory_mb: u64) -> Vec<&'
         .iter()
         .map(|role| {
             let spec = recommended(*role, memory_mb);
-            select(config, *role, spec.id);
+            select(config, *role, &spec.id);
             spec
         })
         .collect()
 }
 
 /// The best model for `role` that is actually on disk.
-///
-/// Prefers the hardware recommendation, then the highest tier that fits, then
-/// any installed model. Falls back to the recommendation when nothing for the
-/// role is installed, so callers can still show what to download.
 pub fn best_installed(role: ModelRole, memory_mb: u64, models_dir: &Path) -> &'static ModelSpec {
     let recommendation = recommended(role, memory_mb);
     if recommendation.installed(models_dir) {
         return recommendation;
     }
 
-    CATALOG
+    catalog()
         .iter()
-        .filter(|spec| {
-            spec.role == role && spec.installed(models_dir) && spec.min_memory_mb <= memory_mb
-        })
-        .max_by_key(|spec| spec.tier)
-        .or_else(|| {
-            CATALOG
-                .iter()
-                .filter(|spec| spec.role == role && spec.installed(models_dir))
-                .max_by_key(|spec| spec.tier)
-        })
+        .filter(|spec| spec.role == role && spec.installed(models_dir))
+        .min_by_key(|spec| spec.memory_mb.typical_total)
         .unwrap_or(recommendation)
 }
 
 pub fn selected(config: &VaultConfig, role: ModelRole) -> &str {
     match role {
         ModelRole::Embedding => &config.embedding_model,
-        ModelRole::Caption => &config.caption_model,
-        ModelRole::Summarizer => &config.summarizer_model,
         ModelRole::Reranker => &config.reranker_model,
+        ModelRole::HelperVision => &config.helper_model,
+        ModelRole::Ocr => &config.ocr_model,
     }
 }
 
 pub fn select(config: &mut VaultConfig, role: ModelRole, id: &str) {
     match role {
         ModelRole::Embedding => config.embedding_model = id.to_string(),
-        ModelRole::Caption => config.caption_model = id.to_string(),
-        ModelRole::Summarizer => config.summarizer_model = id.to_string(),
         ModelRole::Reranker => config.reranker_model = id.to_string(),
+        ModelRole::HelperVision => config.helper_model = id.to_string(),
+        ModelRole::Ocr => config.ocr_model = id.to_string(),
     }
 }
 
@@ -574,8 +429,77 @@ pub fn default_models_dir() -> PathBuf {
     PathBuf::from("models")
 }
 
+/// Render the llama-server router preset for the models currently on disk.
+///
+/// The section name is the catalog id, so a request can name the model
+/// directly. Each section also carries the absolute weight path, which the
+/// router needs when the section name is not a file stem.
+pub fn render_presets(models_dir: &Path) -> String {
+    let mut out = String::from("version = 1\n\n[*]\njinja = true\n");
+    for spec in catalog().iter().filter(|spec| spec.installed(models_dir)) {
+        let settings = &spec.server;
+        out.push_str(&format!("\n[{}]\n", spec.id));
+        out.push_str(&format!(
+            "model = {}\n",
+            spec.path(models_dir)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        ));
+        if let Some(mmproj) = spec.mmproj_path(models_dir) {
+            out.push_str(&format!(
+                "mmproj = {}\n",
+                mmproj.display().to_string().replace('\\', "/")
+            ));
+        }
+        out.push_str(&format!("n-gpu-layers = {}\n", settings.ngl));
+        out.push_str(&format!("ctx-size = {}\n", settings.ctx));
+        out.push_str(&format!("cache-type-k = {}\n", settings.kv));
+        out.push_str(&format!("cache-type-v = {}\n", settings.kv));
+        if let Some(batch) = settings.batch {
+            out.push_str(&format!("batch-size = {batch}\n"));
+        }
+        if let Some(ubatch) = settings.ubatch {
+            out.push_str(&format!("ubatch-size = {ubatch}\n"));
+        }
+        if let Some(pooling) = &settings.pooling {
+            out.push_str(&format!("pooling = {pooling}\n"));
+        }
+        if settings.embedding {
+            out.push_str("embedding = true\n");
+        }
+        if settings.reranking {
+            out.push_str("rerank = true\n");
+        }
+        if settings.jinja {
+            out.push_str("jinja = true\n");
+        }
+        if let Some(parallel) = settings.parallel {
+            out.push_str(&format!("parallel = {parallel}\n"));
+        }
+        if let Some(spec_type) = &settings.spec_type {
+            out.push_str(&format!("spec-type = {spec_type}\n"));
+        }
+        if let Some(depth) = settings.spec_draft_n_max {
+            out.push_str(&format!("spec-draft-n-max = {depth}\n"));
+        }
+        if let Some(reasoning) = &settings.reasoning {
+            out.push_str(&format!("reasoning = {reasoning}\n"));
+        }
+    }
+    out
+}
+
+/// Write `lore-presets.ini` into the models folder and return its path.
+pub fn write_presets(models_dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(models_dir)?;
+    let path = models_dir.join("lore-presets.ini");
+    crate::fsutil::write_text_atomic(&path, &render_presets(models_dir))?;
+    Ok(path)
+}
+
 /// Download a model and its vision projector, if any. Writes to a `.part`
-/// file and renames only after the byte count matches.
+/// file and verifies the SHA-256 when the catalog has one.
 pub fn download_model(
     spec: &ModelSpec,
     models_dir: &Path,
@@ -594,13 +518,24 @@ pub fn download_model_with_cancel(
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     let path = spec.path(models_dir);
-    download_file(spec.url, &path, spec.size_mb, progress, cancel)?;
+    download_file(
+        &spec.download_url(),
+        &path,
+        spec.size_mb,
+        spec.sha256.as_deref(),
+        progress,
+        cancel,
+    )?;
 
-    if let Some(mmproj) = spec.mmproj {
+    if let Some(mmproj) = &spec.mmproj {
+        let url = spec
+            .mmproj_url()
+            .expect("mmproj URL exists when mmproj exists");
         download_file(
-            mmproj.url,
-            &models_dir.join(mmproj.file),
+            &url,
+            &models_dir.join(&mmproj.file),
             mmproj.size_mb,
+            mmproj.sha256.as_deref(),
             progress,
             cancel,
         )?;
@@ -622,11 +557,18 @@ fn download_file(
     url: &str,
     destination: &Path,
     expected_mb: u64,
+    expected_sha256: Option<&str>,
     progress: &mut dyn FnMut(u64, u64),
     cancel: &AtomicBool,
 ) -> Result<()> {
     let part = partial_path(destination);
     if destination.is_file() {
+        if !verify_hash(destination, expected_sha256)? {
+            return Err(CoreError::msg(format!(
+                "{} exists but does not match the catalog SHA-256; delete it and download again",
+                destination.display()
+            )));
+        }
         let _ = fs::remove_file(&part);
         return Ok(());
     }
@@ -637,7 +579,7 @@ fn download_file(
 
     let mut start = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
 
-    let mut request = ureq::get(url).set("User-Agent", "lore/0.1");
+    let mut request = ureq::get(url).set("User-Agent", "lore/0.2");
     if start > 0 {
         request = request.set("Range", &format!("bytes={start}-"));
     }
@@ -708,10 +650,26 @@ fn download_file(
         )));
     }
 
-    let _ = fs::remove_file(destination);
+    if !verify_hash(&part, expected_sha256)? {
+        let _ = fs::remove_file(&part);
+        return Err(CoreError::msg(format!(
+            "SHA-256 mismatch for {}; the file was deleted",
+            destination.display()
+        )));
+    }
+
     fs::rename(&part, destination)?;
     progress(received, total);
     Ok(())
+}
+
+/// `true` when no expected hash is recorded, or when it matches.
+fn verify_hash(path: &Path, expected: Option<&str>) -> Result<bool> {
+    let Some(expected) = expected.filter(|value| !value.trim().is_empty()) else {
+        return Ok(true);
+    };
+    let actual = crate::vault::sha256_file(path)?;
+    Ok(actual.eq_ignore_ascii_case(expected))
 }
 
 fn content_range_total(value: &str) -> Option<u64> {
@@ -723,54 +681,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_are_unique() {
-        let mut ids: Vec<&str> = CATALOG.iter().map(|spec| spec.id).collect();
+    fn ids_are_unique_and_every_role_has_two_entries() {
+        let mut ids: Vec<&str> = catalog().iter().map(|spec| spec.id.as_str()).collect();
         ids.sort_unstable();
         let before = ids.len();
         ids.dedup();
         assert_eq!(before, ids.len());
-    }
 
-    #[test]
-    fn recommendations_scale_with_memory() {
-        let big = recommended_set(24_000);
-        assert_eq!(big[0].id, "qwen3-embedding-4b-q4");
-        assert_eq!(big[1].id, "qwen3-vl-8b-q4");
-        assert_eq!(big[2].id, "qwen3.5-9b-q4");
-        assert_eq!(big[3].id, "qwen3-reranker-0.6b-q8");
-
-        let small = recommended_set(0);
-        assert_eq!(small[0].id, "qwen3-embedding-0.6b-q8");
-        assert_eq!(small[1].id, "qwen3-vl-2b-q4");
-        assert_eq!(small[2].id, "qwen3.5-4b-q4");
-        assert_eq!(small[3].id, "qwen3-reranker-0.6b-q8");
-    }
-
-    #[test]
-    fn caption_ladder_follows_memory() {
-        let cases = [
-            (0, "qwen3-vl-2b-q4"),
-            (5_999, "qwen3-vl-2b-q4"),
-            (6_000, "qwen3-vl-4b-q4"),
-            (10_000, "gemma-4-12b-q4"),
-            (14_000, "qwen3-vl-8b-q4"),
-            (24_563, "qwen3-vl-8b-q4"),
-            (26_000, "qwen3-vl-30b-a3b-q4"),
-        ];
-
-        for (memory, expected) in cases {
-            assert_eq!(
-                recommended(ModelRole::Caption, memory).id,
-                expected,
-                "caption model at {memory} MiB"
-            );
+        for role in ModelRole::ALL {
+            let count = catalog().iter().filter(|spec| spec.role == role).count();
+            assert!(count >= 2, "{role:?} has only {count} entries");
         }
+    }
+
+    #[test]
+    fn recommendations_follow_the_fixed_profile() {
+        let chosen = recommended_set(21_000);
+        assert_eq!(chosen[0].id, "qwen3-embedding-4b-q4");
+        assert_eq!(chosen[1].id, "qwen3-reranker-4b-q4");
+        assert_eq!(chosen[2].id, "qwen3.8-27b-ud-q4-xl");
+        assert_eq!(chosen[3].id, "paddleocr-vl-1.6-q8");
+
+        let small = recommended_set(1_000);
+        assert_eq!(small[0].id, "bge-m3-q8");
+        assert_eq!(small[1].id, "qwen3-reranker-0.6b-q8");
     }
 
     #[test]
     fn apply_recommendations_selects_every_role() {
         let mut config = VaultConfig::default();
-        let chosen = apply_recommendations(&mut config, 24_000);
+        let chosen = apply_recommendations(&mut config, 21_000);
 
         assert_eq!(chosen.len(), ModelRole::ALL.len());
         for (role, spec) in ModelRole::ALL.iter().zip(chosen) {
@@ -783,26 +723,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lore-models-best-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        // Nothing installed: the hardware recommendation comes back so callers
-        // can show what to download.
         assert_eq!(
-            best_installed(ModelRole::Embedding, 24_000, &dir).id,
+            best_installed(ModelRole::Embedding, 21_000, &dir).id,
             "qwen3-embedding-4b-q4"
         );
 
-        // Install the two smaller embedding models as stub files; the 4B stays
-        // missing.
-        for spec in CATALOG
-            .iter()
-            .filter(|spec| spec.role == ModelRole::Embedding && spec.id != "qwen3-embedding-4b-q4")
-        {
-            std::fs::write(spec.path(&dir), b"stub").unwrap();
-        }
-
-        // The highest installed tier wins when the recommendation is missing.
+        let fallback = by_id("bge-m3-q8").unwrap();
+        std::fs::write(fallback.path(&dir), b"stub").unwrap();
         assert_eq!(
-            best_installed(ModelRole::Embedding, 24_000, &dir).id,
-            "qwen3-embedding-0.6b-q8"
+            best_installed(ModelRole::Embedding, 21_000, &dir).id,
+            "bge-m3-q8"
         );
 
         std::fs::remove_dir_all(dir).ok();
@@ -812,7 +742,7 @@ mod tests {
     fn partial_downloads_are_counted_and_removed() {
         let dir = std::env::temp_dir().join(format!("lore-models-partial-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let spec = by_id("embeddinggemma-2-q8").unwrap();
+        let spec = by_id("bge-m3-q8").unwrap();
         let part = partial_path(&spec.path(&dir));
 
         std::fs::write(&part, b"12345").unwrap();
@@ -830,12 +760,19 @@ mod tests {
     fn installed_checks_projector_too() {
         let dir =
             std::env::temp_dir().join(format!("lore-models-projector-{}", std::process::id()));
-        let spec = by_id("qwen2.5-vl-3b-q4").unwrap();
+        let spec = by_id("qwen3.8-27b-ud-q4-xl").unwrap();
         fs::create_dir_all(&dir).unwrap();
         fs::write(spec.path(&dir), b"x").unwrap();
         assert!(!spec.installed(&dir));
         fs::write(spec.mmproj_path(&dir).unwrap(), b"x").unwrap();
         assert!(spec.installed(&dir));
-        let _ = fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn download_urls_are_pinned_to_the_catalog_revision() {
+        let spec = by_id("qwen3-embedding-4b-q4").unwrap();
+        assert!(spec.download_url().contains(&spec.revision));
+        assert!(spec.download_url().ends_with(&spec.file));
     }
 }

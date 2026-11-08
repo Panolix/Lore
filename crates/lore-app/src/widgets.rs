@@ -55,20 +55,86 @@ pub fn stage_colors(status: lore_core::StageStatus) -> (Color32, Color32) {
     }
 }
 
-pub fn kind_style(kind: &str) -> (Color32, Color32) {
-    let (fg, alpha) = match kind {
-        "exercise" => (theme::AMBER, 0x28),
-        "solution" => (theme::GREEN, 0x20),
-        "summary" => (theme::PURPLE, 0x26),
-        "vocabulary" => (theme::ACCENT, 0x26),
-        "assessment" => (theme::RED, 0x26),
-        "table" => (theme::TEXT_MUTED, 0x1f),
-        _ => (theme::BLUE, 0x20),
-    };
-    (
-        fg,
-        Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), alpha),
+/// Passage-kind chips are neutral: colour is reserved for status and errors.
+pub fn kind_style(_kind: &str) -> (Color32, Color32) {
+    (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
+}
+
+fn button_style(
+    ui: &mut Ui,
+    label: impl Into<String>,
+    fg: Color32,
+    fill: Option<Color32>,
+    stroke: Option<Stroke>,
+) -> Response {
+    let mut button = egui::Button::new(
+        egui::RichText::new(label.into())
+            .size(theme::FONT_SMALL)
+            .color(fg),
     )
+    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+    .min_size(Vec2::new(0.0, 34.0));
+    if let Some(fill) = fill {
+        button = button.fill(fill);
+    }
+    if let Some(stroke) = stroke {
+        button = button.stroke(stroke);
+    }
+    ui.add(button)
+}
+
+/// The one primary action on a screen.
+pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    button_style(
+        ui,
+        label,
+        theme::ON_ACCENT,
+        Some(theme::ACCENT),
+        Some(Stroke::new(1.0, theme::ACCENT)),
+    )
+}
+
+/// A normal action beside a primary one.
+pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    button_style(
+        ui,
+        label,
+        theme::TEXT,
+        Some(theme::PANEL),
+        Some(Stroke::new(1.0, theme::BORDER)),
+    )
+}
+
+/// A low-emphasis action in a toolbar or row.
+pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    button_style(ui, label, theme::TEXT_MUTED, None, None)
+}
+
+/// Destructive actions only.
+pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    button_style(
+        ui,
+        label,
+        theme::RED,
+        Some(theme::PANEL),
+        Some(Stroke::new(1.0, theme::tint(theme::RED, 0x60))),
+    )
+}
+
+/// A square icon-sized button, for example the Library "+" action.
+#[allow(dead_code)]
+pub fn icon_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    let mut button = egui::Button::new(
+        egui::RichText::new(label.into())
+            .size(theme::FONT_SMALL)
+            .color(theme::TEXT),
+    )
+    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+    .min_size(Vec2::new(32.0, 28.0));
+    if ui.visuals().dark_mode {
+        button = button.fill(theme::PANEL);
+    }
+    ui.add(button)
 }
 
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
@@ -223,7 +289,7 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(13)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.vertical(|ui| add(ui));

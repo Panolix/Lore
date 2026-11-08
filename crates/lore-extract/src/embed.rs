@@ -1,18 +1,46 @@
 //! Embedding a whole material into the vector cache. Shared by `lore embed`
 //! and the app's automatic post-ingest step.
 
-use lore_core::{Book, CoreError, Result, Stage, StageStatus, Store, Vault, write_stage_manifest};
-use lore_infer::LlamaServer;
+use lore_core::{
+    Book, CoreError, ModelSpec, Result, Stage, StageStatus, Store, Vault, write_stage_manifest,
+};
+use lore_infer::{LlamaServer, Router};
 
 pub struct EmbedOutcome {
     pub chunks: usize,
     pub dim: u32,
 }
 
+/// Anything that can turn document texts into vectors: a single-model server,
+/// or the shared router.
+pub trait EmbeddingClient {
+    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
+}
+
+impl EmbeddingClient for LlamaServer {
+    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        LlamaServer::embed_documents(self, texts).map_err(|error| CoreError::msg(error.to_string()))
+    }
+}
+
+/// A router plus the catalog model that should serve the request.
+pub struct RouterEmbedding<'a> {
+    pub router: &'a Router,
+    pub spec: &'a ModelSpec,
+}
+
+impl EmbeddingClient for RouterEmbedding<'_> {
+    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.router
+            .embed(&self.spec.id, texts, &self.spec.server.document_prefix)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+}
+
 /// Embed every chunk of one book and replace its vectors. The caller is
 /// responsible for starting the server and marking the stage running.
-pub fn embed_book(
-    server: &LlamaServer,
+pub fn embed_book<C: EmbeddingClient + ?Sized>(
+    server: &C,
     store: &Store,
     vault: &Vault,
     book: &Book,
@@ -41,14 +69,12 @@ pub fn embed_book(
             })
             .collect();
 
-        let embeddings = server
-            .embed_documents(&texts)
-            .map_err(|error| CoreError::msg(error.to_string()))?;
+        let embeddings = server.embed_documents(&texts)?;
         if embeddings.len() != batch.len() {
             return Err(CoreError::msg("embedding count mismatch"));
         }
         for (chunk, vector) in batch.iter().zip(embeddings) {
-            vectors.push((chunk.chunk_id.clone(), vector));
+            vectors.push((chunk.chunk_id.clone(), chunk.text_hash.clone(), vector));
         }
 
         progress(
@@ -61,7 +87,10 @@ pub fn embed_book(
         );
     }
 
-    let dim = vectors.first().map(|(_, vector)| vector.len()).unwrap_or(0) as u32;
+    let dim = vectors
+        .first()
+        .map(|(_, _, vector)| vector.len())
+        .unwrap_or(0) as u32;
     if dim == 0 {
         return Err(CoreError::msg("model returned empty embeddings"));
     }

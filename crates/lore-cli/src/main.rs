@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, CatalogBook, CatalogChapter, CorrectionOp, Hardware, SearchFilters, SearchHit,
-    Store, Vault, VaultConfig, apply_corrections, apply_overrides, build_catalog,
-    carry_over_synthesis, chapters_from_chunks, default_vault_root, load_corrections,
-    new_correction, read_blocks, read_catalog, read_figures, read_overrides, upsert_correction,
-    write_catalog, write_overrides,
+    AppConfig, CatalogBook, CatalogChapter, CorrectionOp, ExportOptions, ExportTarget,
+    MachineProfile, SearchFilters, SearchHit, Store, Vault, VaultConfig, apply_corrections,
+    apply_overrides, build_catalog, carry_over_synthesis, chapters_from_chunks, default_vault_root,
+    load_corrections, machine_path, new_correction, read_blocks, read_catalog, read_figures,
+    read_overrides, rescan, upsert_correction, write_catalog, write_overrides,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
-use lore_infer::{LlamaServer, Mode};
+use lore_infer::{LlamaServer, Mode, Router, ServerOptions};
 
 mod mcp;
 
@@ -56,7 +56,11 @@ enum Command {
     },
 
     /// List books in the vault.
-    List,
+    List {
+        /// Machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Search chunks; keyword by default, reranked unless `--no-rerank`.
     Search {
@@ -75,6 +79,9 @@ enum Command {
         /// Return the fused order without the reranker.
         #[arg(long)]
         no_rerank: bool,
+        /// Machine-readable JSON.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Rebuild chunks and figures for one book from its extraction output.
@@ -82,6 +89,44 @@ enum Command {
 
     /// Rebuild chunks and the keyword index for every book.
     Reindex,
+
+    /// Rebuild the database from book.json, chunks.jsonl and figures.json.
+    Rescan,
+
+    /// Write a portable bundle: manifest, units with citations, figures, tags.
+    Export {
+        /// Destination folder. It must be empty or absent.
+        out: PathBuf,
+        #[arg(long)]
+        book: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        grade: Option<u8>,
+        /// Leave out AI captions, summaries and topic overviews.
+        #[arg(long)]
+        exclude_ai: bool,
+        /// Include page images and figure crops.
+        #[arg(long)]
+        include_images: bool,
+        /// Include stored vectors (model id travels with them).
+        #[arg(long)]
+        include_embeddings: bool,
+        /// Include the source PDF.
+        #[arg(long)]
+        include_source: bool,
+        /// Write a harness snippet for opencode or Claude Desktop.
+        #[arg(long = "for", value_name = "TARGET", default_value = "generic")]
+        target: String,
+    },
+
+    /// Import a bundle into this vault, then rebuild the cache.
+    Import {
+        bundle: PathBuf,
+        /// Replace a book folder that already exists.
+        #[arg(long)]
+        force: bool,
+    },
 
     /// List extraction blocks for a book. Use the id with `correct`.
     Blocks {
@@ -221,6 +266,8 @@ enum ModelsCommand {
     Use { id: String },
     /// Delete a model's files from disk.
     Remove { id: String },
+    /// Print the SHA-256 of an installed model so it can be pinned in models.json.
+    Verify { id: String },
     /// Print the models folder.
     Dir,
 }
@@ -235,12 +282,10 @@ async fn main() -> CliResult {
                 .or(cli.vault.clone())
                 .unwrap_or_else(default_vault_root);
             let vault = Vault::open(&root)?;
-            let hardware = Hardware::detect();
+            let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
 
-            // A new vault starts from what this machine can actually run, not
-            // from a fixed default that may be wrong for the hardware.
             let mut vault_config = VaultConfig::default();
-            let chosen = models::apply_recommendations(&mut vault_config, hardware.memory_mb());
+            let chosen = models::apply_recommendations(&mut vault_config, machine.memory_mb());
             vault_config.save(&vault.config_path())?;
 
             let mut config = AppConfig::load();
@@ -249,12 +294,11 @@ async fn main() -> CliResult {
 
             println!("vault created: {}", vault.root().display());
             println!(
-                "models for {} · {}",
-                hardware.device_name(),
-                hardware.backend()
+                "machine     {} · {} MiB budget · {}",
+                machine.gpu, machine.vram_budget_mb, machine.llama_cpp_build
             );
             for spec in chosen {
-                println!("  {:<10} {}", spec.role.label().to_lowercase(), spec.id);
+                println!("  {:<18} {}", spec.role.label().to_lowercase(), spec.id);
             }
             println!("download them with: lore models pull --recommended");
         }
@@ -286,6 +330,9 @@ async fn main() -> CliResult {
             request.language = language.unwrap_or(vault_config.language);
             request.material_type = material_type.unwrap_or_default();
             request.dpi = vault_config.dpi;
+            request.ocr_dpi = vault_config.ocr_dpi;
+            request.page_images = vault_config.page_images;
+            request.figures = vault_config.figures;
 
             println!("vault   {}", vault.root().display());
             println!("adding  {}", pdf.display());
@@ -314,7 +361,7 @@ async fn main() -> CliResult {
                                         &store,
                                         &vault,
                                         &book,
-                                        spec.id,
+                                        &spec.id,
                                         &mut |_, message| eprint!("\r  {message}"),
                                     ) {
                                         Ok(outcome) => {
@@ -362,11 +409,15 @@ async fn main() -> CliResult {
             println!("try: lore search \"your term\"");
         }
 
-        Command::List => {
+        Command::List { json } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let books = store.list_books()?;
 
+            if json {
+                println!("{}", serde_json::to_string_pretty(&books)?);
+                return Ok(());
+            }
             if books.is_empty() {
                 println!("No books yet. Try: lore add <file.pdf>");
                 return Ok(());
@@ -399,6 +450,7 @@ async fn main() -> CliResult {
             limit,
             hybrid,
             no_rerank,
+            json,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -429,7 +481,11 @@ async fn main() -> CliResult {
             };
 
             let mut hits = if let Some((server, model)) = &embedding {
-                let vectors = server.embed_queries(std::slice::from_ref(&query))?;
+                let prefix = models::by_id(model)
+                    .map(|spec| spec.server.query_prefix.as_str())
+                    .unwrap_or("");
+                let vectors =
+                    server.embed_queries_with_prefix(std::slice::from_ref(&query), prefix)?;
                 let vector = vectors.first().ok_or("model returned no query embedding")?;
                 store.search_hybrid(&query, &filters, candidates, model, Some(vector))?
             } else {
@@ -448,6 +504,18 @@ async fn main() -> CliResult {
             }
             hits.truncate(limit);
 
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "query": query,
+                        "mode": mode_label(hybrid, reranked),
+                        "count": hits.len(),
+                        "results": hits,
+                    }))?
+                );
+                return Ok(());
+            }
             if hits.is_empty() {
                 println!("No matches for '{query}'.");
                 return Ok(());
@@ -510,6 +578,71 @@ async fn main() -> CliResult {
 
             let indexed = store.rebuild_fts()?;
             println!("\nkeyword index: {indexed} chunks");
+        }
+
+        Command::Rescan => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let report = rescan(&vault, &store)?;
+            println!(
+                "rescan: {} book(s), {} chunk(s), {} figure(s), {} removed",
+                report.books, report.chunks, report.figures, report.removed
+            );
+        }
+
+        Command::Export {
+            out,
+            book,
+            subject,
+            grade,
+            exclude_ai,
+            include_images,
+            include_embeddings,
+            include_source,
+            target,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let target =
+                match target.to_ascii_lowercase().as_str() {
+                    "opencode" => ExportTarget::Opencode,
+                    "claude-desktop" | "claude" => ExportTarget::ClaudeDesktop,
+                    "generic" => ExportTarget::Generic,
+                    other => return Err(format!(
+                        "unknown export target '{other}'; use generic, opencode or claude-desktop"
+                    )
+                    .into()),
+                };
+            let mut options = ExportOptions::new(&out);
+            options.book = book;
+            options.subject = subject;
+            options.grade = grade;
+            options.exclude_ai = exclude_ai;
+            options.include_images = include_images;
+            options.include_embeddings = include_embeddings;
+            options.include_source = include_source;
+            options.target = target;
+            let report = lore_core::export(&vault, &store, &options)?;
+            println!(
+                "exported {} book(s), {} unit(s), {} figure(s), {} summary row(s)",
+                report.books, report.units, report.figures, report.summaries
+            );
+            println!(
+                "bundle  {}",
+                report.manifest.parent().unwrap_or(&out).display()
+            );
+        }
+
+        Command::Import { bundle, force } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let report = lore_core::import(&bundle, &vault, &store, force)?;
+            println!(
+                "imported {} book(s), {} unit(s) into {}",
+                report.books,
+                report.units,
+                vault.root().display()
+            );
         }
 
         Command::Blocks { slug, page, limit } => {
@@ -738,7 +871,10 @@ async fn main() -> CliResult {
             };
 
             let mut vectors = std::collections::HashMap::new();
-            if let Some((server, _)) = &embedding {
+            if let Some((server, embedding_id)) = &embedding {
+                let prefix = models::by_id(embedding_id)
+                    .map(|spec| spec.server.query_prefix.as_str())
+                    .unwrap_or("");
                 let mut unique: Vec<String> = Vec::new();
                 for question in &questions {
                     if !unique.contains(&question.query) {
@@ -747,7 +883,7 @@ async fn main() -> CliResult {
                 }
 
                 for batch in unique.chunks(8) {
-                    let embeddings = server.embed_queries(batch)?;
+                    let embeddings = server.embed_queries_with_prefix(batch, prefix)?;
                     for (query, vector) in batch.iter().zip(embeddings) {
                         vectors.insert(query.clone(), vector);
                     }
@@ -837,7 +973,12 @@ async fn main() -> CliResult {
 
         Command::Serve => {
             let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
+            let store = Store::open_read_only(vault.db_path()).map_err(|error| {
+                format!(
+                    "cannot open {} read-only: {error}. Run `lore rescan` first.",
+                    vault.db_path().display()
+                )
+            })?;
             eprintln!(
                 "lore mcp: serving {} over stdio (read-only)",
                 vault.root().display()
@@ -865,11 +1006,11 @@ async fn main() -> CliResult {
                 .into());
             }
 
-            let server_bin = lore_infer::default_llama_server().ok_or(
-                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-            )?;
-            let server =
-                LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Embedding)?;
+            let router = start_router()?;
+            let embedding = lore_extract::RouterEmbedding {
+                router: &router,
+                spec,
+            };
 
             let books = if let Some(slug) = book {
                 vec![
@@ -892,11 +1033,11 @@ async fn main() -> CliResult {
                 }
 
                 let outcome = lore_extract::embed_book(
-                    &server,
+                    &embedding,
                     &store,
                     &vault,
                     &book,
-                    spec.id,
+                    &spec.id,
                     &mut |_, message| eprint!("\r{}: {message}", book.title),
                 )?;
                 eprintln!();
@@ -919,10 +1060,10 @@ async fn main() -> CliResult {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let config = VaultConfig::load(&vault.config_path());
-            let spec = models::by_id(&config.caption_model).ok_or_else(|| {
+            let spec = models::by_id(&config.helper_model).ok_or_else(|| {
                 format!(
-                    "selected captioning model '{}' is not in the catalog. Run: lore models list",
-                    config.caption_model
+                    "selected helper model '{}' is not in the catalog. Run: lore models list",
+                    config.helper_model
                 )
             })?;
             let models_dir = models::default_models_dir();
@@ -933,9 +1074,9 @@ async fn main() -> CliResult {
                 )
                 .into());
             }
-            let Some(mmproj) = spec.mmproj_path(&models_dir) else {
+            if spec.mmproj_path(&models_dir).is_none() {
                 return Err(format!("{} has no vision projector", spec.id).into());
-            };
+            }
 
             let books = if let Some(slug) = book {
                 vec![
@@ -966,26 +1107,22 @@ async fn main() -> CliResult {
                 return Ok(());
             }
 
-            let server_bin = lore_infer::default_llama_server().ok_or(
-                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-            )?;
-            let server = LlamaServer::start(
-                &server_bin,
-                &spec.path(&models_dir),
-                Some(&mmproj),
-                Mode::Chat,
-            )?;
+            let router = start_router()?;
+            let helper = lore_extract::RouterHelper {
+                router: &router,
+                spec,
+            };
 
             let started = std::time::Instant::now();
             let mut total = 0usize;
 
             for book in work {
                 let outcome = lore_extract::enrich::caption_book(
-                    &server,
+                    &helper,
                     &vault,
                     &store,
                     &book,
-                    spec.id,
+                    &spec.id,
                     force,
                     &mut |_, message| eprintln!("  {message}"),
                 )?;
@@ -1004,10 +1141,10 @@ async fn main() -> CliResult {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let config = VaultConfig::load(&vault.config_path());
-            let spec = models::by_id(&config.summarizer_model).ok_or_else(|| {
+            let spec = models::by_id(&config.helper_model).ok_or_else(|| {
                 format!(
-                    "selected summarizer '{}' is not in the catalog. Run: lore models list",
-                    config.summarizer_model
+                    "selected helper model '{}' is not in the catalog. Run: lore models list",
+                    config.helper_model
                 )
             })?;
             let models_dir = models::default_models_dir();
@@ -1047,22 +1184,22 @@ async fn main() -> CliResult {
                 return Ok(());
             }
 
-            let server_bin = lore_infer::default_llama_server().ok_or(
-                "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-            )?;
-            let server =
-                LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Chat)?;
+            let router = start_router()?;
+            let helper = lore_extract::RouterHelper {
+                router: &router,
+                spec,
+            };
 
             let started = std::time::Instant::now();
             let mut total = 0usize;
 
             for book in work {
                 let outcome = lore_extract::enrich::summarize_book(
-                    &server,
+                    &helper,
                     &vault,
                     &store,
                     &book,
-                    spec.id,
+                    &spec.id,
                     force,
                     &mut |_, message| eprintln!("  {message}"),
                 )?;
@@ -1156,10 +1293,10 @@ async fn main() -> CliResult {
 
             if synthesize {
                 let config = VaultConfig::load(&vault.config_path());
-                let spec = models::by_id(&config.summarizer_model).ok_or_else(|| {
+                let spec = models::by_id(&config.helper_model).ok_or_else(|| {
                     format!(
-                        "selected summarizer '{}' is not in the catalog. Run: lore models list",
-                        config.summarizer_model
+                        "selected helper model '{}' is not in the catalog. Run: lore models list",
+                        config.helper_model
                     )
                 })?;
                 let models_dir = models::default_models_dir();
@@ -1170,13 +1307,13 @@ async fn main() -> CliResult {
                     )
                     .into());
                 }
-                let server_bin = lore_infer::default_llama_server().ok_or(
-                    "llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER",
-                )?;
-                let server =
-                    LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Chat)?;
+                let router = start_router()?;
+                let helper = lore_extract::RouterHelper {
+                    router: &router,
+                    spec,
+                };
                 let written = lore_extract::enrich::synthesize_topics(
-                    &server,
+                    &helper,
                     &mut catalog,
                     force,
                     &mut |_, message| eprintln!("  {message}"),
@@ -1208,12 +1345,12 @@ async fn main() -> CliResult {
         Command::Models { command } => {
             let vault = open_vault(&cli.vault)?;
             let models_dir = models::default_models_dir();
-            let hardware = Hardware::detect();
+            let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
 
             match command {
                 ModelsCommand::List => {
                     let config = VaultConfig::load(&vault.config_path());
-                    let recommended = models::recommended_set(hardware.memory_mb());
+                    let recommended = models::recommended_set(machine.memory_mb());
 
                     println!("models       {}", models_dir.display());
                     println!(
@@ -1226,17 +1363,14 @@ async fn main() -> CliResult {
                         )
                     );
                     println!(
-                        "hardware     {} · {} · {} MiB · {}",
-                        hardware.device_name(),
-                        hardware.backend(),
-                        hardware.memory_mb(),
-                        hardware.os_label()
+                        "machine      {} · {} MiB budget · {}",
+                        machine.gpu, machine.vram_budget_mb, machine.llama_cpp_build
                     );
                     println!(
                         "recommended  {}",
                         recommended
                             .iter()
-                            .map(|spec| spec.id)
+                            .map(|spec| spec.id.as_str())
                             .collect::<Vec<_>>()
                             .join(", ")
                     );
@@ -1278,7 +1412,7 @@ async fn main() -> CliResult {
                     download_only,
                 } => {
                     let specs: Vec<&lore_core::ModelSpec> = if recommended {
-                        models::recommended_set(hardware.memory_mb())
+                        models::recommended_set(machine.memory_mb())
                     } else if let Some(id) = id {
                         vec![models::by_id(&id).ok_or_else(|| format!("unknown model id '{id}'"))?]
                     } else {
@@ -1324,7 +1458,7 @@ async fn main() -> CliResult {
                         }
 
                         if select_models {
-                            models::select(&mut config, spec.role, spec.id);
+                            models::select(&mut config, spec.role, &spec.id);
                             println!("  selected for {}", spec.role.label().to_lowercase());
                         }
                     }
@@ -1348,15 +1482,15 @@ async fn main() -> CliResult {
                     }
 
                     let mut config = VaultConfig::load(&vault.config_path());
-                    models::select(&mut config, spec.role, spec.id);
+                    models::select(&mut config, spec.role, &spec.id);
                     config.save(&vault.config_path())?;
 
-                    if hardware.memory_mb() > 0 && spec.min_memory_mb > hardware.memory_mb() {
+                    if machine.memory_mb() > 0 && spec.min_memory_mb() > machine.memory_mb() {
                         eprintln!(
-                            "warning: {} asks for {} MiB of accelerator memory; this machine reports {} MiB",
+                            "warning: {} typically needs {} MiB; the machine budget is {} MiB",
                             spec.label,
-                            spec.min_memory_mb,
-                            hardware.memory_mb()
+                            spec.min_memory_mb(),
+                            machine.memory_mb()
                         );
                     }
 
@@ -1384,6 +1518,29 @@ async fn main() -> CliResult {
                             "note: still selected for {}. Download it again or select another model.",
                             spec.role.label().to_lowercase()
                         );
+                    }
+                }
+
+                ModelsCommand::Verify { id } => {
+                    let spec =
+                        models::by_id(&id).ok_or_else(|| format!("unknown model id '{id}'"))?;
+                    if !spec.path(&models_dir).is_file() {
+                        return Err(format!("{} is not downloaded", spec.id).into());
+                    }
+                    let hash = lore_core::sha256_file(&spec.path(&models_dir))?;
+                    println!("{}  {}", spec.id, hash);
+                    if let Some(expected) = &spec.sha256 {
+                        if !hash.eq_ignore_ascii_case(expected) {
+                            return Err(format!("mismatch: models.json pins {expected}").into());
+                        }
+                        println!("matches models.json");
+                    } else {
+                        println!(
+                            "models.json has no pinned hash yet; paste this value into `sha256`"
+                        );
+                    }
+                    if let Some(mmproj) = spec.mmproj_path(&models_dir) {
+                        println!("{}  {}", mmproj.display(), lore_core::sha256_file(&mmproj)?);
                     }
                 }
 
@@ -1465,17 +1622,40 @@ async fn main() -> CliResult {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let sidecar = Sidecar::discover();
-            let hardware = Hardware::detect();
+            let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
 
             println!("lore {}", env!("CARGO_PKG_VERSION"));
             println!("vault        {}", vault.root().display());
-            println!("gpu          {}", hardware.device_name());
-            println!("backend      {}", hardware.backend());
-            println!("cpu          {} cores", hardware.cpu_cores);
+            println!("machine      {}", machine_path(vault.root()).display());
             println!(
-                "suggested    {} for figure captioning",
-                models::recommended(ModelRole::Caption, hardware.memory_mb()).label
+                "gpu          {} · {} MiB · budget {} MiB",
+                machine.gpu, machine.gpu_vram_mb, machine.vram_budget_mb
             );
+            println!("cpu          {} threads", machine.cpu_threads);
+            println!("llama.cpp    {}", machine.llama_cpp_build);
+            if let Some(binary) = lore_infer::default_llama_server() {
+                println!("llama-server {}", binary.display());
+                if let Ok(output) = std::process::Command::new(&binary)
+                    .arg("--version")
+                    .output()
+                {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(line) = text.lines().next() {
+                        println!("             {}", line.trim());
+                    }
+                }
+                if let Ok(output) = std::process::Command::new(&binary)
+                    .arg("--list-devices")
+                    .output()
+                {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    for line in text.lines().filter(|line| !line.trim().is_empty()).take(4) {
+                        println!("device       {}", line.trim());
+                    }
+                }
+            } else {
+                println!("llama-server not found (run scripts/fetch-llama.ps1)");
+            }
             println!();
             println!("sidecar      {}", sidecar.dir().display());
             println!("python       {}", sidecar.python().display());
@@ -1512,7 +1692,7 @@ async fn main() -> CliResult {
                 let installed = spec
                     .map(|spec| spec.installed(&models_dir))
                     .unwrap_or(false);
-                let recommendation = models::recommended(role, hardware.memory_mb());
+                let recommendation = models::recommended(role, machine.memory_mb());
                 let state = match (spec, installed) {
                     (Some(_), true) => "installed",
                     (Some(_), false) => "not downloaded",
@@ -1547,6 +1727,37 @@ async fn main() -> CliResult {
     }
 
     Ok(())
+}
+
+/// One router for every model. The preset lists the models currently on disk;
+/// `--models-max 2` enforces the two-model memory plan.
+fn start_router() -> Result<Router, Box<dyn std::error::Error>> {
+    let models_dir = models::default_models_dir();
+    let preset = models::write_presets(&models_dir)?;
+    let binary = lore_infer::default_llama_server()
+        .ok_or("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")?;
+    Ok(Router::start(&binary, &models_dir, &preset, 2)?)
+}
+
+fn server_options(
+    spec: &lore_core::ModelSpec,
+    mode: Mode,
+    models_dir: &std::path::Path,
+) -> ServerOptions {
+    let mut options = ServerOptions::new(mode);
+    options.ngl = spec.server.ngl;
+    options.ctx = spec.server.ctx;
+    options.kv = spec.server.kv.clone();
+    options.batch = spec.server.batch;
+    options.ubatch = spec.server.ubatch;
+    options.pooling = spec.server.pooling.clone();
+    options.parallel = spec.server.parallel;
+    options.jinja = spec.server.jinja || mode == Mode::Chat;
+    options.spec_type = spec.server.spec_type.clone();
+    options.spec_draft_n_max = spec.server.spec_draft_n_max;
+    options.reasoning = spec.server.reasoning.clone();
+    options.mmproj = spec.mmproj_path(models_dir);
+    options
 }
 
 fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::Error>> {
@@ -1593,8 +1804,9 @@ fn start_embedding(
 
     let server_bin = lore_infer::default_llama_server()
         .ok_or("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")?;
-    let server = LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Embedding)?;
-    Ok((server, spec.id.to_string()))
+    let options = server_options(spec, Mode::Embedding, &models_dir);
+    let server = LlamaServer::start_with_options(&server_bin, &spec.path(&models_dir), &options)?;
+    Ok((server, spec.id.clone()))
 }
 
 /// Start the selected reranker when it is installed. A missing reranker is not
@@ -1607,7 +1819,8 @@ fn start_reranker(config: &VaultConfig) -> Option<LlamaServer> {
     }
 
     let server_bin = lore_infer::default_llama_server()?;
-    match LlamaServer::start(&server_bin, &spec.path(&models_dir), None, Mode::Rerank) {
+    let options = server_options(spec, Mode::Rerank, &models_dir);
+    match LlamaServer::start_with_options(&server_bin, &spec.path(&models_dir), &options) {
         Ok(server) => Some(server),
         Err(error) => {
             eprintln!("reranker unavailable, keeping fused order: {error}");

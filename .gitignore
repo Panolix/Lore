@@ -18,6 +18,18 @@ Thumbs.db
 # Local inference binaries and GGUF models (large, machine-specific).
 /tools
 /models
+*.gguf
+*.gguf.part
+
+# Rebuildable vault cache and local databases.
+.lore/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Local secrets and scratch logs.
+.env
+*.log
 
 # Generated release artifacts.
 /dist

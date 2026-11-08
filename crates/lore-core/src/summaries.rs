@@ -29,6 +29,10 @@ pub struct SummaryRow {
     pub reviewed: bool,
     #[serde(default)]
     pub model: Option<String>,
+    /// Hash of the source text this summary was generated from. A new
+    /// extraction can mark the summary stale without guessing.
+    #[serde(default)]
+    pub source_hash: String,
 }
 
 /// A section or chapter before a model turns it into text.
@@ -83,9 +87,16 @@ pub fn section_sources(chunks: &[Chunk]) -> Vec<SummarySource> {
 
     groups
         .into_iter()
-        .enumerate()
-        .map(|(index, group)| SummarySource {
-            id: format!("section-{:02}", index + 1),
+        .map(|group| SummarySource {
+            id: format!(
+                "section-{}",
+                &crate::chunk::content_hash(&format!(
+                    "{}\n{}\n{}",
+                    group.chapter.as_deref().unwrap_or_default(),
+                    group.section.as_deref().unwrap_or_default(),
+                    group.start_page
+                ))[..10]
+            ),
             level: "section",
             title: group
                 .section
@@ -144,9 +155,12 @@ pub fn chapter_sources(
 
     groups
         .into_iter()
-        .enumerate()
-        .map(|(index, group)| SummarySource {
-            id: format!("chapter-{:02}", index + 1),
+        .map(|group| SummarySource {
+            id: format!(
+                "chapter-{}",
+                &crate::chunk::content_hash(&format!("{}\n{}", group.chapter, group.start_page))
+                    [..10]
+            ),
             level: "chapter",
             title: group.chapter,
             pages: pages_label(&group.start_page, &group.end_page),
@@ -258,6 +272,7 @@ mod tests {
             kind: "explanation".into(),
             tokens: 10,
             text: text.to_string(),
+            text_hash: crate::chunk::content_hash(text),
         }
     }
 
@@ -304,6 +319,7 @@ mod tests {
                 reviewed: false,
                 model: None,
                 parent: None,
+                source_hash: String::new(),
             })
             .collect();
 
@@ -331,14 +347,15 @@ mod tests {
                 reviewed: false,
                 model: None,
                 parent: None,
+                source_hash: String::new(),
             })
             .collect();
 
         let mut rows = section_rows;
         attach_parents(&mut rows, &chapter_rows, &sources);
-        assert_eq!(rows[0].parent.as_deref(), Some("chapter-01"));
-        assert_eq!(rows[1].parent.as_deref(), Some("chapter-01"));
-        assert_eq!(rows[2].parent.as_deref(), Some("chapter-02"));
+        assert_eq!(rows[0].parent.as_deref(), Some(chapter_rows[0].id.as_str()));
+        assert_eq!(rows[1].parent.as_deref(), Some(chapter_rows[0].id.as_str()));
+        assert_eq!(rows[2].parent.as_deref(), Some(chapter_rows[1].id.as_str()));
     }
 
     #[test]
@@ -355,6 +372,7 @@ mod tests {
             reviewed: false,
             model: Some("m".into()),
             parent: None,
+            source_hash: String::new(),
         }];
 
         assert!(apply_review(&mut rows, "chapter-01", None));

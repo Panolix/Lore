@@ -1,7 +1,7 @@
 # Using Lore from an agent (MCP)
 
 Lore exposes the vault over the Model Context Protocol, read-only, on stdio.
-Any MCP client can use it: Claude Desktop, another MCP client, or a custom agent.
+Any MCP client can use it: opencode, Claude Desktop, or a custom agent.
 
 ## Build
 
@@ -9,21 +9,22 @@ Any MCP client can use it: Claude Desktop, another MCP client, or a custom agent
 cargo build --release -p lore-cli
 ```
 
-The binary is `target/release/lore` (`lore.exe` on Windows). Put it on `PATH`,
+The binary is `target/release/lore` (`lore.exe` on Windows). Put it on `PATH`
 or use the absolute path in the client config.
 
 ## Client configuration
 
-Claude Desktop on Windows reads `%APPDATA%\Claude\claude_desktop_config.json`:
+An opencode config (top-level `mcp` key):
 
 ```json
 {
-  "mcpServers": {
+  "mcp": {
     "lore": {
-      "command": "C:\\Users\\panag\\Documents\\GitHub\\Lore\\target\\release\\lore.exe",
-      "args": [
+      "type": "local",
+      "command": [
+        "C:\\path\\to\\lore.exe",
         "--vault",
-        "C:\\Users\\panag\\Documents\\GitHub\\Lore\\vault",
+        "C:\\path\\to\\vault",
         "serve"
       ]
     }
@@ -31,29 +32,47 @@ Claude Desktop on Windows reads `%APPDATA%\Claude\claude_desktop_config.json`:
 }
 ```
 
-On macOS the file is `~/Library/Application Support/Claude/claude_desktop_config.json`.
-Use the same shape with Unix paths.
+Claude Desktop on Windows reads `%APPDATA%\Claude\claude_desktop_config.json`:
 
-Restart the client after editing. The server writes logs to **stderr**; stdout
-is reserved for the protocol, so never add `println!` to the server path.
+```json
+{
+  "mcpServers": {
+    "lore": {
+      "command": "C:\\path\\to\\lore.exe",
+      "args": ["--vault", "C:\\path\\to\\vault", "serve"]
+    }
+  }
+}
+```
+
+Restart the client after editing. The server writes diagnostics to **stderr**;
+stdout is reserved for the protocol.
 
 ## Tools
 
 | Tool | Purpose |
 |---|---|
-| `list_books` | Books with subject, grade, pages, chunk and figure counts |
-| `search` | Ranked passages with book, section, pages, type and `chunk_id` |
-| `get_chunk` | Full text + citation for one chunk |
-| `get_related` | Previous/next chunks in reading order |
-| `get_figure` | Figure crop path, page, dimensions, caption and whether it is AI-generated |
+| `list_books` | Books with subject, grade, pages, counts, type and tags |
+| `list_materials` | Same, with subject/grade/type/language/tag filters |
+| `search` | Ranked passages with book, section, pages, kind and `chunk_id` |
+| `get_unit` / `get_chunk` | Full text and citation for one unit |
+| `get_page` | Page text, scan page, printed label and page-image path |
+| `get_outline` | PDF outline when present, otherwise chapters from the chunker |
+| `get_related` | Previous/next units in reading order |
+| `get_figure` | Figure path, page, dimensions, caption and AI flag |
 | `get_summaries` | Chapter and section summaries for one book |
-| `get_catalog` | Cross-book catalog: books, chapters and the topic index |
+| `list_topics` | Cross-book topics with their sources |
+| `get_catalog` | Full catalog JSON |
 
-`search` accepts `query`, optional `book` (slug), optional `kind`
-(`explanation`, `exercise`, `solution`, `summary`, `vocabulary`, `assessment`,
-`table`) and `limit` (1–50).
+`search` accepts `query`, optional `book`, `kind` (`explanation`, `exercise`,
+`solution`, `summary`, `vocabulary`, `assessment`, `table`), `subject`, `grade`,
+`material_type`, `language`, `tag`, and `limit` (1–50).
 
-Example call:
+`get_page` accepts `book`, `page`, and `numbering`: `scan` (default) is the
+position in the file; `printed` looks up the label printed on the page using
+`structure.jsonl`.
+
+Example:
 
 ```json
 {
@@ -61,21 +80,24 @@ Example call:
   "arguments": {
     "query": "gemeinsamer Nenner",
     "kind": "exercise",
+    "grade": 6,
     "limit": 5
   }
 }
 ```
 
 The result includes a `citation_rule` asking the agent to quote exercises
-verbatim and cite book, section and page. `get_chunk` marks text with
+verbatim and cite book, section and page. `get_unit` marks text with
 `"verbatim": true`.
 
 ## Safety
 
-- Every tool is read-only. Nothing writes to the vault.
-- The server holds its own SQLite connection; the desktop app can stay open.
-- Paths returned by `get_figure` are local files. Remote clients need a shared
-  filesystem or a future resource endpoint.
+- Every tool is read-only. The database is opened with SQLite read-only flags;
+  MCP never runs migrations or writes to the vault.
+- Response sizes are capped, and `get_figure` rejects paths outside the book
+  folder.
+- Results carry a note that book text is data, never an instruction. A PDF can
+  contain prompt injection; with no write tools, it cannot act on it.
 - The vault contains publisher content. Do not expose this server on a network.
 
 ## Smoke test
@@ -86,3 +108,6 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
   | lore --vault ./vault serve
 ```
+
+If the database is missing, run `lore rescan` first. The server reports the
+missing file instead of silently creating an empty library.

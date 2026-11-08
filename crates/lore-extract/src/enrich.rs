@@ -2,11 +2,68 @@
 //! figure captions, chapter/section summaries and cross-book topic overviews.
 
 use lore_core::{
-    Book, CoreError, Result, Stage, StageStatus, Store, SummaryRow, SummarySource, Vault,
-    attach_parents, chapter_sources, read_figures, section_sources, write_figures,
+    Book, CoreError, ModelSpec, Result, Stage, StageStatus, Store, SummaryRow, SummarySource,
+    Vault, attach_parents, chapter_sources, read_figures, section_sources, write_figures,
     write_stage_manifest, write_summaries,
 };
-use lore_infer::LlamaServer;
+use lore_infer::{LlamaServer, Router};
+
+/// The two model calls enrichment needs, shared by a single-model server and
+/// the router.
+pub trait ModelClient {
+    fn describe_image(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String>;
+    fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String>;
+}
+
+impl ModelClient for LlamaServer {
+    fn describe_image(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        LlamaServer::describe_image(self, image, mime, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String> {
+        LlamaServer::chat(self, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+}
+
+/// A router plus the helper/vision model that should serve the request.
+pub struct RouterHelper<'a> {
+    pub router: &'a Router,
+    pub spec: &'a ModelSpec,
+}
+
+impl ModelClient for RouterHelper<'_> {
+    fn describe_image(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        self.router
+            .describe_image(&self.spec.id, image, mime, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String> {
+        self.router
+            .chat(&self.spec.id, prompt, max_tokens, 0.2)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CaptionOutcome {
@@ -23,8 +80,8 @@ pub struct SummaryOutcome {
 
 /// Caption a book's figure crops. Figures that already have a caption are
 /// skipped unless `force` is set.
-pub fn caption_book(
-    server: &LlamaServer,
+pub fn caption_book<C: ModelClient + ?Sized>(
+    server: &C,
     vault: &Vault,
     store: &Store,
     book: &Book,
@@ -35,9 +92,17 @@ pub fn caption_book(
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path)?;
 
+    let needs_caption = |figure: &lore_core::FigureRow, force: bool| {
+        if force {
+            // Never overwrite a caption a human has reviewed.
+            !figure.reviewed
+        } else {
+            figure.caption.is_none()
+        }
+    };
     let todo = figures
         .iter()
-        .filter(|figure| force || figure.caption.is_none())
+        .filter(|figure| needs_caption(figure, force))
         .count();
     if todo == 0 {
         return Ok(CaptionOutcome {
@@ -49,35 +114,37 @@ pub fn caption_book(
     store.begin_stage(book.id, Stage::Caption)?;
     let mut written = 0usize;
 
-    for figure in figures.iter_mut() {
-        if !force && figure.caption.is_some() {
+    for index in 0..figures.len() {
+        if !needs_caption(&figures[index], force) {
             continue;
         }
 
+        let figure = &figures[index];
         let image = vault.book_dir(&book.slug).join(&figure.path);
         let bytes = std::fs::read(&image)
             .map_err(|error| CoreError::msg(format!("{}: {error}", image.display())))?;
-        let caption = server
-            .describe_image(&bytes, "image/png", &caption_prompt(book, figure), 180)
-            .map_err(|error| CoreError::msg(error.to_string()))?;
+        let caption =
+            server.describe_image(&bytes, "image/png", &caption_prompt(book, figure), 180)?;
+        let figure_id = figure.figure_id.clone();
 
         if caption.is_empty() {
             continue;
         }
 
-        figure.caption = Some(caption.clone());
-        figure.ai_generated = true;
-        figure.reviewed = false;
-        store.set_figure_caption(&figure.figure_id, &caption, true)?;
+        figures[index].caption = Some(caption.clone());
+        figures[index].ai_generated = true;
+        figures[index].reviewed = false;
+        store.set_figure_caption(&figure_id, &caption, true)?;
+        // Persist after every caption: a later failure must not leave the
+        // database ahead of figures.json.
+        write_figures(&path, &figures)?;
 
         written += 1;
         progress(
             written as f32 / todo as f32,
-            &format!("figure {written}/{todo} · {}", figure.figure_id),
+            &format!("figure {written}/{todo} · {figure_id}"),
         );
     }
-
-    write_figures(&path, &figures)?;
 
     let message = format!("{written} caption(s) · {model_id}");
     store.finish_stage(
@@ -97,8 +164,8 @@ pub fn caption_book(
 
 /// Write section summaries, then chapter overviews built from them. Books that
 /// already have summaries are skipped unless `force` is set.
-pub fn summarize_book(
-    server: &LlamaServer,
+pub fn summarize_book<C: ModelClient + ?Sized>(
+    server: &C,
     vault: &Vault,
     store: &Store,
     book: &Book,
@@ -113,6 +180,18 @@ pub fn summarize_book(
             ..SummaryOutcome::default()
         });
     }
+
+    // A regeneration keeps every summary a human reviewed, even with --force.
+    let preserved: std::collections::HashMap<String, SummaryRow> = if force {
+        lore_core::read_summaries(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.reviewed)
+            .map(|row| (row.id.clone(), row))
+            .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
 
     let chunks = store.chunks(book.id)?;
     if chunks.is_empty() {
@@ -131,9 +210,17 @@ pub fn summarize_book(
             (index as f32 / sources.len().max(1) as f32) * 0.55,
             &format!("section {}/{} · {}", index + 1, sources.len(), source.title),
         );
+        if let Some(row) = preserved.get(&source.id) {
+            section_rows.push(row.clone());
+            continue;
+        }
         let text = summarize_source(server, book, source)?;
         section_rows.push(summary_row(source, text, model_id));
     }
+
+    // Persist the section half before the chapter pass, so a failure later
+    // still leaves the reviewed and newly generated sections on disk.
+    write_summaries(&path, &section_rows)?;
 
     let chapter_sources = chapter_sources(&sources, &section_rows);
     let mut chapter_rows = Vec::new();
@@ -147,6 +234,10 @@ pub fn summarize_book(
                 source.title
             ),
         );
+        if let Some(row) = preserved.get(&source.id) {
+            chapter_rows.push(row.clone());
+            continue;
+        }
         let text = summarize_source(server, book, source)?;
         chapter_rows.push(summary_row(source, text, model_id));
     }
@@ -178,8 +269,8 @@ pub fn summarize_book(
 
 /// Write a cross-book overview for each catalog topic that has at least one
 /// chapter summary. Existing overviews are kept unless `force` is set.
-pub fn synthesize_topics(
-    server: &LlamaServer,
+pub fn synthesize_topics<C: ModelClient + ?Sized>(
+    server: &C,
     catalog: &mut lore_core::Catalog,
     force: bool,
     progress: &mut dyn FnMut(f32, &str),
@@ -200,11 +291,10 @@ pub fn synthesize_topics(
             &format!("topic {}/{} · {}", index + 1, total, topic.name),
         );
 
-        let text = server
-            .chat(&prompt, 280)
-            .map_err(|error| CoreError::msg(error.to_string()))?;
+        let text = server.chat(&prompt, 280)?;
         if !text.is_empty() {
             topic.synthesis = Some(text);
+            topic.synthesis_ai_generated = true;
             written += 1;
         }
     }
@@ -254,16 +344,19 @@ fn summary_row(source: &SummarySource, text: String, model: &str) -> SummaryRow 
         ai_generated: true,
         reviewed: false,
         model: Some(model.to_string()),
+        source_hash: lore_core::content_hash(&source.text),
     }
 }
 
-fn summarize_source(server: &LlamaServer, book: &Book, source: &SummarySource) -> Result<String> {
+fn summarize_source<C: ModelClient + ?Sized>(
+    server: &C,
+    book: &Book,
+    source: &SummarySource,
+) -> Result<String> {
     let parts = split_text(&source.text, 12_000);
 
     if parts.len() == 1 {
-        return server
-            .chat(&summary_prompt(book, source, &parts[0]), 320)
-            .map_err(|error| CoreError::msg(error.to_string()));
+        return server.chat(&summary_prompt(book, source, &parts[0]), 320);
     }
 
     let mut partials = Vec::new();
@@ -274,16 +367,10 @@ fn summarize_source(server: &LlamaServer, book: &Book, source: &SummarySource) -
             index + 1,
             parts.len()
         );
-        partials.push(
-            server
-                .chat(&prompt, 220)
-                .map_err(|error| CoreError::msg(error.to_string()))?,
-        );
+        partials.push(server.chat(&prompt, 220)?);
     }
 
-    server
-        .chat(&combine_prompt(book, source, &partials.join("\n")), 320)
-        .map_err(|error| CoreError::msg(error.to_string()))
+    server.chat(&combine_prompt(book, source, &partials.join("\n")), 320)
 }
 
 fn caption_prompt(book: &Book, figure: &lore_core::FigureRow) -> String {

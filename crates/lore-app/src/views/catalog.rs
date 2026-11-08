@@ -52,24 +52,19 @@ impl LoreApp {
                         } else {
                             "Build catalog"
                         };
-                        if ui.button(label).clicked() {
+                        if widgets::secondary_button(ui, label).clicked() {
                             build = true;
                         }
                         if self.catalog.is_some()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(if has_synthesis {
-                                            "Regenerate overviews"
-                                        } else {
-                                            "Synthesize topics"
-                                        })
-                                        .size(theme::FONT_SMALL)
-                                        .color(theme::ON_ACCENT),
-                                    )
-                                    .fill(theme::ACCENT),
-                                )
-                                .clicked()
+                            && widgets::primary_button(
+                                ui,
+                                if has_synthesis {
+                                    "Regenerate overviews"
+                                } else {
+                                    "Synthesize topics"
+                                },
+                            )
+                            .clicked()
                         {
                             synthesize = true;
                         }

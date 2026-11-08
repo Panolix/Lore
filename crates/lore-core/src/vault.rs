@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{FigureRow, Store};
 use crate::error::Result;
+use crate::fsutil::write_json_atomic;
 
 /// A vault is a plain folder. Everything derived lives in `.lore/` and is disposable.
 #[derive(Debug, Clone)]
@@ -20,6 +21,7 @@ impl Vault {
         let root = std::path::absolute(&root).unwrap_or(root);
         let vault = Self { root };
         vault.ensure_layout()?;
+        crate::bookfile::ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
         Ok(vault)
     }
 
@@ -100,7 +102,9 @@ pub fn slugify(input: &str) -> String {
     let mut pending_dash = false;
 
     for ch in input.chars() {
-        let lower = ch.to_ascii_lowercase();
+        // `to_ascii_lowercase` leaves Ä Ö Ü untouched, so transliteration would
+        // turn "Übungen" into "bungen". Lowercase Unicode first.
+        let lower = ch.to_lowercase().next().unwrap_or(ch);
         let mapped: Option<&str> = match lower {
             'ä' => Some("ae"),
             'ö' => Some("oe"),
@@ -147,16 +151,9 @@ pub fn read_figures(path: &Path) -> Result<Vec<FigureRow>> {
     Ok(serde_json::from_str(&text)?)
 }
 
-/// Write `figures.json` atomically: temp file, then rename.
+/// Write `figures.json` atomically.
 pub fn write_figures(path: &Path, figures: &[FigureRow]) -> Result<()> {
-    let text = serde_json::to_string_pretty(figures)?;
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text)?;
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(&temp, path)?;
-    Ok(())
+    write_json_atomic(path, &figures)
 }
 
 /// Self-describing stage manifest, so the vault still explains itself without `.lore/`.
@@ -176,13 +173,7 @@ pub fn write_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) {
         })
         .collect();
 
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let temp = book_dir.join("stages.json.tmp");
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::remove_file(book_dir.join("stages.json"));
-            let _ = std::fs::rename(temp, book_dir.join("stages.json"));
-        }
-    }
+    let _ = write_json_atomic(&book_dir.join("stages.json"), &payload);
 }
 
 /// Read `summaries.json`. A missing file is an empty list, not an error.
@@ -194,16 +185,9 @@ pub fn read_summaries(path: &Path) -> Result<Vec<crate::summaries::SummaryRow>> 
     Ok(serde_json::from_str(&text)?)
 }
 
-/// Write `summaries.json` atomically: temp file, then rename.
+/// Write `summaries.json` atomically.
 pub fn write_summaries(path: &Path, summaries: &[crate::summaries::SummaryRow]) -> Result<()> {
-    let text = serde_json::to_string_pretty(summaries)?;
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text)?;
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(&temp, path)?;
-    Ok(())
+    write_json_atomic(path, &summaries)
 }
 
 /// Streaming SHA-256 of a file.
@@ -234,6 +218,8 @@ mod tests {
             slugify("Mathematik 6 — Brüche & Prozent"),
             "mathematik-6-brueche-prozent"
         );
+        assert_eq!(slugify("Übungen"), "uebungen");
+        assert_eq!(slugify("Ärger über Öl"), "aerger-ueber-oel");
         assert_eq!(slugify("  ...  "), "book");
         assert_eq!(slugify("Biologie_Klausur"), "biologie-klausur");
     }
@@ -299,6 +285,7 @@ mod tests {
             ai_generated: true,
             reviewed: true,
             model: Some("qwen3.5-9b-q4".into()),
+            source_hash: String::new(),
         }];
 
         write_summaries(&path, &rows).unwrap();

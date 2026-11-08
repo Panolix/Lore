@@ -1,1 +1,2 @@
-pymupdf>=1.24
+# Tested with this sidecar. Bump deliberately, then run the extraction fixtures.
+pymupdf==2.1

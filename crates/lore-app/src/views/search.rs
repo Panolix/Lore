@@ -58,16 +58,7 @@ impl LoreApp {
                         run = true;
                     }
 
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Search").size(theme::FONT_SMALL).color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::ACCENT)
-                            .min_size(Vec2::new(104.0, 34.0)),
-                        )
-                        .clicked()
-                    {
+                    if widgets::primary_button(ui, "Search").clicked() {
                         run = true;
                     }
                 });

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Align2, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 use lore_core::{Book, FigureRow, Stage, StageStatus, read_summaries};
 
@@ -211,26 +211,16 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Delete")
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::RED),
-                    )
-                    .fill(Color32::TRANSPARENT),
-                )
-                .clicked()
-            {
+            if widgets::danger_button(ui, "Delete").clicked() {
                 *action = DetailAction::Delete;
             }
-            if ui.button("Open folder").clicked() {
+            if widgets::secondary_button(ui, "Open folder").clicked() {
                 *action = DetailAction::OpenFolder;
             }
-            if ui.button("Edit").clicked() {
+            if widgets::secondary_button(ui, "Edit").clicked() {
                 detail.editing = true;
             }
-            if ui.button("← All materials").clicked() {
+            if widgets::ghost_button(ui, "← All materials").clicked() {
                 *action = DetailAction::Back;
             }
         });
@@ -349,8 +339,8 @@ fn render_preview(ui: &mut Ui, text: &str) {
             continue;
         }
         if let Some(page) = line
-            .strip_prefix("<!-- folio:page ")
-            .and_then(|rest| rest.strip_suffix(" -->"))
+            .strip_prefix(lore_core::chunk::PAGE_MARKER_PREFIX)
+            .and_then(|rest| rest.strip_suffix(lore_core::chunk::PAGE_MARKER_SUFFIX))
         {
             ui.add_space(8.0);
             ui.label(
@@ -837,17 +827,7 @@ fn metadata_modal(
                 if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Save")
-                                .size(theme::FONT_SMALL)
-                                .color(theme::ON_ACCENT),
-                        )
-                        .fill(theme::ACCENT),
-                    )
-                    .clicked()
-                {
+                if widgets::primary_button(ui, "Save").clicked() {
                     save = true;
                 }
             });
@@ -874,6 +854,13 @@ fn metadata_modal(
             &detail.tags,
         ) {
             Ok(()) => {
+                if let Ok(Some(updated)) = app.store.get_book(book.id) {
+                    let _ = lore_core::write_book_file(
+                        &app.vault.book_dir(&book.slug),
+                        &updated,
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                }
                 app.set_toast("Metadata saved", false);
                 return true;
             }

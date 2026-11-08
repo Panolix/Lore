@@ -7,6 +7,7 @@ use crate::widgets;
 enum Action {
     Refresh,
     Approve(ReviewItem),
+    ApproveAll,
     Edit(ReviewItem),
     Save(ReviewItem, String),
     Restore(ReviewItem),
@@ -113,6 +114,15 @@ impl LoreApp {
                         if ui.button("Refresh").clicked() {
                             action = Some(Action::Refresh);
                         }
+                        if !items.is_empty()
+                            && widgets::primary_button(
+                                ui,
+                                format!("Approve all ({})", items.len()),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::ApproveAll);
+                        }
                         widgets::pill(
                             ui,
                             &format!("{} open", items.len()),
@@ -175,11 +185,46 @@ impl LoreApp {
                 };
                 match result {
                     Ok(message) => {
-                        self.review_items = None;
+                        if let Some(items) = &mut self.review_items {
+                            items.retain(|candidate| candidate.key != item.key);
+                        }
                         self.set_toast(message, false);
                     }
                     Err(error) => self.set_toast(error, true),
                 }
+            }
+            Action::ApproveAll => {
+                let items = self.review_items.take().unwrap_or_default();
+                let total = items.len();
+                let mut approved = 0usize;
+                let mut failed = 0usize;
+                for item in items {
+                    let Some(book) = self
+                        .books
+                        .iter()
+                        .find(|book| book.id == item.book_id)
+                        .cloned()
+                    else {
+                        failed += 1;
+                        continue;
+                    };
+                    let result = match item.kind {
+                        ReviewKind::Figure => self.approve_figure(&book, &item.ref_id),
+                        ReviewKind::Summary => self
+                            .review_summary_file(&book, &item.ref_id, None)
+                            .map(|_| ()),
+                    };
+                    if result.is_ok() {
+                        approved += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                self.review_items = None;
+                self.set_toast(
+                    format!("Approved {approved} of {total}; {failed} failed"),
+                    failed > 0,
+                );
             }
             Action::Edit(item) => {
                 self.review_editing = Some(item.key.clone());
@@ -298,17 +343,7 @@ fn review_card(
                 if ui.button("Edit").clicked() {
                     *action = Some(Action::Edit(item.clone()));
                 }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Approve")
-                                .size(theme::FONT_SMALL)
-                                .color(theme::ON_ACCENT),
-                        )
-                        .fill(theme::ACCENT),
-                    )
-                    .clicked()
-                {
+                if widgets::primary_button(ui, "Approve").clicked() {
                     *action = Some(Action::Approve(item.clone()));
                 }
             });

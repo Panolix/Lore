@@ -1,174 +1,149 @@
 # Models
 
 Lore runs GGUF models through **llama.cpp**. There is no Ollama and no system
-service: the app starts `llama-server` only for the stage that needs it and stops
-it afterwards. The model manager decides what is worth downloading for this
-machine.
+service. The desktop app owns a single router process; batch commands start a
+short-lived router inside their own command.
 
-## Where things live
+## Catalog
 
-| | |
+The catalog is data: `crates/lore-core/assets/models.json`. It is versioned with
+the app and can be replaced without rebuilding. The code understands four roles:
+
+| Role | Used for |
 |---|---|
-| Models | `%LOCALAPPDATA%\Lore\models` (Windows), `~/Library/Application Support/Lore/models` (macOS), `~/.local/share/lore/models` (Linux) |
-| Override | `LORE_MODELS_DIR` |
-| llama.cpp | `tools/llama/llama-server.exe`, fetched with `scripts/fetch-llama.ps1` |
-| Selection | `lore.toml` in the vault, one id per role |
+| `embedding` | Vectors for hybrid search and tag matching |
+| `reranker` | Reorders the top search candidates |
+| `helper_vision` | Assistant tasks, summaries, captions, maps, OCR checks |
+| `ocr` | Scanned and photographed pages during ingest |
 
-## Recommendations
+Each entry records the repository, file, revision, optional SHA-256, source,
+licence, languages, dimension, memory estimate, release/review dates, measured
+results and server flags. The shipped picks for the fixed machine profile
+(RTX 4090, 24 GB, 21 GB budget) are:
 
-The Models screen and `lore models list` pick the highest-tier model whose
-minimum memory fits the detected accelerator. On a 24 GB RTX 4090 that is:
-
-| Role | Model | Size |
+| Role | Recommended | Supported fallback |
 |---|---|---|
-| Embedding | Qwen3-Embedding 4B (Q4_K_M) | 2.4 GB |
-| Captioning | Qwen3-VL 8B (Q4_K_M) + projector | 6.2 GB |
-| Summaries | Qwen3.5 9B (Q4_K_M) | 5.7 GB |
-| Reranking | Qwen3-Reranker 0.6B (Q8_0) | 0.6 GB |
+| Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
+| Reranker | Qwen3-Reranker 4B Q4_K_M | Qwen3-Reranker 0.6B Q8 |
+| Helper and vision | Qwen3.8 27B UD-Q4_K_XL | Gemma 4 26B A4B UD-Q4_K_XL |
+| Document OCR | PaddleOCR-VL 1.6 Q8 | Granite-Docling 258M Q8 |
 
-Smaller machines fall back to EmbeddingGemma 2 or Qwen3-Embedding 0.6B,
-Qwen3-VL 4B or Gemma 4 12B, Qwen3.5 4B, and the same reranker. CPU-only
-machines get EmbeddingGemma 2 / Qwen3-Embedding 0.6B, Qwen3-VL 2B, Qwen3.5 4B
-and Qwen3-Reranker 0.6B.
+The 4B embedding model beats the 8B on German retrieval, so the 8B is not in the
+catalog. Qwen3-Reranker 4B is the default because it scores 72.74 against 66.36
+for the 0.6B on multilingual reranking. Qwen3.8 27B is the helper because it
+read diagrams correctly in a 4090 test where the Gemma models invented a node;
+Gemma remains the faster, cheaper option for bulk captions.
 
-The catalog tracks the current generation per role:
+## Machine profile
 
-- **Text embeddings** — Qwen3-Embedding (0.6B/4B/8B) is still the current Qwen
-  text-embedding line; EmbeddingGemma 2 (2026) is the fast 768-dim option.
-  BGE-M3 is kept at tier 0 for existing vaults.
-- **Vision** — Qwen3-VL (2B/4B/8B/30B-A3B) and Gemma 4 12B; Qwen2.5-VL 3B and
-  Gemma 3 4B are legacy.
-- **Text generation** — Qwen3.5 (4B/9B/27B). It thinks by default, so the
-  summarizer must send `chat_template_kwargs: {"enable_thinking": false}`.
-  Qwen2.5 7B/14B are legacy.
-- **Reranking** — Qwen3-Reranker 0.6B replaces BGE-Reranker v2 m3 and returns
-  calibrated 0-1 scores. On the fixture it lifts MRR from 0.92 to 1.00 while
-  BGE stayed at 0.92.
+`machine.toml` in the vault root records the facts the catalog needs:
 
-The captioning role is a ladder, not one model: Qwen3-VL 2B (CPU), 4B (8–12 GB),
-Gemma 4 12B QAT (10–14 GB), Qwen3-VL 8B (14 GB+), and Qwen3-VL 30B-A3B
-(26 GB+, a 3B-active MoE that needs a 20 GB download). The legacy Gemma 3 4B
-and Qwen2.5-VL 3B stay in the catalog so existing vaults keep working, but they
-are never recommended. Qwen3-VL is the default for diagram labels and chart
-text; Gemma 4 reads more naturally in German.
-
-A new vault selects this set at `lore init`, and the first app start does the
-same for a vault without `lore.toml`. On Apple Silicon only two thirds of the
-unified memory is treated as accelerator memory, because macOS reserves the
-rest.
-
-## Applying a set
-
-```bash
-lore models pull --recommended                    # download + activate
-lore models pull --recommended --download-only    # download only
+```toml
+os = "windows"
+gpu = "NVIDIA GeForce RTX 4090"
+gpu_vram_mb = 24564
+vram_budget_mb = 21000    # leave room for the Windows desktop
+ram_mb = 32768
+cpu_threads = 16
+llama_cpp_build = "CUDA 12"   # or "CUDA 13"
 ```
 
-The Models screen button says **Set up · N GB to download** (or **Use
-recommended** when everything is present). Settings → Models does the same from
-the summary card. Installed models are selected immediately; missing ones are
-selected when their download finishes, so the config never points at a file that
-is absent. Selecting a model for a role does not affect the others.
+Changing machines means editing this file. `lore doctor` prints it and checks
+that `llama-server --version` runs.
 
-If a selected model is deleted, the Models screen picks the best installed
-alternative for that role. At app startup a selected-but-missing model is
-replaced the same way; if nothing for the role is installed, the recommendation
-stays visible so the user knows what to download.
+## Router mode
 
-Downloads are resumable. Cancel in the Models screen keeps the `.part` file; the
-next Download, or re-running `lore models pull`, sends a `Range` request and
-continues. `lore models remove` deletes partial files as well.
+`llama-server` started without `-m` becomes a router. It discovers GGUF files in
+a folder, loads a model on first request, and evicts the least recently used one
+when `--models-max` is reached.
 
-Models are run one at a time; 24 GB is enough for the recommended set. The
-catalog also carries 26 GB+ entries (Qwen3-VL 30B-A3B, Qwen3.5 27B,
-Qwen3-Embedding 8B) for larger cards.
+```bash
+llama-server --models-dir D:\lore\models \
+  --models-preset D:\lore\models\lore-presets.ini \
+  --models-max 2 --host 127.0.0.1 --port 8080 --jinja
+```
 
-## Commands
+Lore writes `lore-presets.ini` from the installed catalog entries. Each section
+is named by catalog id and contains the absolute model path, the optional
+projector, `n-gpu-layers`, `ctx-size`, `cache-type-k/v`, batch sizes, pooling,
+embedding/rerank mode, `spec-type`, `spec-draft-n-max` and `reasoning`.
+Requests select a model with the OpenAI-style `model` field.
+
+Two models may be loaded at once. The batch pipeline runs stages in order so the
+router rarely needs more than two:
+
+| Mode | Loaded | Approximate VRAM |
+|---|---|---|
+| Search | Embedding 4B + reranker 4B | ~6 GB |
+| Tagging/enrichment | Embedding, then helper | 3 GB, then ~20 GB |
+| OCR ingest | PaddleOCR-VL + embedding | ~5 GB |
+
+If the helper and embedding model exceed the budget, unload the embedding model
+first; embedding similarity runs before the model re-rank.
+
+## Speed settings
+
+- `-ngl 99` puts every layer on the GPU.
+- `-np 1` for the large helper.
+- `ctx 16384–32768` for the helper; batch jobs use short contexts.
+- KV cache stays `f16` unless memory forces `q8_0`. A long quantized cache can
+  decode at roughly half speed past 16K tokens.
+- Leave `-b`/`-ub` at defaults for generation. For embeddings, set `-ub` at least
+  as large as the longest unit; the catalog uses 2048.
+- MTP: `--spec-type draft-mtp --spec-draft-n-max 4` for Qwen3.8 27B and
+  `6` for Gemma 4 26B A4B. Benchmark each model and store the best depth.
+- `--reasoning off` for schema and summary tasks; thinking costs thousands of
+  tokens.
+- `--jinja` for the chat template and tool calling.
+
+## Downloading and verification
 
 ```bash
 lore models list
-lore models dir
-lore models pull qwen3-embedding-4b-q4
 lore models pull --recommended
+lore models pull qwen3-embedding-4b-q4
 lore models use qwen3-embedding-4b-q4
+lore models verify qwen3-embedding-4b-q4
+lore models remove qwen3-embedding-4b-q4
+lore models dir
 ```
 
-`pull` writes to a `.part` file and only renames after the byte count matches.
-`use` stores the id in `lore.toml` for that role.
+Downloads are resumable and write to a `.part` file. The URL is built from
+`repo/revision/file`, so `main` is a deliberate, temporary choice until a commit
+SHA is pinned. When `sha256` is present, the file is hashed before it replaces
+the destination. `models verify` prints the hash of an installed file so it can
+be pasted into the catalog.
 
-## Using the captioning model
+## Fetching llama.cpp
 
-```bash
-lore caption
-lore caption --book mathematik-6-brueche
-lore caption --force            # replace existing captions
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
+powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1 -CudaVersion 13
+powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1 -Backend cpu
 ```
 
-`lore caption` starts `llama-server` with the model and its vision projector,
-sends each crop as a data URI, and writes the returned description into
-`figures.json` with `ai_generated: true`. Figures that already have a caption
-are skipped unless `--force` is passed. Re-extracting a book keeps AI captions
-by figure id. The model is stopped afterwards, like every other stage. The
-Figures tab runs the same job in the app with progress in Jobs.
+The script reads the asset names from the selected release instead of guessing
+them, downloads the CUDA zip and the matching CUDA runtime zip into the same
+folder, and accepts an `-ExpectedSha256` table. Start with the CUDA 12 build for
+older drivers; compare CUDA 13 on your own machine.
 
-## Using the summarizer
+## Model check
 
-```bash
-lore summarize
-lore summarize --book mathematik-6-brueche
-lore summarize --force          # replace existing summaries
-```
+Before promoting a model to `recommended`, run a role-specific check and store
+the result in the catalog:
 
-`lore summarize` starts `llama-server` with the selected text model, groups the
-chunks by chapter and section, and writes `summaries.json`. Section summaries
-are generated first; chapter overviews are generated from those section
-summaries, so long chapters are summarized hierarchically instead of being
-truncated. Requests set `chat_template_kwargs.enable_thinking = false`, because
-Qwen3.5 otherwise emits a reasoning trace before the answer. Books that already
-have summaries are skipped unless `--force` is passed. The Summaries tab runs
-the same job in the app with progress in Jobs.
+| Role | Test |
+|---|---|
+| Embedding | Dimension, speed, recall and MRR on German and English gold questions |
+| Reranker | Score sanity on known pairs, then gold-set MRR with and without it |
+| Helper/vision | JSON-schema compliance in German and English, retries counted; captions for a sample figure and a map |
+| Document OCR | Character and word accuracy on your own scanned pages, including a spread and a skewed photo |
 
-## Using the embedding model
-
-```bash
-lore embed
-lore embed --book mathematik-6-brueche
-lore search "Dezimalzahl" --hybrid
-lore eval --hybrid
-```
-
-`lore embed` starts `llama-server` with the selected model, batches eight chunks
-at a time, writes 1024/2560-dim vectors into SQLite with the model id and
-dimension, and kills the server on exit. Hybrid search filters vectors by the
-selected model, so an old model never contaminates a new query space.
-
-The desktop Search screen uses the same model for query embeddings. The server
-starts on the first hybrid query, is owned by the app, and is killed on exit.
-On Windows a job object kills it even if Lore is force-killed.
-
-The reranker is used in the query path: `lore search`, `lore eval` and the
-desktop Search screen score the top 30 candidates with the selected model before
-cutting to the requested number of results.
-
-## UI
-
-The **Models** screen (`Ctrl/⌘ 4`) shows:
-
-- detected OS, backend and accelerator memory;
-- the recommended set for this machine;
-- every catalog model with licence, size, installed/selected badges;
-- actual disk usage per model and in total;
-- download progress, a Use button, and Delete with confirmation.
-
-## Adding a model
-
-Add a `ModelSpec` to `crates/lore-core/src/models.rs`. Verify the URL with a
-`HEAD` request, record the exact byte size, the memory floor, the licence, and
-the role. Embedding models also record their dimension, which the index guard
-will use.
+Every test also reports tokens per second and peak VRAM. A model is only
+`recommended` after it passes on this machine.
 
 ## Licences
 
-Each card shows the model licence. They differ: Gemma uses the Gemma Terms,
-Qwen3-Embedding and Qwen2.5 are Apache-2.0, BGE models are MIT/Apache-2.0.
-Check before sharing generated content.
+Qwen3-Embedding, Qwen3-Reranker, Qwen3.8 27B and PaddleOCR-VL are listed as
+Apache-2.0 on their model pages; Gemma uses the Gemma Terms; BGE is MIT. Confirm
+each on the model card before sharing generated content or a bundle.

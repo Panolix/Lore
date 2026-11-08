@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use lore_core::chunk::{
-    Chunk, ChunkOptions, chunk_book, read_blocks, read_structure, write_chunks,
-};
+use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
 use lore_core::{
-    Book, BookStatus, CoreError, Result, Stage, StageStatus, Store, Vault, apply_corrections,
-    load_corrections, read_figures, sha256_file, write_figures, write_stage_manifest,
+    ApplyReport, Book, BookStatus, CoreError, Result, Stage, StageStatus, Store, Vault,
+    apply_corrections, load_corrections, read_figures, scope_figures, sha256_file, write_book_file,
+    write_figures, write_stage_manifest,
 };
 
 use crate::event::ExtractEvent;
@@ -21,6 +20,7 @@ pub struct IngestRequest {
     pub material_type: String,
     pub tags: Vec<String>,
     pub dpi: u32,
+    pub ocr_dpi: u32,
     pub page_images: bool,
     pub figures: bool,
 }
@@ -36,6 +36,7 @@ impl IngestRequest {
             material_type: "book".to_string(),
             tags: Vec::new(),
             dpi: 140,
+            ocr_dpi: 300,
             page_images: true,
             figures: true,
         }
@@ -95,6 +96,40 @@ pub fn ingest(
     if let Some(book) = &existing {
         let chunks = store.chunk_count(book.id).unwrap_or(0);
         if book.status == BookStatus::Ready && chunks > 0 {
+            // Re-adding a finished book is idempotent, but explicit metadata
+            // edits must still be applied instead of silently ignored.
+            if !request.subject.trim().is_empty()
+                || request.grade.is_some()
+                || !request.tags.is_empty()
+            {
+                let subject = if request.subject.trim().is_empty() {
+                    book.subject.clone()
+                } else {
+                    request.subject.clone()
+                };
+                let grade = request.grade.or(book.grade);
+                let tags = if request.tags.is_empty() {
+                    book.tags.clone()
+                } else {
+                    request.tags.clone()
+                };
+                store.update_book_meta(
+                    book.id,
+                    &book.title,
+                    &subject,
+                    grade,
+                    &book.language,
+                    &book.material_type,
+                    &tags,
+                )?;
+                if let Some(updated) = store.get_book(book.id)? {
+                    write_book_file(
+                        &vault.book_dir(&book.slug),
+                        &updated,
+                        env!("CARGO_PKG_VERSION"),
+                    )?;
+                }
+            }
             return Ok(book.id);
         }
     }
@@ -160,28 +195,23 @@ pub fn ingest(
     std::fs::create_dir_all(&book_dir)?;
 
     let source = book_dir.join("source.pdf");
-    if !source.is_file() {
-        std::fs::copy(&request.pdf, &source)?;
-    }
+    copy_source_verified(&request.pdf, &source, &sha)?;
 
     let book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
         .with_material_type(material_type.clone())
         .with_tags(tags);
     let book_id = store.upsert_book(&book)?;
+    let stored_book = store.get_book(book_id)?.unwrap_or(book.clone());
+    write_book_file(&book_dir, &stored_book, env!("CARGO_PKG_VERSION"))?;
 
     let job_id = store.begin_job(book_id, "ingest")?;
     store.set_book_status(book_id, BookStatus::Working)?;
 
-    // The sidecar rewrites figures.json from the PDF. Keep AI captions from the
-    // previous extraction and put them back by figure id, so re-extracting a
-    // book does not throw away work that cost GPU time.
-    let previous_captions: std::collections::HashMap<String, String> =
-        read_figures(&book_dir.join("figures.json"))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|figure| figure.ai_generated)
-            .filter_map(|figure| figure.caption.map(|caption| (figure.figure_id, caption)))
-            .collect();
+    // The sidecar rewrites figures.json from the PDF. Keep the whole previous
+    // record (caption, draft, revisions and review state) so re-extracting a
+    // book does not throw away work that cost GPU time. Ids are matched by
+    // their page-local suffix because older vaults used unprefixed ids.
+    let previous_figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
 
     // ------------------------------------------------------------- extract
     store.begin_stage(book_id, Stage::Extract)?;
@@ -192,6 +222,7 @@ pub fn ingest(
 
     let options = ExtractOptions {
         dpi: request.dpi,
+        ocr_dpi: request.ocr_dpi,
         render_pages: request.page_images,
         figures: request.figures,
     };
@@ -279,14 +310,22 @@ pub fn ingest(
     }
 
     if pages == 0 {
+        let timed_out = process.timed_out();
         let status = process.wait();
         let stderr = process.stderr_tail();
-        let reason = match status {
-            Ok(status) if status.success() => {
-                "sidecar exited without reporting completion".to_string()
+        let reason = if timed_out {
+            format!(
+                "sidecar produced no progress for 180 s and was stopped; {}",
+                stderr.trim()
+            )
+        } else {
+            match status {
+                Ok(status) if status.success() => {
+                    "sidecar exited without reporting completion".to_string()
+                }
+                Ok(status) => format!("sidecar exited with {status}: {}", stderr.trim()),
+                Err(error) => format!("could not wait for sidecar: {error}; {}", stderr.trim()),
             }
-            Ok(status) => format!("sidecar exited with {status}: {}", stderr.trim()),
-            Err(error) => format!("could not wait for sidecar: {error}; {}", stderr.trim()),
         };
         return fail(
             store,
@@ -333,17 +372,39 @@ pub fn ingest(
         }
     };
     let mut restored = 0usize;
+    scope_figures(&slug, &mut figures);
     for figure in &mut figures {
-        if figure.caption.is_none()
-            && let Some(caption) = previous_captions.get(&figure.figure_id)
-        {
-            figure.caption = Some(caption.clone());
-            figure.ai_generated = true;
+        let Some(previous) = previous_figures
+            .iter()
+            .find(|previous| same_figure(&slug, &previous.figure_id, &figure.figure_id))
+        else {
+            continue;
+        };
+        if figure.caption.is_none() && previous.caption.is_some() {
+            figure.caption = previous.caption.clone();
+            figure.ai_generated = previous.ai_generated;
             restored += 1;
         }
+        if figure.ai_draft.is_none() {
+            figure.ai_draft = previous.ai_draft.clone();
+        }
+        if figure.revisions.is_empty() {
+            figure.revisions = previous.revisions.clone();
+        }
+        figure.reviewed |= previous.reviewed;
     }
-    if restored > 0 {
-        write_figures(&book_dir.join("figures.json"), &figures)?;
+    if restored > 0
+        && let Err(error) = write_figures(&book_dir.join("figures.json"), &figures)
+    {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Figures,
+            &book_dir,
+            error.to_string(),
+        );
     }
     let figure_count = match store.replace_figures(book_id, &figures) {
         Ok(count) => count,
@@ -364,13 +425,23 @@ pub fn ingest(
     } else {
         plural(figure_count, "figure")
     };
-    store.finish_stage(
+    if let Err(error) = store.finish_stage(
         book_id,
         Stage::Figures,
         StageStatus::Done,
         Some(&figure_message),
         None,
-    )?;
+    ) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Figures,
+            &book_dir,
+            error.to_string(),
+        );
+    }
     emit(PipelineEvent::StageFinished {
         book_id,
         stage: Stage::Figures,
@@ -380,23 +451,43 @@ pub fn ingest(
     // ------------------------------------------------------------- caption
     // Descriptions are opt-in: adding a book must not download or start a
     // multi-gigabyte vision model on its own.
-    store.finish_stage(
+    if let Err(error) = store.finish_stage(
         book_id,
         Stage::Caption,
         StageStatus::Skipped,
         Some("run `lore caption` to describe figures"),
         None,
-    )?;
+    ) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Caption,
+            &book_dir,
+            error.to_string(),
+        );
+    }
 
     // --------------------------------------------------------------- chunk
     let _ = store.set_job_progress(job_id, 0.9, Some("chunking"));
-    store.begin_stage(book_id, Stage::Chunk)?;
+    if let Err(error) = store.begin_stage(book_id, Stage::Chunk) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            error.to_string(),
+        );
+    }
     emit(PipelineEvent::StageStarted {
         book_id,
         stage: Stage::Chunk,
     });
 
-    let chunks = match chunks_from_disk(&book_dir, &slug) {
+    let (chunks, correction_report) = match chunks_from_disk(&book_dir, &slug) {
         Ok(chunks) => chunks,
         Err(error) => {
             return fail(
@@ -410,6 +501,20 @@ pub fn ingest(
             );
         }
     };
+    if !correction_report.conflicts.is_empty() || !correction_report.unknown_blocks.is_empty() {
+        emit(PipelineEvent::Extract {
+            book_id,
+            event: ExtractEvent::Warn {
+                page: None,
+                code: "corrections".to_string(),
+                message: format!(
+                    "{} correction conflict(s), {} unknown block(s)",
+                    correction_report.conflicts.len(),
+                    correction_report.unknown_blocks.len()
+                ),
+            },
+        });
+    }
 
     if let Err(error) = write_chunks(&book_dir.join("chunks.jsonl"), &chunks) {
         return fail(
@@ -437,13 +542,23 @@ pub fn ingest(
         }
     };
     let chunk_message = plural(chunk_count, "chunk");
-    store.finish_stage(
+    if let Err(error) = store.finish_stage(
         book_id,
         Stage::Chunk,
         StageStatus::Done,
         Some(&chunk_message),
         None,
-    )?;
+    ) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            error.to_string(),
+        );
+    }
     emit(PipelineEvent::StageFinished {
         book_id,
         stage: Stage::Chunk,
@@ -462,20 +577,54 @@ pub fn ingest(
     // -------------------------------------------------------------- embed
     // Embedding is a separate, model-dependent step: `lore embed` or the Models
     // screen. A book is searchable by keyword the moment chunking finishes.
-    store.finish_stage(
+    if let Err(error) = store.finish_stage(
         book_id,
         Stage::Embed,
         StageStatus::Skipped,
         Some("keyword index only — install an embedding model for automatic vectors"),
         None,
-    )?;
+    ) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Embed,
+            &book_dir,
+            error.to_string(),
+        );
+    }
 
     let status = if chunk_count > 0 {
         BookStatus::Ready
     } else {
         BookStatus::Extracted
     };
-    store.set_book_status(book_id, status)?;
+    if let Err(error) = store.set_book_status(book_id, status) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            error.to_string(),
+        );
+    }
+
+    if let Some(book) = store.get_book(book_id)?
+        && let Err(error) = write_book_file(&book_dir, &book, env!("CARGO_PKG_VERSION"))
+    {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            error.to_string(),
+        );
+    }
 
     let summary = format!(
         "{} · {} · {}",
@@ -484,7 +633,17 @@ pub fn ingest(
         plural(figure_count, "figure")
     );
     let _ = store.set_job_progress(job_id, 1.0, Some(&summary));
-    store.end_job(job_id, "done", Some(&summary))?;
+    if let Err(error) = store.end_job(job_id, "done", Some(&summary)) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Embed,
+            &book_dir,
+            error.to_string(),
+        );
+    }
 
     emit(PipelineEvent::Finished {
         book_id,
@@ -508,10 +667,12 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
     };
     let book_dir = vault.book_dir(&book.slug);
 
-    let figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    let mut figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    scope_figures(&book.slug, &mut figures);
     store.replace_figures(book_id, &figures)?;
+    let _ = write_figures(&book_dir.join("figures.json"), &figures);
 
-    let chunks = chunks_from_disk(&book_dir, &book.slug)?;
+    let (chunks, _) = chunks_from_disk(&book_dir, &book.slug)?;
     write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
     store.replace_chunks(book_id, &chunks)?;
 
@@ -532,26 +693,63 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
     )?;
 
     write_stage_manifest(store, book_id, &book_dir);
+    if let Some(book) = store.get_book(book_id)? {
+        write_book_file(&book_dir, &book, env!("CARGO_PKG_VERSION"))?;
+    }
 
     Ok(chunks.len())
 }
 
-fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<Vec<Chunk>> {
+fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyReport)> {
     let blocks_path = book_dir.join("blocks.jsonl");
     if blocks_path.is_file() {
         let mut blocks = read_blocks(&blocks_path)?;
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
-        apply_corrections(&mut blocks, &corrections);
-        return Ok(chunk_book(slug, &blocks, &ChunkOptions::default()));
+        let report = apply_corrections(&mut blocks, &corrections);
+        return Ok((chunk_book(slug, &blocks, &ChunkOptions::default()), report));
     }
 
-    let structure_path = book_dir.join("structure.jsonl");
-    if structure_path.is_file() {
-        let structure = read_structure(&structure_path)?;
-        return Ok(chunk_book(slug, &structure, &ChunkOptions::default()));
+    Ok((Vec::new(), ApplyReport::default()))
+}
+
+/// Copy the source PDF into the vault and verify its hash. A crash in the
+/// middle leaves a `.part` file, never a truncated `source.pdf`.
+fn copy_source_verified(source: &Path, destination: &Path, expected_sha: &str) -> Result<()> {
+    if destination.is_file() {
+        match sha256_file(destination) {
+            Ok(existing) if existing == expected_sha => return Ok(()),
+            _ => {
+                // A previous attempt was truncated or the upload changed.
+                let _ = std::fs::remove_file(destination);
+            }
+        }
     }
 
-    Ok(Vec::new())
+    let part = destination.with_extension("pdf.part");
+    let _ = std::fs::remove_file(&part);
+    std::fs::copy(source, &part)?;
+    let copied = sha256_file(&part)?;
+    if copied != expected_sha {
+        let _ = std::fs::remove_file(&part);
+        return Err(CoreError::msg(format!(
+            "source copy failed hash verification: expected {expected_sha}, got {copied}"
+        )));
+    }
+    std::fs::rename(&part, destination)?;
+    Ok(())
+}
+
+fn same_figure(slug: &str, previous_id: &str, current_id: &str) -> bool {
+    if previous_id == current_id {
+        return true;
+    }
+    let suffix = |id: &str| -> String {
+        id.strip_prefix(&format!("{slug}-"))
+            .or_else(|| id.strip_prefix(&format!("{slug}/")))
+            .unwrap_or(id)
+            .to_string()
+    };
+    suffix(previous_id) == suffix(current_id)
 }
 
 fn fail(
@@ -573,6 +771,9 @@ fn fail(
     let _ = store.set_book_status(book_id, status);
     let _ = store.finish_stage(book_id, stage, StageStatus::Failed, Some(&message), None);
     let _ = store.end_job(job_id, "failed", Some(&message));
+    if let Ok(Some(book)) = store.get_book(book_id) {
+        let _ = write_book_file(book_dir, &book, env!("CARGO_PKG_VERSION"));
+    }
     write_stage_manifest(store, book_id, book_dir);
     emit(PipelineEvent::Failed {
         book_id,
@@ -704,6 +905,7 @@ mod tests {
             kind: "explanation".to_string(),
             tokens: 10,
             text: text.to_string(),
+            text_hash: lore_core::chunk::content_hash(text),
         }
     }
 

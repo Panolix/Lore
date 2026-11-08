@@ -8,8 +8,8 @@ use std::time::Duration;
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, Book, FigureRow, Hardware, SearchFilters, SearchHit, Store, Vault, VaultConfig,
-    default_vault_root, read_figures, read_summaries, write_figures, write_summaries,
+    AppConfig, Book, FigureRow, MachineProfile, SearchFilters, SearchHit, Store, Vault,
+    VaultConfig, default_vault_root, read_figures, read_summaries, write_figures, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -305,15 +305,39 @@ pub(crate) enum DetailAction {
     Delete,
 }
 
+fn server_options(
+    spec: &lore_core::ModelSpec,
+    mode: lore_infer::Mode,
+    models_dir: &std::path::Path,
+) -> lore_infer::ServerOptions {
+    let mut options = lore_infer::ServerOptions::new(mode);
+    options.ngl = spec.server.ngl;
+    options.ctx = spec.server.ctx;
+    options.kv = spec.server.kv.clone();
+    options.batch = spec.server.batch;
+    options.ubatch = spec.server.ubatch;
+    options.pooling = spec.server.pooling.clone();
+    options.parallel = spec.server.parallel;
+    options.jinja = spec.server.jinja || mode == lore_infer::Mode::Chat;
+    options.spec_type = spec.server.spec_type.clone();
+    options.spec_draft_n_max = spec.server.spec_draft_n_max;
+    options.reasoning = spec.server.reasoning.clone();
+    options.mmproj = spec.mmproj_path(models_dir);
+    options
+}
+
 pub struct LoreApp {
     pub(crate) vault: Vault,
     pub(crate) store: Store,
     pub(crate) vault_config: VaultConfig,
-    pub(crate) hardware: Hardware,
+    pub(crate) machine: MachineProfile,
+    pub(crate) ui_scale: f32,
+    pub(crate) fatal_error: Option<String>,
     pub(crate) sidecar: Sidecar,
     pub(crate) sidecar_probe: Option<String>,
 
     pub(crate) books: Vec<Book>,
+    pub(crate) stats: lore_core::Stats,
     pub(crate) selected: Option<i64>,
     pub(crate) detail: Option<Detail>,
     pub(crate) screen: Screen,
@@ -333,10 +357,9 @@ pub struct LoreApp {
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
     /// Model ids to activate as soon as their download finishes.
     pub(crate) select_after_download: HashSet<String>,
-    pub(crate) embedding_server: Option<lore_infer::LlamaServer>,
-    pub(crate) embedding_model: Option<String>,
-    pub(crate) reranker_server: Option<lore_infer::LlamaServer>,
-    pub(crate) reranker_model: Option<String>,
+    /// One router process for interactive embedding and reranking. Batch jobs
+    /// start their own short-lived server inside their worker thread.
+    pub(crate) router: Option<lore_infer::Router>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
     pub(crate) merge_topic: Option<String>,
@@ -363,6 +386,7 @@ impl LoreApp {
         // A remembered vault that no longer exists (moved folder, unplugged drive)
         // must not be silently recreated as an empty vault.
         let mut notice = None;
+        let mut fatal_error = None;
         let root = match config.vault.clone() {
             Some(path) if path.exists() => path,
             Some(path) => {
@@ -371,41 +395,58 @@ impl LoreApp {
             }
             None => default_vault_root(),
         };
-        let vault = Vault::open(&root)
-            .or_else(|_| Vault::open(default_vault_root()))
-            .expect("a usable vault");
+        let vault = match Vault::open(&root) {
+            Ok(vault) => vault,
+            Err(error) => {
+                fatal_error = Some(format!(
+                    "Could not open the vault at {}: {error}",
+                    root.display()
+                ));
+                // Keep the process alive so the error screen can explain what
+                // happened. Do not fall back to a silent in-memory library.
+                let fallback = std::env::temp_dir().join("lore-unusable-vault");
+                Vault::open(&fallback).expect("the temporary vault directory")
+            }
+        };
         config.remember_vault(vault.root());
+        config.ui_scale = config.ui_scale.clamp(0.8, 2.0);
         let _ = config.save();
 
-        let store = Store::open(vault.db_path())
-            .unwrap_or_else(|_| Store::open_in_memory().expect("in-memory store"));
+        let store = match Store::open(vault.db_path()) {
+            Ok(store) => store,
+            Err(error) => {
+                fatal_error = Some(format!(
+                    "Could not open the database at {}: {error}. The vault files are untouched; fix the path and restart.",
+                    vault.db_path().display()
+                ));
+                Store::open_in_memory().expect("in-memory store for the error screen")
+            }
+        };
         let _ = store.recover_interrupted_jobs();
 
         let mut vault_config = VaultConfig::load(&vault.config_path());
         let fresh_vault = !vault.config_path().exists();
-        theme::apply_scale(&cc.egui_ctx, vault_config.ui_scale);
+        theme::apply_scale(&cc.egui_ctx, config.ui_scale);
 
-        let hardware = Hardware::detect();
+        let machine = MachineProfile::load_or_create(&lore_core::machine_path(vault.root()));
         let models_dir = lore_core::models::default_models_dir();
 
-        // A new vault starts from what this machine can run. An existing vault
-        // keeps its selection, but a model that was deleted or renamed is
-        // replaced by the best one still on disk.
+        // A new vault starts from the catalog's picks for the fixed machine
+        // profile. An existing vault keeps its selection, but a model that was
+        // deleted or renamed is replaced by the best one still on disk.
         let mut repaired = fresh_vault;
         if fresh_vault {
-            models::apply_recommendations(&mut vault_config, hardware.memory_mb());
+            models::apply_recommendations(&mut vault_config, machine.memory_mb());
         }
-        // A selected model that was deleted or never downloaded is replaced by
-        // the best installed alternative for this machine.
         for role in ModelRole::ALL {
             let selected = models::selected(&vault_config, role);
             let usable = models::by_id(selected)
                 .map(|spec| spec.installed(&models_dir))
                 .unwrap_or(false);
             if !usable {
-                let pick = models::best_installed(role, hardware.memory_mb(), &models_dir);
+                let pick = models::best_installed(role, machine.memory_mb(), &models_dir);
                 if pick.id != selected {
-                    models::select(&mut vault_config, role, pick.id);
+                    models::select(&mut vault_config, role, &pick.id);
                     repaired = true;
                 }
             }
@@ -422,10 +463,13 @@ impl LoreApp {
             vault,
             store,
             vault_config,
-            hardware,
+            machine,
+            ui_scale: config.ui_scale,
+            fatal_error,
             sidecar,
             sidecar_probe,
             books: Vec::new(),
+            stats: lore_core::Stats::default(),
             selected: None,
             detail: None,
             screen: Screen::Library,
@@ -443,10 +487,7 @@ impl LoreApp {
             models_dir,
             downloads: HashMap::new(),
             select_after_download: HashSet::new(),
-            embedding_server: None,
-            embedding_model: None,
-            reranker_server: None,
-            reranker_model: None,
+            router: None,
             confirm_delete: None,
             confirm_model_delete: None,
             merge_topic: None,
@@ -567,6 +608,7 @@ impl LoreApp {
     }
 
     pub(crate) fn reload(&mut self) {
+        self.stats = self.store.stats().unwrap_or_default();
         match self.store.list_books() {
             Ok(books) => {
                 self.books = books;
@@ -713,9 +755,7 @@ impl LoreApp {
                 if want_rerank && !hits.is_empty() {
                     match self.warm_reranker() {
                         Ok(true) => {
-                            if let Some(server) = &self.reranker_server
-                                && let Err(error) = self.rerank_hits(server, &query, &mut hits)
-                            {
+                            if let Err(error) = self.rerank_hits(&query, &mut hits) {
                                 rerank_error = Some(format!("Reranking skipped: {error}"));
                             }
                         }
@@ -750,39 +790,38 @@ impl LoreApp {
         let Some(spec) = lore_core::models::by_id(&self.vault_config.reranker_model) else {
             return Ok(false);
         };
-
-        if self.reranker_server.is_some() && self.reranker_model.as_deref() == Some(spec.id) {
-            return Ok(true);
-        }
-
         if !spec.installed(&self.models_dir) {
             return Ok(false);
         }
-
-        let binary = lore_infer::default_llama_server()
-            .ok_or_else(|| "llama-server not found. Run scripts/fetch-llama.ps1.".to_string())?;
-        let server = lore_infer::LlamaServer::start(
-            &binary,
-            &spec.path(&self.models_dir),
-            None,
-            lore_infer::Mode::Rerank,
-        )
-        .map_err(|error| error.to_string())?;
-
-        self.reranker_server = Some(server);
-        self.reranker_model = Some(spec.id.to_string());
+        self.ensure_router()?;
         Ok(true)
     }
 
-    fn rerank_hits(
-        &self,
-        server: &lore_infer::LlamaServer,
-        query: &str,
-        hits: &mut Vec<SearchHit>,
-    ) -> Result<(), String> {
+    fn ensure_router(&mut self) -> Result<(), String> {
+        if self.router.is_some() {
+            return Ok(());
+        }
+        let models_dir = self.models_dir.clone();
+        let preset =
+            lore_core::models::write_presets(&models_dir).map_err(|error| error.to_string())?;
+        let binary = lore_infer::default_llama_server()
+            .ok_or_else(|| "llama-server not found. Run scripts/fetch-llama.ps1.".to_string())?;
+        let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
+            .map_err(|error| error.to_string())?;
+        self.router = Some(router);
+        Ok(())
+    }
+
+    fn rerank_hits(&self, query: &str, hits: &mut Vec<SearchHit>) -> Result<(), String> {
+        let router = self
+            .router
+            .as_ref()
+            .ok_or_else(|| "reranker router is not running".to_string())?;
+        let spec = lore_core::models::by_id(&self.vault_config.reranker_model)
+            .ok_or_else(|| "selected reranker is not in the catalog".to_string())?;
         let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
-        let scores = server
-            .rerank(query, &documents)
+        let scores = router
+            .rerank(&spec.id, query, &documents)
             .map_err(|error| error.to_string())?;
         lore_core::rerank::reorder(hits, &scores);
         Ok(())
@@ -805,36 +844,25 @@ impl LoreApp {
             ));
         }
 
-        if self.embedding_server.is_none() || self.embedding_model.as_deref() != Some(spec.id) {
-            let binary = lore_infer::default_llama_server().ok_or_else(|| {
-                "llama-server not found. Run scripts/fetch-llama.ps1.".to_string()
-            })?;
-            let server = lore_infer::LlamaServer::start(
-                &binary,
-                &spec.path(&models_dir),
-                None,
-                lore_infer::Mode::Embedding,
-            )
-            .map_err(|error| error.to_string())?;
-
-            self.embedding_server = Some(server);
-            self.embedding_model = Some(spec.id.to_string());
-        }
-
-        let server = self
-            .embedding_server
+        self.ensure_router()?;
+        let router = self
+            .router
             .as_ref()
-            .ok_or_else(|| "embedding server is not running".to_string())?;
+            .ok_or_else(|| "embedding router is not running".to_string())?;
         let text = query.to_string();
-        let vectors = server
-            .embed_queries(std::slice::from_ref(&text))
+        let vectors = router
+            .embed(
+                &spec.id,
+                std::slice::from_ref(&text),
+                &spec.server.query_prefix,
+            )
             .map_err(|error| error.to_string())?;
         let vector = vectors
             .into_iter()
             .next()
             .ok_or_else(|| "model returned no embedding".to_string())?;
 
-        Ok((spec.id.to_string(), vector))
+        Ok((spec.id.clone(), vector))
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
@@ -1029,7 +1057,9 @@ impl LoreApp {
         request.material_type = material_type;
         request.language = language;
         request.dpi = self.vault_config.dpi;
+        request.ocr_dpi = self.vault_config.ocr_dpi;
         request.page_images = self.vault_config.page_images;
+        request.figures = self.vault_config.figures;
         request.figures = self.vault_config.figures;
 
         let vault = self.vault.clone();
@@ -1088,11 +1118,12 @@ impl LoreApp {
                                 progress: 0.0,
                                 message: format!("loading {}", spec.label),
                             });
-                            match lore_infer::LlamaServer::start(
+                            let options =
+                                server_options(spec, lore_infer::Mode::Embedding, &models_dir);
+                            match lore_infer::LlamaServer::start_with_options(
                                 &binary,
                                 &spec.path(&models_dir),
-                                None,
-                                lore_infer::Mode::Embedding,
+                                &options,
                             ) {
                                 Ok(server) => {
                                     match lore_extract::embed_book(
@@ -1100,7 +1131,7 @@ impl LoreApp {
                                         &store,
                                         &vault,
                                         &book,
-                                        spec.id,
+                                        &spec.id,
                                         &mut |progress, message| {
                                             let _ = tx.send(UiEvent::ModelJob {
                                                 run,
@@ -1397,8 +1428,7 @@ impl LoreApp {
             return;
         }
 
-        self.embedding_server = None;
-        self.embedding_model = None;
+        self.router = None;
 
         match Vault::open(&root) {
             Ok(vault) => match Store::open(vault.db_path()) {
@@ -1634,7 +1664,7 @@ impl LoreApp {
     /// selected when their download finishes, so nothing points at a file that
     /// is not on disk yet.
     pub(crate) fn setup_recommended(&mut self) {
-        let recommended = models::recommended_set(self.hardware.memory_mb());
+        let recommended = models::recommended_set(self.machine.memory_mb());
         let mut missing = 0usize;
         let mut bytes = 0u64;
 
@@ -1666,14 +1696,11 @@ impl LoreApp {
     }
 
     fn apply_selection(&mut self, spec: &lore_core::ModelSpec) {
-        models::select(&mut self.vault_config, spec.role, spec.id);
+        models::select(&mut self.vault_config, spec.role, &spec.id);
     }
 
     fn reset_model_servers(&mut self) {
-        self.embedding_server = None;
-        self.embedding_model = None;
-        self.reranker_server = None;
-        self.reranker_model = None;
+        self.router = None;
     }
 
     /// Run figure captioning for one book in the background.
@@ -1688,7 +1715,7 @@ impl LoreApp {
             return;
         }
 
-        let Some(spec) = models::by_id(&self.vault_config.caption_model) else {
+        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
             self.set_toast("Selected captioning model is not in the catalog", true);
             return;
         };
@@ -1709,14 +1736,15 @@ impl LoreApp {
             );
             return;
         }
-        let Some(mmproj) = spec.mmproj_path(&self.models_dir) else {
+        if spec.mmproj_path(&self.models_dir).is_none() {
             self.set_toast(format!("{} has no vision projector", spec.id), true);
             return;
-        };
+        }
         let Some(binary) = lore_infer::default_llama_server() else {
             self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
             return;
         };
+        let options = server_options(spec, lore_infer::Mode::Chat, &self.models_dir);
 
         let run = self.next_run;
         self.next_run += 1;
@@ -1739,20 +1767,16 @@ impl LoreApp {
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
                 let store = Store::open(&db).map_err(|error| error.to_string())?;
-                let server = lore_infer::LlamaServer::start(
-                    &binary,
-                    &model_path,
-                    Some(&mmproj),
-                    lore_infer::Mode::Chat,
-                )
-                .map_err(|error| error.to_string())?;
+                let server =
+                    lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
+                        .map_err(|error| error.to_string())?;
 
                 let outcome = lore_extract::enrich::caption_book(
                     &server,
                     &vault,
                     &store,
                     &book,
-                    spec.id,
+                    &spec.id,
                     force,
                     &mut |progress, message| {
                         let _ = tx.send(UiEvent::ModelJob {
@@ -1798,7 +1822,7 @@ impl LoreApp {
             self.set_toast("Build the catalog first", false);
             return;
         };
-        let Some(spec) = models::by_id(&self.vault_config.summarizer_model) else {
+        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
             self.set_toast("Selected summarizer is not in the catalog", true);
             return;
         };
@@ -1829,16 +1853,13 @@ impl LoreApp {
         let tx = self.tx.clone();
         let models_dir = self.models_dir.clone();
         let model_path = spec.path(&models_dir);
+        let options = server_options(spec, lore_infer::Mode::Chat, &models_dir);
 
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
-                let server = lore_infer::LlamaServer::start(
-                    &binary,
-                    &model_path,
-                    None,
-                    lore_infer::Mode::Chat,
-                )
-                .map_err(|error| error.to_string())?;
+                let server =
+                    lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
+                        .map_err(|error| error.to_string())?;
 
                 let mut catalog = catalog;
                 let written = lore_extract::enrich::synthesize_topics(
@@ -1882,7 +1903,7 @@ impl LoreApp {
             return;
         }
 
-        let Some(spec) = models::by_id(&self.vault_config.summarizer_model) else {
+        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
             self.set_toast("Selected summarizer is not in the catalog", true);
             return;
         };
@@ -1925,24 +1946,21 @@ impl LoreApp {
         let db = self.vault.db_path();
         let models_dir = self.models_dir.clone();
         let model_path = spec.path(&models_dir);
+        let options = server_options(spec, lore_infer::Mode::Chat, &models_dir);
 
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
                 let store = Store::open(&db).map_err(|error| error.to_string())?;
-                let server = lore_infer::LlamaServer::start(
-                    &binary,
-                    &model_path,
-                    None,
-                    lore_infer::Mode::Chat,
-                )
-                .map_err(|error| error.to_string())?;
+                let server =
+                    lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
+                        .map_err(|error| error.to_string())?;
 
                 let outcome = lore_extract::enrich::summarize_book(
                     &server,
                     &vault,
                     &store,
                     &book,
-                    spec.id,
+                    &spec.id,
                     force,
                     &mut |progress, message| {
                         let _ = tx.send(UiEvent::ModelJob {
@@ -1976,7 +1994,7 @@ impl LoreApp {
     }
 
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {
-        if self.downloads.contains_key(spec.id) {
+        if self.downloads.contains_key(&spec.id) {
             return;
         }
 
@@ -2058,17 +2076,9 @@ impl LoreApp {
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
         self.apply_selection(spec);
-        match spec.role {
-            ModelRole::Embedding => {
-                self.embedding_server = None;
-                self.embedding_model = None;
-            }
-            ModelRole::Reranker => {
-                self.reranker_server = None;
-                self.reranker_model = None;
-            }
-            _ => {}
-        }
+        // The router may still have the old model loaded; drop it and let the
+        // next request load the new selection.
+        self.router = None;
         match self.vault_config.save(&self.vault.config_path()) {
             Ok(()) => {
                 let note = if spec.role == ModelRole::Embedding {
@@ -2287,14 +2297,19 @@ impl LoreApp {
                             self.focus_search = true;
                         }
 
-                        pill(ui, self.hardware.backend(), theme::TEXT_MUTED, theme::PANEL);
+                        pill(
+                            ui,
+                            &self.machine.llama_cpp_build,
+                            theme::TEXT_MUTED,
+                            theme::PANEL,
+                        );
                     });
                 });
             });
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
-        let stats = self.store.stats().unwrap_or_default();
+        let stats = self.stats.clone();
 
         let running = self
             .jobs
@@ -2347,7 +2362,7 @@ impl LoreApp {
                         );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(widgets::truncate(&self.hardware.device_name(), 34))
+                            RichText::new(widgets::truncate(&self.machine.gpu, 34))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_SOFT),
                         );
@@ -2537,7 +2552,7 @@ impl LoreApp {
             });
 
         if confirmed {
-            if self.downloads.contains_key(spec.id) {
+            if self.downloads.contains_key(&spec.id) {
                 self.set_toast("Cancel the download before deleting it", true);
                 self.confirm_model_delete = None;
                 return;
@@ -2545,19 +2560,13 @@ impl LoreApp {
 
             // Windows cannot delete a file an open child process is using, so a
             // running server for this model is stopped first.
-            if self.embedding_model.as_deref() == Some(spec.id) {
-                self.embedding_server = None;
-                self.embedding_model = None;
-            }
-            if self.reranker_model.as_deref() == Some(spec.id) {
-                self.reranker_server = None;
-                self.reranker_model = None;
-            }
+            // Deleting any model invalidates the router's loaded set.
+            self.router = None;
 
             match spec.remove(&self.models_dir) {
                 Ok(()) => {
-                    self.downloads.remove(spec.id);
-                    self.select_after_download.remove(spec.id);
+                    self.downloads.remove(&spec.id);
+                    self.select_after_download.remove(&spec.id);
 
                     let was_selected = models::selected(&self.vault_config, spec.role) == spec.id;
                     let alternative = if was_selected {
@@ -2568,15 +2577,14 @@ impl LoreApp {
                                     && candidate.id != spec.id
                                     && candidate.installed(&self.models_dir)
                             })
-                            .max_by_key(|candidate| candidate.tier)
-                            .copied()
+                            .min_by_key(|candidate| candidate.memory_mb.typical_total)
                     } else {
                         None
                     };
 
                     let message = match alternative {
                         Some(pick) => {
-                            self.apply_selection(&pick);
+                            self.apply_selection(pick);
                             let _ = self.vault_config.save(&self.vault.config_path());
                             self.reset_model_servers();
                             format!(
@@ -2669,6 +2677,27 @@ impl LoreApp {
 
 impl eframe::App for LoreApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(message) = &self.fatal_error {
+            let message = message.clone();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.heading("Lore could not open its state");
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(message).size(theme::FONT_BODY));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(
+                            "Your books and their JSON files are untouched. Fix the folder or database path, then restart Lore.",
+                        )
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
+                    );
+                });
+            });
+            return;
+        }
+
         self.poll_events(ctx);
         self.reap_downloads();
         self.handle_dropped_files(ctx);

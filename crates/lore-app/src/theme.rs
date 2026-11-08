@@ -28,7 +28,6 @@ pub const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x77);
 pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xad, 0x2e);
 pub const RED: Color32 = Color32::from_rgb(0xf2, 0x5c, 0x5c);
 pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x7a, 0xfa);
-pub const BLUE: Color32 = Color32::from_rgb(0x74, 0xb3, 0xff);
 
 // Controls need a little more separation from the panel than cards do.
 pub const BUTTON_BG: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2b);
@@ -46,6 +45,16 @@ pub const FONT_BODY: f32 = 14.0;
 pub const FONT_SMALL: f32 = 13.0;
 pub const FONT_CAPTION: f32 = 12.0;
 pub const FONT_MICRO: f32 = 11.5;
+
+/// Three corner-radius tokens: small controls, cards and large panels.
+pub const RADIUS_SM: u8 = 8;
+pub const RADIUS_MD: u8 = 10;
+pub const RADIUS_LG: u8 = 13;
+
+/// A translucent tint of `color`, used for status backgrounds.
+pub fn tint(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();

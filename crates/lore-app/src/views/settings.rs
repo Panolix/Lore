@@ -15,7 +15,7 @@ impl LoreApp {
         let mut open_models = false;
         let mut setup_models = false;
 
-        let stats = self.store.stats().unwrap_or_default();
+        let stats = self.stats.clone();
         let section = self.settings_section;
         let height = (ctx.available_rect().height() - 120.0).max(320.0);
 
@@ -211,19 +211,17 @@ impl LoreApp {
                                                 widgets::section_label(ui, "Local models");
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "{} · {} · {}",
-                                                        self.hardware.device_name(),
-                                                        self.hardware.backend(),
-                                                        lore_core::models::human_bytes(
-                                                            self.hardware.memory_mb() * 1024 * 1024
-                                                        )
+                                                        "{} · {} · {} MiB budget",
+                                                        self.machine.gpu,
+                                                        self.machine.llama_cpp_build,
+                                                        self.machine.memory_mb()
                                                     ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT),
                                                 );
                                                 ui.label(
                                                     RichText::new(
-                                                        "Recommendations follow this machine's memory. Models run one at a time and stop when the stage ends.",
+                                                        "The catalog is chosen for the fixed machine profile in machine.toml. The embedding and reranker models stay loaded for the session; the helper and OCR models run on demand.",
                                                     )
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_MUTED),
@@ -231,7 +229,7 @@ impl LoreApp {
                                                 ui.add_space(10.0);
 
                                                 let models_dir = self.models_dir.clone();
-                                                let memory = self.hardware.memory_mb();
+                                                let memory = self.machine.memory_mb();
                                                 for role in lore_core::models::ModelRole::ALL {
                                                     let selected =
                                                         lore_core::models::selected(
@@ -291,8 +289,10 @@ impl LoreApp {
                                                                 }
                                                                 ui.label(
                                                                     RichText::new(
-                                                                        spec.map(|spec| spec.label)
-                                                                            .unwrap_or(selected),
+                                                                        spec.map(|spec| {
+                                                                            spec.label.as_str()
+                                                                        })
+                                                                        .unwrap_or(selected),
                                                                     )
                                                                     .size(theme::FONT_SMALL)
                                                                     .color(theme::TEXT),
@@ -341,22 +341,14 @@ impl LoreApp {
                                                             )
                                                         )
                                                     };
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new(label)
-                                                                    .size(theme::FONT_SMALL)
-                                                                    .color(theme::ON_ACCENT),
-                                                            )
-                                                            .fill(theme::ACCENT),
-                                                        )
-                                                        .clicked()
-                                                    {
+                                                    if widgets::primary_button(ui, label).clicked() {
                                                         setup_models = true;
                                                     }
-                                                    if ui
-                                                        .button("Open model manager")
-                                                        .clicked()
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        "Open model manager",
+                                                    )
+                                                    .clicked()
                                                     {
                                                         open_models = true;
                                                     }
@@ -425,8 +417,7 @@ impl LoreApp {
                                                             ui.label(
                                                                 RichText::new(format!(
                                                                     "{:.0}%",
-                                                                    self.vault_config.ui_scale
-                                                                        * 100.0
+                                                                    self.ui_scale * 100.0
                                                                 ))
                                                                 .size(theme::FONT_SMALL)
                                                                 .color(theme::TEXT_MUTED),
@@ -438,7 +429,7 @@ impl LoreApp {
                                                 let changed = ui
                                                     .add(
                                                         egui::Slider::new(
-                                                            &mut self.vault_config.ui_scale,
+                                                            &mut self.ui_scale,
                                                             1.0..=1.5,
                                                         )
                                                         .step_by(0.05)
@@ -446,10 +437,7 @@ impl LoreApp {
                                                     )
                                                     .changed();
                                                 if changed {
-                                                    theme::apply_scale(
-                                                        ctx,
-                                                        self.vault_config.ui_scale,
-                                                    );
+                                                    theme::apply_scale(ctx, self.ui_scale);
                                                     dirty = true;
                                                 }
 
@@ -505,16 +493,12 @@ impl LoreApp {
                                                 kv(ui, "Extraction", "PyMuPDF via Python sidecar");
                                                 kv(ui, "Store", "SQLite · rebuildable cache");
                                                 kv(ui, "Search", "Keyword + semantic · reranked");
-                                                kv(
-                                                    ui,
-                                                    "GPU",
-                                                    &self.hardware.device_name(),
-                                                );
-                                                kv(ui, "Backend", self.hardware.backend());
+                                                kv(ui, "GPU", &self.machine.gpu);
+                                                kv(ui, "Backend", &self.machine.llama_cpp_build);
                                                 ui.add_space(12.0);
                                                 ui.label(
                                                     RichText::new(
-                                                        "All processing runs locally. Models start only for the stage that needs them and stop afterwards.",
+                                                        "All processing runs locally. The embedding and reranker stay loaded for the session; helper and OCR models run on demand.",
                                                     )
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
@@ -598,6 +582,9 @@ impl LoreApp {
         }
 
         if dirty {
+            let mut app_config = lore_core::AppConfig::load();
+            app_config.ui_scale = self.ui_scale;
+            let _ = app_config.save();
             match self.vault_config.save(&self.vault.config_path()) {
                 Ok(()) => self.set_toast("Settings saved", false),
                 Err(error) => self.set_toast(error.to_string(), true),

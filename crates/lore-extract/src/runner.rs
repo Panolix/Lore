@@ -1,8 +1,10 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use crate::event::ExtractEvent;
 
@@ -33,6 +35,8 @@ pub enum SidecarError {
 #[derive(Debug, Clone)]
 pub struct ExtractOptions {
     pub dpi: u32,
+    /// OCR is rendered separately; Tesseract wants 300 dpi or more.
+    pub ocr_dpi: u32,
     pub render_pages: bool,
     pub figures: bool,
 }
@@ -41,6 +45,7 @@ impl Default for ExtractOptions {
     fn default() -> Self {
         Self {
             dpi: 140,
+            ocr_dpi: 300,
             render_pages: true,
             figures: true,
         }
@@ -170,6 +175,8 @@ impl Sidecar {
             .arg(out)
             .arg("--dpi")
             .arg(opts.dpi.to_string())
+            .arg("--ocr-dpi")
+            .arg(opts.ocr_dpi.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -208,11 +215,23 @@ impl Sidecar {
             }
         });
 
+        // Read stdout on a thread so a hung PDF or Tesseract cannot block the
+        // pipeline forever waiting for the next JSON line.
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
         Ok(ExtractProcess {
             child,
-            reader: BufReader::new(stdout),
+            rx,
             stderr_tail: tail,
             finished: false,
+            timed_out: false,
         })
     }
 
@@ -225,20 +244,19 @@ impl Sidecar {
 
 pub struct ExtractProcess {
     child: Child,
-    reader: BufReader<ChildStdout>,
+    rx: Receiver<String>,
     stderr_tail: Arc<Mutex<String>>,
     finished: bool,
+    timed_out: bool,
 }
 
 impl ExtractProcess {
-    /// Next protocol event, skipping blank or non-JSON lines.
+    /// Next protocol event, skipping blank or non-JSON lines. A sidecar that
+    /// prints nothing for three minutes is killed so the job cannot hang.
     pub fn next_event(&mut self) -> Option<ExtractEvent> {
-        let mut line = String::new();
         loop {
-            line.clear();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return None,
-                Ok(_) => {
+            match self.rx.recv_timeout(Duration::from_secs(180)) {
+                Ok(line) => {
                     if line.trim().is_empty() {
                         continue;
                     }
@@ -246,9 +264,20 @@ impl ExtractProcess {
                         return Some(event);
                     }
                 }
-                Err(_) => return None,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.timed_out = true;
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    self.finished = true;
+                    return None;
+                }
+                Err(RecvTimeoutError::Disconnected) => return None,
             }
         }
+    }
+
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     pub fn stderr_tail(&self) -> String {
@@ -290,14 +319,19 @@ fn candidate_dirs() -> Vec<PathBuf> {
         }
     }
 
-    if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
-        dirs.push(PathBuf::from(manifest).join("../../sidecar"));
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("sidecar"));
-        if let Some(parent) = cwd.parent() {
-            dirs.push(parent.join("sidecar"));
+    // Development builds may run from the repository. Release builds must not
+    // execute code from the current directory: opening Lore inside an
+    // untrusted folder would otherwise run that folder's sidecar.
+    #[cfg(debug_assertions)]
+    {
+        if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
+            dirs.push(PathBuf::from(manifest).join("../../sidecar"));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            dirs.push(cwd.join("sidecar"));
+            if let Some(parent) = cwd.parent() {
+                dirs.push(parent.join("sidecar"));
+            }
         }
     }
 

@@ -1,5 +1,6 @@
-//! Lore domain: vault layout, SQLite state, configuration, hardware detection.
+//! Lore domain: vault layout, SQLite state, configuration and machine profile.
 
+pub mod bookfile;
 pub mod catalog;
 pub mod chunk;
 pub mod config;
@@ -7,33 +8,49 @@ pub mod corrections;
 pub mod db;
 pub mod error;
 pub mod eval;
-pub mod hardware;
+pub mod export;
+pub mod fsutil;
+pub mod machine;
 pub mod model;
 pub mod models;
 pub mod rerank;
+pub mod rescan;
 pub mod revision;
 pub mod summaries;
 pub mod vault;
 
+pub use bookfile::{
+    BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
+    read_book_file, write_book_file,
+};
 pub use catalog::{
     Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, TopicRef,
     apply_overrides, build as build_catalog, carry_over_synthesis, chapters_from_chunks,
     read_catalog, read_overrides, render_markdown, write_catalog, write_overrides,
 };
 pub use chunk::{
-    Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, read_chunks, read_structure,
+    Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book, content_hash,
+    read_blocks, read_chunks,
 };
 pub use config::{AppConfig, VaultConfig};
 pub use corrections::{
     ApplyReport, Correction, CorrectionConflict, CorrectionOp, apply_corrections, load_corrections,
     new_correction, text_hash, upsert_correction, write_corrections,
 };
-pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Store};
+pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Stats, Store};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
-pub use hardware::{Gpu, Hardware};
+pub use export::{
+    BUNDLE_SCHEMA_VERSION, ExportOptions, ExportReport, ExportTarget, ImportReport, Manifest,
+    export, import,
+};
+pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
+pub use machine::{MachineProfile, machine_path};
 pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
-pub use models::{ModelRole, ModelSpec, catalog, default_models_dir, recommended_set};
+pub use models::{
+    ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
+};
+pub use rescan::{RescanReport, rescan, scope_figures};
 pub use revision::Revision;
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,

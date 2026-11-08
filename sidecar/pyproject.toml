@@ -1,6 +1,6 @@
 [project]
 name = "lore-extract"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lore extraction sidecar: PDF to Markdown, page images and per-page stats"
 requires-python = ">=3.10"
-dependencies = ["pymupdf>=1.24"]
+dependencies = ["pymupdf==2.1"]

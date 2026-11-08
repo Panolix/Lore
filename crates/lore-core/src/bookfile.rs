@@ -1,0 +1,259 @@
+//! `vault.json` and per-book `book.json`: the master copy of everything a
+//! consumer needs. SQLite is a rebuildable cache; losing `.lore/` must never
+//! lose the library list, metadata, tags or citations.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::model::{Book, BookStatus, now};
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultFile {
+    pub schema_version: u32,
+    pub vault_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub app_version: String,
+}
+
+impl VaultFile {
+    pub fn new(app_version: impl Into<String>) -> Self {
+        let stamp = now();
+        Self {
+            schema_version: SCHEMA_VERSION,
+            vault_id: format!("vault-{}", &crate::chunk::content_hash(&stamp)[..12]),
+            created_at: stamp.clone(),
+            updated_at: stamp,
+            app_version: app_version.into(),
+        }
+    }
+}
+
+/// Load `vault.json`, creating it on first use. The file is deliberately small:
+/// it identifies the vault and records the schema version, not the books.
+pub fn ensure_vault_file(root: &Path, app_version: &str) -> Result<VaultFile> {
+    let path = root.join("vault.json");
+    if path.is_file()
+        && let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(file) = serde_json::from_str::<VaultFile>(&text)
+    {
+        return Ok(file);
+    }
+
+    let file = VaultFile::new(app_version);
+    crate::fsutil::write_json_atomic(&path, &file)?;
+    Ok(file)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BookCounts {
+    #[serde(default)]
+    pub chunks: usize,
+    #[serde(default)]
+    pub figures: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookFile {
+    pub schema_version: u32,
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub grade: Option<u8>,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub material_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source_sha256: String,
+    #[serde(default)]
+    pub source_file: String,
+    #[serde(default)]
+    pub page_count: u32,
+    #[serde(default)]
+    pub char_count: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub pipeline_version: String,
+    #[serde(default)]
+    pub counts: BookCounts,
+}
+
+impl BookFile {
+    pub fn from_book(book: &Book, pipeline_version: &str) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            slug: book.slug.clone(),
+            title: book.title.clone(),
+            author: book.author.clone(),
+            subject: book.subject.clone(),
+            grade: book.grade,
+            language: book.language.clone(),
+            material_type: book.material_type.clone(),
+            tags: book.tags.clone(),
+            source_sha256: book.source_sha256.clone(),
+            source_file: "source.pdf".to_string(),
+            page_count: book.page_count,
+            char_count: book.char_count,
+            status: book.status.as_str().to_string(),
+            added_at: book.added_at.clone(),
+            updated_at: now(),
+            pipeline_version: pipeline_version.to_string(),
+            counts: BookCounts {
+                chunks: book.chunk_count,
+                figures: book.figure_count,
+            },
+        }
+    }
+
+    pub fn to_book(&self) -> Book {
+        let mut book = Book::new(
+            self.slug.clone(),
+            self.title.clone(),
+            self.author.clone(),
+            self.subject.clone(),
+            self.grade,
+            self.language.clone(),
+            self.source_sha256.clone(),
+        );
+        book.material_type = if self.material_type.is_empty() {
+            "book".to_string()
+        } else {
+            self.material_type.clone()
+        };
+        book.tags = self.tags.clone();
+        book.page_count = self.page_count;
+        book.char_count = self.char_count;
+        book.status = self.status.parse().unwrap_or(BookStatus::Extracted);
+        book.added_at = self.added_at.clone();
+        book.updated_at = self.updated_at.clone();
+        book.chunk_count = self.counts.chunks;
+        book.figure_count = self.counts.figures;
+        book
+    }
+}
+
+pub fn book_file_path(book_dir: &Path) -> std::path::PathBuf {
+    book_dir.join("book.json")
+}
+
+pub fn read_book_file(book_dir: &Path) -> Result<Option<BookFile>> {
+    let path = book_file_path(book_dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path)?;
+    Ok(Some(serde_json::from_str(&text)?))
+}
+
+pub fn write_book_file(book_dir: &Path, book: &Book, pipeline_version: &str) -> Result<()> {
+    let file = BookFile::from_book(book, pipeline_version);
+    crate::fsutil::write_json_atomic(&book_file_path(book_dir), &file)
+}
+
+/// Legacy vaults only had `meta.json` from the sidecar. Build a minimal
+/// `book.json` from it so a rescan can adopt them.
+pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
+    let meta_path = book_dir.join("meta.json");
+    let text = std::fs::read_to_string(meta_path).ok()?;
+    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let slug = book_dir.file_name()?.to_str()?.to_string();
+    let title = meta
+        .get("title")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&slug)
+        .to_string();
+
+    Some(BookFile {
+        schema_version: SCHEMA_VERSION,
+        slug,
+        title,
+        author: meta
+            .get("author")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        subject: String::new(),
+        grade: None,
+        language: String::new(),
+        material_type: "book".to_string(),
+        tags: Vec::new(),
+        source_sha256: meta
+            .get("source_sha256")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        source_file: meta
+            .get("source")
+            .and_then(|value| value.as_str())
+            .unwrap_or("source.pdf")
+            .to_string(),
+        page_count: meta
+            .get("pages")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as u32,
+        char_count: meta
+            .get("chars")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0),
+        status: "extracted".to_string(),
+        added_at: now(),
+        updated_at: now(),
+        pipeline_version: meta
+            .get("extractor")
+            .and_then(|value| value.as_str())
+            .unwrap_or("legacy")
+            .to_string(),
+        counts: BookCounts::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn book_file_roundtrips_metadata() {
+        let dir = std::env::temp_dir().join(format!("lore-bookfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut book = Book::new(
+            "geschichte-7",
+            "Geschichte 7",
+            None,
+            "Geschichte",
+            Some(7),
+            "de",
+            "abc",
+        );
+        book.tags = vec!["GY-GE-7-LB2".into()];
+        book.status = BookStatus::Ready;
+        book.chunk_count = 42;
+        book.figure_count = 3;
+
+        write_book_file(&dir, &book, "test").unwrap();
+        let back = read_book_file(&dir).unwrap().unwrap();
+        assert_eq!(back.slug, "geschichte-7");
+        assert_eq!(back.grade, Some(7));
+        assert_eq!(back.tags, vec!["GY-GE-7-LB2"]);
+        assert_eq!(back.counts.chunks, 42);
+        assert_eq!(back.to_book().status, BookStatus::Ready);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

@@ -49,11 +49,16 @@ impl LoreApp {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = self.sidecar.available();
-                        let response = ui.add_enabled(
-                            can_add,
-                            egui::Button::new(RichText::new("+").size(15.0))
-                                .min_size(Vec2::new(32.0, 28.0)),
-                        );
+                        let response = ui.add_enabled(can_add, {
+                            let mut button = egui::Button::new(
+                                RichText::new("+")
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::TEXT),
+                            )
+                            .min_size(Vec2::new(32.0, 28.0));
+                            button = button.fill(theme::PANEL);
+                            button
+                        });
                         if response.clicked() {
                             add = true;
                         }
@@ -129,7 +134,7 @@ impl LoreApp {
     }
 
     fn library_overview(&mut self, ui: &mut egui::Ui) {
-        let stats = self.store.stats().unwrap_or_default();
+        let stats = self.stats.clone();
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -403,7 +408,7 @@ impl LoreApp {
                     ui,
                     "2",
                     "Index",
-                    "Sections become 300–800 word passages that keep exercises intact.",
+                    "Sections become passages of about 400 words (2,600 characters) that keep exercises intact.",
                 );
                 step(
                     ui,
@@ -414,14 +419,11 @@ impl LoreApp {
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Open search").clicked() {
+                if widgets::secondary_button(ui, "Open search").clicked() {
                     self.screen = Screen::Search;
                     self.focus_search = true;
                 }
-                if ui.button("Run a job").clicked() {
-                    self.screen = Screen::Jobs;
-                }
-                if ui.button("Settings").clicked() {
+                if widgets::secondary_button(ui, "Settings").clicked() {
                     self.screen = Screen::Settings;
                 }
             });

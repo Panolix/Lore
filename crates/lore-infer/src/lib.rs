@@ -3,4 +3,4 @@
 
 pub mod server;
 
-pub use server::{InferError, LlamaServer, Mode, default_llama_server};
+pub use server::{InferError, LlamaServer, Mode, Router, ServerOptions, default_llama_server};

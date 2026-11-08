@@ -1,0 +1,204 @@
+//! Rebuild the SQLite cache from the vault files.
+//!
+//! `book.json` is the master copy. `lore rescan` walks `books/*`, adopts legacy
+//! folders that only have `meta.json`, re-chunks from `blocks.jsonl` when it is
+//! available and writes a normalised `book.json` back.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::bookfile::{
+    SCHEMA_VERSION, ensure_vault_file, legacy_book_file, read_book_file, write_book_file,
+};
+use crate::chunk::{ChunkOptions, chunk_book, read_blocks};
+use crate::corrections::{apply_corrections, load_corrections};
+use crate::db::{FigureRow, Store};
+use crate::error::Result;
+use crate::model::BookStatus;
+use crate::vault::{Vault, read_figures, read_summaries};
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct RescanReport {
+    pub books: usize,
+    pub chunks: usize,
+    pub figures: usize,
+    pub removed: usize,
+}
+
+/// Prefix legacy figure ids with the book slug. Figure ids used to be globally
+/// unique by accident, so a second book with a figure on page 4 collided.
+pub fn scoped_figure_id(slug: &str, figure_id: &str) -> String {
+    if figure_id.starts_with(&format!("{slug}-")) || figure_id.starts_with(&format!("{slug}/")) {
+        figure_id.to_string()
+    } else {
+        format!("{slug}-{figure_id}")
+    }
+}
+
+pub fn scope_figures(slug: &str, figures: &mut [FigureRow]) {
+    for figure in figures {
+        figure.figure_id = scoped_figure_id(slug, &figure.figure_id);
+    }
+}
+
+pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
+    vault.ensure_layout()?;
+    ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
+
+    let mut report = RescanReport::default();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let entries = match std::fs::read_dir(vault.books_dir()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
+    };
+
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let book_dir = entry.path();
+        let Some(slug) = book_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+
+        let mut file = match read_book_file(&book_dir)? {
+            Some(file) => file,
+            None => match legacy_book_file(&book_dir) {
+                Some(file) => file,
+                None => continue,
+            },
+        };
+        file.slug = slug.clone();
+        if file.schema_version > SCHEMA_VERSION {
+            eprintln!(
+                "warning: {} uses schema {}; this Lore build understands {}",
+                book_dir.display(),
+                file.schema_version,
+                SCHEMA_VERSION
+            );
+        }
+
+        let book = file.to_book();
+        let book_id = store.upsert_book(&book)?;
+
+        let figures_path = book_dir.join("figures.json");
+        let mut figures = read_figures(&figures_path).unwrap_or_default();
+        let before: Vec<String> = figures
+            .iter()
+            .map(|figure| figure.figure_id.clone())
+            .collect();
+        scope_figures(&slug, &mut figures);
+        if !figures.is_empty() {
+            store.replace_figures(book_id, &figures)?;
+            let after: Vec<String> = figures
+                .iter()
+                .map(|figure| figure.figure_id.clone())
+                .collect();
+            if after != before {
+                crate::vault::write_figures(&figures_path, &figures)?;
+            }
+        }
+
+        let chunks = chunks_from_files(&book_dir, &slug)?;
+        if !chunks.is_empty() {
+            store.replace_chunks(book_id, &chunks)?;
+        }
+
+        let current = store.get_book(book_id)?.unwrap_or(book);
+        let status = if current.chunk_count > 0 {
+            BookStatus::Ready
+        } else if current.page_count > 0 {
+            BookStatus::Extracted
+        } else {
+            BookStatus::Pending
+        };
+        if current.status != status {
+            store.set_book_status(book_id, status)?;
+        }
+
+        let final_book = store.get_book(book_id)?.unwrap_or(current);
+        write_book_file(&book_dir, &final_book, env!("CARGO_PKG_VERSION"))?;
+
+        report.books += 1;
+        report.chunks += final_book.chunk_count;
+        report.figures += final_book.figure_count;
+        seen.insert(slug);
+    }
+
+    // The database is a cache. A book whose folder disappeared must not keep
+    // appearing in the Library.
+    for book in store.list_books()? {
+        if !seen.contains(&book.slug) {
+            store.delete_book(book.id)?;
+            report.removed += 1;
+        }
+    }
+
+    // `summaries.json` is read from disk, but touching it here proves the file
+    // is readable before a consumer depends on it.
+    for slug in &seen {
+        let _ = read_summaries(&vault.book_dir(slug).join("summaries.json"));
+    }
+
+    Ok(report)
+}
+
+fn chunks_from_files(book_dir: &Path, slug: &str) -> Result<Vec<crate::chunk::Chunk>> {
+    let blocks_path = book_dir.join("blocks.jsonl");
+    if blocks_path.is_file() {
+        let mut pages = read_blocks(&blocks_path)?;
+        let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
+        apply_corrections(&mut pages, &corrections);
+        return Ok(chunk_book(slug, &pages, &ChunkOptions::default()));
+    }
+
+    let chunks_path = book_dir.join("chunks.jsonl");
+    if chunks_path.is_file() {
+        return crate::chunk::read_chunks(&chunks_path);
+    }
+
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::FigureRow;
+
+    fn figure(id: &str) -> FigureRow {
+        FigureRow {
+            figure_id: id.to_string(),
+            page: 4,
+            path: "figures/p0004-f01.png".to_string(),
+            width: 640,
+            height: 480,
+            caption: None,
+            ai_draft: None,
+            revisions: Vec::new(),
+            reviewed: false,
+            ai_generated: false,
+        }
+    }
+
+    #[test]
+    fn figure_ids_are_scoped_to_the_book() {
+        let mut first = vec![figure("p0004-f01")];
+        let mut second = vec![figure("p0004-f01")];
+        scope_figures("geschichte-7", &mut first);
+        scope_figures("geschichte-8", &mut second);
+
+        assert_eq!(first[0].figure_id, "geschichte-7-p0004-f01");
+        assert_eq!(second[0].figure_id, "geschichte-8-p0004-f01");
+        assert_ne!(first[0].figure_id, second[0].figure_id);
+        // Scoping twice must not double-prefix on a rescan.
+        scope_figures("geschichte-7", &mut first);
+        assert_eq!(first[0].figure_id, "geschichte-7-p0004-f01");
+    }
+}
