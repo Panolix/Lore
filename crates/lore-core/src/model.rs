@@ -211,6 +211,9 @@ pub struct Book {
     pub material_type: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Saved per-book override; absent means use the vault's extractor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extractor: Option<crate::config::Extractor>,
     pub source_sha256: String,
     pub page_count: u32,
     pub char_count: u64,
@@ -245,6 +248,7 @@ impl Book {
             language: language.into(),
             material_type: "book".to_string(),
             tags: Vec::new(),
+            extractor: None,
             source_sha256: source_sha256.into(),
             page_count: 0,
             char_count: 0,

@@ -758,14 +758,15 @@ mod tests {
     }
 
     #[test]
-    fn bundle_roundtrip_keeps_units_and_tags() {
+    fn bundle_roundtrip_keeps_units_tags_and_extractor() {
         let base = std::env::temp_dir().join(format!("lore-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 
         let vault = Vault::open(base.join("vault")).unwrap();
         let store = Store::open(vault.db_path()).unwrap();
-        let book = sample_book();
+        let mut book = sample_book();
+        book.extractor = Some(crate::config::Extractor::Pymupdf);
         let id = store.upsert_book(&book).unwrap();
         let chunk = Chunk {
             chunk_id: "math6-test".into(),
@@ -852,6 +853,14 @@ mod tests {
         assert_eq!(imported.books, 1);
         let book = store2.find_by_slug("math6").unwrap().unwrap();
         assert_eq!(book.tags, vec!["grade 6".to_string(), "brüche".to_string()]);
+        assert_eq!(book.extractor, Some(crate::config::Extractor::Pymupdf));
+        assert_eq!(
+            read_book_file(&vault2.book_dir("math6"))
+                .unwrap()
+                .unwrap()
+                .extractor,
+            book.extractor
+        );
         assert_eq!(store2.chunk_count(book.id).unwrap(), 1);
         let structure = crate::structure::read_structure(&crate::structure::structure_path(
             &vault2.book_dir("math6"),

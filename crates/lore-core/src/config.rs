@@ -3,6 +3,51 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::fsutil::write_text_atomic;
 
+/// A saved backend choice. `None` on a book means inherit the vault setting;
+/// `Some(Auto)` instead uses availability regardless of the vault setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Extractor {
+    Auto,
+    Pymupdf,
+    Docling,
+}
+
+impl Extractor {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Pymupdf, Self::Docling];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Pymupdf => "pymupdf",
+            Self::Docling => "docling",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Docling when installed)",
+            Self::Pymupdf => "PyMuPDF + Tesseract",
+            Self::Docling => "Docling",
+        }
+    }
+}
+
+impl std::str::FromStr for Extractor {
+    type Err = crate::error::CoreError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "pymupdf" => Ok(Self::Pymupdf),
+            "docling" => Ok(Self::Docling),
+            _ => Err(crate::error::CoreError::msg(format!(
+                "unknown extractor '{value}'; expected auto, pymupdf or docling"
+            ))),
+        }
+    }
+}
+
 /// Per-machine settings: which vault is open and how the window is scaled.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

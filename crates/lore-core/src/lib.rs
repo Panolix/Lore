@@ -34,20 +34,21 @@ pub use bookfile::{
 };
 pub use catalog::{
     Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, TopicRef,
-    apply_overrides, build as build_catalog, carry_over_synthesis, chapters_from_chunks,
-    read_catalog, read_overrides, render_markdown, write_catalog, write_overrides,
+    apply_overrides, build as build_catalog, build_with_control as build_catalog_with_control,
+    carry_over_synthesis, chapters_from_chunks, read_catalog, read_overrides, render_markdown,
+    write_catalog, write_overrides,
 };
 pub use chunk::{
     Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book, content_hash,
     read_blocks, read_chunks,
 };
-pub use config::{AppConfig, VaultConfig};
+pub use config::{AppConfig, Extractor, VaultConfig};
 pub use corrections::{
     ApplyReport, Correction, CorrectionConflict, CorrectionOp, apply_corrections, load_corrections,
     new_correction, text_hash, upsert_correction, write_corrections,
 };
 pub use curriculum::{
-    Curriculum, CurriculumNode, TagFile, TagSuggestion, approve_tag, curriculum_dir,
+    Curriculum, CurriculumNode, TagEvidence, TagFile, TagSuggestion, approve_tag, curriculum_dir,
     decide as decide_tag, flatten as flatten_curriculum, list_curricula, load_curriculum,
     save_curriculum, suggest as suggest_tags, suggest_for_book,
 };

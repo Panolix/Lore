@@ -182,6 +182,7 @@ impl LoreApp {
             DetailAction::Delete => self.confirm_delete = Some(book.id),
             DetailAction::Reextract => self.reingest_book(&book),
             DetailAction::SuggestTags => self.suggest_tags(&book),
+            DetailAction::SuggestSemanticTags => self.request_semantic_tags(&book),
             DetailAction::AssistMetadata => self.start_metadata_assist(book.clone()),
             DetailAction::None => {}
         }
@@ -241,6 +242,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                 |ui| {
                     ui.set_min_width(190.0);
                     if ui.button("Edit details").clicked() {
+                        detail.extractor = book.extractor;
                         detail.editing = true;
                         ui.close();
                     }
@@ -248,8 +250,12 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                         *action = DetailAction::AssistMetadata;
                         ui.close();
                     }
-                    if ui.button("Suggest tags").clicked() {
+                    if ui.button("Suggest tags (headings only)").clicked() {
                         *action = DetailAction::SuggestTags;
+                        ui.close();
+                    }
+                    if ui.button("Find semantic tags (model)").clicked() {
+                        *action = DetailAction::SuggestSemanticTags;
                         ui.close();
                     }
                     if ui.button("Open folder").clicked() {
@@ -258,7 +264,7 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                     }
                     if ui
                         .button("Re-extract with current settings")
-                        .on_hover_text("Runs OCR again with the installed languages and DPI")
+                        .on_hover_text("Uses the saved book extractor, or the vault default, with current languages and DPI")
                         .clicked()
                     {
                         *action = DetailAction::Reextract;
@@ -936,6 +942,21 @@ fn fit(actual: Vec2, slot: Vec2) -> Vec2 {
     actual * (slot.x / actual.x).min(slot.y / actual.y)
 }
 
+fn extractor_selector(ui: &mut Ui, extractor: &mut Option<lore_core::Extractor>) {
+    egui::ComboBox::from_id_salt("book-extractor")
+        .selected_text(
+            extractor
+                .map(lore_core::Extractor::label)
+                .unwrap_or("Use vault default"),
+        )
+        .show_ui(ui, |ui| {
+            ui.selectable_value(extractor, None, "Use vault default");
+            for value in lore_core::Extractor::ALL {
+                ui.selectable_value(extractor, Some(value), value.label());
+            }
+        });
+}
+
 fn metadata_modal(
     app: &mut LoreApp,
     ctx: &egui::Context,
@@ -1009,8 +1030,25 @@ fn metadata_modal(
                     );
                     ui.add(egui::TextEdit::singleline(&mut detail.language).desired_width(60.0));
                     ui.end_row();
+
+                    ui.label(
+                        RichText::new("Extractor")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    extractor_selector(ui, &mut detail.extractor);
+                    ui.end_row();
                 });
 
+            ui.add_space(theme::SPACE_SM);
+            ui.label(
+                RichText::new(format!(
+                    "Vault default: {}. Applies on the next re-extract; saving does not run OCR.",
+                    app.vault_config.extractor,
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+            );
             if !detail.tags.is_empty() {
                 ui.add_space(8.0);
                 ui.label(
@@ -1047,23 +1085,31 @@ fn metadata_modal(
 
     if save {
         let grade = detail.grade.trim().parse::<u8>().ok();
-        match app.store.update_book_meta(
-            book.id,
-            detail.title.trim(),
-            detail.subject.trim(),
-            grade,
-            detail.language.trim(),
-            &detail.material_type,
-            &detail.tags,
-        ) {
+        let result = app
+            .store
+            .update_book_meta(
+                book.id,
+                detail.title.trim(),
+                detail.subject.trim(),
+                grade,
+                detail.language.trim(),
+                &detail.material_type,
+                &detail.tags,
+            )
+            .and_then(|_| app.store.set_book_extractor(book.id, detail.extractor))
+            .and_then(|_| {
+                let updated = app
+                    .store
+                    .get_book(book.id)?
+                    .ok_or_else(|| lore_core::CoreError::msg("Material no longer exists"))?;
+                lore_core::write_book_file(
+                    &app.vault.book_dir(&book.slug),
+                    &updated,
+                    env!("CARGO_PKG_VERSION"),
+                )
+            });
+        match result {
             Ok(()) => {
-                if let Ok(Some(updated)) = app.store.get_book(book.id) {
-                    let _ = lore_core::write_book_file(
-                        &app.vault.book_dir(&book.slug),
-                        &updated,
-                        env!("CARGO_PKG_VERSION"),
-                    );
-                }
                 app.set_toast("Metadata saved", false);
                 return true;
             }
@@ -1312,5 +1358,44 @@ fn figure_modal(
 
     if !open {
         detail.open_figure = None;
+    }
+}
+
+#[cfg(test)]
+mod extractor_tests {
+    use super::extractor_selector;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use lore_core::Extractor;
+
+    #[test]
+    fn select_each_backend_and_restore_vault_default() {
+        let mut harness = Harness::new_ui_state(extractor_selector, None);
+        for choice in Extractor::ALL {
+            let current = harness
+                .state()
+                .map(Extractor::label)
+                .unwrap_or("Use vault default");
+            harness.get_by_value(current).click();
+            harness.run();
+            harness.get_by_label(choice.label()).click();
+            harness.run();
+            assert_eq!(*harness.state(), Some(choice));
+        }
+        harness
+            .get_by_value(harness.state().unwrap().label())
+            .click();
+        harness.run();
+        harness.get_by_label("Use vault default").click();
+        harness.run();
+        assert_eq!(*harness.state(), None);
+    }
+
+    #[test]
+    fn rendering_saved_choice_does_not_change_it() {
+        for choice in [None, Some(Extractor::Docling), Some(Extractor::Pymupdf)] {
+            let mut harness = Harness::new_ui_state(extractor_selector, choice);
+            harness.run();
+            assert_eq!(*harness.state(), choice);
+        }
     }
 }

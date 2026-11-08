@@ -9,6 +9,7 @@ use crate::widgets::{self, badge, kind_style, pill};
 
 impl LoreApp {
     pub(crate) fn search_view(&mut self, ctx: &egui::Context) {
+        let previous_input = self.search.input();
         let mut run = false;
         let mut copy: Option<String> = None;
         let mut selected = self.search.selected;
@@ -30,9 +31,15 @@ impl LoreApp {
                     |ui| {
                         if !self.search.query.is_empty() {
                             ui.label(
-                                RichText::new(format!("{} results", self.search.hits.len()))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_SOFT),
+                                RichText::new(if self.search.pending.is_some() {
+                                    "Searching…".into()
+                                } else if self.search.submitted.is_none() {
+                                    "Ready to search".into()
+                                } else {
+                                    format!("{} results", self.search.hits.len())
+                                })
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_SOFT),
                             );
                         }
                     },
@@ -42,12 +49,7 @@ impl LoreApp {
 
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 116.0).clamp(220.0, 780.0);
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.search.query)
-                            .hint_text("Brüche mit gemeinsamem Nenner…")
-                            .desired_width(width)
-                            .margin(Vec2::new(10.0, 8.0)),
-                    );
+                    let response = query_edit(ui, &mut self.search.query, width);
                     if self.focus_search {
                         response.request_focus();
                         self.focus_search = false;
@@ -133,11 +135,7 @@ impl LoreApp {
 
                 ui.add_space(8.0);
 
-                let has_embeddings = self
-                    .store
-                    .stats()
-                    .map(|stats| stats.embeddings > 0)
-                    .unwrap_or(false);
+                let has_embeddings = self.stats.embeddings > 0;
 
                 let reranker_installed =
                     lore_core::models::by_id(&self.vault_config.reranker_model)
@@ -172,8 +170,12 @@ impl LoreApp {
 
                     let detail = if !has_embeddings {
                         "Add an embedding model in Models to enable semantic search"
-                    } else if self.search.rerank {
+                    } else if self.search.hybrid && self.search.rerank {
                         "Keyword + semantic search, then reranked"
+                    } else if self.search.rerank {
+                        "Keyword search, then reranked"
+                    } else if !self.search.hybrid {
+                        "Keyword search"
                     } else {
                         "Keyword + semantic search"
                     };
@@ -186,6 +188,10 @@ impl LoreApp {
 
                 ui.add_space(12.0);
 
+                if self.search.input() != previous_input {
+                    self.invalidate_search();
+                    selected = None;
+                }
                 if run {
                     self.run_search();
                     selected = self.search.selected;
@@ -201,6 +207,21 @@ impl LoreApp {
                 }
 
                 if self.search.hits.is_empty() {
+                    if self.search.pending.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Searching · models load in the background when needed");
+                        });
+                        return;
+                    }
+                    if self.search.submitted.is_none() {
+                        widgets::empty_state(
+                            ui,
+                            "Ready to search",
+                            "Press Enter or Search to find passages.",
+                        );
+                        return;
+                    }
                     widgets::empty_state(
                         ui,
                         "No matches",
@@ -261,6 +282,45 @@ impl LoreApp {
             self.set_toast("Copied to clipboard", false);
         }
     }
+}
+
+/// egui 0.33's TextEdit exposes a native value but does not handle SetValue.
+/// Keep accessibility edits on the same invalidation path as typed input.
+fn query_edit(ui: &mut Ui, query: &mut String, width: f32) -> egui::Response {
+    use egui::accesskit::{Action, ActionData};
+    let mut response = ui.add(
+        egui::TextEdit::singleline(query)
+            .id_salt("search-query")
+            .hint_text("Brüche mit gemeinsamem Nenner…")
+            .desired_width(width)
+            .margin(Vec2::new(10.0, 8.0)),
+    );
+    if response.enabled() {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.add_action(Action::SetValue));
+    }
+    let mut value = None;
+    ui.input_mut(|input| {
+        input.consume_accesskit_action_requests(response.id, |request| {
+            if request.action != Action::SetValue {
+                return false;
+            }
+            if response.enabled()
+                && let Some(ActionData::Value(text)) = &request.data
+            {
+                value = Some(text.replace(['\r', '\n'], " "));
+            }
+            true
+        })
+    });
+    if let Some(value) = value
+        && *query != value
+    {
+        *query = value;
+        response.mark_changed();
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
@@ -501,4 +561,89 @@ fn clean_snippet(snippet: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::query_edit;
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    fn set_value(harness: &Harness<'_, String>, target: NodeId, data: ActionData) {
+        harness.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target,
+            data: Some(data),
+        }));
+    }
+
+    #[test]
+    fn accessible_query_value_replaces_text_and_keeps_a_single_line() {
+        let mut harness = Harness::new_ui_state(
+            |ui, text| {
+                query_edit(ui, text, 300.0);
+            },
+            "old query".into(),
+        );
+        let id = harness.get_by_role(Role::TextInput).accesskit_node().id();
+        set_value(&harness, id, ActionData::Value("Brüche\nfür Länder".into()));
+        harness.run();
+        assert_eq!(harness.state(), "Brüche für Länder");
+        assert_eq!(
+            harness.get_by_role(Role::TextInput).value().as_deref(),
+            Some("Brüche für Länder")
+        );
+        set_value(&harness, id, ActionData::Value("".into()));
+        harness.run();
+        assert!(harness.state().is_empty());
+    }
+
+    #[test]
+    fn accessible_query_ignores_wrong_target_type_and_disabled_input() {
+        let mut harness = Harness::new_ui_state(
+            |ui, text| {
+                ui.add_enabled_ui(false, |ui| {
+                    query_edit(ui, text, 300.0);
+                });
+            },
+            "unchanged".into(),
+        );
+        let id = harness.get_by_role(Role::TextInput).accesskit_node().id();
+        set_value(&harness, id, ActionData::Value("disabled edit".into()));
+        harness.run();
+        assert_eq!(harness.state(), "unchanged");
+        let mut harness = Harness::new_ui_state(
+            |ui, text| {
+                query_edit(ui, text, 300.0);
+            },
+            "unchanged".into(),
+        );
+        let id = harness.get_by_role(Role::TextInput).accesskit_node().id();
+        set_value(
+            &harness,
+            NodeId(0),
+            ActionData::Value("wrong target".into()),
+        );
+        set_value(&harness, id, ActionData::NumericValue(42.0));
+        harness.run();
+        assert_eq!(harness.state(), "unchanged");
+    }
+
+    #[test]
+    fn latest_accessible_value_in_a_frame_wins() {
+        let mut harness = Harness::new_ui_state(
+            |ui, text| {
+                query_edit(ui, text, 300.0);
+            },
+            String::new(),
+        );
+        let id = harness.get_by_role(Role::TextInput).accesskit_node().id();
+        set_value(&harness, id, ActionData::Value("first".into()));
+        set_value(&harness, id, ActionData::Value("latest".into()));
+        harness.run();
+        assert_eq!(harness.state(), "latest");
+    }
 }

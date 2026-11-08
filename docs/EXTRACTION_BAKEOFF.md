@@ -40,6 +40,82 @@ Docling page still costs more than a Tesseract page.
   a header can be thousands of characters of spaces. The sidecar compacts tables
   (`compact_table`) and splits them into header-repeating row groups before
   chunking.
+- **Docling's heading labels.** It marks nearly every short line as
+  `section_header` (`The simple present`, a table label, an example sentence),
+  all at level 1. Trusting them split pages into tiny chapters, wiped real
+  sections and dropped keyword recall@5 from 1.00 to 0.75. The sidecar now keeps
+  Docling's text and table structure but runs Lore's keyword classifier for
+  headings, exactly like the Tesseract path. Two false positives surfaced by
+  Docling's block layout were also fixed: a body page citing `Unit 1: p. 14` twice
+  was mistaken for a contents page, and a `Unit 1: p. 14, exercise 2`
+  cross-reference became a chapter heading.
+
+## Full-book result
+
+The first full 252-page Docling run exposed a serious problem: Docling's layout
+model does not merely flatten the dictionary, it **returns nothing at all** for
+many of its dense pages. That pass produced 544,810 characters, 708 chunks and
+**27 pages with under 40 characters** (pages 208–237: most of the Dictionary),
+against 673,603 characters, 460 chunks and 4 empty pages for the Tesseract path.
+Roughly 130,000 characters of glossary text were missing.
+
+Fix: the sidecar now retries any page that Docling leaves under the 40-character
+health threshold with Tesseract for that page only
+(`needs_tesseract_fallback`). The page is marked `classified = false`, so the
+normal OCR classifier applies, and a `docling_no_text` warning is emitted per
+page plus a `docling_fallback` summary. `meta.json` records
+`ocr_backend = "docling+tesseract"` when this happened.
+
+Second full run with the fallback:
+
+| | Docling + fallback | Tesseract path |
+|---|---|---|
+| Characters | 663,180 | 673,603 |
+| Chunks | 772 | 460 |
+| Pages with <40 chars | 3 (cover, imprint, blank) | 4 |
+| Glossary (pages 203–252) | 213,297 chars | 215,495 chars |
+
+The glossary is recovered to within 1% of the Tesseract text, and no content
+page is empty. Docling produces more, smaller units because tables are split into
+header-repeating row groups; whether that helps retrieval is still open (the
+full-book eval has not been re-run with a Docling extraction).
+
+## Retrieval check
+
+Layout quality is not the goal by itself; what matters is whether real questions
+find the right unit. The same 16-question gold set, the same Qwen3-Embedding 4B
+and the same keyword/hybrid search (rerank off) were run on both extractions:
+
+| Extraction | Keyword recall@5 | Keyword MRR | Hybrid recall@5 | Hybrid MRR |
+|---|---|---|---|---|
+| PyMuPDF + Tesseract (real vault) | 1.00 | 0.95 | 1.00 | 0.94 |
+| Docling, raw Docling headings | 0.75 | 0.61 | 0.75 | 0.62 |
+| Docling, Lore classifier only | 0.50 | 0.51 | 0.50 | 0.45 |
+| Docling + fallback + table sections | 0.88 | 0.81 | 0.88 | 0.72 |
+
+Why Docling loses: 8 of the 16 questions are matched on **section labels**, and
+Docling rewrites them — `3.2 The passive: use` becomes `3.2The passive: use`,
+`GF 6 Conditional sentences` becomes `GF6 6 Conditional sentences …`, and some
+headings are merged into table cells or exceed the 70-character heading limit.
+Recovering table sections and normalising the numbering recovered most of the
+gap (0.50 → 0.88), but the two remaining misses are still label mismatches,
+not missing text.
+
+## Recommendation after the retrieval check
+
+- Keep **PyMuPDF + Tesseract as the default** for this kind of book: it is the
+  only extraction that scores 1.00 / 0.95 on the real questions, and it is about
+  twice as fast.
+- Offer **Docling per book** for table-heavy material where structured rows
+  matter more than section labels, using the per-book extractor override.
+- Before making Docling the default again, either (a) make the gold set
+  backend-agnostic (match by page range instead of section text) and re-measure,
+  or (b) normalise Docling labels much harder (strip the number, compare titles
+  case-insensitively, allow longer headings).
+- This reverses the 8 November decision to default to Docling. That decision was
+  made before the full-book retrieval numbers existed; the code still defaults to
+  `auto` (Docling when installed), so flipping it back is
+  `default_extractor()` returning `"pymupdf"` in `crates/lore-core/src/config.rs`.
 
 ## Decision — 8 November 2026
 
@@ -48,23 +124,33 @@ trade-off, so the sidecar now defaults to `auto`:
 
 - `auto` uses **Docling when it is installed** and falls back to PyMuPDF +
   Tesseract when it is not.
-- `--extractor pymupdf` (or `extractor = "pymupdf"` in `vault.toml`) keeps the
+- `--extractor pymupdf` (or `extractor = "pymupdf"` in `lore.toml`) keeps the
   old path, which is still the best choice for dense dictionaries and slow
   machines.
 - `--extractor docling` fails loudly instead of silently downgrading when
   Docling is missing.
+- Books can now save their own choice in **Edit details → Extractor** (or via
+  `--extractor`). Omitting the CLI flag keeps that choice; **Use vault default**
+  / `--extractor vault` clears it. Saving does not re-run extraction unless
+  `--force` is supplied or the GUI re-extract action is used.
 
 The book contract is unchanged: both extractors write `book.md`,
 `blocks.jsonl`, `meta.json`, page images and figures, so the chunker, search,
 citations and health report do not care which one ran.
 
+**Status of this decision:** measured retrieval later favoured Tesseract
+(1.00 vs 0.88 recall@5 on the real questions; see the retrieval check above). The
+default has not been flipped yet — that is the open decision for the next
+session.
+
 ## Known trade-off
 
-The dictionary page is the one clear regression. Docling labels it as a table and
-TableFormer flattens its entries into cells, so "look up one word" is less precise
-than Tesseract's one-entry-per-line output. A future hybrid — Docling layout on
-normal pages, Tesseract on dense word lists — needs a page classifier; the
-`table` block type and per-page `extractor` field make that possible later.
+On the dictionary page Docling labels the three columns as a table and
+TableFormer flattens the entries into cells — and on many of those pages it
+returns no text at all (see the full-book result above). Both cases are now
+covered by the per-page Tesseract fallback, so a word list is still extracted as
+Tesseract's one-entry-per-line text. Docling still wins on normal pages, where
+the fallback never triggers.
 
 ## Install
 

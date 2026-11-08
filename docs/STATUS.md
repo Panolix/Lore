@@ -13,9 +13,13 @@ is an RTX 4090 with a 21 GB VRAM budget.
   labels and outline, OCR fallback at an adaptive 150–300 dpi.
 - Optional Docling extraction (`--extractor docling`) adds real reading order,
   heading labels and table rows, and is the default (`auto`) when Docling is
-  installed. The PyMuPDF + Tesseract path remains available and is still better
-  for dense dictionary pages; both write the same book contract. See
+  installed. Pages Docling cannot read (the dense dictionary pages) are retried
+  with Tesseract per page, so no page is stored empty. The PyMuPDF + Tesseract
+  path remains available; both write the same book contract. See
   `docs/EXTRACTION_BAKEOFF.md`.
+- Saved per-book extractor overrides in `book.json` and **Edit details**.
+  Re-extraction uses the book's choice before the vault default; rescans and
+  export/import preserve it. **Use vault default** clears the override.
 - OCR reads Tesseract TSV as UTF-8 and preserves Tesseract's block/paragraph
   order, so German umlauts, ß, curly quotes and two-column grammar tables stay
   readable. Tesseract's own paragraph groups become blocks instead of a global
@@ -34,8 +38,37 @@ is an RTX 4090 with a 21 GB VRAM budget.
   Qwen3-Embedding 4B is downloaded and selected: 460 vectors in 16.7 seconds,
   2560 dimensions, hybrid MRR 0.94 on the full-book set. The installed 0.6B
   reranker did not improve that set, so rerank is opt-in by default.
+- GUI search/model loading and reranking run on a dedicated worker with a warm
+  router, a read-only SQLite connection per request, busy feedback and repaint
+  notifications. Query/filter/mode edits, vault/model changes and library reloads
+  invalidate old hits and errors. Model reset/deletion is serialized after any
+  active search, and keyword fallback remains available when models fail.
 - One llama.cpp router with per-model presets, two-model memory limit, context
   and KV settings, prefixes, MTP and reasoning control.
+- Native actual-model smoke verifies Qwen3-Embedding 4B plus the installed 0.6B
+  reranker: warm-up, navigation during loading, repeated router/child reuse and
+  process cleanup. Isolated synthetic material only; no new quality comparison.
+- Dense hybrid scoring streams borrowed SQLite vectors into bounded top-k hits.
+  The 10,000-vector debug fixture improved ~4× with far lower test-process peak
+  memory; weights/candidate budget unchanged. ID ties and fallback limits are
+  deterministic/bounded. See `docs/PERFORMANCE.md` for measurements and limits.
+- Search query edits through native accessibility `SetValue` now work, including
+  clearing/single-line normalization and stale-result invalidation.
+- Catalog clustering caches titles and uses exact frequency bounds/banded edit
+  distance, preserving legacy groups/citations. The 1,000-topic debug build is now
+  ~206 ms (from 15.6 s), rebuild ~215 ms; progress/cancellation works during grouping.
+- GPU semantic curriculum candidates use fresh context/passage vectors plus
+  bilingual concept queries, with model provenance and cited passages in Review.
+  Human decisions remain authoritative; no automatic approval or index replacement.
+  Native menu/CLI and a five-reference GPU smoke pass; wider quality testing remains.
+- Background catalog load/build/merge/undo and topic synthesis, serialized on
+  one desktop worker. Review/reload requests coalesce behind the active writer.
+  Busy feedback and cached catalog/override UI state replace per-frame file reads.
+  Unchanged overviews retain AI provenance; changed references drop stale synthesis.
+- Native Windows UI Automation smoke passed on a synthetic two-book vault:
+  catalog Build → Merge → Undo (3 → 2 → 3 topics) and background keyword search.
+  Shared buttons/navigation/tabs/book cards report enabled state independently
+  from selection; headless regression tests cover these accessibility controls.
 - Data-file model catalog with two models per role, pinned revisions (where
   known), optional SHA-256 verification and resumable downloads.
 - Review queues for captions and summaries; AI text is labelled, editable and
@@ -62,22 +95,39 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - Only PDFs are ingested. Word, PowerPoint and image files still need a backend
   wrapper. Docling is now the default extractor when installed
   (`docs/EXTRACTION_BAKEOFF.md`): better table structure and reading order, about
-  twice the wall time of Tesseract on a 4090, and still worse for the dense
-  dictionary. PaddleOCR-VL is still untested.
+  twice the wall time of Tesseract on a 4090. Dense dictionary pages, which
+  Docling drops entirely, fall back to Tesseract per page. PaddleOCR-VL is still
+  untested.
 - German OCR needs the `deu` pack. The sidecar falls back to English with a
   warning if it is missing; run `scripts/fetch-tessdata.ps1` once.
 - Spread splitting is not finished. The health report flags landscape pages
   that may be spreads. Printed-page citations and exercise labels are stored
   when the PDF labels or OCR margins provide them; a per-book offset fills gaps
   when several pages agree.
-- Curriculum import and rule-based tag suggestions exist; embedding similarity
-  and model re-ranking are not wired in yet.
+- Curriculum import, lexical and model-based similarity suggestions exist;
+  validated model re-ranking and curriculum-node search filters remain open.
 - The local assistant writes metadata proposals and the app's Review screen
   approves or rejects them. Tag suggestions and curriculum import also work in
   the GUI; the CLI remains available for automation.
 - Export/import bundles exist; installers and per-system sidecar bundles do not.
-- The app still runs some inspection work on the UI thread; a slow first search
-  can freeze the window while a model loads.
+- Some file inspection and per-frame model stats still run on the UI thread;
+  search/model loading and catalog work are off-thread. Cancellation is between
+  blocking operations: a replacement search or model
+  reset/deletion waits for the current model request to finish or time out.
+- Native keyword/catalog and actual embedding/reranker warm-up checks pass, plus
+  synthetic 100-book UI/scaling probes. This is not a quality evaluation or proof
+  of native inference speed on large real vaults. Helper/vision/synthesis is still
+  unverified: no complete catalogued helper/projector set was installed.
+  Headless extractor tests cover the selector, not the full metadata dialog.
+- The 1,000-topic build bottleneck is reduced to ~206 ms without changing groups.
+  Dense scans remain linear, and catalog rendering still lays out all cards.
+- Quality is the priority: use the 4090 for model work where it improves results,
+  not CPU-only/smaller defaults for speed. Current models are baselines, not proven
+  global best choices. Ranked semantic candidates need review; raw cosine cutoffs
+  are not confidence probabilities. Larger/precision-model and negative-case
+  comparisons are still needed before changing defaults.
+- Catalog serialization is per desktop instance, not a cross-process CLI lock.
+  Generated files are individually atomic, not one multi-file transaction.
 - `models.json` uses `revision: "main"` and no SHA-256 for the default entries
   until a trusted download is verified with `lore models verify` and pinned.
 - The Qwen3-Reranker 4B GGUF download currently returns HTTP 401. The 0.6B

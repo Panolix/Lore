@@ -11,12 +11,8 @@ impl LoreApp {
         let mut merge_source: Option<String> = None;
         let mut undo_merge: Option<String> = None;
 
-        if self.catalog.is_none() {
-            self.catalog =
-                lore_core::read_catalog(&self.vault.root().join("catalog").join("catalog.json"))
-                    .ok()
-                    .flatten();
-        }
+        self.load_catalog();
+        let busy = self.catalog_work.pending.is_some();
         let has_synthesis = self
             .catalog
             .as_ref()
@@ -56,18 +52,14 @@ impl LoreApp {
                         } else {
                             "Build catalog"
                         };
-                        if widgets::secondary_button(ui, label).clicked() {
+                        if ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label)).inner.clicked() {
                             build = true;
                         }
                         if self.catalog.is_some()
-                            && widgets::primary_button(
+                            && ui.add_enabled_ui(!busy, |ui| widgets::primary_button(
                                 ui,
-                                if has_synthesis {
-                                    "Regenerate overviews"
-                                } else {
-                                    "Synthesize topics"
-                                },
-                            )
+                                if has_synthesis { "Regenerate overviews" } else { "Synthesize topics" },
+                            )).inner
                             .clicked()
                         {
                             synthesize = true;
@@ -77,11 +69,15 @@ impl LoreApp {
 
                 ui.add_space(14.0);
 
+                catalog_busy(ui, &self.catalog_work);
+
                 let Some(catalog) = &self.catalog else {
                     widgets::empty_state(
                         ui,
-                        "No catalog yet",
-                        "Build it from the current materials and their summaries. No model is needed.",
+                        if busy { "Catalog work in progress" } else { "No catalog yet" },
+                        if busy { "You can keep using the other screens while it runs." } else {
+                            "Build it from the current materials and their summaries. No model is needed."
+                        },
                     );
                     return;
                 };
@@ -154,14 +150,13 @@ impl LoreApp {
                             );
                         }
                         for topic in &catalog.topics {
-                            if catalog_topic_card(ui, topic) {
+                            if catalog_topic_card(ui, topic, !busy) {
                                 merge_source = Some(topic.name.clone());
                             }
                             ui.add_space(6.0);
                         }
 
-                        let dir = self.vault.root().join("catalog");
-                        let overrides = lore_core::read_overrides(&dir).unwrap_or_default();
+                        let overrides = &self.catalog_work.overrides;
                         if !overrides.merges.is_empty() {
                             ui.add_space(10.0);
                             widgets::section_label(ui, "Manual merges");
@@ -177,7 +172,7 @@ impl LoreApp {
                                             .size(theme::FONT_CAPTION)
                                             .color(theme::TEXT_MUTED),
                                     );
-                                    if ui.button("Undo").clicked() {
+                                    if ui.add_enabled(!busy, egui::Button::new("Undo")).clicked() {
                                         undo_merge = Some(group[0].clone());
                                     }
                                 });
@@ -282,7 +277,7 @@ impl LoreApp {
                     }
                     if ui
                         .add_enabled(
-                            !target.is_empty(),
+                            !target.is_empty() && self.catalog_work.pending.is_none(),
                             egui::Button::new(
                                 RichText::new("Merge")
                                     .size(theme::FONT_SMALL)
@@ -313,96 +308,15 @@ impl LoreApp {
             }
         }
     }
+}
 
-    /// Build the catalog from the store and the per-book summaries, then write
-    /// `catalog.json`, `topics.json` and `CATALOG.md`.
-    pub(crate) fn build_catalog_from_vault(&mut self) -> Result<String, String> {
-        let books = self.store.list_books().map_err(|error| error.to_string())?;
-        let mut catalog_books = Vec::new();
-        let mut missing = 0usize;
-
-        for book in books {
-            let summaries =
-                lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
-                    .unwrap_or_default();
-
-            let chapters = if summaries.is_empty() {
-                missing += 1;
-                let chunks = self
-                    .store
-                    .chunks(book.id)
-                    .map_err(|error| error.to_string())?;
-                lore_core::chapters_from_chunks(&chunks)
-            } else {
-                summaries
-                    .iter()
-                    .filter(|summary| summary.level == "chapter")
-                    .map(|summary| lore_core::CatalogChapter {
-                        id: summary.id.clone(),
-                        title: summary.title.clone(),
-                        pages: summary.pages.clone(),
-                        summary: Some(summary.text.clone()),
-                        ai_generated: summary.ai_generated,
-                    })
-                    .collect()
-            };
-
-            catalog_books.push(lore_core::CatalogBook {
-                slug: book.slug,
-                title: book.title,
-                subject: book.subject,
-                grade: book.grade,
-                language: book.language,
-                chapters,
-            });
-        }
-
-        let dir = self.vault.root().join("catalog");
-        let overrides = lore_core::read_overrides(&dir).map_err(|error| error.to_string())?;
-        let previous = lore_core::read_catalog(&dir.join("catalog.json"))
-            .ok()
-            .flatten();
-
-        let mut catalog = lore_core::build_catalog(catalog_books);
-        lore_core::apply_overrides(&mut catalog, &overrides);
-        if let Some(previous) = previous {
-            lore_core::carry_over_synthesis(&mut catalog, &previous);
-        }
-        lore_core::write_catalog(&dir, &catalog).map_err(|error| error.to_string())?;
-
-        let mut message = format!(
-            "Catalog built · {} materials · {} topics",
-            catalog.books.len(),
-            catalog.topics.len()
-        );
-        if missing > 0 {
-            message.push_str(&format!(" · {missing} material(s) without summaries"));
-        }
-
-        self.catalog = Some(catalog);
-        Ok(message)
-    }
-
-    /// Persist a manual topic merge and rebuild the catalog.
-    pub(crate) fn merge_catalog_topics(
-        &mut self,
-        keep: &str,
-        other: &str,
-    ) -> Result<String, String> {
-        let dir = self.vault.root().join("catalog");
-        let mut overrides = lore_core::read_overrides(&dir).map_err(|error| error.to_string())?;
-        overrides.add_merge(keep, other);
-        lore_core::write_overrides(&dir, &overrides).map_err(|error| error.to_string())?;
-        self.build_catalog_from_vault()
-    }
-
-    /// Drop a manual merge group and rebuild the catalog.
-    pub(crate) fn unmerge_catalog_group(&mut self, keep: &str) -> Result<String, String> {
-        let dir = self.vault.root().join("catalog");
-        let mut overrides = lore_core::read_overrides(&dir).map_err(|error| error.to_string())?;
-        overrides.remove_group(keep);
-        lore_core::write_overrides(&dir, &overrides).map_err(|error| error.to_string())?;
-        self.build_catalog_from_vault()
+fn catalog_busy(ui: &mut egui::Ui, state: &crate::catalog_worker::CatalogState) {
+    if state.pending.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(&state.message);
+        });
+        ui.add_space(8.0);
     }
 }
 
@@ -461,7 +375,7 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
     });
 }
 
-fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic) -> bool {
+fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enabled: bool) -> bool {
     let mut merge = false;
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1000.0));
@@ -473,7 +387,10 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic) -> boo
                     .color(theme::TEXT_SOFT),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Merge…").clicked() {
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Merge…"))
+                    .clicked()
+                {
                     merge = true;
                 }
             });
@@ -500,4 +417,62 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic) -> boo
         }
     });
     merge
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog_worker::{CatalogOperation, CatalogState};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn busy_message_is_visible_only_while_catalog_work_is_pending() {
+        let idle = CatalogState::default();
+        let mut harness = Harness::new_ui(move |ui| catalog_busy(ui, &idle));
+        harness.run();
+        assert!(harness.query_by_label("Building catalog").is_none());
+        let mut busy = CatalogState::default();
+        busy.begin(1, &CatalogOperation::Build);
+        let mut harness = Harness::new_ui(move |ui| catalog_busy(ui, &busy));
+        // Spinners intentionally repaint continuously; do not run to idle.
+        harness.run_steps(2);
+        harness.get_by_label("Building catalog");
+    }
+
+    #[test]
+    fn merge_control_is_disabled_during_work_and_clickable_afterwards() {
+        let topic = lore_core::CatalogTopic {
+            name: "Fractions".into(),
+            ..Default::default()
+        };
+        let mut harness = Harness::new_ui_state(
+            move |ui, (enabled, clicked)| {
+                if catalog_topic_card(ui, &topic, *enabled) {
+                    *clicked = true;
+                }
+            },
+            (false, false),
+        );
+        assert!(
+            harness
+                .get_by_label("Merge…")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(!harness.state().1);
+        harness.state_mut().0 = true;
+        harness.run();
+        assert!(
+            !harness
+                .get_by_label("Merge…")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("Merge…").click();
+        harness.run();
+        assert!(harness.state().1);
+    }
 }

@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod catalog_worker;
 mod images;
+#[cfg(test)]
+mod profiling;
+mod search_worker;
 mod theme;
 mod views;
 mod widgets;

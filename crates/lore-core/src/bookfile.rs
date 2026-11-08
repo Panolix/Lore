@@ -74,6 +74,9 @@ pub struct BookFile {
     pub material_type: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Optional backend override, not a report of the last extraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extractor: Option<crate::config::Extractor>,
     #[serde(default)]
     pub source_sha256: String,
     #[serde(default)]
@@ -106,6 +109,7 @@ impl BookFile {
             language: book.language.clone(),
             material_type: book.material_type.clone(),
             tags: book.tags.clone(),
+            extractor: book.extractor,
             source_sha256: book.source_sha256.clone(),
             source_file: "source.pdf".to_string(),
             page_count: book.page_count,
@@ -137,6 +141,7 @@ impl BookFile {
             self.material_type.clone()
         };
         book.tags = self.tags.clone();
+        book.extractor = self.extractor;
         book.page_count = self.page_count;
         book.char_count = self.char_count;
         book.status = self.status.parse().unwrap_or(BookStatus::Extracted);
@@ -193,6 +198,7 @@ pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
         language: String::new(),
         material_type: "book".to_string(),
         tags: Vec::new(),
+        extractor: None,
         source_sha256: meta
             .get("source_sha256")
             .and_then(|value| value.as_str())
@@ -242,6 +248,7 @@ mod tests {
             "abc",
         );
         book.tags = vec!["GY-GE-7-LB2".into()];
+        book.extractor = Some(crate::config::Extractor::Pymupdf);
         book.status = BookStatus::Ready;
         book.chunk_count = 42;
         book.figure_count = 3;
@@ -253,7 +260,32 @@ mod tests {
         assert_eq!(back.tags, vec!["GY-GE-7-LB2"]);
         assert_eq!(back.counts.chunks, 42);
         assert_eq!(back.to_book().status, BookStatus::Ready);
+        assert_eq!(back.extractor, book.extractor);
+        assert_eq!(back.to_book().extractor, book.extractor);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn old_book_files_inherit_instead_of_pinning_auto() {
+        let book = Book::new("old", "Old book", None, "", None, "en", "sha");
+        let value = serde_json::to_value(BookFile::from_book(&book, "test")).unwrap();
+        assert!(value.get("extractor").is_none());
+        let file: BookFile = serde_json::from_value(value).unwrap();
+        assert_eq!(file.extractor, None);
+        assert_eq!(file.to_book().extractor, None);
+    }
+
+    #[test]
+    fn book_files_accept_only_supported_extractors() {
+        let book = Book::new("test", "Test", None, "", None, "en", "sha");
+        let mut value = serde_json::to_value(BookFile::from_book(&book, "test")).unwrap();
+        for extractor in crate::config::Extractor::ALL {
+            value["extractor"] = serde_json::json!(extractor.as_str());
+            let file: BookFile = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(file.to_book().extractor, Some(extractor));
+        }
+        value["extractor"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<BookFile>(value).is_err());
     }
 }

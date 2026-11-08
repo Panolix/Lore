@@ -35,7 +35,7 @@ to the consumer.
   lore.toml                  # vault settings + selected model ids
   machine.toml               # fixed machine profile
   books/<slug>/
-    book.json                # master metadata: title, subject, grade, tags, counts
+     book.json                # master metadata: title, tags, counts, extractor override
     structure.json           # chapter boundaries: scan start page -> title
     source.pdf
     meta.json                # tool, outline, page labels and per-page OCR stats
@@ -65,6 +65,12 @@ to the consumer.
 status. `structure.json` is optional; it overrides chapter names by scan page
 and is applied after every chunk and rechunk. The sidecar's `meta.json` is a report about one extraction, not the
 library record.
+
+An optional `extractor` in `book.json` is the user's saved backend override
+(`auto`, `pymupdf` or `docling`), not the backend reported by the last run. Missing
+or null means inherit `lore.toml`. Explicit ingest flags override the saved
+choice and are persisted; `--extractor vault` clears it. The GUI edits the same
+field without starting OCR. SQLite caches it, and rescan/bundles preserve it.
 
 ## Health report
 
@@ -148,9 +154,72 @@ page-local suffix.
 - A local cross-encoder reranker reorders the top candidates.
 - Filters: book, kind, subject, grade, material type, language and tag.
 - Content hashes make stale vectors invisible.
-- The desktop app keeps one router process for interactive embedding and
-  reranking; batch jobs start their own short-lived router inside the worker
-  thread.
+- Hybrid scoring borrows one SQLite BLOB at a time and retains only a bounded
+  best-candidate heap (3× requested limit), materializing text/citations for those
+  candidates rather than the entire vector index. RRF is unchanged; dense/fused
+  ties use chunk ID, and keyword fallbacks also honor the requested limit.
+  Full-vector export remains available, and CPU scanning is still linear.
+- `crates/lore-app/src/search_worker.rs` owns one persistent router for interactive
+  embedding/reranking. All search SQL and inference run there; each request opens
+  SQLite read-only and snapshots query, filters, modes, vault DB and model IDs.
+  Request IDs discard superseded queued work and stale results/errors. Editing
+  inputs or reloading data clears old hits; vault/model changes also queue a
+  router reset. Worker completions wake egui and the UI polls without waiting.
+- The single-line search editor explicitly handles AccessKit `SetValue` because
+  egui 0.33 does not handle it there. Disabled/wrong requests are ignored; native
+  edits follow the same result-invalidation path as normal typing.
+- Router cleanup and confirmed model deletion run on that same worker, after any
+  active request. No new use/download of a deleting model or enrichment job is
+  allowed while deletion is pending; running jobs block deletion. A blocking
+  inference call is not interrupted, so replacements/resets may wait for its
+  timeout. App shutdown does not join the worker; process/job-object cleanup
+  remains in `lore-infer`.
+- CLI batch jobs own short-lived routers; app enrichment jobs use separate
+  background servers.
+
+## Desktop catalog worker
+
+`crates/lore-app/src/catalog_worker.rs` is the desktop instance's single catalog
+writer: load, build, merge/undo, and model-backed topic synthesis share its queue.
+Rendering reads cached catalog/overrides, not files. Builds open SQLite read-only
+and prefer chapter summaries, falling back to chunks even when only section
+summaries exist. Invalid input files surface errors instead of silent replacement.
+
+The UI keeps one operation in flight and coalesces automatic review/reload rebuild
+requests into a single follow-up. Synthesis derives fresh input before inference;
+the follow-up rebuild preserves overviews only when reference titles, chapters,
+pages and summaries still match, including AI provenance. Controls are disabled
+while work is pending; progress/results explicitly request repaint.
+
+Vault generations cancel stale queued work and reject stale results/errors.
+Ordinary load/build work can be canceled by switching vault; explicit merge/undo/
+synthesis blocks switching until completion. The worker checks cancellation before
+the output batch; a batch already begun may finish only in its captured vault.
+Files are individually atomic, not a multi-file transaction, and simultaneous CLI
+or other desktop processes are not protected by a cross-process lock.
+
+Clustering normalizes/prepares each canonical title once and memoizes resolved
+normalized aliases to the first canonical match. Tokens, exact character-frequency
+lower bounds and a bounded edit-distance band preserve the same matching predicate;
+aliases never become additional transitive matching centers. Controlled builds
+check cancellation between chapters/comparison batches and report grouping progress.
+Synthesis carry-over uses a normalized-name index, retaining reference checks.
+
+## Semantic curriculum discovery
+
+`lore-extract/src/semantic_tags.rs` computes fresh document/context and bilingual
+leaf-concept embeddings using the selected model's query/document prefixes.
+Similarity scoring yields ranked, review-only candidates—not invented taxonomy
+IDs or probabilities. Optional floors are explicit; the default is rank-first.
+Evidence contains bounded excerpts, scan pages, unit IDs and text hashes. Search
+vectors are not replaced; no model automatically approves a tag.
+
+Commit checks material/curriculum snapshots and rereads review history under short
+process/advisory file locks in `.lore/tag-locks`. Cooperating GUI/CLI writers cannot
+silently race decisions; locks are never held during GPU inference. Approval checks
+current text/page evidence. Other curricula/future schemas and invalid model output
+are errors. The desktop serializes semantic tagging with background model jobs,
+but this is not a global cross-process GPU scheduler or a multi-file transaction.
 
 ## Models
 

@@ -213,4 +213,41 @@ mod tests {
         scope_figures("geschichte-7", &mut first);
         assert_eq!(first[0].figure_id, "geschichte-7-p0004-f01");
     }
+
+    #[test]
+    fn extractor_override_survives_cache_rebuild_and_file_edits_win() {
+        let base = std::env::temp_dir().join(format!(
+            "lore-rescan-extractor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let vault = Vault::open(&base).unwrap();
+        let mut book =
+            crate::model::Book::new("dictionary", "Dictionary", None, "", None, "en", "sha");
+        book.extractor = Some(crate::config::Extractor::Pymupdf);
+        write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
+
+        for _ in 0..2 {
+            let store = Store::open_in_memory().unwrap();
+            rescan(&vault, &store).unwrap();
+            assert_eq!(
+                store.find_by_slug(&book.slug).unwrap().unwrap().extractor,
+                book.extractor
+            );
+            // Removing the override in the master file must clear a stale cache.
+            book.extractor = None;
+            write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
+            rescan(&vault, &store).unwrap();
+            assert_eq!(
+                store.find_by_slug(&book.slug).unwrap().unwrap().extractor,
+                None
+            );
+            book.extractor = Some(crate::config::Extractor::Pymupdf);
+            write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
+        }
+        std::fs::remove_dir_all(base).ok();
+    }
 }

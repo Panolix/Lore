@@ -37,6 +37,18 @@ and [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
   Tesseract on the RTX 4090. Tesseract stays available and is still better for
   dense dictionary pages. The bake-off is in
   [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
+- Added a saved per-book extractor choice in **Edit details**, so dictionaries
+  can keep PyMuPDF + Tesseract while textbooks use the vault's Docling default.
+- Moved interactive search/model loading to a background worker, with busy
+  feedback, stale-result protection and headless extractor-control tests.
+- Moved catalog loads/rebuilds/merge/undo off-thread and serialized them with
+  topic synthesis. Native Windows catalog and keyword-search smoke tests pass.
+- Verified native warm-up/reuse with existing embedding/reranker models and
+  streamed dense retrieval: ~4× faster on the 10,000-vector debug fixture, with
+  much lower query memory. Scope and remaining bottlenecks: [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+- Reduced 1,000-topic catalog construction from **15.6 s to ~206 ms** in the
+  synthetic debug probe, without changing grouping rules. Added GPU-backed
+  semantic curriculum candidates with cited evidence and human review.
 
 ## Status (v0.2)
 
@@ -62,6 +74,8 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   (the default) uses Docling when it is installed and falls back to PyMuPDF +
   Tesseract otherwise. Both backends write the same `book.md` / `blocks.jsonl` /
   `meta.json` contract.
+  Each book can override the vault default; its choice survives re-extraction,
+  rescans and export/import.
   Two-column lines are split at a wide gutter; photo/blank pages stay empty
   instead of falling back to PyMuPDF gibberish.
 - Content-addressed passage IDs and a text hash beside every vector, so a
@@ -71,12 +85,21 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
 - Keyword search (SQLite FTS5 + BM25), embeddings, hybrid retrieval with RRF and
   optional local cross-encoder reranking. The verified Qwen3-Embedding 4B path
   reaches hybrid MRR 0.94 on the full-book set; the 0.6B reranker is not a lift,
-  so rerank starts off.
-- One `llama-server` router for interactive search and batch jobs, with
+  so rerank starts off. GUI search and model loading run off-thread; changing
+  inputs/vault/models discards old results. An in-flight model request can still
+  delay the next search until it finishes, without blocking the window.
+  Dense scoring streams SQLite vectors into bounded top-k candidates; equal-score
+  ties are deterministic, and keyword fallback respects the requested limit.
+- One persistent worker-owned `llama-server` router for interactive search, with
   per-model context, KV cache, pooling, prefixes, speculative decoding and a
-  two-model memory limit.
+  two-model memory limit. CLI batch jobs own their own routers; app enrichment
+  jobs use separate background servers.
 - A data-file model catalog (`crates/lore-core/assets/models.json`) with roles,
   revisions, hashes, licences, measured results and server flags.
+- Background cross-book catalog with merge/undo, busy feedback and one writer
+  for rebuilds and topic synthesis. Review-triggered rebuilds coalesce; unchanged
+  topic overviews retain their AI flag. Shared controls correctly expose enabled
+  and selected states to Windows accessibility tools.
 - Read-only MCP server over stdio with `list_materials`, `search`, `get_unit`,
   `get_page`, `get_outline`, `get_related`, `get_figure`, `get_summaries`,
   `list_topics` and `get_catalog`. See `docs/MCP.md`.
@@ -91,15 +114,20 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   one book-level row per node, and a Suggestions queue in Review with
   heading/text and book filters plus approve/reject visible sets. See
   [`docs/CURRICULUM.md`](docs/CURRICULUM.md).
+- **Find semantic tags (model)** embeds current passages and curriculum concepts
+  on the selected model backend, discovering paraphrases/multilingual matches.
+  Candidates show model provenance, cosine similarity and cited passages; nothing
+  is approved automatically. Review decisions and the search index are preserved.
 - A local assistant that only writes proposals (`proposals.jsonl`); the book
   screen can ask for metadata suggestions and Review approves or rejects them.
 - Export dialog in the app: choose folder, books, AI/image/vector/source options
   and an opencode/Claude Desktop harness snippet.
 
 Still open: Word/PowerPoint/image ingestion, spread splitting, map/region
-cropping, embedding similarity and model re-ranking for tag suggestions,
-PaddleOCR-VL comparison, a CUDA ONNX OCR provider, parallel OCR, a per-book
-Docling/layout mode, real classroom validation, installers, and the PyMuPDF
+cropping, validated model re-ranking for tag suggestions, curriculum-node filters,
+PaddleOCR-VL comparison, a CUDA ONNX OCR provider, parallel OCR, broader GPU
+model-quality comparisons, helper/vision/synthesis validation, further UI scaling,
+real classroom validation, installers, and the PyMuPDF
 AGPL decision before distributing binaries. The detailed roadmap is in
 [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
 
@@ -147,17 +175,31 @@ lore doctor
 
 `LORE_DOCLING_PYTHON` points the sidecar at that environment. Choose per ingest
 with `lore add book.pdf --extractor docling`, or keep the fast path with
-`--extractor pymupdf`. `vault.toml` stores the default:
+`--extractor pymupdf`. `lore.toml` stores the vault default:
 
 ```toml
 extractor = "auto"        # auto | pymupdf | docling
 docling_device = "auto"   # auto | cpu | cuda
 ```
 
+In the app, open a book's **⋯ → Edit details → Extractor** and choose **Use vault
+default**, **Auto**, **PyMuPDF + Tesseract** or **Docling**. Saving only changes
+the next extraction; use **Re-extract with current settings** when ready.
+The optional `extractor` field in `book.json` stores this choice. Old books
+without it inherit the vault default; `auto` explicitly prefers Docling when
+installed, even if the vault default is PyMuPDF.
+
+The CLI saves the same choice with `lore add book.pdf --extractor pymupdf`.
+Omitting the flag preserves an existing book's choice, and `--extractor vault`
+clears it. Add `--force` to actually re-extract a finished book.
+
 `auto` uses Docling when it is installed and falls back to PyMuPDF + Tesseract
 otherwise. Docling is roughly twice as slow on a 4090 and flattens dense
 dictionary pages, so the PyMuPDF path is still the right choice for word lists.
-The comparison is in [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
+Retrieval on the 16-question gold set currently favours Tesseract (recall@5 1.00
+vs 0.88): Docling rewrites the section labels those questions match on. Docling's
+structured table rows are still useful per book; the comparison and the open
+default decision are in [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
 
 ### Linux
 

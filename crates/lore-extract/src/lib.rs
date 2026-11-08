@@ -5,6 +5,7 @@ pub mod enrich;
 pub mod event;
 pub mod pipeline;
 pub mod runner;
+pub mod semantic_tags;
 
 pub use embed::{EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book};
 pub use enrich::{

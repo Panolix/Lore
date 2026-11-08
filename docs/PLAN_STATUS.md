@@ -20,7 +20,28 @@ tree and covered by tests where the test can run without a model or a real book.
       Docling's OCR engine and with TableFormer disabled; see
       `docs/EXTRACTION_BAKEOFF.md`. Docling is now the default extractor when it
       is installed (`auto`), because the user chose table/layout quality over the
-      dictionary trade-off.
+       dictionary trade-off.
+- [x] Per-book extractor override in `book.json`, a compact **Edit details**
+      selector, CLI save/reset, and preservation through re-extraction,
+      rescans and bundles. Old books inherit the vault default.
+- [x] Background interactive search/model warm-up/reranking, stale-result and
+      stale-error protection, busy/repaint feedback and serialized model cleanup.
+- [x] 16 app tests, including headless extractor selection and simulated slow
+      model/reset/deletion tests; workspace total 105 Rust + 22 Python tests.
+- [x] Background catalog load/build/merge/undo, serialized with synthesis;
+      coalesced review rebuilds, cancellation, error preservation and AI flags.
+- [x] Shared-widget accessibility enabled/selected-state fix; native Windows
+      catalog Build/Merge/Undo and background keyword-search smoke in isolation.
+- [x] Native actual-model warm-up/reuse/cleanup, query accessibility `SetValue`,
+      streaming dense top-k and synthetic scaling probes; see `docs/PERFORMANCE.md`.
+- [x] Current tests: 132 Rust pass (86 core, 8 extractor, 1 MCP, 37 app), 1 ignored
+      profiling probe explicitly exercised, and 26 Python pass.
+- [x] Catalog grouping equivalence + cached/banded/frequency-bounded matching:
+      15.6 s → ~206 ms / 1,000 topics; indexed synthesis carry-over/rebuild ~215 ms.
+- [x] GPU semantic tag discovery, curriculum picker, provenance/cited evidence,
+      decision preservation/stale-data guards and native quality/review smoke.
+- [x] Current verification: 152 Rust pass, 2 explicit heavy/model probes ignored
+      by normal CI but run locally, 26 Python pass.
 
 ## Phase 0 — stop the bleeding
 
@@ -116,7 +137,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Local assistant with typed metadata jobs and `proposals.jsonl`.
 - [x] Shared in-app Suggestions queue for tag suggestions and assistant
       proposals.
-- [ ] Embedding similarity and model re-rank for tag suggestions.
+- [x] GPU embedding similarity for review-only tag candidates with current evidence.
+- [ ] Quality-validated model re-rank for tag suggestions (no automatic enable).
 - [x] Qwen3-Embedding 4B checked on the full book: 460 vectors, 2560 dims,
       hybrid MRR 0.94.
 - [x] Reranker check: the 4B download is unavailable (401); the 0.6B fallback
@@ -174,7 +196,19 @@ tree and covered by tests where the test can run without a model or a real book.
       collapsible Tools group.
 - [x] Smaller controls, reduced padding and a smaller default window.
 - [x] Distinct rail icons and a compact status bar.
-- [ ] Move model loading and catalog builds off the UI thread.
+- [x] Move interactive search/model loading/reranking off the UI thread.
+- [x] Headless extractor dropdown interaction tests (all choices and inheritance).
+- [x] Move catalog loads/builds and merge/unmerge/review rebuilds off the UI thread.
+- [x] Serialize desktop catalog writes/synthesis; coalesce bulk-review rebuilds.
+- [x] Native-window catalog build/merge/undo and keyword search (synthetic vault).
+- [x] Accessible enabled/selected state for shared buttons/navigation/tabs/cards.
+- [x] Native-window warm-up/reuse/cleanup with existing embedding/reranker models.
+- [x] Accessible native query replacement/clearing and stale-result invalidation.
+- [x] Streaming bounded dense retrieval; differential/edge-case regressions.
+- [x] Synthetic 100-book/10,000-vector shared/unique-topic and native UI probes.
+- [x] Optimize distinct-topic clustering without changing grouping (~206 ms / 1000).
+- [x] Progress/cancellation during clustering and indexed synthesis carry-over.
+- [ ] Native helper/vision/synthesis checks with a compatible installed model set.
 - [x] Screenshot review (library and selected-material states).
 
 ## Phase 7 — more formats
@@ -193,19 +227,25 @@ tree and covered by tests where the test can run without a model or a real book.
    PaddleOCR-VL and a CUDA ONNX provider for RapidOCR on pages 18, 158 and 208,
    so Docling's OCR stage also runs on the GPU. Then revisit the dictionary
    collapse with a page classifier or a hybrid Tesseract pass.
-2. **Per-book layout mode.** `--extractor pymupdf|docling` now selects the
-   backend per ingest and `vault.toml` sets the default. A per-book override
-   (keeping mixed backends inside one vault) is still open.
-3. **Tag enrichment.** Add embedding similarity and model re-rank for tag
-   suggestions, curriculum-node filters and `list_topics` from the taxonomy.
+2. **Per-book layout mode — done.** `book.json` saves an optional extractor,
+   **Edit details** changes it, and `lore.toml` sets the inherited default.
+   `--extractor vault` clears a book's override. Device/table/OCR-engine overrides
+   remain per ingest rather than per book.
+3. **Tag quality.** Semantic GPU discovery is implemented with review/evidence.
+   Next expand held-out paraphrase/negative tests and compare stronger models
+   before reranking/default changes, then curriculum-node filters/taxonomy lookups.
 4. **Parallel OCR.** `--ocr-workers` for page-level Tesseract would cut the
    252-page run below 13 minutes.
 5. **Page-image storage.** 140 dpi produces ~20 MB pages for this scan; 100 dpi
    or adaptive DPI would save several GB.
 6. **Real classroom validation.** Ask 20 actual lesson questions through the
    GUI/opencode and check citations; add 5–10 private pages per book type.
-7. **UI thread work.** Move first-model warm-up and catalog builds off the
-   event loop.
+7. **UI responsiveness.** Native embedding/reranker and synthetic scaling checks
+   are done; streaming retrieval cuts the 10,000-vector debug query ~4× and
+   clustering is now ~206 ms without changed groups. Next check further UI scaling. Helper/vision/
+   synthesis remains unverified without an installed catalogued set. Blocking
+   calls remain cooperatively canceled; cross-process catalog locking is absent.
+   Some inspection/model stats are synchronous; see `docs/PERFORMANCE.md`.
 8. **More formats and layout.** Word/PowerPoint/image ingestion, spread
    splitting, map/vector-region cropping.
 9. **Model hygiene.** Pin embedding revisions/SHA-256, find a working source

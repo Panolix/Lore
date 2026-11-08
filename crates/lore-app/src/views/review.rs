@@ -124,21 +124,36 @@ impl LoreApp {
                 } else {
                     format!("{} unit(s)", suggestion.unit_count.max(1))
                 };
-                let source = if suggestion.source == "rule" {
-                    "heading match"
-                } else {
-                    "inferred from text"
+                let source = match suggestion.source.as_str() {
+                    "rule" => "heading match",
+                    "rule+embedding" => "heading + model evidence",
+                    "embedding" => "model similarity candidate — review required",
+                    _ => "inferred from text",
                 };
+                let mut detail = format!(
+                    "{scope} · score {:.2} · {source} · node {} · {}",
+                    suggestion.score,
+                    suggestion.node_id,
+                    suggestion.section_key.replace('\u{1f}', " / ")
+                );
+                if let Some(score) = suggestion.semantic_score {
+                    detail.push_str(&format!(
+                        "\nModel: {} · cosine {:.3} (not a probability)",
+                        suggestion.model.as_deref().unwrap_or("unknown"),
+                        score
+                    ));
+                }
+                if let Some(evidence) = suggestion.evidence.first() {
+                    detail.push_str(&format!(
+                        "\nCandidate passage: scan p.{} · {}",
+                        evidence.pages, evidence.excerpt
+                    ));
+                }
                 items.push(SuggestionItem {
                     kind: SuggestionKind::Tag,
                     book_slug: book.slug.clone(),
                     headline: format!("{} · {}", suggestion.label, book.title),
-                    detail: format!(
-                        "{scope} · score {:.2} · {source} · node {} · {}",
-                        suggestion.score,
-                        suggestion.node_id,
-                        suggestion.section_key.replace('\u{1f}', " / ")
-                    ),
+                    detail,
                     unit_id: suggestion.unit_id,
                     node_id: suggestion.node_id,
                     proposal_id: String::new(),
@@ -188,7 +203,7 @@ impl LoreApp {
                 let heading_count = suggestions
                     .iter()
                     .filter(|item| {
-                        item.kind == SuggestionKind::Proposal || item.source != "rule-text"
+                        item.kind == SuggestionKind::Proposal || matches!(item.source.as_str(), "rule" | "rule+embedding")
                     })
                     .count();
                 let visible: Vec<SuggestionItem> = if self.suggestion_all {
@@ -197,7 +212,7 @@ impl LoreApp {
                     suggestions
                         .iter()
                         .filter(|item| {
-                            item.kind == SuggestionKind::Proposal || item.source != "rule-text"
+                            item.kind == SuggestionKind::Proposal || matches!(item.source.as_str(), "rule" | "rule+embedding")
                         })
                         .cloned()
                         .collect()

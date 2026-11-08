@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
 use lore_core::{
-    ApplyReport, Book, BookStatus, CoreError, Result, Stage, StageStatus, Store, Vault,
-    apply_corrections, load_corrections, read_figures, scope_figures, sha256_file, write_book_file,
-    write_figures, write_stage_manifest,
+    ApplyReport, Book, BookStatus, CoreError, Extractor, Result, Stage, StageStatus, Store, Vault,
+    VaultConfig, apply_corrections, load_corrections, read_book_file, read_figures, scope_figures,
+    sha256_file, write_book_file, write_figures, write_stage_manifest,
 };
 
 use crate::event::ExtractEvent;
@@ -26,8 +26,9 @@ pub struct IngestRequest {
     pub last_page: Option<u32>,
     pub page_images: bool,
     pub figures: bool,
-    /// Extraction backend: `auto` (Docling when installed), `pymupdf`, `docling`.
-    pub extractor: String,
+    /// Explicit saved choice: `auto`, `pymupdf`, `docling`, or `vault` to clear
+    /// the override. `None` keeps the book's choice (or inherits for a new book).
+    pub extractor: Option<String>,
     pub docling_device: String,
     pub docling_table_mode: String,
     pub docling_ocr: String,
@@ -52,7 +53,7 @@ impl IngestRequest {
             last_page: None,
             page_images: true,
             figures: true,
-            extractor: "auto".to_string(),
+            extractor: None,
             docling_device: "auto".to_string(),
             docling_table_mode: "accurate".to_string(),
             docling_ocr: "auto".to_string(),
@@ -108,6 +109,19 @@ pub fn ingest(
 
     let sha = sha256_file(&request.pdf)?;
     let existing = store.find_by_sha(&sha)?;
+    // book.json is authoritative, including edits made outside Lore.
+    let saved_extractor = match &existing {
+        Some(book) => read_book_file(&vault.book_dir(&book.slug))?
+            .map(|file| file.extractor)
+            .unwrap_or(book.extractor),
+        None => None,
+    };
+    let vault_config = VaultConfig::load(&vault.config_path());
+    let (book_extractor, extractor) = resolve_extractor(
+        request.extractor.as_deref(),
+        saved_extractor,
+        &vault_config.extractor,
+    )?;
 
     // Completed books are idempotent. Failed or incomplete ones are retried in place
     // instead of creating a duplicate slug.
@@ -119,6 +133,8 @@ pub fn ingest(
             if !request.subject.trim().is_empty()
                 || request.grade.is_some()
                 || !request.tags.is_empty()
+                || request.extractor.is_some()
+                || book.extractor != book_extractor
             {
                 let subject = if request.subject.trim().is_empty() {
                     book.subject.clone()
@@ -140,6 +156,7 @@ pub fn ingest(
                     &book.material_type,
                     &tags,
                 )?;
+                store.set_book_extractor(book.id, book_extractor)?;
                 if let Some(updated) = store.get_book(book.id)? {
                     write_book_file(
                         &vault.book_dir(&book.slug),
@@ -215,9 +232,10 @@ pub fn ingest(
     let source = book_dir.join("source.pdf");
     copy_source_verified(&request.pdf, &source, &sha)?;
 
-    let book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
+    let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
         .with_material_type(material_type.clone())
         .with_tags(tags);
+    book.extractor = book_extractor;
     let book_id = store.upsert_book(&book)?;
     let stored_book = store.get_book(book_id)?.unwrap_or(book.clone());
     write_book_file(&book_dir, &stored_book, env!("CARGO_PKG_VERSION"))?;
@@ -247,7 +265,7 @@ pub fn ingest(
         last_page: request.last_page,
         render_pages: request.page_images,
         figures: request.figures,
-        extractor: request.extractor.clone(),
+        extractor: extractor.as_str().to_string(),
         device: request.docling_device.clone(),
         table_mode: request.docling_table_mode.clone(),
         docling_ocr: request.docling_ocr.clone(),
@@ -824,6 +842,23 @@ fn fail(
     Err(CoreError::msg(message))
 }
 
+fn resolve_extractor(
+    requested: Option<&str>,
+    saved: Option<Extractor>,
+    vault: &str,
+) -> Result<(Option<Extractor>, Extractor)> {
+    let choice = match requested {
+        None => saved,
+        Some("vault") => None,
+        Some(value) => Some(value.parse()?),
+    };
+    let effective = match choice {
+        Some(value) => value,
+        None => vault.parse()?,
+    };
+    Ok((choice, effective))
+}
+
 fn plural(count: usize, singular: &str) -> String {
     if count == 1 {
         format!("1 {singular}")
@@ -983,6 +1018,116 @@ mod tests {
             solution_unit_id: None,
             pipeline_version: String::new(),
         }
+    }
+
+    #[test]
+    fn extractor_precedence_is_explicit_then_book_then_vault() {
+        assert_eq!(
+            resolve_extractor(None, None, "auto").unwrap(),
+            (None, Extractor::Auto)
+        );
+        assert_eq!(
+            resolve_extractor(None, None, "docling").unwrap(),
+            (None, Extractor::Docling)
+        );
+        assert_eq!(
+            resolve_extractor(None, Some(Extractor::Pymupdf), "docling").unwrap(),
+            (Some(Extractor::Pymupdf), Extractor::Pymupdf)
+        );
+        assert_eq!(
+            resolve_extractor(Some("docling"), Some(Extractor::Pymupdf), "auto").unwrap(),
+            (Some(Extractor::Docling), Extractor::Docling)
+        );
+        assert_eq!(
+            resolve_extractor(Some("auto"), Some(Extractor::Pymupdf), "docling").unwrap(),
+            (Some(Extractor::Auto), Extractor::Auto)
+        );
+        assert_eq!(
+            resolve_extractor(Some("vault"), Some(Extractor::Pymupdf), "docling").unwrap(),
+            (None, Extractor::Docling)
+        );
+        assert!(resolve_extractor(Some("unknown"), None, "auto").is_err());
+        assert!(resolve_extractor(None, None, "unknown").is_err());
+        // A valid book choice does not depend on a broken vault setting.
+        assert!(resolve_extractor(None, Some(Extractor::Pymupdf), "unknown").is_ok());
+    }
+
+    #[test]
+    fn ready_book_updates_extractor_without_reextracting_and_keeps_it_on_metadata_edits() {
+        let base = std::env::temp_dir().join(format!(
+            "lore-ingest-extractor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let vault = Vault::open(&base).unwrap();
+        let source = base.join("synthetic.pdf");
+        std::fs::write(&source, b"not a PDF: extraction must not run").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mut book = Book::new(
+            "test",
+            "Test",
+            None,
+            "",
+            None,
+            "en",
+            sha256_file(&source).unwrap(),
+        );
+        book.status = BookStatus::Ready;
+        book.extractor = Some(Extractor::Docling);
+        let id = store.upsert_book(&book).unwrap();
+        store
+            .replace_chunks(id, &[chunk("Chapter", "Fixture text")])
+            .unwrap();
+        write_book_file(&vault.book_dir("test"), &book, "test").unwrap();
+        let sidecar = Sidecar::discover();
+        let mut request = IngestRequest::new(&source);
+        request.extractor = Some("pymupdf".into());
+        let mut no_events = |_| panic!("idempotent ingest must not start extraction");
+        assert_eq!(
+            ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap(),
+            id
+        );
+        assert_eq!(
+            store.get_book(id).unwrap().unwrap().extractor,
+            Some(Extractor::Pymupdf)
+        );
+
+        request.extractor = None;
+        request.subject = "English".into();
+        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        assert_eq!(
+            read_book_file(&vault.book_dir("test"))
+                .unwrap()
+                .unwrap()
+                .extractor,
+            Some(Extractor::Pymupdf)
+        );
+
+        // An external book.json edit wins over the cached value.
+        let mut file = read_book_file(&vault.book_dir("test")).unwrap().unwrap();
+        file.extractor = Some(Extractor::Auto);
+        lore_core::write_json_atomic(&vault.book_dir("test").join("book.json"), &file).unwrap();
+        request.subject.clear();
+        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        assert_eq!(
+            store.get_book(id).unwrap().unwrap().extractor,
+            Some(Extractor::Auto)
+        );
+
+        request.extractor = Some("vault".into());
+        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        assert_eq!(
+            read_book_file(&vault.book_dir("test"))
+                .unwrap()
+                .unwrap()
+                .extractor,
+            None
+        );
+        assert_eq!(store.chunk_count(id).unwrap(), 1);
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]

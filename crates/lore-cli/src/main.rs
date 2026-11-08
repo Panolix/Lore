@@ -56,8 +56,8 @@ enum Command {
         /// Skip the Tesseract TSV pass that records OCR confidence.
         #[arg(long)]
         no_ocr_confidence: bool,
-        /// Extraction backend: auto (Docling when installed), pymupdf or docling.
-        #[arg(long, value_name = "NAME")]
+        /// Save a book's backend choice; vault clears it. Omitted keeps the choice.
+        #[arg(long, value_name = "NAME", value_parser = ["auto", "pymupdf", "docling", "vault"])]
         extractor: Option<String>,
         /// Docling device: auto, cpu or cuda.
         #[arg(long, value_name = "DEVICE")]
@@ -372,13 +372,19 @@ enum CurriculumCommand {
 
 #[derive(Subcommand)]
 enum TagsCommand {
-    /// Compute rule-based tag suggestions for one book.
+    /// Compute tag candidates; semantic mode uses the selected local model.
     Suggest {
         #[arg(long)]
         book: String,
         /// Curriculum id; defaults to the only stored curriculum.
         #[arg(long)]
         curriculum: Option<String>,
+        /// Find paraphrase/multilingual candidates using fresh GPU embeddings.
+        #[arg(long)]
+        semantic: bool,
+        /// Raw cosine floor for review candidates, not a confidence probability.
+        #[arg(long, requires = "semantic")]
+        minimum_similarity: Option<f32>,
     },
     /// List current suggestions.
     List {
@@ -514,7 +520,7 @@ async fn real_main() -> CliResult {
             request.dpi = vault_config.dpi;
             request.ocr_dpi = vault_config.ocr_dpi;
             request.ocr_confidence = !no_ocr_confidence;
-            request.extractor = extractor.unwrap_or_else(|| vault_config.extractor.clone());
+            request.extractor = extractor;
             request.docling_device = device.unwrap_or_else(|| vault_config.docling_device.clone());
             request.first_page = first_page;
             request.last_page = last_page;
@@ -1909,7 +1915,12 @@ async fn real_main() -> CliResult {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             match command {
-                TagsCommand::Suggest { book, curriculum } => {
+                TagsCommand::Suggest {
+                    book,
+                    curriculum,
+                    semantic,
+                    minimum_similarity,
+                } => {
                     let files = lore_core::list_curricula(&vault)?;
                     if files.is_empty() {
                         return Err("no curriculum stored; run `lore curriculum import`".into());
@@ -1944,7 +1955,41 @@ async fn real_main() -> CliResult {
                             })?
                     };
                     let curriculum = lore_core::load_curriculum(&path)?;
-                    let file = lore_core::suggest_for_book(&vault, &store, &curriculum, &book)?;
+                    let file = if semantic {
+                        let book = store
+                            .find_by_slug(&book)?
+                            .ok_or_else(|| format!("No book '{book}'"))?;
+                        let config = VaultConfig::load(&vault.config_path());
+                        let spec = models::by_id(&config.embedding_model)
+                            .filter(|spec| {
+                                spec.role == models::ModelRole::Embedding
+                                    && spec.installed(&models::default_models_dir())
+                            })
+                            .ok_or(
+                                "Select/install an embedding model before requesting semantic tags",
+                            )?;
+                        let router = start_router()?;
+                        let client = lore_extract::semantic_tags::RouterTagEmbedding {
+                            router: &router,
+                            spec,
+                        };
+                        let request = lore_extract::semantic_tags::SemanticTagRequest {
+                            vault: &vault,
+                            store: &store,
+                            book: &book,
+                            curriculum: &curriculum,
+                            curriculum_path: &path,
+                            model_id: &spec.id,
+                            minimum_similarity: minimum_similarity.unwrap_or(0.0),
+                        };
+                        lore_extract::semantic_tags::suggest_semantic_tags(
+                            &client,
+                            &request,
+                            &mut |_, message| eprint!("\r{message}"),
+                        )?
+                    } else {
+                        lore_core::suggest_for_book(&vault, &store, &curriculum, &book)?
+                    };
                     println!(
                         "{} suggestion(s) from {}",
                         file.suggestions.len(),
@@ -2581,5 +2626,74 @@ fn report(event: PipelineEvent) {
         },
         PipelineEvent::Finished { .. } => {}
         PipelineEvent::Failed { message, .. } => eprintln!("  failed: {message}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_tag_flags_are_opt_in_and_old_rule_commands_still_parse() {
+        let cli = Cli::try_parse_from(["lore", "tags", "suggest", "--book", "synthetic"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Tags {
+                command: TagsCommand::Suggest {
+                    semantic: false,
+                    minimum_similarity: None,
+                    ..
+                }
+            }
+        ));
+        let cli = Cli::try_parse_from([
+            "lore",
+            "tags",
+            "suggest",
+            "--book",
+            "synthetic",
+            "--semantic",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Tags {
+                command: TagsCommand::Suggest {
+                    semantic: true,
+                    minimum_similarity: None,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn similarity_floor_requires_explicit_semantic_mode() {
+        assert!(
+            Cli::try_parse_from([
+                "lore",
+                "tags",
+                "suggest",
+                "--book",
+                "synthetic",
+                "--minimum-similarity",
+                "0.4"
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "lore",
+            "tags",
+            "suggest",
+            "--book",
+            "synthetic",
+            "--semantic",
+            "--minimum-similarity",
+            "0.4",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Command::Tags { command: TagsCommand::Suggest { semantic: true, minimum_similarity: Some(value), .. } } if value == 0.4)
+        );
     }
 }

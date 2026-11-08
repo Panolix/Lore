@@ -8,13 +8,17 @@ use std::time::Duration;
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, Book, ExportOptions, ExportTarget, FigureRow, MachineProfile, SearchFilters,
-    SearchHit, Store, Vault, VaultConfig, default_vault_root, read_figures, read_summaries,
-    write_figures, write_summaries,
+    AppConfig, Book, ExportOptions, ExportTarget, FigureRow, MachineProfile, SearchHit, Store,
+    Vault, VaultConfig, default_vault_root, read_figures, read_summaries, write_figures,
+    write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
+use crate::catalog_worker::{
+    CatalogEvent, CatalogOperation, CatalogState, CatalogWorker, SynthesisRequest,
+};
 use crate::images::ImageCache;
+use crate::search_worker::{SearchEvent, SearchInput, SearchOutput, SearchRequest, SearchWorker};
 use crate::theme;
 use crate::widgets::{self, Icon};
 
@@ -132,6 +136,7 @@ pub(crate) struct Detail {
     pub language: String,
     pub material_type: String,
     pub tags: Vec<String>,
+    pub extractor: Option<lore_core::Extractor>,
     pub open_figure: Option<String>,
     pub editing: bool,
 }
@@ -145,6 +150,8 @@ pub(crate) struct SearchState {
     pub elapsed_ms: f32,
     pub hybrid: bool,
     pub rerank: bool,
+    pub pending: Option<u64>,
+    pub submitted: Option<SearchInput>,
 }
 
 impl Default for SearchState {
@@ -161,6 +168,49 @@ impl Default for SearchState {
             // full-book gold set (MRR 0.90 vs 0.94). Keep it opt-in until a
             // verified reranker is installed.
             rerank: false,
+            pending: None,
+            submitted: None,
+        }
+    }
+}
+
+impl SearchState {
+    pub fn input(&self) -> SearchInput {
+        SearchInput {
+            query: self.query.clone(),
+            kind: self.kind.clone(),
+            book_id: self.book_id,
+            hybrid: self.hybrid,
+            rerank: self.rerank,
+        }
+    }
+
+    fn clear_results(&mut self) {
+        self.pending = None;
+        self.submitted = None;
+        self.hits.clear();
+        self.selected = None;
+        self.elapsed_ms = 0.0;
+    }
+
+    /// Only the most recently submitted input can replace results or errors.
+    fn accept(&mut self, id: u64, result: Result<SearchOutput, String>) -> Option<Vec<String>> {
+        if self.pending != Some(id) || self.submitted.as_ref() != Some(&self.input()) {
+            return None;
+        }
+        self.pending = None;
+        match result {
+            Ok(output) => {
+                self.selected = if output.hits.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.hits = output.hits;
+                self.elapsed_ms = output.elapsed_ms;
+                Some(output.warnings)
+            }
+            Err(error) => Some(vec![error]),
         }
     }
 }
@@ -180,6 +230,13 @@ pub(crate) struct JobView {
     pub total: u32,
     pub state: JobState,
     pub message: String,
+}
+
+pub(crate) struct SemanticTagDraft {
+    pub book_id: i64,
+    pub choices: Vec<(PathBuf, String)>,
+    pub selected: Option<usize>,
+    pub minimum_similarity: f32,
 }
 
 #[derive(Clone)]
@@ -342,6 +399,7 @@ pub(crate) enum DetailAction {
     Delete,
     Reextract,
     SuggestTags,
+    SuggestSemanticTags,
     AssistMetadata,
 }
 
@@ -384,6 +442,10 @@ pub struct LoreApp {
     pub(crate) detail: Option<Detail>,
     pub(crate) screen: Screen,
     pub(crate) catalog: Option<lore_core::Catalog>,
+    pub(crate) semantic_tag_draft: Option<SemanticTagDraft>,
+    semantic_tag_jobs: HashMap<u64, i64>,
+    pub(crate) catalog_work: CatalogState,
+    catalog_worker: CatalogWorker,
     pub(crate) review_items: Option<Vec<ReviewItem>>,
     pub(crate) review_mode: ReviewMode,
     pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
@@ -406,9 +468,9 @@ pub struct LoreApp {
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
     /// Model ids to activate as soon as their download finishes.
     pub(crate) select_after_download: HashSet<String>,
-    /// One router process for interactive embedding and reranking. Batch jobs
-    /// start their own short-lived server inside their worker thread.
-    pub(crate) router: Option<lore_infer::Router>,
+    /// The worker keeps one interactive router warm without blocking egui.
+    search_worker: SearchWorker,
+    deleting_models: HashSet<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
     pub(crate) merge_topic: Option<String>,
@@ -534,6 +596,10 @@ impl LoreApp {
             detail: None,
             screen: Screen::Library,
             catalog: None,
+            semantic_tag_draft: None,
+            semantic_tag_jobs: HashMap::new(),
+            catalog_work: CatalogState::default(),
+            catalog_worker: CatalogWorker::new(cc.egui_ctx.clone()),
             review_items: None,
             review_mode: ReviewMode::Content,
             suggestion_items: None,
@@ -552,7 +618,8 @@ impl LoreApp {
             models_dir,
             downloads: HashMap::new(),
             select_after_download: HashSet::new(),
-            router: None,
+            search_worker: SearchWorker::new(cc.egui_ctx.clone()),
+            deleting_models: HashSet::new(),
             confirm_delete: None,
             confirm_model_delete: None,
             merge_topic: None,
@@ -649,18 +716,8 @@ impl LoreApp {
                 detail.open_figure = Some(figure.figure_id.clone());
             }
             if std::env::var("LORE_DEBUG_MERGE").is_ok() {
-                app.catalog =
-                    lore_core::read_catalog(&app.vault.root().join("catalog").join("catalog.json"))
-                        .ok()
-                        .flatten();
-                if let Some(catalog) = &app.catalog {
-                    app.merge_topic = catalog.topics.first().map(|topic| topic.name.clone());
-                    app.merge_target = catalog
-                        .topics
-                        .get(1)
-                        .map(|topic| topic.name.clone())
-                        .unwrap_or_default();
-                }
+                app.catalog_work.open_merge_after_load = true;
+                app.load_catalog();
             }
             if std::env::var("LORE_DEBUG_UPLOAD").is_ok() {
                 app.upload_open = true;
@@ -684,6 +741,8 @@ impl LoreApp {
     }
 
     pub(crate) fn reload(&mut self) {
+        // Metadata/rechunk/ingest changes invalidate citations already in flight.
+        self.invalidate_search();
         self.stats = self.store.stats().unwrap_or_default();
         match self.store.list_books() {
             Ok(books) => {
@@ -696,6 +755,11 @@ impl LoreApp {
                 }
             }
             Err(error) => self.set_toast(error.to_string(), true),
+        }
+        if (self.catalog_work.loaded || self.catalog_work.pending.is_some())
+            && let Err(error) = self.build_catalog_from_vault()
+        {
+            self.set_toast(error, true);
         }
     }
 
@@ -824,6 +888,7 @@ impl LoreApp {
             language: book.language.clone(),
             material_type: book.material_type.clone(),
             tags: book.tags.clone(),
+            extractor: book.extractor,
             open_figure: None,
             editing: false,
         });
@@ -838,170 +903,170 @@ impl LoreApp {
     }
 
     pub(crate) fn run_search(&mut self) {
-        let started = std::time::Instant::now();
-        let filters = SearchFilters {
-            book_id: self.search.book_id,
-            kind: self.search.kind.clone(),
-        };
-        let query = self.search.query.clone();
-        let want_rerank = self.search.rerank;
-        // The reranker judges a wider candidate set than the screen shows.
-        let candidates = if want_rerank {
-            lore_core::rerank::CANDIDATES
-        } else {
-            SEARCH_LIMIT
-        };
-
-        let mut hybrid_error = None;
-        let mut model = None;
-        let mut vector = None;
-
-        if self.search.hybrid {
-            let has_embeddings = self
-                .store
-                .stats()
-                .map(|stats| stats.embeddings > 0)
-                .unwrap_or(false);
-
-            if has_embeddings {
-                match self.query_embedding(&query) {
-                    Ok((id, embedding)) => {
-                        model = Some(id);
-                        vector = Some(embedding);
-                    }
-                    Err(error) => hybrid_error = Some(error),
-                }
-            } else {
-                hybrid_error =
-                    Some("No search index yet. Add an embedding model in Models.".into());
-            }
+        self.invalidate_search();
+        if self.search.query.trim().is_empty() {
+            return;
         }
-
-        let result = if let (Some(model), Some(vector)) = (&model, &vector) {
-            self.store
-                .search_hybrid(&query, &filters, candidates, model, Some(vector))
-        } else {
-            self.store.search(&query, &filters, candidates)
+        let input = self.search.input();
+        let request = SearchRequest {
+            input: input.clone(),
+            db: self.vault.db_path(),
+            models_dir: self.models_dir.clone(),
+            embedding_model: self.vault_config.embedding_model.clone(),
+            reranker_model: self.vault_config.reranker_model.clone(),
         };
+        match self.search_worker.submit(request) {
+            Ok(id) => {
+                self.search.pending = Some(id);
+                self.search.submitted = Some(input);
+            }
+            Err(error) => self.set_toast(error, true),
+        }
+    }
 
-        match result {
-            Ok(mut hits) => {
-                let mut rerank_error = None;
-                if want_rerank && !hits.is_empty() {
-                    match self.warm_reranker() {
-                        Ok(true) => {
-                            if let Err(error) = self.rerank_hits(&query, &mut hits) {
-                                rerank_error = Some(format!("Reranking skipped: {error}"));
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(error) => rerank_error = Some(format!("Reranking skipped: {error}")),
+    pub(crate) fn invalidate_search(&mut self) {
+        self.search_worker.invalidate();
+        self.search.clear_results();
+    }
+
+    fn poll_search(&mut self) {
+        while let Some(event) = self.search_worker.poll() {
+            match event {
+                SearchEvent::Finished { id, result } => {
+                    if let Some(warnings) = self.search.accept(id, result)
+                        && !warnings.is_empty()
+                    {
+                        self.set_toast(warnings.join(" · "), true);
                     }
                 }
-                hits.truncate(SEARCH_LIMIT);
-
-                self.search.selected = if hits.is_empty() { None } else { Some(0) };
-                self.search.hits = hits;
-                self.search.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
-
-                if let Some(error) = rerank_error {
-                    self.set_toast(error, true);
+                SearchEvent::ModelDeleted { id, bytes, result } => {
+                    self.deleting_models.remove(&id);
+                    if let Some(spec) = models::by_id(&id) {
+                        self.finish_model_delete(spec, bytes, result);
+                    }
                 }
             }
-            Err(error) => self.set_toast(error.to_string(), true),
         }
+    }
 
-        if let Some(error) = hybrid_error {
+    fn queue_catalog(&mut self, operation: CatalogOperation) -> Result<String, String> {
+        if matches!(operation, CatalogOperation::Build) && self.catalog_work.defer_rebuild() {
+            // Bulk review keeps one follow-up behind the active catalog writer.
+            return Ok("Catalog rebuild queued".into());
+        }
+        if self.catalog_work.pending.is_some() {
+            return Err("Wait for current catalog work to finish".into());
+        }
+        let queued = operation.clone();
+        let id = self.catalog_worker.submit(self.vault.clone(), operation)?;
+        self.catalog_work.begin(id, &queued);
+        Ok(format!("{} in the background", queued.label()))
+    }
+
+    pub(crate) fn load_catalog(&mut self) {
+        if !self.catalog_work.loaded
+            && self.catalog_work.pending.is_none()
+            && let Err(error) = self.queue_catalog(CatalogOperation::Load)
+        {
+            self.catalog_work.loaded = true;
             self.set_toast(error, true);
         }
     }
 
-    /// Start the reranker once and keep it for the session, like the embedding
-    /// server. It is a child of the app and dies with it.
-    ///
-    /// Returns `false` when no reranker is installed, which is not an error:
-    /// search simply keeps the fused order.
-    fn warm_reranker(&mut self) -> Result<bool, String> {
-        let Some(spec) = lore_core::models::by_id(&self.vault_config.reranker_model) else {
-            return Ok(false);
-        };
-        if !spec.installed(&self.models_dir) {
-            return Ok(false);
+    fn refresh_catalog(&mut self) {
+        if self.catalog_work.pending.is_none() {
+            self.catalog_work.loaded = false;
+            self.load_catalog();
         }
-        self.ensure_router()?;
-        Ok(true)
     }
 
-    fn ensure_router(&mut self) -> Result<(), String> {
-        if self.router.is_some() {
-            return Ok(());
-        }
-        let models_dir = self.models_dir.clone();
-        let preset =
-            lore_core::models::write_presets(&models_dir).map_err(|error| error.to_string())?;
-        let binary = lore_infer::default_llama_server()
-            .ok_or_else(|| "llama-server not found. Run scripts/fetch-llama.ps1.".to_string())?;
-        let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
-            .map_err(|error| error.to_string())?;
-        self.router = Some(router);
-        Ok(())
+    pub(crate) fn build_catalog_from_vault(&mut self) -> Result<String, String> {
+        self.queue_catalog(CatalogOperation::Build)
     }
 
-    fn rerank_hits(&self, query: &str, hits: &mut Vec<SearchHit>) -> Result<(), String> {
-        let router = self
-            .router
-            .as_ref()
-            .ok_or_else(|| "reranker router is not running".to_string())?;
-        let spec = lore_core::models::by_id(&self.vault_config.reranker_model)
-            .ok_or_else(|| "selected reranker is not in the catalog".to_string())?;
-        let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
-        let scores = router
-            .rerank(&spec.id, query, &documents)
-            .map_err(|error| error.to_string())?;
-        lore_core::rerank::reorder(hits, &scores);
-        Ok(())
+    pub(crate) fn merge_catalog_topics(
+        &mut self,
+        keep: &str,
+        other: &str,
+    ) -> Result<String, String> {
+        self.queue_catalog(CatalogOperation::Merge {
+            keep: keep.into(),
+            other: other.into(),
+        })
     }
 
-    fn query_embedding(&mut self, query: &str) -> Result<(String, Vec<f32>), String> {
-        let spec =
-            lore_core::models::by_id(&self.vault_config.embedding_model).ok_or_else(|| {
-                format!(
-                    "Selected embedding model '{}' is not in the catalog. Open Models.",
-                    self.vault_config.embedding_model
-                )
-            })?;
+    pub(crate) fn unmerge_catalog_group(&mut self, keep: &str) -> Result<String, String> {
+        self.queue_catalog(CatalogOperation::Undo { keep: keep.into() })
+    }
 
-        let models_dir = self.models_dir.clone();
-        if !spec.installed(&models_dir) {
-            return Err(format!(
-                "{} is not downloaded. Open Models to download it.",
-                spec.label
-            ));
+    fn poll_catalog(&mut self) {
+        while let Some(event) = self.catalog_worker.poll() {
+            match event {
+                CatalogEvent::Progress {
+                    id,
+                    run,
+                    progress,
+                    message,
+                } => {
+                    if self.catalog_work.progress(id, progress, message.clone())
+                        && let Some(run) = run
+                        && let Some(job) = self.jobs.iter_mut().find(|job| job.run == run)
+                    {
+                        job.progress = progress.clamp(0.0, 1.0);
+                        job.message = widgets::truncate(&message, 160);
+                    }
+                }
+                CatalogEvent::Finished { id, run, result } => {
+                    if !self.catalog_work.finish(id) {
+                        continue;
+                    }
+                    if let Some(run) = run
+                        && let Some(job) = self.jobs.iter_mut().find(|job| job.run == run)
+                    {
+                        job.state = if result.is_ok() {
+                            JobState::Done
+                        } else {
+                            JobState::Failed
+                        };
+                        job.progress = 1.0;
+                        job.message = match &result {
+                            Ok(output) => output.message.clone(),
+                            Err(error) => widgets::truncate(error, 160),
+                        };
+                    }
+                    match result {
+                        Ok(output) => {
+                            self.catalog = output.catalog;
+                            self.catalog_work.overrides = output.overrides;
+                            if !output.message.is_empty() {
+                                self.set_toast(output.message, false);
+                            }
+                        }
+                        Err(error) => self.set_toast(error, true),
+                    }
+                    let dirty = std::mem::take(&mut self.catalog_work.dirty);
+                    if dirty {
+                        if let Err(error) = self.build_catalog_from_vault() {
+                            self.set_toast(error, true);
+                        }
+                    } else if std::mem::take(&mut self.catalog_work.open_merge_after_load)
+                        && let Some(catalog) = &self.catalog
+                    {
+                        self.merge_topic = catalog.topics.first().map(|topic| topic.name.clone());
+                        self.merge_target = catalog
+                            .topics
+                            .get(1)
+                            .map(|topic| topic.name.clone())
+                            .unwrap_or_default();
+                    }
+                }
+            }
         }
-
-        self.ensure_router()?;
-        let router = self
-            .router
-            .as_ref()
-            .ok_or_else(|| "embedding router is not running".to_string())?;
-        let text = query.to_string();
-        let vectors = router
-            .embed(
-                &spec.id,
-                std::slice::from_ref(&text),
-                &spec.server.query_prefix,
-            )
-            .map_err(|error| error.to_string())?;
-        let vector = vectors
-            .into_iter()
-            .next()
-            .ok_or_else(|| "model returned no embedding".to_string())?;
-
-        Ok((spec.id.clone(), vector))
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
         let mut reload = false;
+        let mut rebuild_catalog = false;
 
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -1092,24 +1157,23 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::ModelJobDone { run, message } => {
+                    if self.semantic_tag_jobs.remove(&run).is_some() {
+                        self.suggestion_items = None;
+                        self.suggestion_all = true;
+                    }
                     let mut summaries = false;
-                    let mut catalog = false;
                     let mut proposals = false;
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Done;
                         job.progress = 1.0;
                         job.message = message.clone();
                         summaries = job.title.starts_with("Summaries");
-                        catalog = job.title.starts_with("Catalog synthesis");
                         proposals = job.title.starts_with("Metadata suggestion");
                     }
                     self.set_toast(message, false);
                     reload = true;
                     if summaries {
-                        let _ = self.build_catalog_from_vault();
-                    }
-                    if catalog {
-                        self.catalog = None;
+                        rebuild_catalog = true;
                     }
                     if proposals {
                         self.suggestion_items = None;
@@ -1117,6 +1181,7 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::ModelJobFailed { run, message } => {
+                    self.semantic_tag_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Failed;
                         job.message = widgets::truncate(&message, 160);
@@ -1135,6 +1200,13 @@ impl LoreApp {
             if let Some(id) = self.selected {
                 self.select(id);
             }
+        }
+        if rebuild_catalog
+            && !self.catalog_work.loaded
+            && self.catalog_work.pending.is_none()
+            && let Err(error) = self.build_catalog_from_vault()
+        {
+            self.set_toast(error, true);
         }
     }
 
@@ -1198,6 +1270,10 @@ impl LoreApp {
         pages: Option<(u32, u32)>,
         force: bool,
     ) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
         if !self.sidecar.available() {
             self.set_toast(
                 "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
@@ -1206,6 +1282,7 @@ impl LoreApp {
             return;
         }
 
+        self.invalidate_search();
         let run = self.next_run;
         self.next_run += 1;
 
@@ -1242,7 +1319,7 @@ impl LoreApp {
         request.ocr_dpi = self.vault_config.ocr_dpi;
         request.page_images = self.vault_config.page_images;
         request.figures = self.vault_config.figures;
-        request.extractor = self.vault_config.extractor.clone();
+        // The pipeline resolves the saved book override before the vault default.
         request.docling_device = self.vault_config.docling_device.clone();
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
@@ -1637,16 +1714,23 @@ impl LoreApp {
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
-        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+        if !self.deleting_models.is_empty()
+            || self.catalog_work.mutation
+            || self.jobs.iter().any(|job| job.state == JobState::Running)
+        {
             self.set_toast("Wait for running jobs before switching vaults", true);
             return;
         }
 
-        self.router = None;
-
         match Vault::open(&root) {
             Ok(vault) => match Store::open(vault.db_path()) {
                 Ok(store) => {
+                    self.reset_model_servers();
+                    self.search.book_id = None;
+                    self.catalog_worker.reset();
+                    self.catalog_work = CatalogState::default();
+                    self.catalog = None;
+                    self.merge_topic = None;
                     self.vault = vault;
                     self.store = store;
                     self.vault_config = VaultConfig::load(&self.vault.config_path());
@@ -1665,6 +1749,13 @@ impl LoreApp {
     }
 
     pub(crate) fn delete_book(&mut self, id: i64) {
+        if self.semantic_tag_jobs.values().any(|book| *book == id) {
+            self.set_toast(
+                "Wait for semantic tag generation before deleting this material",
+                true,
+            );
+            return;
+        }
         let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
             return;
         };
@@ -1867,6 +1958,13 @@ impl LoreApp {
     }
 
     pub(crate) fn suggest_tags(&mut self, book: &Book) {
+        if self.semantic_tag_jobs.values().any(|id| *id == book.id) {
+            self.set_toast(
+                "Wait for semantic tags to finish before regenerating suggestions",
+                true,
+            );
+            return;
+        }
         let files = lore_core::list_curricula(&self.vault).unwrap_or_default();
         if files.is_empty() {
             self.set_toast(
@@ -1911,6 +2009,177 @@ impl LoreApp {
         }
     }
 
+    pub(crate) fn request_semantic_tags(&mut self, book: &Book) {
+        if self.semantic_tag_jobs.values().any(|id| *id == book.id) {
+            self.set_toast(
+                "Semantic tags are already being generated for this material",
+                false,
+            );
+            return;
+        }
+        let result: Result<SemanticTagDraft, String> = (|| {
+            let files = lore_core::list_curricula(&self.vault).map_err(|e| e.to_string())?;
+            let mut choices = Vec::new();
+            let mut matching = Vec::new();
+            for path in files {
+                let curriculum = lore_core::load_curriculum(&path).map_err(|e| e.to_string())?;
+                if curriculum.subject.eq_ignore_ascii_case(&book.subject)
+                    && book.grade.is_none_or(|grade| grade == curriculum.grade)
+                {
+                    matching.push(choices.len());
+                }
+                choices.push((
+                    path,
+                    format!(
+                        "{} · {} · Grade {} · {}",
+                        curriculum.id, curriculum.subject, curriculum.grade, curriculum.version
+                    ),
+                ));
+            }
+            if choices.is_empty() {
+                return Err(
+                    "Import a curriculum in Settings before requesting semantic tags".into(),
+                );
+            }
+            Ok(SemanticTagDraft {
+                book_id: book.id,
+                choices,
+                selected: (matching.len() == 1).then(|| matching[0]),
+                minimum_similarity: 0.0,
+            })
+        })();
+        match result {
+            Ok(draft) => self.semantic_tag_draft = Some(draft),
+            Err(error) => self.set_toast(error, true),
+        }
+    }
+
+    fn semantic_tags_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.semantic_tag_draft.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut start = false;
+        egui::Window::new("Find semantic curriculum tags")
+            .open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                ui.label("Use the selected embedding model on current passages and curriculum concepts. Runs on your configured GPU; no tags are approved automatically.");
+                ui.add_space(8.0);
+                egui::ComboBox::from_id_salt("semantic-tag-curriculum")
+                    .selected_text(draft.selected.map(|i| draft.choices[i].1.as_str()).unwrap_or("Choose a curriculum"))
+                    .show_ui(ui, |ui| { for (i, (_, label)) in draft.choices.iter().enumerate() { ui.selectable_value(&mut draft.selected, Some(i), label); } });
+                ui.add_space(8.0);
+                ui.label("Suggestions include model provenance, similarity and cited evidence. Review them in Review → All matches. Existing decisions are preserved.");
+                ui.add(egui::Slider::new(&mut draft.minimum_similarity, 0.0..=1.0).text("Similarity floor"));
+                ui.label("Default: retain the best-ranked candidates. Raise the floor only after checking your material; cosine is not a probability.");
+                if ui.add_enabled(draft.selected.is_some(), egui::Button::new("Generate candidates")).clicked() { start = true; }
+            });
+        if start {
+            if let Some(index) = draft.selected {
+                self.start_semantic_tags(
+                    draft.book_id,
+                    draft.choices[index].0.clone(),
+                    draft.minimum_similarity,
+                );
+            }
+        } else if open {
+            self.semantic_tag_draft = Some(draft);
+        }
+    }
+
+    fn start_semantic_tags(&mut self, book_id: i64, path: PathBuf, minimum_similarity: f32) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running)
+            || !self.deleting_models.is_empty()
+            || self.semantic_tag_jobs.values().any(|id| *id == book_id)
+        {
+            self.set_toast("Wait for the current model operation to finish", true);
+            return;
+        }
+        let Some(spec) = models::by_id(&self.vault_config.embedding_model)
+            .filter(|spec| spec.role == ModelRole::Embedding && spec.installed(&self.models_dir))
+        else {
+            self.set_toast(
+                "Install/select an embedding model before requesting semantic tags",
+                true,
+            );
+            return;
+        };
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+        let Some(book) = self.books.iter().find(|book| book.id == book_id).cloned() else {
+            return;
+        };
+        let run = self.next_run;
+        self.next_run += 1;
+        self.semantic_tag_jobs.insert(run, book_id);
+        self.jobs.push(JobView {
+            run,
+            title: format!("Semantic tags · {}", book.title),
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "starting embedding model".into(),
+        });
+        let vault = self.vault.clone();
+        let models_dir = self.models_dir.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result: Result<String, String> = (|| {
+                let store = Store::open_read_only(vault.db_path()).map_err(|e| e.to_string())?;
+                let curriculum = lore_core::load_curriculum(&path).map_err(|e| e.to_string())?;
+                let preset = models::write_presets(&models_dir).map_err(|e| e.to_string())?;
+                let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
+                    .map_err(|e| e.to_string())?;
+                let client = lore_extract::semantic_tags::RouterTagEmbedding {
+                    router: &router,
+                    spec,
+                };
+                let request = lore_extract::semantic_tags::SemanticTagRequest {
+                    vault: &vault,
+                    store: &store,
+                    book: &book,
+                    curriculum: &curriculum,
+                    curriculum_path: &path,
+                    model_id: &spec.id,
+                    minimum_similarity,
+                };
+                let file = lore_extract::semantic_tags::suggest_semantic_tags(
+                    &client,
+                    &request,
+                    &mut |progress, message| {
+                        let _ = tx.send(UiEvent::ModelJob {
+                            run,
+                            progress,
+                            message: message.into(),
+                        });
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "{} pending tag candidates · {} · review All matches",
+                    file.suggestions
+                        .iter()
+                        .filter(|s| s.status == "suggested")
+                        .count(),
+                    spec.label
+                ))
+            })();
+            let event = match result {
+                Ok(message) => UiEvent::ModelJobDone { run, message },
+                Err(message) => UiEvent::ModelJobFailed { run, message },
+            };
+            let _ = tx.send(event);
+        });
+        self.set_toast(
+            "Generating semantic candidates with the embedding model; review is still required",
+            false,
+        );
+    }
+
     pub(crate) fn rebuild_index(&mut self) {
         match self.store.rebuild_fts() {
             Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} passages"), false),
@@ -1923,6 +2192,10 @@ impl LoreApp {
     /// selected when their download finishes, so nothing points at a file that
     /// is not on disk yet.
     pub(crate) fn setup_recommended(&mut self) {
+        if !self.deleting_models.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
         let recommended = models::recommended_set(self.machine.memory_mb());
         let mut missing = 0usize;
         let mut bytes = 0u64;
@@ -1959,11 +2232,16 @@ impl LoreApp {
     }
 
     fn reset_model_servers(&mut self) {
-        self.router = None;
+        self.search_worker.reset();
+        self.search.clear_results();
     }
 
     /// Run figure captioning for one book in the background.
     pub(crate) fn start_caption(&mut self, book: Book, force: bool) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
         let title = format!("Captioning · {}", book.title);
         if self
             .jobs
@@ -2063,6 +2341,14 @@ impl LoreApp {
 
     /// Write cross-book topic overviews for the existing catalog.
     pub(crate) fn start_catalog_synthesis(&mut self, force: bool) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
+        if self.catalog_work.pending.is_some() {
+            self.set_toast("Wait for current catalog work to finish", false);
+            return;
+        }
         let title = "Catalog synthesis".to_string();
         if self
             .jobs
@@ -2073,14 +2359,6 @@ impl LoreApp {
             return;
         }
 
-        let dir = self.vault.root().join("catalog");
-        let Some(catalog) = lore_core::read_catalog(&dir.join("catalog.json"))
-            .ok()
-            .flatten()
-        else {
-            self.set_toast("Build the catalog first", false);
-            return;
-        };
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
             self.set_toast("Selected summarizer is not in the catalog", true);
             return;
@@ -2099,6 +2377,18 @@ impl LoreApp {
 
         let run = self.next_run;
         self.next_run += 1;
+        let options = server_options(spec, lore_infer::Mode::Chat, &self.models_dir);
+        let request = SynthesisRequest {
+            run,
+            binary,
+            model: spec.path(&self.models_dir),
+            options,
+            force,
+        };
+        if let Err(error) = self.queue_catalog(CatalogOperation::Synthesize(Box::new(request))) {
+            self.set_toast(error, true);
+            return;
+        }
         self.jobs.push(JobView {
             run,
             title,
@@ -2108,52 +2398,16 @@ impl LoreApp {
             state: JobState::Running,
             message: "starting summarizer".to_string(),
         });
-
-        let tx = self.tx.clone();
-        let models_dir = self.models_dir.clone();
-        let model_path = spec.path(&models_dir);
-        let options = server_options(spec, lore_infer::Mode::Chat, &models_dir);
-
-        std::thread::spawn(move || {
-            let result: std::result::Result<String, String> = (|| {
-                let server =
-                    lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
-                        .map_err(|error| error.to_string())?;
-
-                let mut catalog = catalog;
-                let written = lore_extract::enrich::synthesize_topics(
-                    &server,
-                    &mut catalog,
-                    force,
-                    &mut |progress, message| {
-                        let _ = tx.send(UiEvent::ModelJob {
-                            run,
-                            progress,
-                            message: message.to_string(),
-                        });
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-
-                lore_core::write_catalog(&dir, &catalog).map_err(|error| error.to_string())?;
-                Ok(format!("{written} topic overview(s) written"))
-            })();
-
-            match result {
-                Ok(message) => {
-                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
-                }
-                Err(message) => {
-                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
-                }
-            }
-        });
     }
 
     /// Run chapter and section summaries for one book in the background.
     /// Ask the local helper for metadata. The reply becomes a proposal; it is
     /// never applied to the book without approval.
     pub(crate) fn start_metadata_assist(&mut self, book: Book) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
         let title = format!("Metadata suggestion · {}", book.title);
         if self
             .jobs
@@ -2249,6 +2503,10 @@ impl LoreApp {
     }
 
     pub(crate) fn start_summaries(&mut self, book: Book, force: bool) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
         let title = format!("Summaries · {}", book.title);
         if self
             .jobs
@@ -2350,6 +2608,10 @@ impl LoreApp {
     }
 
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {
+        if self.deleting_models.contains(&spec.id) {
+            self.set_toast("Wait for this model to finish deleting", true);
+            return;
+        }
         if self.downloads.contains_key(&spec.id) {
             return;
         }
@@ -2431,10 +2693,12 @@ impl LoreApp {
     }
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
+        if self.deleting_models.contains(&spec.id) {
+            self.set_toast("Wait for this model to finish deleting", true);
+            return;
+        }
         self.apply_selection(spec);
-        // The router may still have the old model loaded; drop it and let the
-        // next request load the new selection.
-        self.router = None;
+        self.reset_model_servers();
         match self.vault_config.save(&self.vault.config_path()) {
             Ok(()) => {
                 let note = if spec.role == ModelRole::Embedding {
@@ -2495,7 +2759,7 @@ impl LoreApp {
         }
         if catalog {
             self.screen = Screen::Catalog;
-            self.catalog = None;
+            self.refresh_catalog();
             self.tools_open = true;
         }
         if review {
@@ -2752,7 +3016,9 @@ impl LoreApp {
 
     fn navigate(&mut self, screen: Screen) {
         self.screen = screen;
-        self.catalog = None;
+        if screen == Screen::Catalog {
+            self.refresh_catalog();
+        }
         self.review_items = None;
         if screen == Screen::Health {
             self.health_reports = None;
@@ -2785,7 +3051,16 @@ impl LoreApp {
                 }
             });
 
-        let left = running.or_else(|| {
+        let interactive = if !self.deleting_models.is_empty() {
+            Some("Deleting model · waiting for search cleanup if needed".to_string())
+        } else if self.search.pending.is_some() {
+            Some("Searching · model loading runs in the background".to_string())
+        } else if self.catalog_work.pending.is_some() {
+            Some(self.catalog_work.message.clone())
+        } else {
+            None
+        };
+        let left = running.or(interactive).or_else(|| {
             if stats.failed > 0 {
                 Some(format!(
                     "{} materials · {} need attention",
@@ -2805,7 +3080,10 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let busy = self.jobs.iter().any(|job| job.state == JobState::Running);
+                    let busy = self.search.pending.is_some()
+                        || self.catalog_work.pending.is_some()
+                        || !self.deleting_models.is_empty()
+                        || self.jobs.iter().any(|job| job.state == JobState::Running);
                     if let Some(left) = &left {
                         ui.label(
                             RichText::new(left)
@@ -3116,62 +3394,89 @@ impl LoreApp {
                 return;
             }
 
-            // Windows cannot delete a file an open child process is using, so a
-            // running server for this model is stopped first.
-            // Deleting any model invalidates the router's loaded set.
-            self.router = None;
-
-            match spec.remove(&self.models_dir) {
-                Ok(()) => {
-                    self.downloads.remove(&spec.id);
-                    self.select_after_download.remove(&spec.id);
-
-                    let was_selected = models::selected(&self.vault_config, spec.role) == spec.id;
-                    let alternative = if was_selected {
-                        models::catalog()
-                            .iter()
-                            .filter(|candidate| {
-                                candidate.role == spec.role
-                                    && candidate.id != spec.id
-                                    && candidate.installed(&self.models_dir)
-                            })
-                            .min_by_key(|candidate| candidate.memory_mb.typical_total)
-                    } else {
-                        None
-                    };
-
-                    let message = match alternative {
-                        Some(pick) => {
-                            self.apply_selection(pick);
-                            let _ = self.vault_config.save(&self.vault.config_path());
-                            self.reset_model_servers();
-                            format!(
-                                "Deleted {} · {} freed · {} selected",
-                                spec.label,
-                                lore_core::models::human_bytes(bytes),
-                                pick.label
-                            )
-                        }
-                        None if was_selected => format!(
-                            "Deleted {} · {} freed · select another model",
-                            spec.label,
-                            lore_core::models::human_bytes(bytes)
+            if self.jobs.iter().any(|job| job.state == JobState::Running) {
+                self.set_toast("Wait for running jobs before deleting models", true);
+                self.confirm_model_delete = None;
+                return;
+            }
+            if self.deleting_models.insert(spec.id.clone()) {
+                self.search.clear_results();
+                match self.search_worker.delete_model(
+                    spec.id.clone(),
+                    self.models_dir.clone(),
+                    bytes,
+                ) {
+                    Ok(()) => self.set_toast(
+                        format!(
+                            "Deleting {} · waiting for any active search to finish",
+                            spec.label
                         ),
-                        None => format!(
-                            "Deleted {} · {} freed",
-                            spec.label,
-                            lore_core::models::human_bytes(bytes)
-                        ),
-                    };
-                    self.set_toast(message, false);
-                }
-                Err(error) => {
-                    self.set_toast(format!("Could not delete {}: {error}", spec.label), true)
+                        false,
+                    ),
+                    Err(error) => {
+                        self.deleting_models.remove(&spec.id);
+                        self.set_toast(error, true);
+                    }
                 }
             }
             self.confirm_model_delete = None;
         } else if cancel || !open {
             self.confirm_model_delete = None;
+        }
+    }
+
+    fn finish_model_delete(
+        &mut self,
+        spec: &lore_core::ModelSpec,
+        bytes: u64,
+        result: Result<(), String>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.downloads.remove(&spec.id);
+                self.select_after_download.remove(&spec.id);
+
+                let was_selected = models::selected(&self.vault_config, spec.role) == spec.id;
+                let alternative = if was_selected {
+                    models::catalog()
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.role == spec.role
+                                && candidate.id != spec.id
+                                && !self.deleting_models.contains(&candidate.id)
+                                && candidate.installed(&self.models_dir)
+                        })
+                        .min_by_key(|candidate| candidate.memory_mb.typical_total)
+                } else {
+                    None
+                };
+
+                let message = match alternative {
+                    Some(pick) => {
+                        self.apply_selection(pick);
+                        let _ = self.vault_config.save(&self.vault.config_path());
+                        self.reset_model_servers();
+                        format!(
+                            "Deleted {} · {} freed · {} selected",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes),
+                            pick.label
+                        )
+                    }
+                    None if was_selected => format!(
+                        "Deleted {} · {} freed · select another model",
+                        spec.label,
+                        lore_core::models::human_bytes(bytes)
+                    ),
+                    None => format!(
+                        "Deleted {} · {} freed",
+                        spec.label,
+                        lore_core::models::human_bytes(bytes)
+                    ),
+                };
+                self.set_toast(message, false);
+            }
+            Err(error) => self.set_toast(format!("Could not delete {}: {error}", spec.label), true),
         }
     }
 
@@ -3257,7 +3562,9 @@ impl eframe::App for LoreApp {
             return;
         }
 
+        self.poll_search();
         self.poll_events(ctx);
+        self.poll_catalog();
         self.reap_downloads();
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
@@ -3269,9 +3576,14 @@ impl eframe::App for LoreApp {
         self.export_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
+        self.semantic_tags_dialog(ctx);
         self.draw_toast(ctx);
 
-        if self.jobs.iter().any(|job| job.state == JobState::Running) || !self.downloads.is_empty()
+        if self.search.pending.is_some()
+            || self.catalog_work.pending.is_some()
+            || !self.deleting_models.is_empty()
+            || self.jobs.iter().any(|job| job.state == JobState::Running)
+            || !self.downloads.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -3424,5 +3736,74 @@ pub(crate) fn reveal(path: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn pending() -> SearchState {
+        let mut state = SearchState {
+            query: "Brüche".into(),
+            pending: Some(7),
+            ..Default::default()
+        };
+        state.submitted = Some(state.input());
+        state
+    }
+
+    fn output() -> Result<SearchOutput, String> {
+        Ok(SearchOutput {
+            hits: Vec::new(),
+            elapsed_ms: 123.0,
+            warnings: vec!["test warning".into()],
+        })
+    }
+
+    #[test]
+    fn latest_response_is_applied_once() {
+        let mut state = pending();
+        assert_eq!(state.accept(7, output()).unwrap(), ["test warning"]);
+        assert_eq!(state.pending, None);
+        assert_eq!(state.elapsed_ms, 123.0);
+        assert!(state.accept(7, output()).is_none());
+    }
+
+    #[test]
+    fn old_request_cannot_clear_new_busy_state_or_show_an_error() {
+        let mut state = pending();
+        assert!(state.accept(6, Err("old model error".into())).is_none());
+        assert_eq!(state.pending, Some(7));
+        assert_eq!(state.elapsed_ms, 0.0);
+    }
+
+    #[test]
+    fn changed_query_filters_and_modes_reject_even_matching_request_id() {
+        let changes: [fn(&mut SearchState); 5] = [
+            |s| s.query.clear(),
+            |s| s.book_id = Some(99),
+            |s| s.kind = Some("exercise".into()),
+            |s| s.hybrid = true,
+            |s| s.rerank = true,
+        ];
+        for change in changes {
+            let mut state = pending();
+            change(&mut state);
+            assert!(state.accept(7, output()).is_none());
+            assert_eq!(state.elapsed_ms, 0.0);
+        }
+    }
+
+    #[test]
+    fn vault_or_model_reset_clears_selection_and_rejects_old_response() {
+        let mut state = pending();
+        state.selected = Some(3);
+        state.elapsed_ms = 42.0;
+        state.clear_results();
+        assert!(state.accept(7, output()).is_none());
+        assert_eq!(state.selected, None);
+        assert_eq!(state.elapsed_ms, 0.0);
+        assert!(state.submitted.is_none());
     }
 }

@@ -103,7 +103,9 @@ fn paint_button(
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -343,7 +345,14 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -381,7 +390,14 @@ pub fn nav_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
     response
         .on_hover_text(label)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -438,7 +454,14 @@ pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -528,7 +551,12 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
     }
 
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, book.title.as_str())
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            book.title.as_str(),
+        )
     });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -695,5 +723,77 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
         let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn shared_buttons_report_actual_enabled_state_to_accessibility() {
+        let controls: [fn(&mut Ui) -> Response; 5] = [
+            |ui| primary_button(ui, "action"),
+            |ui| secondary_button(ui, "action"),
+            |ui| ghost_button(ui, "action"),
+            |ui| icon_button(ui, "+"),
+            |ui| danger_button(ui, "action"),
+        ];
+        for draw in controls {
+            let mut harness = Harness::new_ui_state(
+                move |ui, enabled| {
+                    ui.add_enabled_ui(*enabled, draw);
+                },
+                true,
+            );
+            assert!(
+                !harness
+                    .get_by_role(egui::accesskit::Role::Button)
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            *harness.state_mut() = false;
+            harness.run();
+            assert!(
+                harness
+                    .get_by_role(egui::accesskit::Role::Button)
+                    .accesskit_node()
+                    .is_disabled()
+            );
+        }
+    }
+
+    #[test]
+    fn unselected_navigation_tabs_and_books_are_enabled() {
+        for selected in [false, true] {
+            let book = lore_core::Book::new(
+                "synthetic",
+                "Synthetic book",
+                None,
+                "math",
+                None,
+                "en",
+                "synthetic",
+            );
+            let mut harness = Harness::new_ui_state(
+                move |ui, clicked| {
+                    *clicked |= nav_item(ui, Icon::Search, "navigation", selected).clicked();
+                    nav_icon(ui, Icon::Search, "rail", selected);
+                    tab(ui, "tab", selected);
+                    book_card(ui, &book, selected);
+                },
+                false,
+            );
+            for label in ["navigation", "rail", "tab", "Synthetic book"] {
+                assert!(!harness.get_by_label(label).accesskit_node().is_disabled());
+            }
+            harness.get_by_label("navigation").click();
+            harness.run();
+            assert!(*harness.state());
+        }
     }
 }

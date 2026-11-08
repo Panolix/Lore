@@ -52,7 +52,7 @@ impl LoreApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Local GGUF models. Nothing runs in the background; Lore starts a model only when a stage needs it.",
+                                "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
                             )
                             .size(theme::FONT_SMALL)
                             .color(theme::TEXT_MUTED),

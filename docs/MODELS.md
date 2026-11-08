@@ -28,11 +28,20 @@ results and server flags. The shipped picks for the fixed machine profile
 | Helper and vision | Qwen3.8 27B UD-Q4_K_XL | Gemma 4 26B A4B UD-Q4_K_XL |
 | Document OCR | PaddleOCR-VL 1.6 Q8 | Granite-Docling 258M Q8 |
 
-The 4B embedding model beats the 8B on German retrieval, so the 8B is not in the
-catalog. Qwen3-Reranker 4B is the default because it scores 72.74 against 66.36
-for the 0.6B on multilingual reranking. Qwen3.8 27B is the helper because it
-read diagrams correctly in a 4090 test where the Gemma models invented a node;
-Gemma remains the faster, cheaper option for bulk captions.
+Qwen3-Embedding 4B is the current baseline: the local full-book check is good (hybrid MRR 0.94), but
+does not prove it is the best 4090 model or that it beats 8B locally. The published
+reranker numbers and helper/vision notes are shortlist context, not reproducible
+local validation. The 4B reranker download was unavailable (401); installed 0.6B
+reranking reduced local MRR, so it remains opt-in. Neither catalogued helper's
+complete weight/projector set was installed for the latest native check.
+
+The user's priority is **best quality**, using the RTX 4090 where it helps—not
+CPU-only inference or selecting smaller models just for speed. The semantic-tag
+pipeline uses fresh model embeddings on the configured GPU and cited review
+candidates. Its five-reference smoke verifies discovery, not global model
+superiority. Evaluate stronger/higher-precision contenders on representative
+held-out material before promotion; do not enable the known-worse reranker merely
+because GPU capacity is available. No model replacement/download ran in this slice.
 
 ## Machine profile
 
@@ -68,6 +77,13 @@ is named by catalog id and contains the absolute model path, the optional
 projector, `n-gpu-layers`, `ctx-size`, `cache-type-k/v`, batch sizes, pooling,
 embedding/rerank mode, `spec-type`, `spec-draft-n-max` and `reasoning`.
 Requests select a model with the OpenAI-style `model` field.
+
+The installed build **12189 / `80d2c0c2c`** was checked through the native app on
+three synthetic passages: 4B embedding plus 0.6B reranking, new-process warm-up,
+router/embedding-child reuse and shutdown cleanup. Presets were written only in
+an isolated models folder using temporary hard links to existing weights. No
+quality comparison/download or helper/vision test ran. Observer timings and
+limitations are in `docs/PERFORMANCE.md`; model selections are unchanged.
 
 Two models may be loaded at once. The batch pipeline runs stages in order so the
 router rarely needs more than two:
@@ -147,8 +163,9 @@ the result in the catalog:
 | Helper/vision | JSON-schema compliance in German and English, retries counted; captions for a sample figure and a map |
 | Document OCR | Character and word accuracy on your own scanned pages, including a spread and a skewed photo |
 
-Every test also reports tokens per second and peak VRAM. A model is only
-`recommended` after it passes on this machine.
+Quality promotion should also record throughput and peak VRAM. The catalog's
+current `recommended` status is a shortlist/default, not proof that every check
+above passed locally. Keep runtime smoke results separate from quality evidence.
 
 ## Licences
 

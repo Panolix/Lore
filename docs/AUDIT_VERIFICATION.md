@@ -69,9 +69,11 @@ or download the models; model and speed claims remain untested on this machine.
 
 ## Not fully addressed
 
-- **B30 UI thread blocking** — the interactive search still loads a model on the
-  UI thread on the first request. The catalog build and background jobs already
-  run off-thread. Moving model warm-up to a worker is the next UI fix.
+- **B30 UI thread blocking — main paths fixed** — search/model startup/reranking
+  run on a persistent worker; catalog loads/builds/merge/undo and synthesis run
+  on a separate single-writer queue. Review rebuilds coalesce; stale vault results
+  are rejected. Some inspection/model-stat work remains synchronous, and blocking
+  model calls are only cooperatively canceled. No cross-process catalog lock.
 - **B31 per-frame work** — stats are cached; image failures are cached and the
   cache evicts LRU. The Models screen still stats every model on each frame.
 - **B32 review refresh** — approvals no longer re-read every book; content has
@@ -103,8 +105,66 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-At the time of writing: 75 core tests, 6 extractor tests, 1 MCP test and 20
-sidecar tests (11 OCR, 9 Docling/table) pass.
+After the per-book extractor continuation: 80 core tests, 8 extractor tests,
+1 MCP test and 20 sidecar tests (11 OCR, 9 Docling/table) pass.
+The additional regression coverage checks old book files and read-only caches,
+extractor precedence, metadata-only updates, cache rebuilds and bundle roundtrips.
+A synthetic-PDF CLI run also passed new ingest, forced re-extraction against a
+conflicting vault default, structure preservation, choice changes/reset and
+export/import. Workspace formatting and clippy with `-D warnings` pass.
+
+After the background-search continuation: **105 Rust tests** (80 core, 8
+extractor, 1 MCP, 16 app) and **22 current sidecar tests** (11 OCR, 11
+Docling/table) pass. App tests cover real read-only SQLite search and citations,
+missing index/model/database, keyword fallback with both model-error warnings,
+stale inputs and IDs, repeated backend use, simulated blocking inference,
+reset/deletion ordering and non-joining shutdown. Two headless `egui_kittest`
+tests exercise the actual extractor selector without loading app config or a vault.
+No new native-window/model-runtime validation or real-vault modification was done.
+
+After the catalog/native continuation: **124 Rust tests** (81 core, 8 extractor,
+1 MCP, 34 app) and **23 current Python tests** pass. New tests cover chapter fallback,
+strict error/no-overwrite behavior, merge/undo/AI flags, serial synthesis/rebuilds,
+stale/canceled writes, non-joining shutdown, coalesced review and accessible
+busy/enabled controls. Native UI Automation also passed catalog Build → Merge →
+Undo (3 → 2 → 3 topics) and keyword search on a synthetic vault with separate app
+settings and no installed models. Own-window screenshots were reviewed and both
+test processes closed normally. This does not verify actual-model warm-up/synthesis.
+
+Native testing found incorrect `WidgetInfo::labeled` enabled arguments in shared
+widgets: buttons used `false`, and navigation/tabs/cards used selection state.
+They now report `response.enabled()` plus separate selection metadata, covered by
+headless and native tests. No layout/style replacement was made.
+
+After the native-model/scaling continuation: **132 Rust tests pass**, **1 explicit
+profiling test is ignored by normal CI**, and **26 Python tests pass**. Five core
+regressions compare streaming hybrid retrieval against a materialized reference,
+including filters/citations, ties, fallback limits and malformed/stale vectors.
+Three app regressions cover native query `SetValue` edits that egui 0.33 ignored.
+
+Native actual-model tests verified existing 4B embedding/0.6B reranker warm-up,
+router/child reuse, navigation while loading and exit cleanup. Synthetic core
+profiling reduced median 10,000-vector debug retrieval from 3640.7 to 905.2 ms and
+test-process peak working set from 147.82 to 13.79 MiB. Native 100-book probes also
+pass; 1000 distinct topics still cost ~15.6 s to build. These are smoke observations,
+not performance thresholds or new model-quality evidence; `docs/PERFORMANCE.md`
+records scope, artifacts and reproduction. No real-vault changes or downloads.
+
+Catalog/GPU-tag continuation: **152 Rust pass**, **2 explicit profiling/installed-
+model probes ignored by normal CI but exercised locally**, **26 Python pass**.
+Catalog matcher/distance/carry-over equivalence tests preserve canonical groups,
+Unicode, references and non-transitive behavior; 1,000-topic build improves
+15,638 → 205.6 ms, rebuild 215.2 ms. Controlled grouping can cancel mid-work.
+
+Semantic candidates use fresh GPU model evidence, not automatic labels/index
+writes. Tests cover vector validation, history/schema isolation, writer locking,
+data drift, stale approval, parent suppression and old CLI compatibility. Actual
+GPU/native checks recovered five synthetic topic passages where rules found none,
+preserved rejection and displayed provenance/citations in Review. A raw 0.55
+cosine cutoff incorrectly discarded valid matches and was removed as a default.
+These are small discovery checks, not certified production precision/best-model
+comparisons; quality remains the priority over latency/model size.
+
 An end-to-end `lore rescan`, `lore list --json`, `lore export` and `lore import`
 roundtrip was run against the local fixture vault. A real 24-page scanned
 English textbook was imported with OCR: 41 units, printed-page offset detection,
@@ -116,4 +176,6 @@ raw TSV rows. The 16-question full-book
 keyword set covers all four units and the grammar file and scores recall@5
 1.00, recall@10 1.00 and MRR 0.95. Two full-page photo pages (10/11) correctly
 produce no OCR text; their page images remain.
-The GUI, model downloads and model-quality checks were not run.
+Native keyword/catalog and embedding/reranker runtime are verified in isolation;
+helper/vision/synthesis and the complete metadata dialog remain unverified. Earlier
+gold-set measurements are unchanged; no download or model-quality comparison ran.

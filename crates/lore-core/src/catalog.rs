@@ -3,6 +3,7 @@
 //! The catalog is derived from `summaries.json` (preferred) or `chunks.jsonl` and
 //! written as plain files under `vault/catalog/`. No model is involved.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::chunk::Chunk;
@@ -127,6 +128,32 @@ impl Catalog {
 
 /// Build a catalog from books in memory: sort books, derive topics, timestamp.
 pub fn build(mut books: Vec<CatalogBook>) -> Catalog {
+    sort_books(&mut books);
+    let topics = build_topics(&books);
+    Catalog {
+        generated_at: crate::model::now(),
+        books,
+        topics,
+    }
+}
+
+/// A cancellable desktop build; ordinary callers keep the deterministic API.
+pub fn build_with_control(
+    mut books: Vec<CatalogBook>,
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Catalog> {
+    check_current(current)?;
+    sort_books(&mut books);
+    let topics = cluster_topics(&books, current, progress)?;
+    Ok(Catalog {
+        generated_at: crate::model::now(),
+        books,
+        topics,
+    })
+}
+
+fn sort_books(books: &mut [CatalogBook]) {
     books.sort_by(|a, b| {
         a.subject
             .to_lowercase()
@@ -134,13 +161,6 @@ pub fn build(mut books: Vec<CatalogBook>) -> Catalog {
             .then(a.grade.cmp(&b.grade))
             .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-
-    let topics = build_topics(&books);
-    Catalog {
-        generated_at: crate::model::now(),
-        books,
-        topics,
-    }
 }
 
 /// Derive chapters from chunks when a book has no summaries yet. Consecutive
@@ -195,22 +215,59 @@ pub fn chapters_from_chunks(chunks: &[Chunk]) -> Vec<CatalogChapter> {
 /// Group chapter titles into topics. Exercise and solution chapters, generic
 /// introductions and the book title itself are skipped.
 pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
+    cluster_topics(books, &|| true, &mut |_, _| {})
+        .expect("an unconditional catalog build cannot be canceled")
+}
+
+fn check_current(current: &dyn Fn() -> bool) -> Result<()> {
+    if current() {
+        Ok(())
+    } else {
+        Err(crate::CoreError::msg("Catalog build canceled"))
+    }
+}
+
+fn cluster_topics(
+    books: &[CatalogBook],
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Vec<CatalogTopic>> {
     let mut topics: Vec<CatalogTopic> = Vec::new();
+    let mut keys: Vec<TopicKey> = Vec::new();
+    // Only memoize the first canonical match. Never compare against aliases:
+    // fuzzy matching is not transitive, and must not change existing grouping.
+    let mut resolved: HashMap<String, usize> = HashMap::new();
+    let total = books
+        .iter()
+        .map(|book| book.chapters.len())
+        .sum::<usize>()
+        .max(1);
+    let mut processed = 0;
 
     for book in books {
+        let book_title = book.title.to_lowercase();
         for chapter in &book.chapters {
+            check_current(current)?;
+            if processed % 32 == 0 {
+                progress(
+                    processed as f32 / total as f32,
+                    &format!("Grouping topics · {processed}/{total} chapters"),
+                );
+            }
+            processed += 1;
             let Some(name) = topic_name(&chapter.title) else {
                 continue;
             };
             // The first chapter often repeats the book title; it is an overview,
             // not a topic.
             if name.eq_ignore_ascii_case(&book.title)
-                || book.title.to_lowercase().starts_with(&name.to_lowercase())
+                || book_title.starts_with(&name.to_lowercase())
             {
                 continue;
             }
 
-            if topic_key(&name).is_empty() {
+            let normalized = normalize_topic(&name);
+            if normalized.is_empty() {
                 continue;
             }
 
@@ -222,29 +279,51 @@ pub fn build_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
                 summary: chapter.summary.clone(),
             };
 
-            if let Some(topic) = topics
-                .iter_mut()
-                .find(|topic| same_topic(&topic.name, &name))
-            {
-                if !topic.books.iter().any(|existing| {
-                    existing.book_slug == book.slug && existing.chapter == chapter.title
-                }) {
-                    topic.books.push(reference);
-                }
+            let index = if let Some(&index) = resolved.get(&normalized) {
+                index
             } else {
-                topics.push(CatalogTopic {
-                    slug: crate::vault::slugify(&name),
-                    name,
-                    books: vec![reference],
-                    synthesis: None,
-                    synthesis_ai_generated: false,
-                });
+                let key = TopicKey::from_normalized(normalized.clone());
+                let mut matched = None;
+                for (index, candidate) in keys.iter().enumerate() {
+                    if index % 128 == 0 {
+                        check_current(current)?;
+                    }
+                    if candidate.matches(&key) {
+                        matched = Some(index);
+                        break;
+                    }
+                }
+                let index = match matched {
+                    Some(index) => index,
+                    None => {
+                        let index = topics.len();
+                        topics.push(CatalogTopic {
+                            slug: crate::vault::slugify(&name),
+                            name,
+                            books: Vec::new(),
+                            synthesis: None,
+                            synthesis_ai_generated: false,
+                        });
+                        keys.push(key);
+                        index
+                    }
+                };
+                resolved.insert(normalized, index);
+                index
+            };
+            let topic = &mut topics[index];
+            if !topic.books.iter().any(|existing| {
+                existing.book_slug == book.slug && existing.chapter == chapter.title
+            }) {
+                topic.books.push(reference);
             }
         }
     }
 
     sort_topics(&mut topics);
-    topics
+    check_current(current)?;
+    progress(1.0, "Topics grouped");
+    Ok(topics)
 }
 
 /// Apply hand-maintained merges and keep the topic list in coverage order.
@@ -286,6 +365,7 @@ pub fn apply_overrides(catalog: &mut Catalog, overrides: &CatalogOverrides) {
         }
         // The old overview described the unmerged topic.
         catalog.topics[target].synthesis = None;
+        catalog.topics[target].synthesis_ai_generated = false;
         for index in remove.into_iter().rev() {
             catalog.topics.remove(index);
         }
@@ -296,16 +376,29 @@ pub fn apply_overrides(catalog: &mut Catalog, overrides: &CatalogOverrides) {
 /// Keep synthesized overviews when a rebuild produced the same topic with the
 /// same references. Changed topics are left for the next synthesis run.
 pub fn carry_over_synthesis(catalog: &mut Catalog, previous: &Catalog) {
+    let mut by_name: HashMap<String, Vec<&CatalogTopic>> = HashMap::new();
+    for topic in &previous.topics {
+        by_name
+            .entry(normalize_topic(&topic.name))
+            .or_default()
+            .push(topic);
+    }
     for topic in &mut catalog.topics {
         if topic.synthesis.is_some() {
             continue;
         }
-        let Some(old) = previous.topics.iter().find(|old| {
-            same_name(&old.name, &topic.name) && same_references(&old.books, &topic.books)
-        }) else {
+        let Some(old) = by_name
+            .get(&normalize_topic(&topic.name))
+            .and_then(|topics| {
+                topics
+                    .iter()
+                    .find(|old| same_references(&old.books, &topic.books))
+            })
+        else {
             continue;
         };
         topic.synthesis = old.synthesis.clone();
+        topic.synthesis_ai_generated = old.synthesis.is_some() && old.synthesis_ai_generated;
     }
 }
 
@@ -314,6 +407,7 @@ fn same_references(a: &[TopicRef], b: &[TopicRef]) -> bool {
         && a.iter().all(|reference| {
             b.iter().any(|other| {
                 other.book_slug == reference.book_slug
+                    && other.book_title == reference.book_title
                     && other.chapter == reference.chapter
                     && other.pages == reference.pages
                     && other.summary == reference.summary
@@ -337,28 +431,183 @@ fn same_name(a: &str, b: &str) -> bool {
 /// Whether two chapter titles refer to the same topic. Exact normalized names,
 /// small spelling differences and strong token overlap are accepted.
 pub fn same_topic(a: &str, b: &str) -> bool {
-    let a = normalize_topic(a);
-    let b = normalize_topic(b);
+    TopicKey::from_normalized(normalize_topic(a))
+        .matches(&TopicKey::from_normalized(normalize_topic(b)))
+}
 
-    if a == b {
-        return true;
+struct TopicKey {
+    normalized: String,
+    chars: Vec<char>,
+    tokens: Vec<String>,
+    frequencies: Vec<(char, usize)>,
+}
+
+impl TopicKey {
+    fn from_normalized(normalized: String) -> Self {
+        let chars: Vec<char> = normalized.chars().collect();
+        let mut sorted = chars.clone();
+        sorted.sort_unstable();
+        let mut frequencies: Vec<(char, usize)> = Vec::new();
+        for ch in sorted {
+            if let Some((last, count)) = frequencies.last_mut()
+                && *last == ch
+            {
+                *count += 1;
+            } else {
+                frequencies.push((ch, 1));
+            }
+        }
+        let mut tokens = normalized
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        tokens.sort();
+        tokens.dedup();
+        Self {
+            normalized,
+            chars,
+            tokens,
+            frequencies,
+        }
     }
-    let shortest = a.chars().count().min(b.chars().count());
-    if shortest < 5 {
-        // "Satz" and "Salz" are one edit apart but unrelated. Short names need
-        // an exact match or strong token overlap, never fuzzy matching.
+
+    fn matches(&self, other: &Self) -> bool {
+        if self.normalized == other.normalized {
+            return true;
+        }
+        let shortest = self.chars.len().min(other.chars.len());
+        if shortest < 5 {
+            return false;
+        } // Keep Satz ≠ Salz and the legacy guard.
+        let mut a = 0;
+        let mut b = 0;
+        let mut shared = 0;
+        while a < self.tokens.len() && b < other.tokens.len() {
+            match self.tokens[a].cmp(&other.tokens[b]) {
+                std::cmp::Ordering::Less => a += 1,
+                std::cmp::Ordering::Greater => b += 1,
+                std::cmp::Ordering::Equal => {
+                    shared += 1;
+                    a += 1;
+                    b += 1;
+                }
+            }
+        }
+        let union = (self.tokens.len() + other.tokens.len() - shared).max(1);
+        if shared as f32 / union as f32 >= 0.6 {
+            return true;
+        }
+        let limit = if shortest >= 8 { 2 } else { 1 };
+        let length_difference = self.chars.len().abs_diff(other.chars.len());
+        if length_difference > limit {
+            return false;
+        }
+        // L1 character-count difference + length difference is at most twice
+        // the edit distance. This exact lower bound cannot reject a valid match.
+        if !frequency_difference_within(
+            &self.frequencies,
+            &other.frequencies,
+            2 * limit - length_difference,
+        ) {
+            return false;
+        }
+        edits_within(&self.chars, &other.chars, limit)
+    }
+}
+
+fn frequency_difference_within(
+    a: &[(char, usize)],
+    b: &[(char, usize)],
+    mut budget: usize,
+) -> bool {
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.len() || j < b.len() {
+        let difference = match (a.get(i), b.get(j)) {
+            (Some(x), Some(y)) if x.0 == y.0 => {
+                i += 1;
+                j += 1;
+                x.1.abs_diff(y.1)
+            }
+            (Some(x), Some(y)) if x.0 < y.0 => {
+                i += 1;
+                x.1
+            }
+            (Some(_), Some(y)) => {
+                j += 1;
+                y.1
+            }
+            (Some(x), None) => {
+                i += 1;
+                x.1
+            }
+            (None, Some(y)) => {
+                j += 1;
+                y.1
+            }
+            (None, None) => break,
+        };
+        if difference > budget {
+            return false;
+        }
+        budget -= difference;
+    }
+    true
+}
+
+/// Only distances ≤1/≤2 matter. A five-cell band and early rejection avoid
+/// full matrices/row allocations while preserving Unicode-character distance.
+fn edits_within(a: &[char], b: &[char], limit: usize) -> bool {
+    debug_assert!(limit <= 2);
+    if a.len().abs_diff(b.len()) > limit {
         return false;
     }
-    let distance = levenshtein(&a, &b);
-    if (shortest >= 8 && distance <= 2) || distance <= 1 {
-        return true;
+    let outside = limit + 1;
+    let mut previous = [outside; 5];
+    for (j, value) in previous.iter_mut().enumerate().take(b.len().min(limit) + 1) {
+        *value = j;
     }
+    let mut previous_start = 0;
+    for (row, ch) in a.iter().enumerate() {
+        let i = row + 1;
+        let start = i.saturating_sub(limit);
+        let end = b.len().min(i + limit);
+        let mut current = [outside; 5];
+        let mut minimum = outside;
+        for j in start..=end {
+            let value = if j == 0 {
+                i
+            } else {
+                (band_value(&previous, previous_start, j, outside) + 1)
+                    .min(
+                        band_value(&previous, previous_start, j - 1, outside)
+                            + usize::from(*ch != b[j - 1]),
+                    )
+                    .min(if j > start {
+                        current[j - start - 1] + 1
+                    } else {
+                        outside
+                    })
+            }
+            .min(outside);
+            current[j - start] = value;
+            minimum = minimum.min(value);
+        }
+        if minimum > limit {
+            return false;
+        }
+        previous = current;
+        previous_start = start;
+    }
+    band_value(&previous, previous_start, b.len(), outside) <= limit
+}
 
-    let a_tokens: std::collections::HashSet<&str> = a.split_whitespace().collect();
-    let b_tokens: std::collections::HashSet<&str> = b.split_whitespace().collect();
-    let intersection = a_tokens.intersection(&b_tokens).count() as f32;
-    let union = a_tokens.union(&b_tokens).count().max(1) as f32;
-    intersection / union >= 0.6
+fn band_value(row: &[usize; 5], start: usize, column: usize, outside: usize) -> usize {
+    column
+        .checked_sub(start)
+        .and_then(|offset| row.get(offset))
+        .copied()
+        .unwrap_or(outside)
 }
 
 fn normalize_topic(name: &str) -> String {
@@ -376,6 +625,7 @@ fn normalize_topic(name: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(test)]
 fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -445,6 +695,7 @@ pub fn topic_name(title: &str) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn topic_key(name: &str) -> String {
     name.to_lowercase()
         .chars()
@@ -741,10 +992,45 @@ mod tests {
         }];
         let mut previous = build(books.clone());
         previous.topics[0].synthesis = Some("overview".into());
+        previous.topics[0].synthesis_ai_generated = true;
 
         let mut catalog = build(books);
         carry_over_synthesis(&mut catalog, &previous);
         assert_eq!(catalog.topics[0].synthesis.as_deref(), Some("overview"));
+        assert!(catalog.topics[0].synthesis_ai_generated);
+    }
+
+    #[test]
+    fn changed_references_drop_synthesis_and_its_ai_flag() {
+        let mut previous = Catalog::default();
+        previous.topics.push(CatalogTopic {
+            name: "Fractions".into(),
+            synthesis: Some("old overview".into()),
+            synthesis_ai_generated: true,
+            books: vec![TopicRef {
+                book_slug: "math".into(),
+                book_title: "Math 6".into(),
+                chapter: "Fractions".into(),
+                pages: "1-4".into(),
+                summary: Some("old summary".into()),
+            }],
+            ..Default::default()
+        });
+        let changes: [fn(&mut TopicRef); 4] = [
+            |r| r.book_title = "Renamed book".into(),
+            |r| r.chapter = "New chapter".into(),
+            |r| r.pages = "5-8".into(),
+            |r| r.summary = Some("reviewed summary".into()),
+        ];
+        for change in changes {
+            let mut next = previous.clone();
+            next.topics[0].synthesis = None;
+            next.topics[0].synthesis_ai_generated = false;
+            change(&mut next.topics[0].books[0]);
+            carry_over_synthesis(&mut next, &previous);
+            assert!(next.topics[0].synthesis.is_none());
+            assert!(!next.topics[0].synthesis_ai_generated);
+        }
     }
 
     #[test]
@@ -803,5 +1089,299 @@ mod tests {
         assert_eq!(catalog.topics[0].books.len(), 2);
         assert!(render_markdown(&catalog).contains("## Topics"));
         assert!(render_markdown(&catalog).contains("### Photosynthese"));
+    }
+
+    fn legacy_same_topic(a: &str, b: &str) -> bool {
+        let a = normalize_topic(a);
+        let b = normalize_topic(b);
+        if a == b {
+            return true;
+        }
+        let shortest = a.chars().count().min(b.chars().count());
+        if shortest < 5 {
+            return false;
+        }
+        let distance = levenshtein(&a, &b);
+        if (shortest >= 8 && distance <= 2) || distance <= 1 {
+            return true;
+        }
+        let a: std::collections::HashSet<&str> = a.split_whitespace().collect();
+        let b: std::collections::HashSet<&str> = b.split_whitespace().collect();
+        a.intersection(&b).count() as f32 / a.union(&b).count().max(1) as f32 >= 0.6
+    }
+
+    fn legacy_topics(books: &[CatalogBook]) -> Vec<CatalogTopic> {
+        let mut topics: Vec<CatalogTopic> = Vec::new();
+        for book in books {
+            for chapter in &book.chapters {
+                let Some(name) = topic_name(&chapter.title) else {
+                    continue;
+                };
+                if name.eq_ignore_ascii_case(&book.title)
+                    || book.title.to_lowercase().starts_with(&name.to_lowercase())
+                    || topic_key(&name).is_empty()
+                {
+                    continue;
+                }
+                let reference = TopicRef {
+                    book_slug: book.slug.clone(),
+                    book_title: book.title.clone(),
+                    chapter: chapter.title.clone(),
+                    pages: chapter.pages.clone(),
+                    summary: chapter.summary.clone(),
+                };
+                if let Some(topic) = topics
+                    .iter_mut()
+                    .find(|topic| legacy_same_topic(&topic.name, &name))
+                {
+                    if !topic
+                        .books
+                        .iter()
+                        .any(|r| r.book_slug == book.slug && r.chapter == chapter.title)
+                    {
+                        topic.books.push(reference);
+                    }
+                } else {
+                    topics.push(CatalogTopic {
+                        slug: crate::slugify(&name),
+                        name,
+                        books: vec![reference],
+                        synthesis: None,
+                        synthesis_ai_generated: false,
+                    });
+                }
+            }
+        }
+        sort_topics(&mut topics);
+        topics
+    }
+
+    #[test]
+    fn bounded_distance_matches_full_unicode_edit_distance() {
+        let mut words = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..4 {
+            layer = layer
+                .iter()
+                .flat_map(|prefix| ['a', 'b', 'é'].map(|c| format!("{prefix}{c}")))
+                .collect();
+            words.extend(layer.clone());
+        }
+        words.extend(
+            [
+                "Photosynthese",
+                "Fotosynthese",
+                "xyzdefghij",
+                "xbcdefghij",
+                "abcdefghij",
+                "三角形",
+                "三角型",
+            ]
+            .map(str::to_string),
+        );
+        for a in &words {
+            for b in &words {
+                let distance = levenshtein(a, b);
+                for limit in 0..=2 {
+                    assert_eq!(
+                        edits_within(
+                            &a.chars().collect::<Vec<_>>(),
+                            &b.chars().collect::<Vec<_>>(),
+                            limit
+                        ),
+                        distance <= limit,
+                        "{a:?}, {b:?}, limit {limit}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_matcher_preserves_legacy_normalization_thresholds_and_token_sets() {
+        let names = [
+            "Satz",
+            "Salz",
+            "Brüche",
+            "BRUECHE",
+            "Straße",
+            "Strasse",
+            "Photosynthese",
+            "Fotosynthese",
+            "Lineare Funktionen",
+            "Lineare Funktion",
+            "Geometry of triangles",
+            "Triangles geometry",
+            "geometry geometry triangles",
+            "a b c",
+            "a b",
+            "",
+            "#",
+            "İstanbul",
+            "istanbul",
+            "三角形の面積",
+            "三角型の面積",
+        ];
+        for a in names {
+            for b in names {
+                assert_eq!(same_topic(a, b), legacy_same_topic(a, b), "{a} / {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn optimized_catalog_is_identical_to_legacy_grouping_and_citations() {
+        let names = [
+            "Photosynthese",
+            "Fotosynthese",
+            "Brüche",
+            "Bruchrechnung",
+            "Lineare Funktionen",
+            "Lineare Funktion",
+            "Satz",
+            "Salz",
+            "Geometry of triangles",
+            "Triangles geometry",
+            "Übungen",
+            "###",
+        ];
+        let books = (0..24)
+            .map(|index| CatalogBook {
+                slug: format!("book-{index}"),
+                title: format!("Book {index}"),
+                subject: "subject".into(),
+                grade: Some(6),
+                language: "de".into(),
+                chapters: (0..16)
+                    .map(|chapter| CatalogChapter {
+                        id: format!("chapter-{chapter}"),
+                        title: if chapter < names.len() {
+                            names[(index + chapter) % names.len()].into()
+                        } else {
+                            format!(
+                                "Topic {}",
+                                &crate::content_hash(&format!("{index}/{chapter}"))[..16]
+                            )
+                        },
+                        pages: format!("{chapter}-{}", chapter + 1),
+                        summary: Some(format!("summary {index}/{chapter}")),
+                        ai_generated: true,
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            serde_json::to_value(build_topics(&books)).unwrap(),
+            serde_json::to_value(legacy_topics(&books)).unwrap()
+        );
+    }
+
+    #[test]
+    fn memoized_aliases_do_not_make_fuzzy_grouping_transitive() {
+        let names = [
+            "abcdefghij",
+            "xbcdefghij",
+            "xyzdefghij",
+            "xbcdefghij",
+            "xyzdefghij",
+        ];
+        assert!(same_topic(names[0], names[1]));
+        assert!(same_topic(names[1], names[2]));
+        assert!(!same_topic(names[0], names[2]));
+        let books = vec![CatalogBook {
+            title: "Book".into(),
+            slug: "book".into(),
+            chapters: names
+                .into_iter()
+                .enumerate()
+                .map(|(i, title)| CatalogChapter {
+                    title: title.into(),
+                    id: i.to_string(),
+                    pages: i.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }];
+        let topics = build_topics(&books);
+        assert_eq!(topics.len(), 2);
+        assert_eq!(
+            serde_json::to_value(topics).unwrap(),
+            serde_json::to_value(legacy_topics(&books)).unwrap()
+        );
+    }
+
+    #[test]
+    fn controlled_catalog_can_cancel_during_topic_grouping() {
+        let active = std::cell::Cell::new(true);
+        let books = vec![CatalogBook {
+            title: "Book".into(),
+            chapters: (0..100)
+                .map(|i| CatalogChapter {
+                    title: format!("Topic {}", &crate::content_hash(&i.to_string())[..16]),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }];
+        let result = build_with_control(books, &|| active.get(), &mut |_, _| active.set(false));
+        assert!(result.unwrap_err().to_string().contains("canceled"));
+    }
+
+    #[test]
+    fn frequency_pruning_preserves_all_small_title_matches() {
+        let mut names = vec!["Topic ".to_string()];
+        let mut layer = names.clone();
+        for _ in 0..4 {
+            layer = layer
+                .iter()
+                .flat_map(|prefix| ['a', 'b', 'é'].map(|ch| format!("{prefix}{ch}")))
+                .collect();
+            names.extend(layer.clone());
+        }
+        for a in &names {
+            for b in &names {
+                assert_eq!(same_topic(a, b), legacy_same_topic(a, b), "{a}/{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_synthesis_keeps_first_matching_normalized_name_and_references() {
+        let mut wrong = CatalogTopic {
+            name: "BRUECHE".into(),
+            synthesis: Some("wrong references".into()),
+            books: vec![TopicRef {
+                book_slug: "other".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut right = wrong.clone();
+        right.name = "Brüche".into();
+        right.books[0].book_slug = "wanted".into();
+        right.synthesis = Some("correct overview".into());
+        right.synthesis_ai_generated = true;
+        let mut next = Catalog {
+            topics: vec![CatalogTopic {
+                name: "Brueche".into(),
+                books: right.books.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        wrong.synthesis_ai_generated = false;
+        carry_over_synthesis(
+            &mut next,
+            &Catalog {
+                topics: vec![wrong, right],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            next.topics[0].synthesis.as_deref(),
+            Some("correct overview")
+        );
+        assert!(next.topics[0].synthesis_ai_generated);
     }
 }

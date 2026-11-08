@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::chunk::Chunk;
+use crate::config::Extractor;
 use crate::error::{CoreError, Result};
 use crate::model::{Book, BookStatus, Stage, StageStatus, now};
 
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS books (
     language      TEXT NOT NULL DEFAULT 'de',
     material_type TEXT NOT NULL DEFAULT 'book',
     tags          TEXT NOT NULL DEFAULT '[]',
+    extractor     TEXT,
     source_sha256 TEXT NOT NULL,
     page_count    INTEGER NOT NULL DEFAULT 0,
     char_count    INTEGER NOT NULL DEFAULT 0,
@@ -183,10 +186,50 @@ pub struct SearchHit {
     pub score: f64,
 }
 
+/// Worst retained candidate first, so dense search uses O(candidate limit)
+/// memory rather than retaining every vector and passage in the vault.
+struct SemanticHit {
+    score: f32,
+    hit: SearchHit,
+}
+
+impl PartialEq for SemanticHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for SemanticHit {}
+impl PartialOrd for SemanticHit {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for SemanticHit {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.hit.chunk_id.cmp(&other.hit.chunk_id))
+    }
+}
+
+const EMBEDDINGS_QUERY: &str = r#"
+    SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
+           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector
+    FROM embeddings e
+    JOIN chunks c ON c.chunk_id = e.chunk_id
+        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
+    JOIN books b ON b.id = e.book_id
+    WHERE e.model = ?1
+      AND (?2 IS NULL OR e.book_id = ?2)
+      AND (?3 IS NULL OR c.kind = ?3)
+"#;
+
 /// SQLite-backed state. Everything here is a rebuildable cache.
 pub struct Store {
     conn: Connection,
     fts: bool,
+    book_extractor: bool,
 }
 
 impl Store {
@@ -196,7 +239,11 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        let mut store = Self { conn, fts: false };
+        let mut store = Self {
+            conn,
+            fts: false,
+            book_extractor: false,
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -205,6 +252,7 @@ impl Store {
         let mut store = Self {
             conn: Connection::open_in_memory()?,
             fts: false,
+            book_extractor: false,
         };
         store.migrate()?;
         Ok(store)
@@ -225,7 +273,13 @@ impl Store {
             )
             .map(|count| count > 0)
             .unwrap_or(false);
-        Ok(Self { conn, fts })
+        // An older cache must stay usable over read-only MCP without migration.
+        let book_extractor = conn.prepare("SELECT extractor FROM books LIMIT 0").is_ok();
+        Ok(Self {
+            conn,
+            fts,
+            book_extractor,
+        })
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -261,6 +315,11 @@ impl Store {
                 [],
             )?;
         }
+        if !book_columns.iter().any(|column| column == "extractor") {
+            self.conn
+                .execute("ALTER TABLE books ADD COLUMN extractor TEXT", [])?;
+        }
+        self.book_extractor = true;
 
         // Content-addressed unit ids and embedding freshness hashes were added
         // after the first vaults.
@@ -319,8 +378,8 @@ impl Store {
             INSERT INTO books
                 (slug, title, author, subject, grade, language, source_sha256,
                  page_count, char_count, status, added_at, updated_at,
-                 material_type, tags)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 material_type, tags, extractor)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT(slug) DO UPDATE SET
                 title         = excluded.title,
                 author        = excluded.author,
@@ -330,6 +389,7 @@ impl Store {
                 source_sha256 = excluded.source_sha256,
                 material_type = excluded.material_type,
                 tags          = excluded.tags,
+                extractor     = excluded.extractor,
                 updated_at    = excluded.updated_at
             RETURNING id
             "#,
@@ -348,6 +408,7 @@ impl Store {
                 stamp,
                 book.material_type,
                 tags,
+                book.extractor.map(Extractor::as_str),
             ],
             |row| row.get::<_, i64>(0),
         )?;
@@ -355,14 +416,16 @@ impl Store {
     }
 
     pub fn list_books(&self) -> Result<Vec<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books b ORDER BY b.added_at DESC, b.id DESC");
+        let columns = self.book_columns();
+        let sql = format!("SELECT {columns} FROM books b ORDER BY b.added_at DESC, b.id DESC");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], book_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_book(&self, id: i64) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.id = ?1");
+        let columns = self.book_columns();
+        let sql = format!("SELECT {columns} FROM books b WHERE b.id = ?1");
         Ok(self
             .conn
             .query_row(&sql, params![id], book_from_row)
@@ -370,7 +433,8 @@ impl Store {
     }
 
     pub fn find_by_sha(&self, sha: &str) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.source_sha256 = ?1 LIMIT 1");
+        let columns = self.book_columns();
+        let sql = format!("SELECT {columns} FROM books b WHERE b.source_sha256 = ?1 LIMIT 1");
         Ok(self
             .conn
             .query_row(&sql, params![sha], book_from_row)
@@ -378,11 +442,29 @@ impl Store {
     }
 
     pub fn find_by_slug(&self, slug: &str) -> Result<Option<Book>> {
-        let sql = format!("SELECT {BOOK_COLS} FROM books b WHERE b.slug = ?1");
+        let columns = self.book_columns();
+        let sql = format!("SELECT {columns} FROM books b WHERE b.slug = ?1");
         Ok(self
             .conn
             .query_row(&sql, params![slug], book_from_row)
             .optional()?)
+    }
+
+    fn book_columns(&self) -> String {
+        let extractor = if self.book_extractor {
+            "b.extractor"
+        } else {
+            "NULL"
+        };
+        format!("{BOOK_COLS}, {extractor} AS extractor")
+    }
+
+    pub fn set_book_extractor(&self, id: i64, extractor: Option<Extractor>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET extractor = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, extractor.map(Extractor::as_str), now()],
+        )?;
+        Ok(())
     }
 
     pub fn set_book_status(&self, id: i64, status: BookStatus) -> Result<()> {
@@ -936,46 +1018,74 @@ impl Store {
         model: &str,
         filters: &SearchFilters,
     ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
-        let mut stmt = self.conn.prepare(
-            r#"
-            SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
-                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector
-            FROM embeddings e
-            JOIN chunks c ON c.chunk_id = e.chunk_id
-                AND (e.text_hash = '' OR e.text_hash = c.text_hash)
-            JOIN books b ON b.id = e.book_id
-            WHERE e.model = ?1
-              AND (?2 IS NULL OR e.book_id = ?2)
-              AND (?3 IS NULL OR c.kind = ?3)
-            "#,
-        )?;
+        let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
 
         let rows = stmt.query_map(params![model, filters.book_id, filters.kind], |row| {
-            let text: String = row.get(10)?;
             let blob: Vec<u8> = row.get(11)?;
-            let snippet: String = text.chars().take(220).collect();
-
-            Ok((
-                SearchHit {
-                    chunk_id: row.get(0)?,
-                    book_id: row.get(1)?,
-                    book_slug: row.get(2)?,
-                    book_title: row.get(3)?,
-                    chapter: row.get(4)?,
-                    section: row.get(5)?,
-                    pages: row.get(6)?,
-                    kind: row.get(7)?,
-                    printed_pages: row.get(8)?,
-                    exercise_label: row.get(9)?,
-                    text,
-                    snippet,
-                    score: 0.0,
-                },
-                blob_to_vector(&blob),
-            ))
+            Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
         })?;
 
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn search_semantic(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+        query: &[f32],
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
+        let mut rows = stmt.query(params![model, filters.book_id, filters.kind])?;
+        let mut best: BinaryHeap<SemanticHit> = BinaryHeap::new();
+        while let Some(row) = rows.next()? {
+            // Borrow SQLite's current row. No owned BLOB or decoded Vec<f32>.
+            let blob = row.get_ref(11)?.as_blob().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    11,
+                    rusqlite::types::Type::Blob,
+                    Box::new(error),
+                )
+            })?;
+            if blob.len() != query.len().saturating_mul(4) {
+                continue;
+            }
+            let score = cosine(
+                query,
+                blob.chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            );
+            if best.len() == limit
+                && let Some(worst) = best.peek()
+            {
+                match score.total_cmp(&worst.score) {
+                    Ordering::Less => continue,
+                    Ordering::Equal => {
+                        let id: String = row.get(0)?;
+                        if id >= worst.hit.chunk_id {
+                            continue;
+                        }
+                    }
+                    Ordering::Greater => {}
+                }
+            }
+            // Materialize text/metadata only when this row enters the top set.
+            best.push(SemanticHit {
+                score,
+                hit: semantic_hit_from_row(row)?,
+            });
+            if best.len() > limit {
+                best.pop();
+            }
+        }
+        Ok(best
+            .into_sorted_vec()
+            .into_iter()
+            .map(|candidate| candidate.hit)
+            .collect())
     }
 
     /// BM25 + dense vectors fused with reciprocal rank fusion.
@@ -987,31 +1097,29 @@ impl Store {
         model: &str,
         query_vector: Option<&[f32]>,
     ) -> Result<Vec<SearchHit>> {
-        let keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
         let Some(query_vector) = query_vector else {
+            keyword.truncate(limit);
             return Ok(keyword);
         };
 
-        let candidates = self.embeddings_for_model(model, filters)?;
-        if candidates.is_empty() {
+        let semantic = self.search_semantic(
+            model,
+            filters,
+            query_vector,
+            limit.saturating_mul(3).max(limit),
+        )?;
+        if semantic.is_empty() {
+            keyword.truncate(limit);
             return Ok(keyword);
         }
-
-        let mut semantic: Vec<(f32, SearchHit)> = candidates
-            .into_iter()
-            .filter(|(_, vector)| vector.len() == query_vector.len())
-            .map(|(hit, vector)| (cosine(query_vector, &vector), hit))
-            .collect();
-
-        semantic.sort_by(|a, b| b.0.total_cmp(&a.0));
-        semantic.truncate(limit.saturating_mul(3).max(limit));
 
         let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
         for (rank, hit) in keyword.into_iter().enumerate() {
             let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
             entry.1 += 1.0 / (60.0 + rank as f32);
         }
-        for (rank, (_, hit)) in semantic.into_iter().enumerate() {
+        for (rank, hit) in semantic.into_iter().enumerate() {
             let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
             entry.1 += 1.0 / (60.0 + rank as f32);
         }
@@ -1023,7 +1131,11 @@ impl Store {
                 hit
             })
             .collect();
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        });
         hits.truncate(limit);
         Ok(hits)
     }
@@ -1254,6 +1366,26 @@ fn fts_query(query: &str) -> String {
     terms.join(" OR ")
 }
 
+fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    let text: String = row.get(10)?;
+    let snippet = text.chars().take(220).collect();
+    Ok(SearchHit {
+        chunk_id: row.get(0)?,
+        book_id: row.get(1)?,
+        book_slug: row.get(2)?,
+        book_title: row.get(3)?,
+        chapter: row.get(4)?,
+        section: row.get(5)?,
+        pages: row.get(6)?,
+        kind: row.get(7)?,
+        printed_pages: row.get(8)?,
+        exercise_label: row.get(9)?,
+        text,
+        snippet,
+        score: 0.0,
+    })
+}
+
 fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
     let score: f64 = row.get(12)?;
     Ok(SearchHit {
@@ -1288,7 +1420,7 @@ fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+fn cosine(a: &[f32], b: impl Iterator<Item = f32>) -> f32 {
     let mut dot = 0.0;
     let mut norm_a = 0.0;
     let mut norm_b = 0.0;
@@ -1325,6 +1457,17 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         figure_count: row.get::<_, i64>(14)? as usize,
         material_type: row.get::<_, String>(15)?,
         tags: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+        extractor: row
+            .get::<_, Option<String>>(17)?
+            .map(|value| value.parse::<Extractor>())
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    17,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
     })
 }
 
@@ -1368,6 +1511,80 @@ mod tests {
         let second = store.upsert_book(&sample()).unwrap();
         assert_eq!(first, second);
         assert_eq!(store.list_books().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn extractor_roundtrips_and_can_be_cleared() {
+        let store = Store::open_in_memory().unwrap();
+        let mut book = sample();
+        book.extractor = Some(Extractor::Pymupdf);
+        let id = store.upsert_book(&book).unwrap();
+        assert_eq!(
+            store.get_book(id).unwrap().unwrap().extractor,
+            book.extractor
+        );
+
+        store
+            .update_book_meta(id, "Renamed", "", None, "en", "book", &[])
+            .unwrap();
+        assert_eq!(
+            store
+                .find_by_sha(&book.source_sha256)
+                .unwrap()
+                .unwrap()
+                .extractor,
+            book.extractor
+        );
+        store.set_book_extractor(id, Some(Extractor::Auto)).unwrap();
+        assert_eq!(
+            store.find_by_slug(&book.slug).unwrap().unwrap().extractor,
+            Some(Extractor::Auto)
+        );
+        let mut updated = store.get_book(id).unwrap().unwrap();
+        updated.extractor = None;
+        store.upsert_book(&updated).unwrap();
+        assert_eq!(store.list_books().unwrap()[0].extractor, None);
+    }
+
+    #[test]
+    fn old_cache_is_readable_without_migration_then_migrates_on_write() {
+        let path = std::env::temp_dir().join(format!(
+            "lore-old-cache-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&SCHEMA.replace("    extractor     TEXT,\n", ""))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO books (slug, title, source_sha256, added_at, updated_at) VALUES ('old', 'Old', 'sha', 'then', 'then')",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let read_only = Store::open_read_only(&path).unwrap();
+        assert!(!read_only.book_extractor);
+        assert_eq!(read_only.list_books().unwrap()[0].extractor, None);
+        assert_eq!(read_only.find_by_slug("old").unwrap().unwrap().title, "Old");
+        drop(read_only);
+
+        let store = Store::open(&path).unwrap();
+        let book = store.find_by_slug("old").unwrap().unwrap();
+        assert_eq!(book.extractor, None);
+        store
+            .set_book_extractor(book.id, Some(Extractor::Docling))
+            .unwrap();
+        drop(store);
+        let read_only = Store::open_read_only(&path).unwrap();
+        assert_eq!(
+            read_only.list_books().unwrap()[0].extractor,
+            Some(Extractor::Docling)
+        );
+        drop(read_only);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -1688,6 +1905,313 @@ mod tests {
                     "test-model",
                     3,
                     &[("c1".into(), String::new(), vec![1.0, 0.0])]
+                )
+                .is_err()
+        );
+    }
+
+    /// Deliberately materialized reference path for checking streaming semantics.
+    fn reference_hybrid(
+        store: &Store,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        vector: &[f32],
+    ) -> Vec<SearchHit> {
+        let candidates = limit.saturating_mul(3).max(limit);
+        let keyword = store.search(query, filters, candidates).unwrap();
+        let mut semantic = store
+            .embeddings_for_model("reference", filters)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, v)| v.len() == vector.len())
+            .map(|(hit, v)| (cosine(vector, v.iter().copied()), hit))
+            .collect::<Vec<_>>();
+        semantic.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.chunk_id.cmp(&b.1.chunk_id))
+        });
+        semantic.truncate(candidates);
+        let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
+        for hits in [keyword, semantic.into_iter().map(|(_, hit)| hit).collect()] {
+            for (rank, hit) in hits.into_iter().enumerate() {
+                let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+                entry.1 += 1.0 / (60.0 + rank as f32);
+            }
+        }
+        let mut hits = fused
+            .into_values()
+            .map(|(mut hit, score)| {
+                hit.score = score as f64;
+                hit
+            })
+            .collect::<Vec<_>>();
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        });
+        hits.truncate(limit);
+        hits
+    }
+
+    #[test]
+    fn streaming_hybrid_matches_materialized_reference_with_filters_and_citations() {
+        let store = Store::open_in_memory().unwrap();
+        let mut ids = Vec::new();
+        for book_index in 0..2 {
+            let book = Book::new(
+                format!("reference-{book_index}"),
+                format!("Reference {book_index}"),
+                None,
+                "math",
+                Some(6),
+                "en",
+                format!("sha-{book_index}"),
+            );
+            let id = store.upsert_book(&book).unwrap();
+            ids.push(id);
+            let chunks = (0..120)
+                .map(|index| {
+                    let mut row = chunk(
+                        &format!("reference-{book_index}-{index:03}"),
+                        if index % 5 == 0 {
+                            "needle keyword passage"
+                        } else {
+                            "semantic passage"
+                        },
+                        if index % 3 == 0 {
+                            "exercise"
+                        } else {
+                            "explanation"
+                        },
+                    );
+                    row.printed_pages = Some(format!("{index}"));
+                    row.exercise_label = (index % 3 == 0).then(|| index.to_string());
+                    row
+                })
+                .collect::<Vec<_>>();
+            store.replace_chunks(id, &chunks).unwrap();
+            let vectors = chunks
+                .iter()
+                .enumerate()
+                .map(|(index, c)| {
+                    (
+                        c.chunk_id.clone(),
+                        c.text_hash.clone(),
+                        vec![((index * 17) % 113) as f32, (index % 7) as f32, 1.0],
+                    )
+                })
+                .collect::<Vec<_>>();
+            store
+                .replace_embeddings(id, "reference", 3, &vectors)
+                .unwrap();
+        }
+        let filters = [
+            SearchFilters::default(),
+            SearchFilters {
+                book_id: Some(ids[0]),
+                kind: None,
+            },
+            SearchFilters {
+                book_id: None,
+                kind: Some("exercise".into()),
+            },
+            SearchFilters {
+                book_id: Some(ids[1]),
+                kind: Some("explanation".into()),
+            },
+        ];
+        for filters in filters {
+            for limit in [0, 1, 7, 20, 300] {
+                for query in ["needle", "nomatch"] {
+                    let vector = [0.8, 0.2, 0.1];
+                    let actual = store
+                        .search_hybrid(query, &filters, limit, "reference", Some(&vector))
+                        .unwrap();
+                    let expected = reference_hybrid(&store, query, &filters, limit, &vector);
+                    assert_eq!(
+                        serde_json::to_value(&actual).unwrap(),
+                        serde_json::to_value(&expected).unwrap()
+                    );
+                    assert!(actual.iter().zip(&expected).all(|(a, b)| a.text == b.text));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_ties_have_stable_chunk_id_order_independent_of_insertion_order() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let chunks = (0..40)
+            .rev()
+            .map(|i| chunk(&format!("unit-{i:03}"), "body", "explanation"))
+            .collect::<Vec<_>>();
+        store.replace_chunks(id, &chunks).unwrap();
+        let vectors = chunks
+            .iter()
+            .map(|c| (c.chunk_id.clone(), c.text_hash.clone(), vec![1.0, 0.0]))
+            .collect::<Vec<_>>();
+        store.replace_embeddings(id, "ties", 2, &vectors).unwrap();
+        for _ in 0..10 {
+            let hits = store
+                .search_hybrid(
+                    "nomatch",
+                    &SearchFilters::default(),
+                    5,
+                    "ties",
+                    Some(&[1.0, 0.0]),
+                )
+                .unwrap();
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| hit.chunk_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["unit-000", "unit-001", "unit-002", "unit-003", "unit-004"]
+            );
+        }
+    }
+
+    #[test]
+    fn keyword_fallback_always_honors_requested_hybrid_limit() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let chunks = (0..30)
+            .map(|i| chunk(&format!("unit-{i}"), "needle", "explanation"))
+            .collect::<Vec<_>>();
+        store.replace_chunks(id, &chunks).unwrap();
+        let vectors = chunks
+            .iter()
+            .map(|c| (c.chunk_id.clone(), c.text_hash.clone(), vec![1.0, 0.0]))
+            .collect::<Vec<_>>();
+        store.replace_embeddings(id, "test", 2, &vectors).unwrap();
+        for (model, vector) in [
+            ("missing", Some(&[1.0, 0.0][..])),
+            ("test", None),
+            ("test", Some(&[1.0, 0.0, 0.0][..])),
+        ] {
+            assert_eq!(
+                store
+                    .search_hybrid("needle", &SearchFilters::default(), 3, model, vector)
+                    .unwrap()
+                    .len(),
+                3
+            );
+            assert!(
+                store
+                    .search_hybrid("needle", &SearchFilters::default(), 0, model, vector)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_scan_skips_stale_wrong_model_and_malformed_vectors_but_keeps_zero_vectors() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let chunks = [
+            "positive",
+            "zero",
+            "dimension",
+            "trailing",
+            "stale",
+            "other-model",
+        ]
+        .map(|name| chunk(name, "body", "explanation"));
+        store.replace_chunks(id, &chunks).unwrap();
+        let vectors = chunks
+            .iter()
+            .map(|c| {
+                (
+                    c.chunk_id.clone(),
+                    c.text_hash.clone(),
+                    if c.chunk_id == "zero" {
+                        vec![0.0, 0.0]
+                    } else {
+                        vec![1.0, 0.0]
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        store.replace_embeddings(id, "test", 2, &vectors).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE embeddings SET vector = ?1 WHERE chunk_id = 'dimension'",
+                params![vector_to_blob(&[1.0, 0.0, 0.0])],
+            )
+            .unwrap();
+        let mut trailing = vector_to_blob(&[1.0, 0.0]);
+        trailing.push(0xff);
+        store
+            .conn
+            .execute(
+                "UPDATE embeddings SET vector = ?1 WHERE chunk_id = 'trailing'",
+                params![trailing],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE embeddings SET text_hash = 'stale' WHERE chunk_id = 'stale'",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE embeddings SET model = 'other' WHERE chunk_id = 'other-model'",
+                [],
+            )
+            .unwrap();
+        for query in [&[1.0, 0.0][..], &[0.0, 0.0][..]] {
+            let hits = store
+                .search_hybrid(
+                    "nomatch",
+                    &SearchFilters::default(),
+                    20,
+                    "test",
+                    Some(query),
+                )
+                .unwrap();
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| hit.chunk_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["positive", "zero"]
+            );
+        }
+        assert!(
+            store
+                .search_hybrid("nomatch", &SearchFilters::default(), 20, "test", Some(&[]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_blob_type_returns_an_error_without_panicking() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let c = chunk("invalid", "body", "explanation");
+        store.replace_chunks(id, std::slice::from_ref(&c)).unwrap();
+        store
+            .replace_embeddings(id, "test", 2, &[(c.chunk_id, c.text_hash, vec![1.0, 0.0])])
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE embeddings SET vector = 'not a BLOB'", [])
+            .unwrap();
+        assert!(
+            store
+                .search_hybrid(
+                    "nomatch",
+                    &SearchFilters::default(),
+                    20,
+                    "test",
+                    Some(&[1.0, 0.0])
                 )
                 .is_err()
         );

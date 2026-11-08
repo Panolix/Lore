@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,55 @@ use crate::model::now;
 use crate::vault::Vault;
 
 pub const CURRICULUM_SCHEMA_VERSION: u32 = 1;
+
+// Only held for short file read/merge/write operations, never during inference.
+// Protects GUI review from its own background semantic-tag writer.
+static TAG_WRITES: Mutex<()> = Mutex::new(());
+struct TagWriteGuard {
+    _file: std::fs::File,
+    _process: MutexGuard<'static, ()>,
+}
+
+fn tag_lock_path(vault: &Vault, slug: &str) -> PathBuf {
+    vault
+        .cache_dir()
+        .join("tag-locks")
+        .join(format!("{}.lock", crate::content_hash(slug)))
+}
+
+fn tag_write_guard(vault: &Vault, slug: &str) -> Result<TagWriteGuard> {
+    let process = TAG_WRITES
+        .lock()
+        .map_err(|_| crate::CoreError::msg("Tag review write lock poisoned"))?;
+    let path = tag_lock_path(vault, slug);
+    std::fs::create_dir_all(path.parent().expect("tag-lock directory"))?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    for attempt in 0..20 {
+        match file.try_lock() {
+            Ok(()) => {
+                return Ok(TagWriteGuard {
+                    _file: file,
+                    _process: process,
+                });
+            }
+            Err(std::fs::TryLockError::WouldBlock) if attempt < 19 => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(crate::CoreError::msg(
+                    "Another tag writer is active; retry without discarding review data",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    unreachable!("bounded lock attempts return")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Curriculum {
@@ -57,7 +107,7 @@ impl CurriculumNode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TagSuggestion {
     /// First unit in the section; approval applies to the whole section.
     pub unit_id: String,
@@ -80,6 +130,20 @@ pub struct TagSuggestion {
     pub status: String,
     pub model: Option<String>,
     pub decided_at: Option<String>,
+    /// Raw cosine similarity, not a probability. Separate from lexical score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_score: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<TagEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagEvidence {
+    pub unit_id: String,
+    pub pages: String,
+    pub text_hash: String,
+    pub similarity: f32,
+    pub excerpt: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -249,6 +313,17 @@ pub fn suggest_for_book(
     curriculum: &Curriculum,
     slug: &str,
 ) -> Result<TagFile> {
+    let suggestions = rule_suggestions(store, curriculum, slug)?;
+    save_suggestions(vault, slug, &curriculum.id, suggestions)
+}
+
+/// Compute lexical candidates without writing; model-assisted generation can
+/// combine them only after inference succeeds and fresh evidence is checked.
+pub fn rule_suggestions(
+    store: &Store,
+    curriculum: &Curriculum,
+    slug: &str,
+) -> Result<Vec<TagSuggestion>> {
     let Some(book) = store.find_by_slug(slug)? else {
         return Err(crate::CoreError::msg(format!("no book with slug '{slug}'")));
     };
@@ -313,17 +388,7 @@ pub fn suggest_for_book(
         }
     }
 
-    let previous = read_tags(vault, slug).unwrap_or_default();
-    let suggestions = aggregate_suggestions(raw, &previous.suggestions);
-
-    let file = TagFile {
-        schema_version: 1,
-        curriculum_id: curriculum.id.clone(),
-        generated_at: now(),
-        suggestions,
-    };
-    save_tags(vault, slug, &file)?;
-    Ok(file)
+    Ok(aggregate_suggestions(raw, &[]))
 }
 
 /// A match before book-level collapse. Internal to `suggest_for_book`.
@@ -427,6 +492,8 @@ fn aggregate_suggestions(
                 status,
                 model: None,
                 decided_at,
+                semantic_score: None,
+                evidence: Vec::new(),
             }
         })
         .collect();
@@ -458,7 +525,53 @@ pub fn read_tags(vault: &Vault, slug: &str) -> Result<TagFile> {
 }
 
 pub fn save_tags(vault: &Vault, slug: &str, file: &TagFile) -> Result<()> {
+    let _guard = tag_write_guard(vault, slug)?;
+    write_tags(vault, slug, file)
+}
+
+fn write_tags(vault: &Vault, slug: &str, file: &TagFile) -> Result<()> {
     crate::fsutil::write_json_atomic(&tags_path(vault, slug), file)
+}
+
+/// Read decisions at commit time, so a teacher's review during model inference
+/// is not overwritten. Never transfer node IDs between different curricula.
+pub fn save_suggestions(
+    vault: &Vault,
+    slug: &str,
+    curriculum_id: &str,
+    mut suggestions: Vec<TagSuggestion>,
+) -> Result<TagFile> {
+    let _guard = tag_write_guard(vault, slug)?;
+    let previous = read_tags(vault, slug)?;
+    if previous.schema_version > CURRICULUM_SCHEMA_VERSION {
+        return Err(crate::CoreError::msg(
+            "Unsupported tag-file schema; preserve existing review data",
+        ));
+    }
+    if !previous.curriculum_id.is_empty() && previous.curriculum_id != curriculum_id {
+        return Err(crate::CoreError::msg(
+            "This material already has another curriculum's suggestions; do not overwrite its review history",
+        ));
+    }
+    for old in &previous.suggestions {
+        if old.status == "suggested" {
+            continue;
+        }
+        if let Some(current) = suggestions.iter_mut().find(|s| s.node_id == old.node_id) {
+            current.status = old.status.clone();
+            current.decided_at = old.decided_at.clone();
+        } else {
+            suggestions.push(old.clone());
+        }
+    }
+    let file = TagFile {
+        schema_version: CURRICULUM_SCHEMA_VERSION,
+        curriculum_id: curriculum_id.into(),
+        generated_at: now(),
+        suggestions,
+    };
+    write_tags(vault, slug, &file)?;
+    Ok(file)
 }
 
 /// Approve one suggestion and add its label to the book tags.
@@ -469,6 +582,7 @@ pub fn approve_tag(
     unit_id: &str,
     node_id: &str,
 ) -> Result<bool> {
+    let _guard = tag_write_guard(vault, slug)?;
     let mut file = read_tags(vault, slug)?;
     let mut approved_label = None;
     let mut section_key = String::new();
@@ -482,6 +596,28 @@ pub fn approve_tag(
     let Some(label) = approved_label else {
         return Ok(false);
     };
+    if let Some(suggestion) = file
+        .suggestions
+        .iter()
+        .find(|s| s.unit_id == unit_id && s.node_id == node_id)
+        && !suggestion.evidence.is_empty()
+    {
+        let book = store
+            .find_by_slug(slug)?
+            .ok_or_else(|| crate::CoreError::msg("Material no longer exists"))?;
+        let chunks = store.chunks(book.id)?;
+        for evidence in &suggestion.evidence {
+            if !chunks.iter().any(|chunk| {
+                chunk.chunk_id == evidence.unit_id
+                    && chunk.pages == evidence.pages
+                    && crate::content_hash(&chunk.text) == evidence.text_hash
+            }) {
+                return Err(crate::CoreError::msg(
+                    "Tag evidence changed; regenerate suggestions before approving",
+                ));
+            }
+        }
+    }
     for suggestion in &mut file.suggestions {
         if suggestion.node_id == node_id
             && (suggestion.unit_id == unit_id
@@ -491,7 +627,7 @@ pub fn approve_tag(
             suggestion.decided_at = Some(now());
         }
     }
-    save_tags(vault, slug, &file)?;
+    write_tags(vault, slug, &file)?;
 
     if let Some(book) = store.find_by_slug(slug)? {
         let mut tags = book.tags.clone();
@@ -525,6 +661,7 @@ pub fn decide(
     node_id: &str,
     status: &str,
 ) -> Result<bool> {
+    let _guard = tag_write_guard(vault, slug)?;
     let mut file = read_tags(vault, slug)?;
     let section_key = file
         .suggestions
@@ -544,7 +681,7 @@ pub fn decide(
         }
     }
     if found {
-        save_tags(vault, slug, &file)?;
+        write_tags(vault, slug, &file)?;
     }
     Ok(found)
 }
@@ -729,6 +866,7 @@ mod tests {
             status: "rejected".into(),
             model: None,
             decided_at: Some("2026-11-08T00:00:00Z".into()),
+            ..Default::default()
         }];
 
         let out = aggregate_suggestions(raw, &previous);
@@ -748,5 +886,81 @@ mod tests {
         let passive = out.iter().find(|item| item.node_id == "N2").unwrap();
         assert_eq!(passive.status, "suggested");
         assert_eq!(passive.section_count, 1);
+    }
+
+    #[test]
+    fn regeneration_retains_decisions_even_when_model_no_longer_proposes_the_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let old = TagFile {
+            schema_version: 1,
+            curriculum_id: "course".into(),
+            generated_at: "old".into(),
+            suggestions: vec![TagSuggestion {
+                node_id: "N1".into(),
+                unit_id: "old".into(),
+                status: "rejected".into(),
+                decided_at: Some("old decision".into()),
+                ..Default::default()
+            }],
+        };
+        save_tags(&vault, "book", &old).unwrap();
+        let new = save_suggestions(&vault, "book", "course", Vec::new()).unwrap();
+        assert_eq!(new.suggestions.len(), 1);
+        assert_eq!(new.suggestions[0].status, "rejected");
+        assert_eq!(
+            new.suggestions[0].decided_at.as_deref(),
+            Some("old decision")
+        );
+    }
+
+    #[test]
+    fn other_curricula_and_future_schema_do_not_overwrite_review_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let mut old = TagFile {
+            schema_version: 1,
+            curriculum_id: "original".into(),
+            ..Default::default()
+        };
+        save_tags(&vault, "book", &old).unwrap();
+        let path = tags_path(&vault, "book");
+        let before = std::fs::read(&path).unwrap();
+        assert!(save_suggestions(&vault, "book", "different", Vec::new()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        old.schema_version = 2;
+        save_tags(&vault, "book", &old).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(save_suggestions(&vault, "book", "original", Vec::new()).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn another_tag_writer_is_reported_without_losing_file_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let old = TagFile {
+            schema_version: 1,
+            curriculum_id: "course".into(),
+            ..Default::default()
+        };
+        save_tags(&vault, "book", &old).unwrap();
+        let path = tags_path(&vault, "book");
+        let before = std::fs::read(&path).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(tag_lock_path(&vault, "book"))
+            .unwrap();
+        file.lock().unwrap();
+        assert!(
+            save_suggestions(&vault, "book", "course", Vec::new())
+                .unwrap_err()
+                .to_string()
+                .contains("writer")
+        );
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        drop(file);
+        save_suggestions(&vault, "book", "course", Vec::new()).unwrap();
     }
 }
