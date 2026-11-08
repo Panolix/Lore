@@ -32,9 +32,11 @@ and [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md).
   2560 dimensions. Hybrid recall@5 is **1.00** and MRR **0.94**. The 4B reranker
   download returns 401; the installed 0.6B reranker scored below hybrid order
   (recall@5 0.94 / MRR 0.90), so rerank is opt-in.
-- Ran Docling on CPU and CUDA: better table structure, 32 s for three pages on
-  the RTX 4090, but still slower than Tesseract and worse for dense
-  dictionaries. The bake-off is in [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
+- Ran Docling on CPU and CUDA and made it the default extractor when installed:
+  real reading order, heading labels and table rows, about twice the wall time of
+  Tesseract on the RTX 4090. Tesseract stays available and is still better for
+  dense dictionary pages. The bake-off is in
+  [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
 
 ## Status (v0.2)
 
@@ -55,6 +57,11 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   detection, PDF page labels, the PDF outline, and a Tesseract `deu+eng`
   fallback at an adaptive 150–300 dpi. OCR pages get a median confidence score;
   a stable page offset fills printed page numbers where margin OCR missed them.
+- Optional Docling extraction (`--extractor docling`) with real reading order,
+  heading labels, table rows and a GPU layout/table pass. `--extractor auto`
+  (the default) uses Docling when it is installed and falls back to PyMuPDF +
+  Tesseract otherwise. Both backends write the same `book.md` / `blocks.jsonl` /
+  `meta.json` contract.
   Two-column lines are split at a wide gutter; photo/blank pages stay empty
   instead of falling back to PyMuPDF gibberish.
 - Content-addressed passage IDs and a text hash beside every vector, so a
@@ -103,6 +110,7 @@ AGPL decision before distributing binaries. The detailed roadmap is in
 | Rust | 1.92+ (edition 2024) |
 | Python | 3.10+ with `pymupdf==2.1` (`python -m pip install -r sidecar/requirements.txt`) |
 | OCR | Tesseract 5 with `deu` and `eng`; run `scripts/fetch-tessdata.ps1` to add the German pack and put it in Lore's data folder |
+| Layout | Optional Docling (`scripts/install-docling.ps1 -Persist`); without it, `auto` uses PyMuPDF + Tesseract |
 | GPU | Optional. The fixed profile in `machine.toml` targets an RTX 4090; CPU and other GPUs build and run, but the model picks are tuned for that machine. |
 
 The app finds the sidecar automatically and falls back to a system Python.
@@ -126,6 +134,30 @@ cropping with `LORE_SKIP_PAGE_IMAGES=1` and `LORE_SKIP_FIGURES=1`. The sidecar
 decodes Tesseract's TSV as UTF-8, keeps Tesseract's block order, splits lines at
 wide gutters (so two-column exercises stay readable), and caps OCR at twice the
 scan's native resolution.
+
+### Extraction backend
+
+Docling adds reading order, heading labels and real table rows. It pulls in
+PyTorch and model weights, so install it in its own environment:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install-docling.ps1 -Persist
+lore doctor
+```
+
+`LORE_DOCLING_PYTHON` points the sidecar at that environment. Choose per ingest
+with `lore add book.pdf --extractor docling`, or keep the fast path with
+`--extractor pymupdf`. `vault.toml` stores the default:
+
+```toml
+extractor = "auto"        # auto | pymupdf | docling
+docling_device = "auto"   # auto | cpu | cuda
+```
+
+`auto` uses Docling when it is installed and falls back to PyMuPDF + Tesseract
+otherwise. Docling is roughly twice as slow on a 4090 and flattens dense
+dictionary pages, so the PyMuPDF path is still the right choice for word lists.
+The comparison is in [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
 
 ### Linux
 

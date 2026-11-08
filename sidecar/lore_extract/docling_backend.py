@@ -1,0 +1,165 @@
+"""Bridge to the optional Docling extraction worker.
+
+Docling is not installed by default (it pulls in PyTorch and model weights).
+Lore looks for it in this order:
+
+1. `LORE_DOCLING_PYTHON` points at an interpreter that has Docling installed,
+   which lets a CUDA build of PyTorch live in its own environment.
+2. Docling is importable from the sidecar interpreter itself.
+
+Nothing here imports Docling; the worker runs in a subprocess so a crash or a
+missing model cannot take the sidecar down. The worker reports page progress on
+stderr, and this module forwards it as Lore protocol events so the Rust runner's
+stall watchdog keeps seeing output.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+WORKER = "lore_extract.docling_worker"
+
+
+def sidecar_dir() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def external_python() -> str | None:
+    value = os.environ.get("LORE_DOCLING_PYTHON")
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    return str(path) if path.is_file() else None
+
+
+def interpreter() -> str:
+    return external_python() or sys.executable
+
+
+def available() -> bool:
+    if external_python():
+        return True
+    from importlib.util import find_spec
+
+    try:
+        return find_spec("docling") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def version() -> str | None:
+    """Docling version, or "external" when a separate interpreter provides it."""
+    if not available():
+        return None
+    if external_python():
+        return "external"
+    try:
+        import docling
+    except ImportError:
+        return None
+    return str(getattr(docling, "__version__", "unknown"))
+
+
+def _environment(args) -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(sidecar_dir()), env.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    if getattr(args, "ocr_engine", "auto") == "tesseract":
+        tessdata = getattr(args, "tessdata", None)
+        if tessdata:
+            # Docling probes `tesseract --list-langs` without --tessdata-dir.
+            env["TESSDATA_PREFIX"] = str(tessdata)
+    return env
+
+
+def collect(
+    args,
+    pdf: Path,
+    first_page: int,
+    last_page: int,
+    on_progress: Callable[[int, int], None] | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict:
+    """Run Docling and return {"tool": str, "pages": [...]}.
+
+    Raises RuntimeError with the worker's stderr tail when conversion fails.
+    """
+    with tempfile.TemporaryDirectory(prefix="lore-docling-") as folder:
+        payload_path = Path(folder) / "blocks.json"
+        command = [
+            interpreter(),
+            "-m",
+            WORKER,
+            "--pdf",
+            str(pdf),
+            "--first-page",
+            str(first_page),
+            "--last-page",
+            str(last_page),
+            "--device",
+            getattr(args, "device", "auto"),
+            "--table-mode",
+            getattr(args, "table_mode", "accurate"),
+            "--batch-pages",
+            str(getattr(args, "docling_batch", 8)),
+            "--ocr-engine",
+            getattr(args, "ocr_engine", "auto"),
+            "--ocr-language",
+            getattr(args, "ocr_language", "deu+eng"),
+            "--out",
+            str(payload_path),
+        ]
+        if not getattr(args, "ocr", True):
+            command.append("--no-ocr")
+        tesseract = getattr(args, "tesseract", None)
+        if tesseract:
+            command.extend(["--tesseract", str(tesseract)])
+        tessdata = getattr(args, "tessdata", None)
+        if tessdata:
+            command.extend(["--tessdata", str(tessdata)])
+
+        process = subprocess.Popen(
+            command,
+            cwd=str(sidecar_dir()),
+            env=_environment(args),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        tail: list[str] = []
+        assert process.stderr is not None
+        for line in process.stderr:
+            line = line.rstrip("\r\n")
+            if not line:
+                continue
+            if line.startswith("lore-progress "):
+                _, done, total = line.split(maxsplit=2)
+                try:
+                    if on_progress is not None:
+                        on_progress(int(done), int(total))
+                except ValueError:
+                    pass
+                continue
+            tail.append(line)
+            if len(tail) > 40:
+                tail.pop(0)
+            if log is not None:
+                log(line)
+
+        code = process.wait()
+        if code != 0:
+            detail = " | ".join(tail[-4:]) or f"exit code {code}"
+            raise RuntimeError(f"Docling worker failed: {detail}")
+
+        return json.loads(payload_path.read_text(encoding="utf-8"))

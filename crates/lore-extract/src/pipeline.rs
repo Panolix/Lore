@@ -26,6 +26,11 @@ pub struct IngestRequest {
     pub last_page: Option<u32>,
     pub page_images: bool,
     pub figures: bool,
+    /// Extraction backend: `auto` (Docling when installed), `pymupdf`, `docling`.
+    pub extractor: String,
+    pub docling_device: String,
+    pub docling_table_mode: String,
+    pub docling_ocr: String,
     /// Re-extract a finished book in place instead of returning the existing id.
     pub force: bool,
 }
@@ -47,6 +52,10 @@ impl IngestRequest {
             last_page: None,
             page_images: true,
             figures: true,
+            extractor: "auto".to_string(),
+            docling_device: "auto".to_string(),
+            docling_table_mode: "accurate".to_string(),
+            docling_ocr: "auto".to_string(),
             force: false,
         }
     }
@@ -238,6 +247,10 @@ pub fn ingest(
         last_page: request.last_page,
         render_pages: request.page_images,
         figures: request.figures,
+        extractor: request.extractor.clone(),
+        device: request.docling_device.clone(),
+        table_mode: request.docling_table_mode.clone(),
+        docling_ocr: request.docling_ocr.clone(),
     };
 
     let mut process = match sidecar.spawn_extract(&source, &book_dir, &options) {

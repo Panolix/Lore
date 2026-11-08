@@ -106,7 +106,7 @@ match the current unit.
 
 ```
 PDF
- └─ extract (Python sidecar)
+ └─ extract (Python sidecar: Docling, or PyMuPDF + Tesseract)
      blocks.jsonl, meta.json, book.md, pages/, figures/ + figures.json
         └─ figures (Rust)
             scope figure ids with the book slug, restore reviewed records
@@ -197,6 +197,15 @@ The Python sidecar speaks JSONL on stdout and writes files; it holds no state.
 A hung sidecar is killed after 180 seconds without an event; extraction limits
 page count, figure count and DPI. The sidecar is discovered from the install
 directory or `LORE_SIDECAR`; release builds do not search the current directory.
+
+Docling runs in a subprocess (`lore_extract.docling_worker`) so a missing model
+or a crash cannot take the sidecar down. It converts in batches of 8 pages and
+prints `lore-progress` on stderr, which the sidecar re-emits as `progress`
+events, keeping the 180-second watchdog fed during a long book. The interpreter
+is `LORE_DOCLING_PYTHON` when set, otherwise the sidecar's own Python.
+Docling blocks keep their labels (`section_header` becomes a heading, `table`
+stays a table), and long Markdown tables are compacted and split into
+header-repeating row groups before `blocks.jsonl` is written.
 
 ## MCP
 

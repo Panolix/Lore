@@ -114,6 +114,56 @@ impl LoreApp {
                                                 );
                                                 ui.add_space(16.0);
 
+                                                let extractor_label = |value: &str| match value {
+                                                    "docling" => "Docling (layout)",
+                                                    "pymupdf" => "PyMuPDF + Tesseract",
+                                                    _ => "Auto",
+                                                };
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Extractor")
+                                                            .size(theme::FONT_BODY),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            egui::ComboBox::from_id_salt(
+                                                                "vault-extractor",
+                                                            )
+                                                            .selected_text(extractor_label(
+                                                                &self.vault_config.extractor,
+                                                            ))
+                                                            .show_ui(ui, |ui| {
+                                                                for value in
+                                                                    ["auto", "docling", "pymupdf"]
+                                                                {
+                                                                    if ui
+                                                                        .selectable_value(
+                                                                            &mut self
+                                                                                .vault_config
+                                                                                .extractor,
+                                                                            value.to_string(),
+                                                                            extractor_label(value),
+                                                                        )
+                                                                        .changed()
+                                                                    {
+                                                                        dirty = true;
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                    );
+                                                });
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Auto uses Docling when it is installed. Docling keeps table rows; \
+                                                         PyMuPDF + Tesseract is faster and better for dictionaries.",
+                                                    )
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+
+                                                ui.add_space(14.0);
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         RichText::new("Page image DPI")

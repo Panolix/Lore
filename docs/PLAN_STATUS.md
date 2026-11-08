@@ -16,8 +16,11 @@ tree and covered by tests where the test can run without a model or a real book.
       book filter and bulk actions in Suggestions.
 - [x] Qwen3-Embedding 4B selected; 460 vectors in 16.7 s, hybrid MRR 0.94.
       The 0.6B reranker is no lift and is opt-in; the 4B reranker is 401.
-- [x] Docling CPU/GPU bake-off; CUDA takes 32 s for three pages, but Tesseract
-      remains the default because it is faster and better on dictionaries.
+- [x] Docling CPU/GPU bake-off, then a second bake-off with Tesseract as
+      Docling's OCR engine and with TableFormer disabled; see
+      `docs/EXTRACTION_BAKEOFF.md`. Docling is now the default extractor when it
+      is installed (`auto`), because the user chose table/layout quality over the
+      dictionary trade-off.
 
 ## Phase 0 — stop the bleeding
 
@@ -70,10 +73,14 @@ tree and covered by tests where the test can run without a model or a real book.
 ## Phase 2 — real material
 
 - [x] Docling bake-off on three real pages (two-column exercise, grammar table,
-      dictionary); see `docs/EXTRACTION_BAKEOFF.md`. Tesseract remains the
-      default because Docling is slower and worse on dense dictionaries.
-- [x] Docling with CUDA torch on the RTX 4090: 32 seconds for the three pages,
-      effectively the same output; RapidOCR still runs on CPU.
+      dictionary); see `docs/EXTRACTION_BAKEOFF.md`.
+- [x] Docling with CUDA torch on the RTX 4090; 12 pages took 79.5 s with
+      RapidOCR and 147 s with Tesseract as the OCR engine, versus ~37 s for the
+      Tesseract path.
+- [x] Docling is integrated: `--extractor auto|pymupdf|docling`, per-vault
+      `extractor`/`docling_device` settings, `lore doctor` reporting, table
+      compaction and header-repeating row chunks, and a dedicated environment via
+      `LORE_DOCLING_PYTHON`. `auto` prefers Docling when it is installed.
 - [ ] PaddleOCR-VL and a CUDA ONNX provider for RapidOCR on the same pages.
 - [ ] Spread splitting; the health report flags possible spreads.
 - [x] Exercise labels, solution links and unit-level printed pages (when the
@@ -182,11 +189,13 @@ tree and covered by tests where the test can run without a model or a real book.
 
 ## What still needs to be done
 
-1. **OCR layout.** Compare PaddleOCR-VL and a CUDA ONNX provider for RapidOCR
-   on the same three pages. GPU Docling is promising but slower than Tesseract
-   and worse on the dictionary; do not make it the global default.
-2. **Per-book layout mode.** If Docling is added, expose it as a per-book
-   "high-quality layout" extractor rather than changing every ingest.
+1. **OCR layout.** Docling is the default when installed. Next: compare
+   PaddleOCR-VL and a CUDA ONNX provider for RapidOCR on pages 18, 158 and 208,
+   so Docling's OCR stage also runs on the GPU. Then revisit the dictionary
+   collapse with a page classifier or a hybrid Tesseract pass.
+2. **Per-book layout mode.** `--extractor pymupdf|docling` now selects the
+   backend per ingest and `vault.toml` sets the default. A per-book override
+   (keeping mixed backends inside one vault) is still open.
 3. **Tag enrichment.** Add embedding similarity and model re-rank for tag
    suggestions, curriculum-node filters and `list_topics` from the taxonomy.
 4. **Parallel OCR.** `--ocr-workers` for page-level Tesseract would cut the

@@ -1242,6 +1242,8 @@ impl LoreApp {
         request.ocr_dpi = self.vault_config.ocr_dpi;
         request.page_images = self.vault_config.page_images;
         request.figures = self.vault_config.figures;
+        request.extractor = self.vault_config.extractor.clone();
+        request.docling_device = self.vault_config.docling_device.clone();
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
         request.force = force;

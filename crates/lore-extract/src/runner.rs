@@ -43,6 +43,14 @@ pub struct ExtractOptions {
     pub last_page: Option<u32>,
     pub render_pages: bool,
     pub figures: bool,
+    /// `auto` picks Docling when it is installed, otherwise PyMuPDF + Tesseract.
+    pub extractor: String,
+    /// Docling inference device: `auto`, `cpu` or `cuda`.
+    pub device: String,
+    /// Docling TableFormer mode: `accurate` or `fast`.
+    pub table_mode: String,
+    /// OCR engine inside Docling: `auto` keeps Docling's own choice.
+    pub docling_ocr: String,
 }
 
 impl Default for ExtractOptions {
@@ -56,6 +64,10 @@ impl Default for ExtractOptions {
             last_page: None,
             render_pages: true,
             figures: true,
+            extractor: "auto".to_string(),
+            device: "auto".to_string(),
+            table_mode: "accurate".to_string(),
+            docling_ocr: "auto".to_string(),
         }
     }
 }
@@ -69,6 +81,11 @@ pub struct Probe {
     pub ocr: bool,
     pub ocr_languages: Vec<String>,
     pub ocr_tessdata: Option<String>,
+    /// True when Docling is importable by the sidecar or LORE_DOCLING_PYTHON.
+    pub docling: bool,
+    pub docling_version: Option<String>,
+    /// Resolved default extractor: `docling` or `pymupdf`.
+    pub extractor: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -84,6 +101,12 @@ struct ProbePayload {
     ocr_languages: Vec<String>,
     #[serde(default)]
     ocr_tessdata: Option<String>,
+    #[serde(default)]
+    docling: bool,
+    #[serde(default)]
+    docling_version: Option<String>,
+    #[serde(default)]
+    extractor: Option<String>,
 }
 
 /// The Python extraction sidecar.
@@ -167,6 +190,9 @@ impl Sidecar {
             ocr: payload.ocr,
             ocr_languages: payload.ocr_languages,
             ocr_tessdata: payload.ocr_tessdata,
+            docling: payload.docling,
+            docling_version: payload.docling_version,
+            extractor: payload.extractor,
         })
     }
 
@@ -193,6 +219,14 @@ impl Sidecar {
             .arg(opts.dpi.to_string())
             .arg("--ocr-dpi")
             .arg(opts.ocr_dpi.to_string())
+            .arg("--extractor")
+            .arg(&opts.extractor)
+            .arg("--device")
+            .arg(&opts.device)
+            .arg("--table-mode")
+            .arg(&opts.table_mode)
+            .arg("--ocr-engine")
+            .arg(&opts.docling_ocr)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

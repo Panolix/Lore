@@ -56,6 +56,12 @@ enum Command {
         /// Skip the Tesseract TSV pass that records OCR confidence.
         #[arg(long)]
         no_ocr_confidence: bool,
+        /// Extraction backend: auto (Docling when installed), pymupdf or docling.
+        #[arg(long, value_name = "NAME")]
+        extractor: Option<String>,
+        /// Docling device: auto, cpu or cuda.
+        #[arg(long, value_name = "DEVICE")]
+        device: Option<String>,
         /// First PDF page to ingest (1-based).
         #[arg(long)]
         first_page: Option<u32>,
@@ -479,6 +485,8 @@ async fn real_main() -> CliResult {
             material_type,
             no_embed,
             no_ocr_confidence,
+            extractor,
+            device,
             first_page,
             last_page,
             force,
@@ -506,6 +514,8 @@ async fn real_main() -> CliResult {
             request.dpi = vault_config.dpi;
             request.ocr_dpi = vault_config.ocr_dpi;
             request.ocr_confidence = !no_ocr_confidence;
+            request.extractor = extractor.unwrap_or_else(|| vault_config.extractor.clone());
+            request.docling_device = device.unwrap_or_else(|| vault_config.docling_device.clone());
             request.first_page = first_page;
             request.last_page = last_page;
             request.page_images =
@@ -2362,6 +2372,15 @@ async fn real_main() -> CliResult {
                         if let Some(path) = &probe.ocr_tessdata {
                             println!("ocr data     {path}");
                         }
+                    }
+                    if probe.docling {
+                        println!(
+                            "docling      {} ({} default)",
+                            probe.docling_version.as_deref().unwrap_or("installed"),
+                            probe.extractor.as_deref().unwrap_or("auto")
+                        );
+                    } else {
+                        println!("docling      not installed; using PyMuPDF + Tesseract");
                     }
                 }
                 Err(error) => println!("probe        {error}"),

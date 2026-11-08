@@ -85,6 +85,13 @@ pub struct VaultConfig {
     pub helper_model: String,
     #[serde(default = "default_ocr_model")]
     pub ocr_model: String,
+    /// Extraction backend: `auto` uses Docling when it is installed, else
+    /// PyMuPDF + Tesseract. Explicit values are `pymupdf` and `docling`.
+    #[serde(default = "default_extractor")]
+    pub extractor: String,
+    /// Docling inference device: `auto`, `cpu` or `cuda`.
+    #[serde(default = "default_docling_device")]
+    pub docling_device: String,
     /// The assistant proposes edits; it never applies them without approval.
     #[serde(default)]
     pub assistant_enabled: bool,
@@ -103,6 +110,8 @@ impl Default for VaultConfig {
             reranker_model: default_reranker_model(),
             helper_model: default_helper_model(),
             ocr_model: default_ocr_model(),
+            extractor: default_extractor(),
+            docling_device: default_docling_device(),
             assistant_enabled: false,
         }
     }
@@ -171,6 +180,14 @@ fn default_helper_model() -> String {
 
 fn default_ocr_model() -> String {
     "paddleocr-vl-1.6-q8".to_string()
+}
+
+fn default_extractor() -> String {
+    "auto".to_string()
+}
+
+fn default_docling_device() -> String {
+    "auto".to_string()
 }
 
 /// Some Windows editors write a UTF-8 BOM; TOML does not accept it.

@@ -11,6 +11,11 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - PDF extraction through PyMuPDF: blocks with geometry, page images, figure
   crops, repeated margin removal with a warning, font-size headings, PDF page
   labels and outline, OCR fallback at an adaptive 150–300 dpi.
+- Optional Docling extraction (`--extractor docling`) adds real reading order,
+  heading labels and table rows, and is the default (`auto`) when Docling is
+  installed. The PyMuPDF + Tesseract path remains available and is still better
+  for dense dictionary pages; both write the same book contract. See
+  `docs/EXTRACTION_BAKEOFF.md`.
 - OCR reads Tesseract TSV as UTF-8 and preserves Tesseract's block/paragraph
   order, so German umlauts, ß, curly quotes and two-column grammar tables stay
   readable. Tesseract's own paragraph groups become blocks instead of a global
@@ -54,11 +59,11 @@ is an RTX 4090 with a 21 GB VRAM budget.
 
 ## Thin or missing
 
-- Only PDFs are ingested. Word, PowerPoint, images and tables need Docling or a
-  similar backend. Docling was tested on three real pages
-  (`docs/EXTRACTION_BAKEOFF.md`): better table structure, 32 seconds for three
-  pages with CUDA torch, and worse for dense dictionaries, so it is not the
-  default yet. PaddleOCR-VL is still untested.
+- Only PDFs are ingested. Word, PowerPoint and image files still need a backend
+  wrapper. Docling is now the default extractor when installed
+  (`docs/EXTRACTION_BAKEOFF.md`): better table structure and reading order, about
+  twice the wall time of Tesseract on a 4090, and still worse for the dense
+  dictionary. PaddleOCR-VL is still untested.
 - German OCR needs the `deu` pack. The sidecar falls back to English with a
   warning if it is missing; run `scripts/fetch-tessdata.ps1` once.
 - Spread splitting is not finished. The health report flags landscape pages

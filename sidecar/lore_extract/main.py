@@ -21,7 +21,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    from . import docling_backend
+except ImportError:  # pragma: no cover - direct script execution
+    import docling_backend  # type: ignore[no-redef]
 
 
 def emit(**payload) -> None:
@@ -224,6 +230,119 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def compact_table(text: str) -> str:
+    """Rewrite a padded Markdown table so cells have single spaces.
+
+    Docling pads columns to the widest cell, which can make a header line
+    thousands of characters of spaces. That padding wastes tokens and makes row
+    chunks impossible to size.
+    """
+    placeholder = "\x00"
+    rows: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        protected = stripped.replace("\\|", placeholder)
+        cells = [
+            re.sub(r"\s+", " ", cell.strip()).replace(placeholder, "\\|")
+            for cell in protected.strip("|").split("|")
+        ]
+        if cells and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            cells = ["---"] * len(cells)
+        rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows) if rows else text
+
+
+TABLE_CHUNK_CHARS = 1800
+
+
+def split_table_text(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[str]:
+    """Split a Markdown table into row groups that keep the header.
+
+    A reconstructed grammar table can be several thousand characters, which
+    would become one oversized retrieval unit. Row groups keep citations and
+    search results precise, and repeat the header so a row stands alone.
+    """
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) < 3 or not all(line.lstrip().startswith("|") for line in lines):
+        return [text]
+
+    header = [lines[0]]
+    body = lines[1:]
+    if re.fullmatch(r"\|[\s:|-]+\|?", body[0].strip()):
+        header.append(body[0])
+        body = body[1:]
+
+    prefix = "\n".join(header)
+    parts: list[str] = []
+    rows: list[str] = []
+    size = len(prefix)
+    for row in body:
+        if rows and size + len(row) + 1 > limit:
+            parts.append(prefix + "\n" + "\n".join(rows))
+            rows = []
+            size = len(prefix)
+        rows.append(row)
+        size += len(row) + 1
+    if rows:
+        parts.append(prefix + "\n" + "\n".join(rows))
+    return parts or [text]
+
+
+@dataclass
+class ExtractRun:
+    """Everything the output writer needs, whichever extractor filled it."""
+
+    args: argparse.Namespace
+    pdf: Path
+    out: Path
+    doc: object
+    started: float
+    version: str = "unknown"
+    extractor: str = "pymupdf"
+    tool: str = "pymupdf"
+    ocr_tool: str = "pymupdf ocr"
+    text_tool: str = "pymupdf"
+    first_page: int = 1
+    last_page: int = 1
+    outline: list[dict] = field(default_factory=list)
+    pages: list[dict] = field(default_factory=list)
+    sizes: list[float] = field(default_factory=list)
+    rendered: int = 0
+    ocr_pages: int = 0
+    ocr_backend: str | None = None
+    ocr_language: str = "deu+eng"
+    ocr_language_available: bool = True
+    ocr_tessdata: Path | None = None
+
+
+def pick_extractor(requested: str) -> str:
+    """Resolve `auto`: Docling when it is installed, otherwise PyMuPDF."""
+    if requested != "auto":
+        return requested
+    return "docling" if docling_backend.available() else "pymupdf"
+
+
+def page_range(args, doc) -> tuple[int, int] | None:
+    source_pages = doc.page_count
+    if source_pages > args.max_pages:
+        emit(
+            event="error",
+            message=(
+                f"PDF has {source_pages} pages; the configured limit is {args.max_pages}. "
+                "Raise --max-pages if this is intentional."
+            ),
+        )
+        return None
+    first_page = max(1, args.first_page or 1)
+    last_page = min(source_pages, args.last_page or source_pages)
+    if last_page < first_page:
+        emit(event="error", message="the page range is empty")
+        return None
+    return first_page, last_page
+
+
 # --------------------------------------------------------------------- probe
 
 
@@ -243,6 +362,12 @@ def cmd_probe(_args: argparse.Namespace) -> int:
         ocr=tesseract is not None,
         ocr_languages=sorted(languages),
         ocr_tessdata=str(tessdata) if tessdata else None,
+        docling=docling_backend.available(),
+        docling_version=docling_backend.version(),
+        docling_python=docling_backend.interpreter()
+        if docling_backend.available()
+        else None,
+        extractor=pick_extractor("auto"),
     )
     return 0
 
@@ -746,7 +871,23 @@ def cmd_extract(args: argparse.Namespace) -> int:
         emit(event="error", message=f"cannot open PDF: {exc}")
         return 4
 
+    extractor = pick_extractor(args.extractor)
+    if extractor == "docling" and not docling_backend.available():
+        emit(
+            event="error",
+            message=(
+                "the Docling extractor is selected but Docling is not installed "
+                "for this interpreter. Install it with 'pip install docling' "
+                "(CUDA torch for speed) or set LORE_DOCLING_PYTHON to a "
+                "Docling environment, or pass --extractor pymupdf."
+            ),
+        )
+        doc.close()
+        return 3
+
     try:
+        if extractor == "docling":
+            return _extract_docling(args, pdf, out, doc, started)
         return _extract(args, pdf, out, doc, started)
     except Exception as exc:  # noqa: BLE001
         emit(event="error", message=f"{type(exc).__name__}: {exc}")
@@ -756,21 +897,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
-    source_pages = doc.page_count
-    if source_pages > args.max_pages:
-        emit(
-            event="error",
-            message=(
-                f"PDF has {source_pages} pages; the configured limit is {args.max_pages}. "
-                "Raise --max-pages if this is intentional."
-            ),
-        )
-        return 6
-    first_page = max(1, args.first_page or 1)
-    last_page = min(source_pages, args.last_page or source_pages)
-    if last_page < first_page:
-        emit(event="error", message="the page range is empty")
+    bounded = page_range(args, doc)
+    if bounded is None:
         return 7
+    first_page, last_page = bounded
     pages_total = last_page - first_page + 1
     version = "unknown"
     try:
@@ -930,7 +1060,192 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
 
         emit(event="progress", page=index - first_page + 1, total=pages_total)
 
-    body_size = statistics.median(all_sizes) if all_sizes else 10.0
+    return _finalize(
+        ExtractRun(
+            args=args,
+            pdf=pdf,
+            out=out,
+            doc=doc,
+            started=started,
+            version=version,
+            tool=f"pymupdf {version}",
+            extractor="pymupdf",
+            ocr_tool="pymupdf ocr",
+            text_tool=f"pymupdf {version}",
+            first_page=first_page,
+            last_page=last_page,
+            outline=outline,
+            pages=pages,
+            sizes=all_sizes,
+            rendered=rendered,
+            ocr_pages=ocr_pages,
+            ocr_backend="tesseract" if ocr_pages else None,
+            ocr_language=ocr_language,
+            ocr_language_available=ocr_language_available,
+            ocr_tessdata=ocr_tessdata,
+        )
+    )
+
+
+def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
+    """Collect pages with Docling, then reuse the normal writer.
+
+    Docling supplies reading order, heading labels and real table rows. Page
+    images, figures and page labels still come from PyMuPDF so both extractors
+    produce the same book folder.
+    """
+    bounded = page_range(args, doc)
+    if bounded is None:
+        return 7
+    first_page, last_page = bounded
+    pages_total = last_page - first_page + 1
+
+    out.mkdir(parents=True, exist_ok=True)
+    page_dir = out / "pages"
+    if args.page_images:
+        page_dir.mkdir(parents=True, exist_ok=True)
+    if args.figures:
+        (out / "figures").mkdir(parents=True, exist_ok=True)
+
+    tesseract: str | None = None
+    tessdata: Path | None = None
+    if args.ocr_engine == "tesseract":
+        tesseract = find_tesseract()
+        if tesseract is None:
+            emit(
+                event="error",
+                message="Docling's Tesseract OCR needs the Tesseract binary",
+            )
+            return 3
+        tessdata, _available = pick_tessdata(tesseract, args.ocr_language)
+        args.tesseract = tesseract
+        args.tessdata = str(tessdata) if tessdata else None
+
+    version = docling_backend.version() or "unknown"
+    tool = f"docling {version}"
+    emit(event="start", pages=pages_total, backend="docling", tool=tool)
+    log(f"docling extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}")
+
+    payload = docling_backend.collect(
+        args,
+        pdf,
+        first_page,
+        last_page,
+        on_progress=lambda done, _total: emit(
+            event="progress", page=max(1, done - first_page + 1), total=pages_total
+        ),
+        log=log,
+    )
+    by_page = {int(page["page"]): page for page in payload.get("pages", [])}
+
+    pages: list[dict] = []
+    rendered = 0
+    ocr_pages = 0
+    for index in range(first_page, last_page + 1):
+        page = doc[index - 1]
+        height = float(page.rect.height)
+        raw = by_page.get(index)
+        blocks: list[dict] = []
+
+        for block in (raw or {}).get("blocks", []):
+            heading = bool(block.get("heading"))
+            kind = "table" if block.get("table") else ("heading" if heading else "paragraph")
+            parts = (
+                split_table_text(compact_table(block["text"]))
+                if block.get("table")
+                else [block["text"]]
+            )
+            for part in parts:
+                blocks.append(
+                    {
+                        "text": part,
+                        "bbox": block["bbox"],
+                        "size": 0.0,
+                        "bold": heading,
+                        "heading": heading,
+                        "level": int(block.get("level", 0)) if heading else 0,
+                        "type": kind,
+                    }
+                )
+
+        try:
+            printed_page = page.get_label()
+        except Exception:  # noqa: BLE001
+            printed_page = None
+        printed_from_pdf = bool(printed_page)
+        if not printed_page:
+            printed_page = detect_printed_page(blocks, height)
+
+        text_layer = len(page.get_text("text").strip()) >= 40
+        ocr_used = bool(args.ocr) and not text_layer
+        if ocr_used:
+            ocr_pages += 1
+
+        pages.append(
+            {
+                "page": index,
+                "printed_page": printed_page or None,
+                "printed_from_pdf": printed_from_pdf,
+                "ocr_confidence": None,
+                "ocr_dpi": None,
+                "blocks": blocks,
+                "width": round(float(page.rect.width), 1),
+                "height": round(height, 1),
+                "ocr": ocr_used,
+                # Docling labels are already meaningful; do not re-guess them
+                # from font sizes or numbered-text heuristics.
+                "classified": True,
+            }
+        )
+
+        if args.page_images:
+            pixmap = page.get_pixmap(dpi=args.dpi, alpha=False)
+            pixmap.save(page_dir / f"page-{index:04d}.png")
+            rendered += 1
+
+    return _finalize(
+        ExtractRun(
+            args=args,
+            pdf=pdf,
+            out=out,
+            doc=doc,
+            started=started,
+            version=version,
+            extractor="docling",
+            tool=tool,
+            ocr_tool=tool,
+            text_tool=tool,
+            first_page=first_page,
+            last_page=last_page,
+            outline=[
+                {"level": int(item[0]), "title": str(item[1]), "page": int(item[2])}
+                for item in doc.get_toc(simple=True)
+            ],
+            pages=pages,
+            sizes=[],
+            rendered=rendered,
+            ocr_pages=ocr_pages,
+            ocr_backend="docling" if ocr_pages else None,
+            ocr_language=args.ocr_language,
+            ocr_language_available=True,
+            ocr_tessdata=tessdata,
+        )
+    )
+
+
+def _finalize(run: ExtractRun) -> int:
+    """Write book.md, blocks.jsonl, figures and meta.json for any extractor."""
+    args = run.args
+    pdf = run.pdf
+    out = run.out
+    doc = run.doc
+    pages = run.pages
+    pages_total = len(pages)
+    first_page = run.first_page
+    last_page = run.last_page
+    source_pages = doc.page_count
+    figure_dir = out / "figures"
+    body_size = statistics.median(run.sizes) if run.sizes else 10.0
     margins = repeated_margins(pages, pages_total)
 
     # If several pages expose a printed number, the offset between the scan
@@ -967,18 +1282,23 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         index = page["page"]
         ocr = bool(page.get("ocr"))
         tier = 1 if ocr else 0
-        tool = "pymupdf ocr" if ocr else f"pymupdf {version}"
+        tool = run.ocr_tool if ocr else run.text_tool
         kept: list[dict] = []
         page_chars = 0
         page_parts: list[str] = [f"\n<!-- lore:page {index} -->\n"]
         # Font sizes from Tesseract are not layout information. Treat OCR pages
         # as body text so OCR noise cannot become hundreds of headings; the
-        # chunker still finds exercises from numbered text.
-        classifications = (
-            classify_ocr_blocks(page["blocks"])
-            if ocr
-            else classify_blocks(page["blocks"], body_size)
-        )
+        # chunker still finds exercises from numbered text. A page that already
+        # carries labels from its extractor keeps them.
+        if page.get("classified"):
+            classifications = [
+                (bool(block.get("heading")), int(block.get("level", 0) or 0))
+                for block in page["blocks"]
+            ]
+        elif ocr:
+            classifications = classify_ocr_blocks(page["blocks"])
+        else:
+            classifications = classify_blocks(page["blocks"], body_size)
 
         for block, (heading, level) in zip(page["blocks"], classifications):
             key = normalize(block["text"])
@@ -1017,7 +1337,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                         "block_id": f"p{index:04d}_b{order:03d}",
                         "page": index,
                         "printed_page": page.get("printed_page"),
-                        "type": "heading" if block["heading"] else "paragraph",
+                        "type": block.get("type")
+                        or ("heading" if block["heading"] else "paragraph"),
                         "bbox": block["bbox"],
                         "reading_order": order,
                         "text": block["text"],
@@ -1073,7 +1394,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     if args.figures:
         figures = extract_figures(doc, figure_dir, out, args)
 
-    duration_ms = int((time.perf_counter() - started) * 1000)
+    duration_ms = int((time.perf_counter() - run.started) * 1000)
     meta = {
         "title": title,
         "author": author,
@@ -1083,22 +1404,22 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "last_page": last_page,
         "chars": total_chars,
         "needs_ocr": needs_ocr,
-        "ocr_pages": ocr_pages,
-        "ocr_backend": "tesseract" if ocr_pages else None,
+        "ocr_pages": run.ocr_pages,
+        "ocr_backend": run.ocr_backend,
         "figures": figures,
         "body_size": round(float(body_size), 1),
         "source": pdf.name,
         "source_sha256": sha256_file(pdf),
-        "extractor": "pymupdf",
-        "tool": f"pymupdf {version}",
+        "extractor": run.extractor,
+        "tool": run.tool,
         "dpi": args.dpi,
-        "page_images": rendered,
+        "page_images": run.rendered,
         "ocr_dpi": args.ocr_dpi,
-        "ocr_language": ocr_language,
-        "ocr_language_available": ocr_language_available,
-        "ocr_tessdata": str(ocr_tessdata) if ocr_tessdata else None,
+        "ocr_language": run.ocr_language,
+        "ocr_language_available": run.ocr_language_available,
+        "ocr_tessdata": str(run.ocr_tessdata) if run.ocr_tessdata else None,
         "page_offset": page_offset,
-        "outline": outline,
+        "outline": run.outline,
         "page_labels": page_labels,
         "duration_ms": duration_ms,
         "extracted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1111,14 +1432,14 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         event="done",
         pages=pages_total,
         chars=total_chars,
-        images=rendered,
+        images=run.rendered,
         figures=figures,
         needs_ocr=needs_ocr,
-        ocr_pages=ocr_pages,
+        ocr_pages=run.ocr_pages,
         title=title,
         markdown="book.md",
         duration_ms=duration_ms,
-        tool=f"pymupdf {version}",
+        tool=run.tool,
     )
     return 0
 
@@ -1238,6 +1559,33 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--figure-dpi", type=int, default=170)
     extract.add_argument("--max-pages", type=int, default=5000)
     extract.add_argument("--max-figures", type=int, default=5000)
+    extract.add_argument(
+        "--extractor",
+        default="auto",
+        choices=["auto", "pymupdf", "docling"],
+        help="auto uses Docling when it is installed, otherwise PyMuPDF + Tesseract",
+    )
+    extract.add_argument(
+        "--device", default="auto", choices=["auto", "cpu", "cuda"], help="Docling inference device"
+    )
+    extract.add_argument(
+        "--table-mode", default="accurate", choices=["accurate", "fast"], help="Docling TableFormer mode"
+    )
+    extract.add_argument(
+        "--ocr-engine",
+        default="auto",
+        choices=["auto", "tesseract"],
+        help="OCR engine inside Docling; auto keeps Docling's own default",
+    )
+    extract.add_argument(
+        "--tesseract", default=None, help="Tesseract binary for Docling OCR (auto-detected)"
+    )
+    extract.add_argument(
+        "--tessdata", default=None, help="tessdata folder for Docling's Tesseract OCR"
+    )
+    extract.add_argument(
+        "--docling-batch", type=int, default=8, help="pages per Docling conversion"
+    )
     extract.add_argument("--no-page-images", dest="page_images", action="store_false")
     extract.add_argument("--no-figures", dest="figures", action="store_false")
     extract.add_argument("--no-ocr", dest="ocr", action="store_false")
