@@ -17,12 +17,17 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(16, 14)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_XL as i8,
+                        theme::SPACE_XL as i8,
+                    )),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Search").size(theme::FONT_DISPLAY).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::page_header(
+                    ui,
+                    "Search",
+                    Some("Every passage in the vault, with the exact context an agent receives."),
+                    |ui| {
                         if !self.search.query.is_empty() {
                             ui.label(
                                 RichText::new(format!("{} results", self.search.hits.len()))
@@ -30,17 +35,10 @@ impl LoreApp {
                                     .color(theme::TEXT_SOFT),
                             );
                         }
-                    });
-                });
-                ui.label(
-                    RichText::new(
-                        "Search every passage. Semantic search and reranking apply when enabled; the right pane is the context an agent would receive.",
-                    )
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
+                    },
                 );
 
-                ui.add_space(12.0);
+                ui.add_space(theme::SPACE_LG);
 
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 116.0).clamp(220.0, 780.0);
@@ -54,7 +52,9 @@ impl LoreApp {
                         response.request_focus();
                         self.focus_search = false;
                     }
-                    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
                         run = true;
                     }
 
@@ -104,7 +104,10 @@ impl LoreApp {
                         .unwrap_or_else(|| "All materials".to_string());
 
                     egui::ComboBox::from_id_salt("search-book")
-                        .selected_text(RichText::new(widgets::truncate(&current, 28)).size(theme::FONT_CAPTION))
+                        .selected_text(
+                            RichText::new(widgets::truncate(&current, 28))
+                                .size(theme::FONT_CAPTION),
+                        )
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(self.search.book_id.is_none(), "All materials")
@@ -136,9 +139,10 @@ impl LoreApp {
                     .map(|stats| stats.embeddings > 0)
                     .unwrap_or(false);
 
-                let reranker_installed = lore_core::models::by_id(&self.vault_config.reranker_model)
-                    .map(|spec| spec.installed(&self.models_dir))
-                    .unwrap_or(false);
+                let reranker_installed =
+                    lore_core::models::by_id(&self.vault_config.reranker_model)
+                        .map(|spec| spec.installed(&self.models_dir))
+                        .unwrap_or(false);
                 if !reranker_installed {
                     self.search.rerank = false;
                 }

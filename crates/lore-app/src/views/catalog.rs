@@ -28,9 +28,13 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(16, 14)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_XL as i8,
+                        theme::SPACE_XL as i8,
+                    )),
             )
             .show(ctx, |ui| {
+                widgets::content(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Catalog").size(theme::FONT_DISPLAY).strong());
@@ -182,6 +186,7 @@ impl LoreApp {
 
                         ui.add_space(20.0);
                     });
+                });
             });
 
         if build {

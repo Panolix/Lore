@@ -1,4 +1,4 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Sense, Vec2};
+use egui::{Align, Color32, Layout, RichText, ScrollArea, Vec2};
 
 use crate::app::{LoreApp, SettingsSection};
 use crate::theme;
@@ -19,54 +19,50 @@ impl LoreApp {
 
         let stats = self.stats.clone();
         let section = self.settings_section;
-        let height = (ctx.available_rect().height() - 120.0).max(320.0);
-
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(16, 14)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_XL as i8,
+                        theme::SPACE_XL as i8,
+                    )),
             )
             .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(214.0, height),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.label(
-                                RichText::new("Settings")
-                                    .size(theme::FONT_DISPLAY)
-                                    .strong(),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new("Stored in lore.toml")
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                            ui.add_space(16.0);
-
-                            for candidate in SettingsSection::ALL {
-                                if nav_item(ui, candidate, self.settings_section == candidate) {
-                                    self.settings_section = candidate;
-                                }
-                                ui.add_space(2.0);
-                            }
-                        },
+                widgets::content(ui, |ui| {
+                    widgets::page_header(
+                        ui,
+                        "Settings",
+                        Some("Stored in lore.toml"),
+                        |_ui| {},
                     );
+                    ui.add_space(theme::SPACE_MD);
 
-                    ui.add_space(18.0);
-                    ui.separator();
-                    ui.add_space(20.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for candidate in SettingsSection::ALL {
+                            if widgets::tab(
+                                ui,
+                                candidate.label(),
+                                self.settings_section == candidate,
+                            )
+                            .on_hover_text(candidate.hint())
+                            .clicked()
+                            {
+                                self.settings_section = candidate;
+                            }
+                        }
+                    });
+                    let (rule, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0, theme::BORDER);
+                    ui.add_space(theme::SPACE_MD);
 
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width().min(760.0), height),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ScrollArea::vertical()
-                                .id_salt("settings-scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("settings-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                                     match section {
                                         SettingsSection::Vault => {
                                             widgets::card(ui, |ui| {
@@ -624,10 +620,8 @@ impl LoreApp {
                                         }
                                     }
 
-                                    ui.add_space(24.0);
+                                    ui.add_space(theme::SPACE_XL);
                                 });
-                        },
-                    );
                 });
             });
 
@@ -712,36 +706,6 @@ impl LoreApp {
             crate::app::reveal(&self.vault.cache_dir());
         }
     }
-}
-
-fn nav_item(ui: &mut egui::Ui, section: SettingsSection, selected: bool) -> bool {
-    let response =
-        egui::Frame::new()
-            .fill(if selected {
-                theme::ACCENT_SOFT
-            } else {
-                Color32::TRANSPARENT
-            })
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(section.label()).size(theme::FONT_BODY).color(
-                    if selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_MUTED
-                    },
-                ));
-                ui.label(
-                    RichText::new(section.hint())
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
-                );
-            })
-            .response;
-
-    response.interact(Sense::click()).clicked()
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str) {

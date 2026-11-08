@@ -44,200 +44,472 @@ pub fn kind_style(_kind: &str) -> (Color32, Color32) {
     (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
 }
 
-fn button_style(
+// ------------------------------------------------------------------ buttons
+
+/// Buttons are painted here rather than delegated to `egui::Button`: passing
+/// an explicit fill to egui disables its hover visual, which made ghost and
+/// icon buttons feel dead next to the rest of the UI.
+#[allow(clippy::too_many_arguments)]
+fn paint_button(
     ui: &mut Ui,
-    label: impl Into<String>,
+    label: &str,
     fg: Color32,
-    fill: Option<Color32>,
-    stroke: Option<Stroke>,
+    hover_fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Stroke,
+    height: f32,
+    width: Option<f32>,
 ) -> Response {
-    let mut button = egui::Button::new(
-        egui::RichText::new(label.into())
-            .size(theme::FONT_SMALL)
-            .color(fg),
-    )
-    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-    .min_size(Vec2::new(0.0, 34.0));
-    if let Some(fill) = fill {
-        button = button.fill(fill);
+    let font = FontId::proportional(theme::FONT_SMALL);
+    let probe = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), fg);
+    let width = width.unwrap_or(probe.size().x + 24.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
-    if let Some(stroke) = stroke {
-        button = button.stroke(stroke);
+
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let bg = if hovered || pressed { hover_fill } else { fill };
+    if bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
-    ui.add(button)
+    if stroke != Stroke::NONE {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            stroke,
+            StrokeKind::Inside,
+        );
+    }
+
+    let text_color = if hovered { hover_fg } else { fg };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, text_color);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The one primary action on a screen.
 pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    button_style(
+    paint_button(
         ui,
-        label,
+        &label.into(),
         theme::ON_ACCENT,
-        Some(theme::ACCENT),
-        Some(Stroke::new(1.0, theme::ACCENT)),
+        theme::ON_ACCENT,
+        theme::ACCENT,
+        theme::ACCENT_HOVER,
+        Stroke::NONE,
+        32.0,
+        None,
     )
 }
 
-/// A normal action beside a primary one.
+/// A normal action beside a primary one. Filled, not outlined.
 pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    button_style(
+    paint_button(
         ui,
-        label,
+        &label.into(),
         theme::TEXT,
-        Some(theme::PANEL),
-        Some(Stroke::new(1.0, theme::BORDER)),
+        theme::TEXT,
+        theme::BUTTON_BG,
+        theme::BUTTON_BG_HOVER,
+        Stroke::NONE,
+        30.0,
+        None,
     )
 }
 
-/// A low-emphasis action in a toolbar or row.
+/// A low-emphasis action in a toolbar or row. Flat until hovered.
 pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    button_style(ui, label, theme::TEXT_MUTED, None, None)
-}
-
-/// Destructive actions only.
-pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    button_style(
+    paint_button(
         ui,
-        label,
-        theme::RED,
-        Some(theme::PANEL),
-        Some(Stroke::new(1.0, theme::tint(theme::RED, 0x60))),
+        &label.into(),
+        theme::TEXT_MUTED,
+        theme::TEXT,
+        Color32::TRANSPARENT,
+        theme::BUTTON_BG,
+        Stroke::NONE,
+        30.0,
+        None,
     )
 }
 
-/// A square icon-sized button, for example the Library "+" action.
-#[allow(dead_code)]
-pub fn icon_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    let mut button = egui::Button::new(
-        egui::RichText::new(label.into())
-            .size(theme::FONT_SMALL)
-            .color(theme::TEXT),
+/// Destructive actions only, and only behind a confirmation.
+pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    paint_button(
+        ui,
+        &label.into(),
+        theme::RED,
+        theme::RED,
+        Color32::TRANSPARENT,
+        theme::tint(theme::RED, 0x1e),
+        Stroke::new(1.0_f32, theme::tint(theme::RED, 0x55)),
+        30.0,
+        None,
     )
-    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-    .min_size(Vec2::new(32.0, 28.0));
-    if ui.visuals().dark_mode {
-        button = button.fill(theme::PANEL);
-    }
-    ui.add(button)
 }
+
+// --------------------------------------------------------------- structure
+
+/// A small uppercase label that opens a group of controls.
+pub fn section_label(ui: &mut Ui, text: &str) {
+    ui.add_space(theme::SPACE_XS);
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .size(theme::FONT_MICRO)
+            .color(theme::TEXT_SOFT)
+            .extra_letter_spacing(theme::TRACKING),
+    );
+    ui.add_space(theme::SPACE_XS);
+}
+
+/// Centres a bounded column so text never runs the width of the window.
+pub fn content(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width().min(theme::CONTENT_MAX);
+    let pad = ((ui.available_width() - width) * 0.5).max(0.0);
+    ui.horizontal_top(|ui| {
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            add(ui);
+        });
+    });
+}
+
+/// Screen title, optional one-line subtitle, actions on the right.
+pub fn page_header(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    actions: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong());
+            if let Some(subtitle) = subtitle {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(subtitle)
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            actions(ui)
+        });
+    });
+}
+
+pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::NONE)
+        .corner_radius(theme::RADIUS_LG)
+        .inner_margin(egui::Margin::same(theme::SPACE_LG as i8))
+        .show(ui, |ui| {
+            ui.vertical(|ui| add(ui));
+        })
+        .response
+}
+
+pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), theme::PANEL_ELEVATED);
+
+    let clamped = fraction.clamp(0.0, 1.0);
+    if clamped > 0.0 {
+        let filled =
+            egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * clamped, rect.height()));
+        ui.painter()
+            .rect_filled(filled, CornerRadius::same(2), color);
+    }
+}
+
+// ------------------------------------------------------------------ labels
 
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::proportional(theme::FONT_MICRO);
     let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
-    let size = Vec2::new(galley.size().x + 18.0, 22.0);
+    let size = Vec2::new(galley.size().x + 14.0, 19.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
 
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
-    let font = FontId::proportional(theme::FONT_MICRO);
+    let font = FontId::proportional(theme::FONT_CAPTION);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 18.0, 22.0);
+    let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
 
-/// A full-width navigation or filter row with an optional count.
-pub fn nav_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> bool {
-    filter_row(ui, label, None, count, selected)
+pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
+    ui.add_space(theme::SPACE_XXL);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(title).size(theme::FONT_H2).color(theme::TEXT));
+        ui.add_space(theme::SPACE_XS);
+        ui.label(
+            RichText::new(body)
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+        );
+    });
 }
 
-/// A filter row with an optional subtitle, used by the Library panes.
-pub fn filter_row(
-    ui: &mut Ui,
-    label: &str,
-    subtitle: Option<&str>,
-    count: usize,
-    selected: bool,
-) -> bool {
-    let response = egui::Frame::new()
-        .fill(if selected {
-            theme::ACCENT_SOFT
+// ---------------------------------------------------------------- nav
+
+/// A labelled navigation row in the app sidebar.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+
+    let bg = if selected {
+        theme::ACCENT_SOFT
+    } else if response.hovered() {
+        theme::PANEL
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    }
+
+    let color = if selected || response.hovered() {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+
+    let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
+    paint_icon(ui.painter(), icon_center, icon, color);
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 42.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(theme::FONT_BODY),
+        color,
+    );
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Underline tabs. One row, no counts in bubbles, selected state is a rule.
+pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let font = FontId::proportional(theme::FONT_BODY);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        font.clone(),
+        if selected {
+            theme::TEXT
         } else {
-            Color32::TRANSPARENT
-        })
-        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-        .inner_margin(egui::Margin::symmetric(8, 5))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(label)
-                            .size(theme::FONT_SMALL)
-                            .color(if selected {
-                                theme::TEXT
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    );
-                    if let Some(subtitle) = subtitle {
-                        ui.label(
-                            RichText::new(subtitle)
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(count.to_string())
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
-                    );
-                });
-            });
-        })
-        .response;
-    response
-        .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+            theme::TEXT_MUTED
+        },
+    );
+    let size = Vec2::new(galley.size().x + 20.0, 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+
+    if response.hovered() && !selected {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::PANEL);
+    }
+
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        if selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    if selected {
+        let underline = egui::Rect::from_min_size(
+            Pos2::new(rect.left() + 10.0, rect.bottom() - 2.0),
+            Vec2::new(rect.width() - 20.0, 2.0),
+        );
+        ui.painter()
+            .rect_filled(underline, CornerRadius::same(1), theme::ACCENT);
+    }
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn rail_button(ui: &mut Ui, icon: Icon, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+// ---------------------------------------------------------------- cards
+
+/// A material card for the Library grid. Returns the click response.
+pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 76.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
 
     let bg = if selected {
         theme::ACCENT_SOFT
     } else if response.hovered() {
         theme::PANEL_ELEVATED
     } else {
-        Color32::TRANSPARENT
+        theme::PANEL
     };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), bg);
 
-    if bg != Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
-    }
+    // Monogram tile stands in for a cover until covers exist.
+    let cover = egui::Rect::from_min_size(
+        Pos2::new(rect.left() + 14.0, rect.center().y - 24.0),
+        Vec2::new(38.0, 48.0),
+    );
+    ui.painter()
+        .rect_filled(cover, CornerRadius::same(6), theme::PANEL_ELEVATED);
+    ui.painter().text(
+        cover.center(),
+        Align2::CENTER_CENTER,
+        book.title
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string(),
+        FontId::proportional(theme::FONT_TITLE),
+        theme::ACCENT,
+    );
 
-    let color = if selected {
-        theme::ACCENT
-    } else if response.hovered() {
-        theme::TEXT
-    } else {
-        theme::TEXT_MUTED
-    };
+    let text_left = rect.left() + 66.0;
+    let text_right_pad = 108.0;
+    let text_width = (rect.width() - text_left + rect.left() - text_right_pad).max(60.0);
+    let title = truncate_to_width(&book.title, text_width, theme::FONT_H2);
+    ui.painter().text(
+        Pos2::new(text_left, rect.center().y - 11.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(theme::FONT_H2),
+        theme::TEXT,
+    );
 
-    paint_icon(ui.painter(), rect.center(), icon, color);
+    let meta = book_meta_line(book);
+    ui.painter().text(
+        Pos2::new(text_left, rect.center().y + 11.0),
+        Align2::LEFT_CENTER,
+        truncate_to_width(&meta, text_width, theme::FONT_CAPTION),
+        FontId::proportional(theme::FONT_CAPTION),
+        theme::TEXT_MUTED,
+    );
+
+    // Status lives at the right edge, dot plus word.
+    let (fg, _) = status_colors(book.status);
+    let label = book.status.label().to_uppercase();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, FontId::proportional(theme::FONT_MICRO), fg);
+    let label_x = rect.right() - 16.0 - galley.size().x;
+    ui.painter().galley(
+        Pos2::new(label_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    ui.painter()
+        .circle_filled(Pos2::new(label_x - 9.0, rect.center().y), 3.0, fg);
 
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
+            CornerRadius::same(theme::RADIUS_LG),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
             StrokeKind::Inside,
         );
     }
 
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, selected, book.title.as_str())
+    });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+pub fn book_meta_line(book: &lore_core::Book) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !book.material_type.is_empty() && book.material_type != "book" {
+        parts.push(capitalize(&book.material_type));
+    }
+    if !book.subject.is_empty() {
+        parts.push(capitalize(&book.subject));
+    }
+    if let Some(grade) = book.grade {
+        parts.push(format!("Grade {grade}"));
+    }
+    if parts.is_empty() {
+        parts.push(book.language.to_uppercase());
+    }
+    parts.join(" · ")
+}
+
+pub fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn truncate_to_width(text: &str, width: f32, size: f32) -> String {
+    // Rough advance width for Inter at `size`; good enough to stop overflow.
+    let max_chars = (width / (size * 0.52)).floor().max(4.0) as usize;
+    truncate(text, max_chars)
+}
+
+// ---------------------------------------------------------------- icons
 
 fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
     match icon {
@@ -359,247 +631,6 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
             }
         }
     }
-}
-
-pub fn section_label(ui: &mut Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .size(theme::FONT_MICRO)
-            .color(theme::TEXT_SOFT),
-    );
-    ui.add_space(3.0);
-}
-
-pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::RADIUS_LG)
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.vertical(|ui| add(ui));
-        })
-        .response
-}
-
-pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 5.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(3), theme::PANEL_ELEVATED);
-
-    let clamped = fraction.clamp(0.0, 1.0);
-    if clamped > 0.0 {
-        let filled =
-            egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * clamped, rect.height()));
-        ui.painter()
-            .rect_filled(filled, CornerRadius::same(3), color);
-    }
-}
-
-pub fn stat_card(ui: &mut Ui, label: &str, value: &str, hint: &str, accent: Color32) {
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::RADIUS_MD)
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(140.0);
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(value)
-                        .size(theme::FONT_DISPLAY)
-                        .strong()
-                        .color(accent),
-                );
-                ui.add_space(1.0);
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.label(
-                    egui::RichText::new(hint)
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
-                );
-            });
-        });
-}
-
-pub fn tab(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Response {
-    let text = match count {
-        Some(count) => format!("{label}   {count}"),
-        None => label.to_string(),
-    };
-    let font = FontId::proportional(theme::FONT_BODY);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), theme::TEXT_MUTED);
-    let size = Vec2::new(galley.size().x + 18.0, 30.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-
-    if selected {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            theme::ACCENT_SOFT,
-        );
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::PANEL);
-    }
-
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
-            StrokeKind::Inside,
-        );
-    }
-
-    let color = if selected {
-        theme::TEXT
-    } else {
-        theme::TEXT_MUTED
-    };
-    ui.painter().text(
-        rect.center() - Vec2::new(0.0, 1.0),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        color,
-    );
-
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
-    ui.add_space(44.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .size(theme::FONT_H2)
-                .color(theme::TEXT),
-        );
-        ui.add_space(5.0);
-        ui.label(
-            egui::RichText::new(body)
-                .size(theme::FONT_SMALL)
-                .color(theme::TEXT_MUTED),
-        );
-    });
-}
-
-/// Compact row for the library sidebar.
-pub fn book_row(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::click());
-
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-
-    let bg = if selected {
-        theme::ACCENT_SOFT
-    } else if response.hovered() {
-        theme::PANEL
-    } else {
-        Color32::TRANSPARENT
-    };
-
-    if bg != Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
-    }
-
-    if selected {
-        let bar = egui::Rect::from_min_size(
-            Pos2::new(rect.left() + 1.0, rect.center().y - 10.0),
-            Vec2::new(2.0, 20.0),
-        );
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
-    }
-
-    let cover = egui::Rect::from_min_size(
-        Pos2::new(rect.left() + 10.0, rect.center().y - 15.0),
-        Vec2::splat(30.0),
-    );
-    ui.painter().rect_filled(
-        cover,
-        CornerRadius::same(theme::RADIUS_SM),
-        theme::PANEL_ELEVATED,
-    );
-    ui.painter().rect_stroke(
-        cover,
-        CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0_f32, theme::BORDER),
-        StrokeKind::Inside,
-    );
-
-    ui.painter().text(
-        cover.center(),
-        Align2::CENTER_CENTER,
-        book.title
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_uppercase()
-            .to_string(),
-        FontId::proportional(theme::FONT_H2),
-        if selected {
-            theme::ACCENT
-        } else {
-            theme::TEXT_MUTED
-        },
-    );
-
-    ui.painter().text(
-        Pos2::new(rect.left() + 50.0, rect.center().y - 8.0),
-        Align2::LEFT_CENTER,
-        truncate(&book.title, 34),
-        FontId::proportional(theme::FONT_BODY),
-        theme::TEXT,
-    );
-    let meta = match (book.subject.is_empty(), book.grade) {
-        (false, Some(grade)) => format!("{} · Grade {}", book.subject, grade),
-        (false, None) => book.subject.clone(),
-        (true, Some(grade)) => format!("Grade {}", grade),
-        (true, None) => book.language.to_uppercase(),
-    };
-    let meta = if book.material_type != "book" {
-        format!("{} · {}", book.material_type, meta)
-    } else {
-        meta
-    };
-
-    ui.painter().text(
-        Pos2::new(rect.left() + 50.0, rect.center().y + 8.0),
-        Align2::LEFT_CENTER,
-        truncate(&meta, 34),
-        FontId::proportional(theme::FONT_CAPTION),
-        theme::TEXT_MUTED,
-    );
-
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, book.title.as_str())
-    });
-
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(2.0_f32, theme::ACCENT_HOVER),
-            StrokeKind::Inside,
-        );
-    }
-
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn truncate(text: &str, max_chars: usize) -> String {

@@ -16,7 +16,7 @@ use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
 use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, Icon, pill};
+use crate::widgets::{self, Icon};
 
 /// How many hits the Search screen shows.
 pub(crate) const SEARCH_LIMIT: usize = 20;
@@ -70,13 +70,6 @@ pub(crate) struct ReviewItem {
     pub text: String,
     pub draft: Option<String>,
     pub image: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LibraryTab {
-    Materials,
-    Areas,
-    Tags,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -388,10 +381,6 @@ pub struct LoreApp {
     pub(crate) review_draft: String,
     pub(crate) sort_by: SortBy,
     pub(crate) settings_section: SettingsSection,
-    pub(crate) library_area: Option<(String, Option<u8>)>,
-    pub(crate) library_tag: Option<String>,
-    pub(crate) library_tab: LibraryTab,
-    pub(crate) show_sidebar: bool,
     pub(crate) filter: String,
     pub(crate) jobs: Vec<JobView>,
     pub(crate) next_run: u64,
@@ -536,10 +525,6 @@ impl LoreApp {
             review_draft: String::new(),
             sort_by: SortBy::Recent,
             settings_section: SettingsSection::Vault,
-            library_area: None,
-            library_tag: None,
-            library_tab: LibraryTab::Materials,
-            show_sidebar: true,
             filter: String::new(),
             jobs: Vec::new(),
             next_run: 1,
@@ -2335,7 +2320,7 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, review, sidebar, escape) = ctx
+        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
             .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
@@ -2346,7 +2331,6 @@ impl LoreApp {
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
                     input.consume_key(Modifiers::COMMAND, Key::Num5),
                     input.consume_key(Modifiers::COMMAND, Key::Num6),
-                    input.consume_key(Modifiers::COMMAND, Key::B),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -2384,9 +2368,6 @@ impl LoreApp {
         if review {
             self.screen = Screen::Review;
             self.review_items = None;
-        }
-        if sidebar && self.screen == Screen::Library {
-            self.show_sidebar = !self.show_sidebar;
         }
         if escape {
             let mut consumed = false;
@@ -2473,23 +2454,29 @@ impl LoreApp {
 
     // -------------------------------------------------------------- chrome
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("topbar")
-            .exact_height(46.0)
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("nav")
+            .exact_width(216.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(2.0);
                     ui.label(
                         RichText::new("Lore")
-                            .size(theme::FONT_H2)
+                            .size(theme::FONT_TITLE)
                             .strong()
                             .color(theme::TEXT),
                     );
-                    ui.add_space(6.0);
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(2.0);
                     let vault_label = self
                         .vault
                         .root()
@@ -2497,76 +2484,71 @@ impl LoreApp {
                         .and_then(|name| name.to_str())
                         .unwrap_or("vault");
                     ui.label(
-                        RichText::new(widgets::truncate(vault_label, 28))
+                        RichText::new(widgets::truncate(vault_label, 24))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     )
                     .on_hover_text(self.vault.root().display().to_string());
-                    if self.screen == Screen::Library && !self.show_sidebar {
-                        ui.add_space(4.0);
-                        if widgets::icon_button(ui, "☰")
-                            .on_hover_text("Show sidebar  Ctrl+B")
-                            .clicked()
-                        {
-                            self.show_sidebar = true;
+                });
+
+                ui.add_space(theme::SPACE_XL);
+                widgets::section_label(ui, "Workspace");
+                ui.add_space(theme::SPACE_XS);
+
+                for (icon, screen, label) in [
+                    (Icon::Library, Screen::Library, "Library"),
+                    (Icon::Search, Screen::Search, "Search"),
+                    (Icon::Review, Screen::Review, "Review"),
+                    (Icon::Catalog, Screen::Catalog, "Catalog"),
+                    (Icon::Health, Screen::Health, "Health"),
+                    (Icon::Models, Screen::Models, "Models"),
+                    (Icon::Jobs, Screen::Jobs, "Jobs"),
+                ] {
+                    if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
+                        self.screen = screen;
+                        self.catalog = None;
+                        self.review_items = None;
+                        if screen == Screen::Health {
+                            self.health_reports = None;
                         }
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let can_add = self.sidecar.available();
-                        let button = egui::Button::new(
-                            RichText::new("Add material").size(theme::FONT_SMALL).color(
-                                if can_add {
-                                    theme::ON_ACCENT
-                                } else {
-                                    theme::TEXT_SOFT
-                                },
-                            ),
-                        )
-                        .fill(if can_add {
-                            theme::ACCENT
-                        } else {
-                            theme::BUTTON_BG
-                        });
-
-                        if widgets::secondary_button(ui, "Export").clicked() {
-                            self.export_open = true;
-                        }
-                        let response = ui.add_enabled(can_add, button);
-                        if response.clicked() {
-                            self.add_book_dialog();
-                        }
-                        if !can_add {
-                            response.on_disabled_hover_text(
-                                "Python sidecar not found. See Settings → About.",
-                            );
-                        }
-
-                        ui.add_space(4.0);
-
-                        let search = egui::Button::new(
-                            RichText::new(format!("Search   {}K", mod_key()))
-                                .size(theme::FONT_SMALL)
-                                .color(theme::TEXT_MUTED),
-                        )
-                        .fill(theme::PANEL);
-
-                        if ui.add(search).clicked() {
-                            self.screen = Screen::Search;
+                        if screen == Screen::Search {
                             self.focus_search = true;
                         }
+                    }
+                    ui.add_space(2.0);
+                }
 
-                        pill(
-                            ui,
-                            &self.machine.llama_cpp_build,
-                            theme::TEXT_MUTED,
-                            theme::PANEL,
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.add_space(theme::SPACE_SM);
+                    if widgets::nav_item(
+                        ui,
+                        Icon::Settings,
+                        "Settings",
+                        self.screen == Screen::Settings,
+                    )
+                    .clicked()
+                    {
+                        self.screen = Screen::Settings;
+                    }
+                    ui.add_space(theme::SPACE_SM);
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · v{}",
+                                widgets::truncate(&self.machine.llama_cpp_build, 18),
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
                         );
                     });
                 });
             });
     }
 
+    /// A single quiet line at the bottom. It earns its space only by reporting
+    /// work in flight and the size of the library.
     fn status_bar(&mut self, ctx: &egui::Context) {
         let stats = self.stats.clone();
 
@@ -2582,116 +2564,37 @@ impl LoreApp {
                 }
             });
 
-        let left = running.unwrap_or_else(|| {
+        let left = running.or_else(|| {
             if stats.failed > 0 {
-                format!(
+                Some(format!(
                     "{} materials · {} need attention",
                     stats.total, stats.failed
-                )
+                ))
             } else {
-                format!("{} materials · {} passages", stats.total, stats.chunks)
+                None
             }
         });
 
         egui::TopBottomPanel::bottom("statusbar")
-            .exact_height(26.0)
+            .exact_height(24.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let busy = self.jobs.iter().any(|job| job.state == JobState::Running);
-                    ui.label(
-                        RichText::new(left)
-                            .size(theme::FONT_CAPTION)
-                            .color(if busy {
-                                theme::ACCENT
-                            } else {
-                                theme::TEXT_SOFT
-                            }),
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(left) = &left {
                         ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            RichText::new(left)
                                 .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_SOFT),
+                                .color(if busy {
+                                    theme::ACCENT
+                                } else {
+                                    theme::TEXT_MUTED
+                                }),
                         );
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(widgets::truncate(&self.machine.gpu, 34))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_SOFT),
-                        );
-                    });
-                });
-            });
-    }
-
-    fn rail(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("rail")
-            .exact_width(48.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(theme::BG_APP))
-            .show(ctx, |ui| {
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    for (icon, screen, label) in [
-                        (
-                            Icon::Library,
-                            Screen::Library,
-                            format!("Library  {}1", mod_key()),
-                        ),
-                        (
-                            Icon::Search,
-                            Screen::Search,
-                            format!("Search  {}K", mod_key()),
-                        ),
-                        (
-                            Icon::Catalog,
-                            Screen::Catalog,
-                            format!("Catalog  {}5", mod_key()),
-                        ),
-                        (
-                            Icon::Review,
-                            Screen::Review,
-                            format!("Review  {}6", mod_key()),
-                        ),
-                        (Icon::Health, Screen::Health, "Health".to_string()),
-                        (
-                            Icon::Models,
-                            Screen::Models,
-                            format!("Models  {}4", mod_key()),
-                        ),
-                        (Icon::Jobs, Screen::Jobs, format!("Jobs  {}2", mod_key())),
-                    ] {
-                        if widgets::rail_button(ui, icon, self.screen == screen)
-                            .on_hover_text(label)
-                            .clicked()
-                        {
-                            self.screen = screen;
-                            self.catalog = None;
-                            self.review_items = None;
-                            if screen == Screen::Health {
-                                self.health_reports = None;
-                            }
-                            if screen == Screen::Search {
-                                self.focus_search = true;
-                            }
-                        }
-                        ui.add_space(2.0);
-                    }
-                });
-
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    ui.add_space(12.0);
-                    if widgets::rail_button(ui, Icon::Settings, self.screen == Screen::Settings)
-                        .on_hover_text(format!("Settings  {}3", mod_key()))
-                        .clicked()
-                    {
-                        self.screen = Screen::Settings;
                     }
                 });
             });
@@ -3138,9 +3041,8 @@ impl eframe::App for LoreApp {
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
 
-        self.top_bar(ctx);
+        self.sidebar(ctx);
         self.status_bar(ctx);
-        self.rail(ctx);
         self.dispatch(ctx);
         self.upload_dialog(ctx);
         self.export_dialog(ctx);

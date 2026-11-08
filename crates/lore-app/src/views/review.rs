@@ -1,4 +1,4 @@
-use egui::{Align, Layout, RichText, ScrollArea};
+use egui::{RichText, ScrollArea};
 
 use crate::app::{
     DetailTab, LoreApp, ReviewItem, ReviewKind, ReviewMode, Screen, SuggestionItem, SuggestionKind,
@@ -149,114 +149,106 @@ impl LoreApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(16, 14)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_XL as i8,
+                        theme::SPACE_XL as i8,
+                    )),
             )
             .show(ctx, |ui| {
                 let suggestions = self.suggestion_items.clone().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Review").size(theme::FONT_DISPLAY).strong());
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(if self.review_mode == ReviewMode::Content {
-                                "AI-generated captions and summaries that have not been approved. Approve, edit, or open the source."
-                            } else {
-                                "Curriculum tag suggestions and local assistant proposals. Nothing is applied until you approve it."
-                            })
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.review_mode == ReviewMode::Content {
-                            if ui.button("Refresh").clicked() {
-                                action = Some(Action::Refresh);
-                            }
-                            if !items.is_empty()
+                let open = if self.review_mode == ReviewMode::Content {
+                    items.len()
+                } else {
+                    suggestions.len()
+                };
+                widgets::content(ui, |ui| {
+                    widgets::page_header(
+                        ui,
+                        "Review",
+                        Some(if self.review_mode == ReviewMode::Content {
+                            "AI captions and summaries stay here until you approve them."
+                        } else {
+                            "Tag suggestions and assistant proposals. Nothing is applied until approved."
+                        }),
+                        |ui| {
+                            if self.review_mode == ReviewMode::Content
+                                && !items.is_empty()
                                 && widgets::primary_button(
                                     ui,
-                                    format!("Approve all ({})", items.len()),
+                                    format!("Approve all ({open})"),
                                 )
                                 .clicked()
                             {
                                 action = Some(Action::ApproveAll);
                             }
-                        } else if ui.button("Refresh").clicked() {
-                            action = Some(Action::RefreshSuggestions);
-                        }
-                        if widgets::secondary_button(
-                            ui,
-                            if self.review_mode == ReviewMode::Content {
-                                "Suggestions"
-                            } else {
-                                "Captions & summaries"
-                            },
-                        )
-                        .clicked()
-                        {
-                            self.review_mode = if self.review_mode == ReviewMode::Content {
-                                ReviewMode::Suggestions
-                            } else {
-                                ReviewMode::Content
-                            };
-                        }
-                        widgets::pill(
-                            ui,
-                            &format!(
-                                "{} open",
+                            if widgets::secondary_button(
+                                ui,
                                 if self.review_mode == ReviewMode::Content {
-                                    items.len()
+                                    "Suggestions"
                                 } else {
-                                    suggestions.len()
+                                    "Captions & summaries"
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.review_mode = if self.review_mode == ReviewMode::Content {
+                                    ReviewMode::Suggestions
+                                } else {
+                                    ReviewMode::Content
+                                };
+                            }
+                            if widgets::ghost_button(ui, "Refresh").clicked() {
+                                action = Some(if self.review_mode == ReviewMode::Content {
+                                    Action::Refresh
+                                } else {
+                                    Action::RefreshSuggestions
+                                });
+                            }
+                        },
+                    );
+
+                    ui.add_space(theme::SPACE_LG);
+
+                    if self.review_mode == ReviewMode::Suggestions {
+                        if suggestions.is_empty() {
+                            widgets::empty_state(
+                                ui,
+                                "Nothing to review",
+                                "Run `lore tags suggest` or `lore assist run` to create suggestions.",
+                            );
+                            return;
+                        }
+                        ScrollArea::vertical()
+                            .id_salt("suggestion-queue")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for item in &suggestions {
+                                    suggestion_card(ui, item, &mut action);
+                                    ui.add_space(theme::SPACE_MD);
                                 }
-                            ),
-                            theme::AMBER,
-                            theme::PANEL,
-                        );
-                    });
-                });
+                            });
+                        return;
+                    }
 
-                ui.add_space(14.0);
-
-                if self.review_mode == ReviewMode::Suggestions {
-                    if suggestions.is_empty() {
+                    if items.is_empty() {
                         widgets::empty_state(
                             ui,
                             "Nothing to review",
-                            "Run `lore tags suggest` or `lore assist run` to create suggestions.",
+                            "Generated captions and summaries appear here until they are approved.",
                         );
                         return;
                     }
+
                     ScrollArea::vertical()
-                        .id_salt("suggestion-queue")
+                        .id_salt("review-queue")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for item in &suggestions {
-                                suggestion_card(ui, item, &mut action);
-                                ui.add_space(10.0);
+                            for item in &items {
+                                review_card(ui, ctx, self, item, &mut action);
+                                ui.add_space(theme::SPACE_MD);
                             }
                         });
-                    return;
-                }
-
-                if items.is_empty() {
-                    widgets::empty_state(
-                        ui,
-                        "Nothing to review",
-                        "Generated captions and summaries appear here until they are approved.",
-                    );
-                    return;
-                }
-
-                ScrollArea::vertical()
-                    .id_salt("review-queue")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for item in &items {
-                            review_card(ui, ctx, self, item, &mut action);
-                            ui.add_space(10.0);
-                        }
-                    });
+                });
             });
 
         let Some(action) = action else {
@@ -487,35 +479,24 @@ fn review_card(
     action: &mut Option<Action>,
 ) {
     widgets::card(ui, |ui| {
-        ui.set_width(ui.available_width().min(1000.0));
+        ui.set_width(ui.available_width());
+        let (label, fg) = match item.kind {
+            ReviewKind::Figure => ("figure", theme::PURPLE),
+            ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
+        };
 
         ui.horizontal(|ui| {
-            let (label, fg) = match item.kind {
-                ReviewKind::Figure => ("figure", theme::PURPLE),
-                ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
-            };
-            widgets::pill(ui, label, fg, theme::PANEL_ELEVATED);
+            widgets::pill(ui, label, fg, theme::tint(fg, 0x22));
             ui.label(RichText::new(&item.title).size(theme::FONT_H2).strong());
-            ui.label(
-                RichText::new(format!("{} · p. {}", item.book_title, item.pages))
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
-            );
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Open source").clicked() {
-                    *action = Some(Action::Open(item.clone()));
-                }
-                if ui.button("Edit").clicked() {
-                    *action = Some(Action::Edit(item.clone()));
-                }
-                if widgets::primary_button(ui, "Approve").clicked() {
-                    *action = Some(Action::Approve(item.clone()));
-                }
-            });
         });
+        ui.add_space(theme::SPACE_XS);
+        ui.label(
+            RichText::new(format!("{} · p. {}", item.book_title, item.pages))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+        );
 
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_MD);
 
         let editing = app.review_editing.as_deref() == Some(item.key.as_str());
         match (&item.image, editing) {
@@ -529,16 +510,35 @@ fn review_card(
                             texture.id(),
                             size * scale,
                         )));
-                        ui.add_space(8.0);
+                        ui.add_space(theme::SPACE_MD);
                     }
                     ui.vertical(|ui| {
+                        ui.set_max_width(theme::MEASURE);
                         review_body(ui, app, item, editing, action);
                     });
                 });
             }
             (None, _) => {
-                review_body(ui, app, item, editing, action);
+                ui.scope(|ui| {
+                    ui.set_max_width(theme::MEASURE);
+                    review_body(ui, app, item, editing, action);
+                });
             }
+        }
+
+        if !editing {
+            ui.add_space(theme::SPACE_MD);
+            ui.horizontal(|ui| {
+                if widgets::primary_button(ui, "Approve").clicked() {
+                    *action = Some(Action::Approve(item.clone()));
+                }
+                if widgets::secondary_button(ui, "Edit").clicked() {
+                    *action = Some(Action::Edit(item.clone()));
+                }
+                if widgets::ghost_button(ui, "Open source").clicked() {
+                    *action = Some(Action::Open(item.clone()));
+                }
+            });
         }
     });
 }
@@ -568,31 +568,31 @@ fn review_body(
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if widgets::primary_button(ui, "Save").clicked() {
                 *action = Some(Action::Save(item.clone(), app.review_draft.clone()));
             }
-            if ui.button("Cancel").clicked() {
+            if widgets::secondary_button(ui, "Cancel").clicked() {
                 *action = Some(Action::Cancel);
             }
         });
     } else {
         ui.label(
             RichText::new(&item.text)
-                .size(theme::FONT_SMALL)
-                .line_height(Some(theme::FONT_SMALL * 1.45))
+                .size(theme::FONT_BODY)
+                .line_height(Some(theme::FONT_BODY * 1.55))
                 .color(theme::TEXT),
         );
         if let Some(draft) = &item.draft
             && draft != &item.text
         {
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_SM);
             ui.label(
                 RichText::new(format!("AI draft: {draft}"))
                     .size(theme::FONT_CAPTION)
-                    .line_height(Some(theme::FONT_CAPTION * 1.4))
+                    .line_height(Some(theme::FONT_CAPTION * 1.5))
                     .color(theme::TEXT_SOFT),
             );
-            if ui.button("Restore AI draft").clicked() {
+            if widgets::secondary_button(ui, "Restore AI draft").clicked() {
                 *action = Some(Action::Restore(item.clone()));
             }
         }

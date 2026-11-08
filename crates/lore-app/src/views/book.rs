@@ -9,7 +9,7 @@ use lore_core::{Book, FigureRow, Stage, StageStatus, read_summaries};
 use crate::app::{DetailAction, DetailTab, LoreApp};
 use crate::images::ImageCache;
 use crate::theme;
-use crate::widgets::{self, badge, pill, stage_colors, status_colors};
+use crate::widgets::{self, badge, stage_colors, status_colors};
 
 impl LoreApp {
     pub(crate) fn book_detail(&mut self, ui: &mut Ui, ctx: &egui::Context, book_id: i64) {
@@ -33,13 +33,12 @@ impl LoreApp {
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
-            if widgets::tab(ui, "Text", None, detail.tab == DetailTab::Text).clicked() {
+            if widgets::tab(ui, "Text", detail.tab == DetailTab::Text).clicked() {
                 detail.tab = DetailTab::Text;
             }
             if widgets::tab(
                 ui,
-                "Figures",
-                Some(detail.figures.len()),
+                &format!("Figures  {}", detail.figures.len()),
                 detail.tab == DetailTab::Figures,
             )
             .clicked()
@@ -48,8 +47,7 @@ impl LoreApp {
             }
             if widgets::tab(
                 ui,
-                "Summaries",
-                Some(detail.summaries.len()),
+                &format!("Summaries  {}", detail.summaries.len()),
                 detail.tab == DetailTab::Summaries,
             )
             .clicked()
@@ -57,7 +55,10 @@ impl LoreApp {
                 detail.tab = DetailTab::Summaries;
             }
         });
-        ui.add_space(8.0);
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0, theme::BORDER);
+        ui.add_space(theme::SPACE_MD);
 
         match detail.tab {
             DetailTab::Text => text_tab(ui, &detail, &mut copy),
@@ -159,80 +160,95 @@ impl LoreApp {
 
 fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mut DetailAction) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0, 68.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(9), theme::PANEL_ELEVATED);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0_f32, theme::BORDER),
-            StrokeKind::Inside,
-        );
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            book.title
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string(),
-            FontId::proportional(22.0),
-            theme::ACCENT,
-        );
-
-        ui.add_space(6.0);
+        if widgets::ghost_button(ui, "←  Library")
+            .on_hover_text("Back to Library")
+            .clicked()
+        {
+            *action = DetailAction::Back;
+        }
+        ui.add_space(theme::SPACE_XS);
 
         ui.vertical(|ui| {
-            ui.label(RichText::new(&book.title).size(theme::FONT_TITLE).strong());
-            ui.add_space(1.0);
             ui.label(
-                RichText::new(book.meta_line())
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(&book.title)
+                    .size(theme::FONT_DISPLAY)
+                    .strong(),
             );
-            ui.add_space(5.0);
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                let (fg, bg) = status_colors(book.status);
-                pill(ui, book.status.label(), fg, bg);
-                let added: String = book.added_at.chars().take(10).collect();
                 ui.label(
-                    RichText::new(format!("added {added}"))
+                    RichText::new(widgets::book_meta_line(book))
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    RichText::new("·")
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
+                let (fg, _) = status_colors(book.status);
+                ui.label(
+                    RichText::new(book.status.label())
+                        .size(theme::FONT_CAPTION)
+                        .color(fg),
+                );
+                let added: String = book.added_at.chars().take(10).collect();
+                if !added.is_empty() {
+                    ui.label(
+                        RichText::new(format!("· added {added}"))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
             });
-            if !book.tags.is_empty() {
-                ui.add_space(3.0);
-                ui.horizontal_wrapped(|ui| {
-                    for tag in book.tags.iter().take(6) {
-                        badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
-                    }
-                });
-            }
         });
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::danger_button(ui, "Delete").clicked() {
-                *action = DetailAction::Delete;
-            }
-            if widgets::secondary_button(ui, "Open folder").clicked() {
-                *action = DetailAction::OpenFolder;
-            }
-            if widgets::secondary_button(ui, "Edit").clicked() {
-                detail.editing = true;
-            }
-            if widgets::secondary_button(ui, "Suggest tags").clicked() {
-                *action = DetailAction::SuggestTags;
-            }
-            if widgets::secondary_button(ui, "Suggest metadata").clicked() {
-                *action = DetailAction::AssistMetadata;
-            }
-            if widgets::ghost_button(ui, "← All materials").clicked() {
-                *action = DetailAction::Back;
-            }
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.menu_button(
+                RichText::new("•••")
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT_MUTED),
+                |ui| {
+                    ui.set_min_width(190.0);
+                    if ui.button("Edit details").clicked() {
+                        detail.editing = true;
+                        ui.close();
+                    }
+                    if ui.button("Suggest metadata").clicked() {
+                        *action = DetailAction::AssistMetadata;
+                        ui.close();
+                    }
+                    if ui.button("Suggest tags").clicked() {
+                        *action = DetailAction::SuggestTags;
+                        ui.close();
+                    }
+                    if ui.button("Open folder").clicked() {
+                        *action = DetailAction::OpenFolder;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .button(RichText::new("Delete material").color(theme::RED))
+                        .clicked()
+                    {
+                        *action = DetailAction::Delete;
+                        ui.close();
+                    }
+                },
+            )
+            .response
+            .on_hover_text("More actions");
         });
     });
+
+    if !book.tags.is_empty() {
+        ui.add_space(theme::SPACE_SM);
+        ui.horizontal_wrapped(|ui| {
+            for tag in book.tags.iter().take(8) {
+                badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
+            }
+        });
+    }
 }
 
 fn sync_figure(detail: &mut crate::app::Detail, app: &LoreApp, book: &Book, figure_id: &str) {
@@ -257,44 +273,36 @@ fn sync_figure(detail: &mut crate::app::Detail, app: &LoreApp, book: &Book, figu
 }
 
 fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (index, stage) in Stage::ALL.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("·")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::BORDER_SOFT),
-                        );
-                        ui.add_space(4.0);
-                    }
+    // One quiet line of pipeline state. The old version boxed each stage with
+    // a second pill, which turned metadata into a control panel.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+        for stage in Stage::ALL.iter() {
+            let status = detail
+                .stages
+                .iter()
+                .find(|run| run.stage == *stage)
+                .map(|run| run.status)
+                .unwrap_or(StageStatus::Pending);
+            let (fg, _) = stage_colors(status);
 
-                    let status = detail
-                        .stages
-                        .iter()
-                        .find(|run| run.stage == *stage)
-                        .map(|run| run.status)
-                        .unwrap_or(StageStatus::Pending);
-                    let (fg, bg) = stage_colors(status);
-
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(stage.label())
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                        ui.add_space(2.0);
-                        pill(ui, status.as_str(), fg, bg);
-                    });
-                }
-            });
-        });
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 3.0, fg);
+            let label = ui.label(
+                RichText::new(stage.label())
+                    .size(theme::FONT_CAPTION)
+                    .color(if status == StageStatus::Pending {
+                        theme::TEXT_SOFT
+                    } else {
+                        theme::TEXT_MUTED
+                    }),
+            );
+            response
+                .union(label)
+                .on_hover_text(format!("{} · {}", stage.label(), status.as_str()));
+            ui.add_space(theme::SPACE_MD);
+        }
+    });
 }
 
 fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>) {
@@ -305,18 +313,18 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                 .color(theme::TEXT_SOFT),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Copy text").clicked() {
+            if widgets::secondary_button(ui, "Copy text").clicked() {
                 *copy = Some(detail.preview.clone());
             }
         });
     });
 
-    ui.add_space(4.0);
+    ui.add_space(theme::SPACE_SM);
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::same(12))
+        .stroke(Stroke::NONE)
+        .corner_radius(theme::RADIUS_LG)
+        .inner_margin(egui::Margin::same(theme::SPACE_XL as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let max_height = (ui.available_height() - 8.0).max(180.0);
@@ -325,7 +333,7 @@ fn text_tab(ui: &mut Ui, detail: &crate::app::Detail, copy: &mut Option<String>)
                 .auto_shrink([false, false])
                 .max_height(max_height)
                 .show(ui, |ui| {
-                    ui.set_max_width(780.0);
+                    ui.set_max_width(theme::MEASURE);
                     if detail.preview.trim().is_empty() {
                         widgets::empty_state(
                             ui,
