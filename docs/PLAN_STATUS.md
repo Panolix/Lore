@@ -71,8 +71,9 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Import curricula as editable YAML with German/English aliases.
 - [x] Rule-based tag suggestions with approve/reject (CLI).
 - [x] Local assistant with typed metadata jobs and `proposals.jsonl`.
-- [ ] Embedding similarity, model re-rank and the shared in-app Suggestions
-      queue for tags and proposals.
+- [x] Shared in-app Suggestions queue for tag suggestions and assistant
+      proposals.
+- [ ] Embedding similarity and model re-rank for tag suggestions.
 - [ ] Role-specific model check recorded in the catalog.
 - [ ] Curriculum-node filters and `list_topics` from the taxonomy (the current
       endpoint reads the cross-book catalog).
@@ -106,7 +107,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [ ] Collapse the type scale and remove `+ 0.5` literals.
 - [ ] Neutral passage-kind chips and one selected style.
 - [x] Health screen with per-book issues and metrics.
-- [ ] Three-pane Library, Suggestions screen, Export screen.
+- [x] Suggestions queue in the Review screen for tags and assistant proposals.
+- [ ] Three-pane Library and Export screen.
 - [ ] Move model loading and catalog builds off the UI thread.
 - [ ] Screenshot review at 1100×700.
 

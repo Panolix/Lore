@@ -143,6 +143,21 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("summaries.json"),
             !options.exclude_ai,
         )?;
+        copy_if(
+            &book_dir.join("meta.json"),
+            &out_dir.join("meta.json"),
+            true,
+        )?;
+        copy_if(
+            &book_dir.join("health.json"),
+            &out_dir.join("health.json"),
+            true,
+        )?;
+        copy_if(
+            &book_dir.join("curriculum_tags.json"),
+            &out_dir.join("curriculum_tags.json"),
+            true,
+        )?;
 
         let mut figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
         if options.exclude_ai {

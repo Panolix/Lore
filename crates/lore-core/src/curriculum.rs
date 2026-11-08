@@ -68,7 +68,7 @@ pub struct TagSuggestion {
     pub decided_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TagFile {
     pub schema_version: u32,
     pub curriculum_id: String,

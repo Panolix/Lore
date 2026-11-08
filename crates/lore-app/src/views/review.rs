@@ -1,6 +1,8 @@
 use egui::{Align, Layout, RichText, ScrollArea};
 
-use crate::app::{DetailTab, LoreApp, ReviewItem, ReviewKind, Screen};
+use crate::app::{
+    DetailTab, LoreApp, ReviewItem, ReviewKind, ReviewMode, Screen, SuggestionItem, SuggestionKind,
+};
 use crate::theme;
 use crate::widgets;
 
@@ -13,6 +15,9 @@ enum Action {
     Restore(ReviewItem),
     Cancel,
     Open(ReviewItem),
+    ApproveSuggestion(SuggestionItem),
+    RejectSuggestion(SuggestionItem),
+    RefreshSuggestions,
 }
 
 impl LoreApp {
@@ -83,11 +88,57 @@ impl LoreApp {
         self.review_items = Some(items);
     }
 
+    pub(crate) fn refresh_suggestions(&mut self) {
+        let mut items = Vec::new();
+
+        for proposal in lore_core::read_proposals(&self.vault).unwrap_or_default() {
+            if proposal.status != "pending" {
+                continue;
+            }
+            items.push(SuggestionItem {
+                kind: SuggestionKind::Proposal,
+                book_slug: proposal.target.clone(),
+                headline: format!("{} · {}", proposal.task, proposal.target),
+                detail: proposal.after.to_string(),
+                unit_id: String::new(),
+                node_id: String::new(),
+                proposal_id: proposal.id,
+            });
+        }
+
+        for book in &self.books {
+            let file =
+                lore_core::curriculum::read_tags(&self.vault, &book.slug).unwrap_or_default();
+            for suggestion in file.suggestions {
+                if suggestion.status != "suggested" {
+                    continue;
+                }
+                items.push(SuggestionItem {
+                    kind: SuggestionKind::Tag,
+                    book_slug: book.slug.clone(),
+                    headline: format!("{} · {}", suggestion.label, book.title),
+                    detail: format!(
+                        "node {} · unit {} · score {:.2}",
+                        suggestion.node_id, suggestion.unit_id, suggestion.score
+                    ),
+                    unit_id: suggestion.unit_id,
+                    node_id: suggestion.node_id,
+                    proposal_id: String::new(),
+                });
+            }
+        }
+
+        self.suggestion_items = Some(items);
+    }
+
     pub(crate) fn review_view(&mut self, ctx: &egui::Context) {
         let mut action = None;
 
         if self.review_items.is_none() {
             self.refresh_review();
+        }
+        if self.suggestion_items.is_none() {
+            self.refresh_suggestions();
         }
         let items = self.review_items.clone().unwrap_or_default();
 
@@ -98,45 +149,92 @@ impl LoreApp {
                     .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
+                let suggestions = self.suggestion_items.clone().unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Review").size(theme::FONT_DISPLAY).strong());
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(
-                                "AI-generated captions and summaries that have not been approved. Approve, edit, or open the source.",
-                            )
+                            RichText::new(if self.review_mode == ReviewMode::Content {
+                                "AI-generated captions and summaries that have not been approved. Approve, edit, or open the source."
+                            } else {
+                                "Curriculum tag suggestions and local assistant proposals. Nothing is applied until you approve it."
+                            })
                             .size(theme::FONT_SMALL)
                             .color(theme::TEXT_MUTED),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Refresh").clicked() {
-                            action = Some(Action::Refresh);
+                        if self.review_mode == ReviewMode::Content {
+                            if ui.button("Refresh").clicked() {
+                                action = Some(Action::Refresh);
+                            }
+                            if !items.is_empty()
+                                && widgets::primary_button(
+                                    ui,
+                                    format!("Approve all ({})", items.len()),
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::ApproveAll);
+                            }
+                        } else if ui.button("Refresh").clicked() {
+                            action = Some(Action::RefreshSuggestions);
                         }
-                        if !items.is_empty()
-                            && widgets::primary_button(
-                                ui,
-                                format!("Approve all ({})", items.len()),
-                            )
-                            .clicked()
+                        if widgets::secondary_button(
+                            ui,
+                            if self.review_mode == ReviewMode::Content {
+                                "Suggestions"
+                            } else {
+                                "Captions & summaries"
+                            },
+                        )
+                        .clicked()
                         {
-                            action = Some(Action::ApproveAll);
+                            self.review_mode = if self.review_mode == ReviewMode::Content {
+                                ReviewMode::Suggestions
+                            } else {
+                                ReviewMode::Content
+                            };
                         }
                         widgets::pill(
                             ui,
-                            &format!("{} open", items.len()),
-                            if items.is_empty() {
-                                theme::TEXT_MUTED
-                            } else {
-                                theme::AMBER
-                            },
+                            &format!(
+                                "{} open",
+                                if self.review_mode == ReviewMode::Content {
+                                    items.len()
+                                } else {
+                                    suggestions.len()
+                                }
+                            ),
+                            theme::AMBER,
                             theme::PANEL,
                         );
                     });
                 });
 
                 ui.add_space(14.0);
+
+                if self.review_mode == ReviewMode::Suggestions {
+                    if suggestions.is_empty() {
+                        widgets::empty_state(
+                            ui,
+                            "Nothing to review",
+                            "Run `lore tags suggest` or `lore assist run` to create suggestions.",
+                        );
+                        return;
+                    }
+                    ScrollArea::vertical()
+                        .id_salt("suggestion-queue")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for item in &suggestions {
+                                suggestion_card(ui, item, &mut action);
+                                ui.add_space(10.0);
+                            }
+                        });
+                    return;
+                }
 
                 if items.is_empty() {
                     widgets::empty_state(
@@ -225,6 +323,75 @@ impl LoreApp {
                     format!("Approved {approved} of {total}; {failed} failed"),
                     failed > 0,
                 );
+            }
+            Action::RefreshSuggestions => {
+                self.suggestion_items = None;
+            }
+            Action::ApproveSuggestion(item) => {
+                let result: Result<String, String> = match item.kind {
+                    SuggestionKind::Tag => lore_core::approve_tag(
+                        &self.vault,
+                        &self.store,
+                        &item.book_slug,
+                        &item.unit_id,
+                        &item.node_id,
+                    )
+                    .map(|_| "Tag approved and added to the book".to_string())
+                    .map_err(|error| error.to_string()),
+                    SuggestionKind::Proposal => {
+                        let proposals = lore_core::read_proposals(&self.vault).unwrap_or_default();
+                        let proposal = proposals
+                            .iter()
+                            .find(|proposal| proposal.id == item.proposal_id);
+                        match proposal {
+                            Some(proposal) => {
+                                match lore_core::apply_proposal(&self.vault, &self.store, proposal)
+                                {
+                                    Ok(message) => {
+                                        let _ = lore_core::mark_proposal(
+                                            &self.vault,
+                                            &item.proposal_id,
+                                            "approved",
+                                        );
+                                        Ok(message)
+                                    }
+                                    Err(error) => Err(error.to_string()),
+                                }
+                            }
+                            None => Err("proposal not found".to_string()),
+                        }
+                    }
+                };
+                match result {
+                    Ok(message) => {
+                        self.suggestion_items = None;
+                        self.set_toast(message, false);
+                    }
+                    Err(error) => self.set_toast(error, true),
+                }
+            }
+            Action::RejectSuggestion(item) => {
+                let result = match item.kind {
+                    SuggestionKind::Tag => lore_core::decide_tag(
+                        &self.vault,
+                        &item.book_slug,
+                        &item.unit_id,
+                        &item.node_id,
+                        "rejected",
+                    )
+                    .map(|_| "Suggestion rejected".to_string()),
+                    SuggestionKind::Proposal => {
+                        lore_core::mark_proposal(&self.vault, &item.proposal_id, "rejected")
+                            .map(|_| "Proposal rejected".to_string())
+                    }
+                };
+                match result {
+                    Ok(message) => {
+                        self.suggestion_items = None;
+                        self.set_toast(message, false);
+                    }
+                    Err(error) => self.set_toast(error.to_string(), true),
+                }
             }
             Action::Edit(item) => {
                 self.review_editing = Some(item.key.clone());
@@ -431,6 +598,38 @@ fn review_body(
             }
         }
     }
+}
+
+fn suggestion_card(ui: &mut egui::Ui, item: &SuggestionItem, action: &mut Option<Action>) {
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width().min(1100.0));
+        ui.horizontal(|ui| {
+            let (label, color) = match item.kind {
+                SuggestionKind::Tag => ("curriculum tag", theme::ACCENT),
+                SuggestionKind::Proposal => ("assistant proposal", theme::PURPLE),
+            };
+            widgets::badge(ui, label, color, theme::tint(color, 0x20));
+            ui.label(
+                RichText::new(&item.headline)
+                    .size(theme::FONT_BODY)
+                    .strong(),
+            );
+        });
+        ui.label(
+            RichText::new(&item.detail)
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, "Approve").clicked() {
+                *action = Some(Action::ApproveSuggestion(item.clone()));
+            }
+            if widgets::secondary_button(ui, "Reject").clicked() {
+                *action = Some(Action::RejectSuggestion(item.clone()));
+            }
+        });
+    });
 }
 
 fn page_start(pages: &str) -> u32 {

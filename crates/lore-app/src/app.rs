@@ -72,6 +72,29 @@ pub(crate) struct ReviewItem {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewMode {
+    Content,
+    Suggestions,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuggestionKind {
+    Tag,
+    Proposal,
+}
+
+#[derive(Clone)]
+pub(crate) struct SuggestionItem {
+    pub kind: SuggestionKind,
+    pub book_slug: String,
+    pub headline: String,
+    pub detail: String,
+    pub unit_id: String,
+    pub node_id: String,
+    pub proposal_id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailTab {
     Text,
     Figures,
@@ -344,6 +367,8 @@ pub struct LoreApp {
     pub(crate) screen: Screen,
     pub(crate) catalog: Option<lore_core::Catalog>,
     pub(crate) review_items: Option<Vec<ReviewItem>>,
+    pub(crate) review_mode: ReviewMode,
+    pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
     pub(crate) health_reports: Option<Vec<lore_core::BookHealth>>,
     pub(crate) review_editing: Option<String>,
     pub(crate) review_draft: String,
@@ -477,6 +502,8 @@ impl LoreApp {
             screen: Screen::Library,
             catalog: None,
             review_items: None,
+            review_mode: ReviewMode::Content,
+            suggestion_items: None,
             health_reports: None,
             review_editing: None,
             review_draft: String::new(),
