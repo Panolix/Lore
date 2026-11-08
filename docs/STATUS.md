@@ -28,10 +28,13 @@ is an RTX 4090 with a 21 GB VRAM budget.
 
 - Only PDFs are ingested. Word, PowerPoint, images and tables need Docling or a
   similar backend.
-- Spread splitting, structured exercise labels, solution links and printed-page
-  citations in every result are not finished. Page labels and the outline are
-  stored, but units still cite scan pages.
-- Curriculum taxonomy, tag suggestions and the local assistant do not exist yet.
+- Spread splitting is not finished. Printed-page citations and exercise labels
+  are stored when the PDF labels or OCR margins provide them; a per-book offset
+  fills gaps when several pages agree.
+- Curriculum import and rule-based tag suggestions exist; embedding similarity
+  and model re-ranking are not wired in yet.
+- The local assistant writes metadata proposals; the app has no Suggestions
+  queue for them yet, and tag approval is CLI-only.
 - Export/import bundles exist; installers and per-system sidecar bundles do not.
 - The app still runs some inspection work on the UI thread; a slow first search
   can freeze the window while a model loads.

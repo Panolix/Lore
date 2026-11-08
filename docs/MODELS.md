@@ -96,6 +96,14 @@ first; embedding similarity runs before the model re-rank.
   tokens.
 - `--jinja` for the chat template and tool calling.
 
+## OCR confidence
+
+Tesseract is the baseline OCR path. Lore asks it for a second TSV pass on OCR
+pages and stores the median word confidence in `meta.json` and `health.json`.
+Pass `--no-ocr-confidence` to the sidecar for a faster import. Tesseract needs
+the language packs you use (`deu` and `eng` for German and English); the sidecar
+falls back to English when German data is missing.
+
 ## Downloading and verification
 
 ```bash

@@ -1,0 +1,550 @@
+//! Per-book extraction health report.
+//!
+//! The report is written next to the book as `health.json` and shown in the UI
+//! and by `lore health`. It measures the things that make a knowledge base
+//! untrustworthy: missing OCR, low OCR confidence, page and exercise gaps,
+//! tiny or oversized units, uncaptioned figures and truncated sentences.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bookfile::read_book_file;
+use crate::db::Store;
+use crate::error::Result;
+use crate::model::now;
+use crate::vault::{Vault, read_figures, read_summaries};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthIssue {
+    /// Stable machine code, for example `ocr_low_confidence`.
+    pub code: String,
+    /// `high`, `medium` or `low`.
+    pub severity: String,
+    pub message: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub pages: Vec<String>,
+    #[serde(default)]
+    pub units: Vec<String>,
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HealthMetrics {
+    pub pages: usize,
+    pub ocr_pages: usize,
+    pub low_confidence_pages: usize,
+    pub printed_pages_found: usize,
+    pub chunks: usize,
+    pub tiny_chunks: usize,
+    pub oversized_chunks: usize,
+    pub figures: usize,
+    pub figures_without_caption: usize,
+    pub summaries: usize,
+    pub exercise_labels: usize,
+    pub solution_links: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookHealth {
+    pub schema_version: u32,
+    pub book_slug: String,
+    pub title: String,
+    pub checked_at: String,
+    pub pipeline_version: String,
+    pub metrics: HealthMetrics,
+    pub issues: Vec<HealthIssue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PageLabel {
+    page: u32,
+    #[serde(default)]
+    printed_page: Option<String>,
+    #[serde(default)]
+    chars: u64,
+    #[serde(default)]
+    needs_ocr: bool,
+    #[serde(default)]
+    ocr: bool,
+    #[serde(default)]
+    ocr_confidence: Option<f64>,
+}
+
+const LOW_CONFIDENCE: f64 = 75.0;
+
+pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth> {
+    let Some(book) = store.find_by_slug(slug)? else {
+        return Err(crate::CoreError::msg(format!("no book with slug '{slug}'")));
+    };
+    let book_dir = vault.book_dir(slug);
+    let book_file = read_book_file(&book_dir)?
+        .unwrap_or_else(|| crate::bookfile::BookFile::from_book(&book, env!("CARGO_PKG_VERSION")));
+
+    let labels = read_page_labels(&book_dir).unwrap_or_default();
+    let chunks = store.chunks(book.id)?;
+    let figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    let summaries = read_summaries(&book_dir.join("summaries.json")).unwrap_or_default();
+
+    let ocr_pages = labels.iter().filter(|label| label.ocr).count();
+    let low: Vec<&PageLabel> = labels
+        .iter()
+        .filter(|label| {
+            label
+                .ocr_confidence
+                .is_some_and(|value| value < LOW_CONFIDENCE)
+        })
+        .collect();
+    let needs_ocr: Vec<&PageLabel> = labels
+        .iter()
+        .filter(|label| label.needs_ocr || label.chars < 40)
+        .collect();
+
+    let mut issues = Vec::new();
+
+    if !needs_ocr.is_empty() {
+        issues.push(HealthIssue {
+            code: "needs_ocr".to_string(),
+            severity: "high".to_string(),
+            message: format!(
+                "{} page(s) have too little text; OCR did not recover them",
+                needs_ocr.len()
+            ),
+            count: needs_ocr.len(),
+            pages: needs_ocr
+                .iter()
+                .map(|label| label.page.to_string())
+                .collect(),
+            units: Vec::new(),
+            fix: Some("Check the scan quality and OCR language, then re-add the book.".into()),
+        });
+    }
+
+    if !low.is_empty() {
+        issues.push(HealthIssue {
+            code: "ocr_low_confidence".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} OCR page(s) are below {LOW_CONFIDENCE:.0}% median confidence",
+                low.len()
+            ),
+            count: low.len(),
+            pages: low
+                .iter()
+                .map(|label| {
+                    format!(
+                        "{} ({:.0}%)",
+                        label.page,
+                        label.ocr_confidence.unwrap_or_default()
+                    )
+                })
+                .collect(),
+            units: Vec::new(),
+            fix: Some(
+                "Re-OCR at 300 dpi with the right language pack, or correct the blocks.".into(),
+            ),
+        });
+    }
+
+    let mut printed_numbers: Vec<(String, u32)> = labels
+        .iter()
+        .filter_map(|label| {
+            let printed = label.printed_page.as_ref()?;
+            let number = printed.parse::<u32>().ok()?;
+            Some((printed.clone(), number))
+        })
+        .collect();
+    printed_numbers.sort_by_key(|(_, number)| *number);
+    let printed_coverage = if labels.is_empty() {
+        0.0
+    } else {
+        printed_numbers.len() as f32 / labels.len() as f32
+    };
+    let printed_gaps = numeric_gaps(printed_numbers.iter().map(|(_, number)| *number).collect());
+    if !labels.is_empty() && printed_coverage < 0.8 {
+        issues.push(HealthIssue {
+            code: "printed_pages_incomplete".to_string(),
+            severity: "low".to_string(),
+            message: format!(
+                "printed page numbers were found on {:.0}% of pages; citations fall back to scan pages",
+                printed_coverage * 100.0
+            ),
+            count: labels.len().saturating_sub(printed_numbers.len()),
+            pages: Vec::new(),
+            units: Vec::new(),
+            fix: Some("Set a page-number offset or improve the margin OCR.".into()),
+        });
+    } else if !printed_gaps.is_empty() {
+        issues.push(HealthIssue {
+            code: "printed_page_gaps".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "printed page numbers jump at {} place(s); the offset or a page may be wrong",
+                printed_gaps.len()
+            ),
+            count: printed_gaps.len(),
+            pages: printed_gaps
+                .iter()
+                .map(|(a, b)| format!("{a}->{b}"))
+                .collect(),
+            units: Vec::new(),
+            fix: Some("Check the page-number offset and missing pages.".into()),
+        });
+    }
+    let mut seen_printed = HashSet::new();
+    let duplicate_printed: Vec<String> = printed_numbers
+        .iter()
+        .filter_map(|(printed, _)| {
+            if seen_printed.insert(printed.clone()) {
+                None
+            } else {
+                Some(printed.clone())
+            }
+        })
+        .collect();
+    if !duplicate_printed.is_empty() {
+        issues.push(HealthIssue {
+            code: "duplicate_printed_pages".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} printed page number(s) appear more than once",
+                duplicate_printed.len()
+            ),
+            count: duplicate_printed.len(),
+            pages: duplicate_printed,
+            units: Vec::new(),
+            fix: Some("Check whether the scan contains spreads or repeated pages.".into()),
+        });
+    }
+
+    let mut exercise_labels: HashMap<String, Vec<String>> = HashMap::new();
+    for chunk in &chunks {
+        if let Some(label) = &chunk.exercise_label {
+            exercise_labels
+                .entry(label.clone())
+                .or_default()
+                .push(chunk.chunk_id.clone());
+        }
+    }
+    let label_gaps = label_gaps(exercise_labels.keys().cloned().collect());
+    if !label_gaps.is_empty() {
+        issues.push(HealthIssue {
+            code: "exercise_gaps".to_string(),
+            severity: "medium".to_string(),
+            message: format!("{} exercise number gap(s) were found", label_gaps.len()),
+            count: label_gaps.len(),
+            pages: label_gaps,
+            units: Vec::new(),
+            fix: Some("Check exercise detection and the source pages around the gap.".into()),
+        });
+    }
+    let duplicate_labels: Vec<String> = exercise_labels
+        .iter()
+        .filter(|(_, units)| units.len() > 1)
+        .map(|(label, _)| label.clone())
+        .collect();
+    if !duplicate_labels.is_empty() {
+        issues.push(HealthIssue {
+            code: "duplicate_exercise_labels".to_string(),
+            severity: "low".to_string(),
+            message: format!(
+                "{} exercise label(s) appear more than once; solution links take the first",
+                duplicate_labels.len()
+            ),
+            count: duplicate_labels.len(),
+            pages: Vec::new(),
+            units: duplicate_labels,
+            fix: Some("Confirm the duplicates are real, then merge or correct them.".into()),
+        });
+    }
+
+    let tiny: Vec<String> = chunks
+        .iter()
+        .filter(|chunk| chunk.tokens < 15)
+        .map(|chunk| chunk.chunk_id.clone())
+        .collect();
+    if !tiny.is_empty() {
+        issues.push(HealthIssue {
+            code: "tiny_units".to_string(),
+            severity: "low".to_string(),
+            message: format!("{} unit(s) are shorter than 15 tokens", tiny.len()),
+            count: tiny.len(),
+            pages: Vec::new(),
+            units: tiny,
+            fix: Some("Merge them with the next section or correct the block split.".into()),
+        });
+    }
+
+    let oversized: Vec<String> = chunks
+        .iter()
+        .filter(|chunk| chunk.tokens > 1_500)
+        .map(|chunk| chunk.chunk_id.clone())
+        .collect();
+    if !oversized.is_empty() {
+        issues.push(HealthIssue {
+            code: "oversized_units".to_string(),
+            severity: "low".to_string(),
+            message: format!("{} unit(s) exceed 1,500 tokens", oversized.len()),
+            count: oversized.len(),
+            pages: Vec::new(),
+            units: oversized,
+            fix: Some("Lower the chunk target or add stronger headings.".into()),
+        });
+    }
+
+    let ocr_page_numbers: HashSet<u32> = labels
+        .iter()
+        .filter(|label| label.ocr)
+        .map(|label| label.page)
+        .collect();
+    let truncated: Vec<String> = chunks
+        .iter()
+        .filter(|chunk| {
+            // OCR line breaks routinely cut sentences; the signal is not
+            // reliable enough to report on an OCR page.
+            if chunk_overlaps_ocr(chunk, &ocr_page_numbers) {
+                return false;
+            }
+            let text = chunk.text.trim_end();
+            text.chars().count() > 80
+                && !matches!(
+                    text.chars().last(),
+                    Some('.' | '!' | '?' | ':' | ';' | '"' | '”' | '’' | ')')
+                )
+        })
+        .map(|chunk| chunk.chunk_id.clone())
+        .collect();
+    if !truncated.is_empty() {
+        issues.push(HealthIssue {
+            code: "units_end_mid_sentence".to_string(),
+            severity: "low".to_string(),
+            message: format!("{} unit(s) end mid-sentence", truncated.len()),
+            count: truncated.len(),
+            pages: Vec::new(),
+            units: truncated,
+            fix: Some("Inspect the page boundary or extraction block.".into()),
+        });
+    }
+
+    let uncaptioned: Vec<String> = figures
+        .iter()
+        .filter(|figure| figure.caption.is_none())
+        .map(|figure| figure.figure_id.clone())
+        .collect();
+    if !uncaptioned.is_empty() {
+        issues.push(HealthIssue {
+            code: "figures_without_caption".to_string(),
+            severity: "low".to_string(),
+            message: format!("{} figure(s) have no caption", uncaptioned.len()),
+            count: uncaptioned.len(),
+            pages: Vec::new(),
+            units: uncaptioned,
+            fix: Some("Run `lore caption` and review the descriptions.".into()),
+        });
+    }
+
+    if book.language.trim().is_empty() {
+        issues.push(HealthIssue {
+            code: "language_missing".to_string(),
+            severity: "low".to_string(),
+            message: "the book has no language code".to_string(),
+            count: 1,
+            pages: Vec::new(),
+            units: Vec::new(),
+            fix: Some("Set the language in the material metadata.".into()),
+        });
+    }
+
+    let duplicate_ids = duplicate_ids(&vault.book_dir(slug).join("chunks.jsonl"));
+    if !duplicate_ids.is_empty() {
+        issues.push(HealthIssue {
+            code: "duplicate_unit_ids".to_string(),
+            severity: "high".to_string(),
+            message: format!(
+                "{} duplicate unit id(s) in chunks.jsonl",
+                duplicate_ids.len()
+            ),
+            count: duplicate_ids.len(),
+            pages: Vec::new(),
+            units: duplicate_ids,
+            fix: Some("Rechunk the book; ids are content-addressed and must be unique.".into()),
+        });
+    }
+
+    let metrics = HealthMetrics {
+        pages: book.page_count as usize,
+        ocr_pages,
+        low_confidence_pages: low.len(),
+        printed_pages_found: printed_numbers.len(),
+        chunks: chunks.len(),
+        tiny_chunks: tiny_count(&chunks),
+        oversized_chunks: oversized_count(&chunks),
+        figures: figures.len(),
+        figures_without_caption: uncaptioned_count(&figures),
+        summaries: summaries.len(),
+        exercise_labels: exercise_labels.len(),
+        solution_links: chunks
+            .iter()
+            .filter(|chunk| chunk.solution_unit_id.is_some())
+            .count(),
+    };
+
+    Ok(BookHealth {
+        schema_version: 1,
+        book_slug: slug.to_string(),
+        title: book_file.title,
+        checked_at: now(),
+        pipeline_version: chunks
+            .iter()
+            .find_map(|chunk| {
+                (!chunk.pipeline_version.is_empty()).then(|| chunk.pipeline_version.clone())
+            })
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+        metrics,
+        issues,
+    })
+}
+
+pub fn check_all(vault: &Vault, store: &Store) -> Result<Vec<BookHealth>> {
+    let mut reports = Vec::new();
+    for book in store.list_books()? {
+        reports.push(check_book(vault, store, &book.slug)?);
+    }
+    Ok(reports)
+}
+
+pub fn write_health(vault: &Vault, health: &BookHealth) -> Result<PathBuf> {
+    let path = vault.book_dir(&health.book_slug).join("health.json");
+    crate::fsutil::write_json_atomic(&path, health)?;
+    Ok(path)
+}
+
+fn read_page_labels(book_dir: &std::path::Path) -> Option<Vec<PageLabel>> {
+    let text = std::fs::read_to_string(book_dir.join("meta.json")).ok()?;
+    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
+    serde_json::from_value(meta.get("page_labels")?.clone()).ok()
+}
+
+fn chunk_overlaps_ocr(chunk: &crate::chunk::Chunk, ocr_pages: &HashSet<u32>) -> bool {
+    if ocr_pages.is_empty() {
+        return false;
+    }
+    let start = chunk
+        .pages
+        .split('-')
+        .next()
+        .and_then(|page| page.parse().ok());
+    let end = chunk
+        .pages
+        .rsplit('-')
+        .next()
+        .and_then(|page| page.parse().ok());
+    match (start, end) {
+        (Some(start), Some(end)) => (start..=end).any(|page| ocr_pages.contains(&page)),
+        _ => false,
+    }
+}
+
+fn numeric_gaps(numbers: Vec<u32>) -> Vec<(u32, u32)> {
+    let mut sorted = numbers;
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut gaps = Vec::new();
+    for pair in sorted.windows(2) {
+        let (first, second) = (pair[0], pair[1]);
+        if second > first + 1 && second - first <= 20 {
+            gaps.push((first, second));
+        }
+    }
+    gaps
+}
+
+fn label_gaps(labels: Vec<String>) -> Vec<String> {
+    let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
+    for label in labels {
+        let (prefix, last) = match label.rsplit_once('.') {
+            Some((prefix, last)) => (prefix.to_string(), last),
+            None => (String::new(), label.as_str()),
+        };
+        if let Ok(number) = last.parse::<u32>() {
+            groups.entry(prefix).or_default().push(number);
+        }
+    }
+
+    let mut gaps = Vec::new();
+    for (prefix, mut numbers) in groups {
+        numbers.sort_unstable();
+        numbers.dedup();
+        for pair in numbers.windows(2) {
+            let (first, second) = (pair[0], pair[1]);
+            if second > first + 1 && second - first <= 5 {
+                for missing in first + 1..second {
+                    gaps.push(if prefix.is_empty() {
+                        missing.to_string()
+                    } else {
+                        format!("{prefix}.{missing}")
+                    });
+                }
+            }
+        }
+    }
+    gaps
+}
+
+fn duplicate_ids(path: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut duplicates = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(id) = value.get("chunk_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if !seen.insert(id.to_string()) {
+            duplicates.push(id.to_string());
+        }
+    }
+    duplicates
+}
+
+fn tiny_count(chunks: &[crate::chunk::Chunk]) -> usize {
+    chunks.iter().filter(|chunk| chunk.tokens < 15).count()
+}
+
+fn oversized_count(chunks: &[crate::chunk::Chunk]) -> usize {
+    chunks.iter().filter(|chunk| chunk.tokens > 1_500).count()
+}
+
+fn uncaptioned_count(figures: &[crate::db::FigureRow]) -> usize {
+    figures
+        .iter()
+        .filter(|figure| figure.caption.is_none())
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_gaps_are_bounded() {
+        assert_eq!(numeric_gaps(vec![1, 2, 4]), vec![(2, 4)]);
+        assert!(numeric_gaps(vec![1, 2, 3]).is_empty());
+        // A jump of a whole chapter is not a page gap.
+        assert!(numeric_gaps(vec![1, 50]).is_empty());
+    }
+
+    #[test]
+    fn label_gaps_find_missing_exercise_numbers() {
+        let gaps = label_gaps(vec!["5.1".into(), "5.2".into(), "5.4".into(), "6.1".into()]);
+        assert_eq!(gaps, vec!["5.3".to_string()]);
+    }
+}

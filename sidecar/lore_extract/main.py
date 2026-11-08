@@ -9,13 +9,16 @@ Speaks JSONL on stdout, writes files, keeps no state.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
 import re
 import shutil
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -235,6 +238,141 @@ def classify_block(block: dict, body_size: float) -> tuple[bool, int]:
     return False, 0
 
 
+OCR_HEADINGS = {
+    "practice",
+    "looking at language",
+    "language help",
+    "access to words",
+    "access to cultures",
+    "speaking course",
+    "background file",
+    "your task",
+    "study skills",
+    "skills",
+    "language",
+    "grammar",
+    "vocabulary",
+    "text file",
+    "wordbank",
+}
+
+
+def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
+    """Text-only headings for OCR pages where font sizes are meaningless."""
+    result: list[tuple[bool, int]] = [(False, 0)] * len(blocks)
+
+    for index, block in enumerate(blocks):
+        text = block.get("text", "").strip()
+        if not text or len(text) > 70:
+            continue
+        lower = text.lower().rstrip(":").strip()
+        words = lower.split()
+        level = 0
+        if re.match(r"^unit\s+[0-9a-z]\b", lower) and len(words) <= 8:
+            level = 1
+        elif re.match(r"^part\s+[a-c]\b", lower) and len(words) <= 5:
+            level = 2
+        elif lower in OCR_HEADINGS:
+            level = 2
+
+        if level == 0:
+            continue
+
+        body_chars = 0
+        for next_block in blocks[index + 1 : index + 6]:
+            if next_block.get("heading"):
+                break
+            body_chars += len(next_block.get("text", "").strip())
+            if body_chars >= 120:
+                break
+        if body_chars >= 120:
+            result[index] = (True, level)
+
+    return result
+
+
+def detect_printed_page(blocks: list[dict], page_height: float) -> str | None:
+    """Find a standalone page number at the top or bottom of the page.
+
+    Scanned books often have no PDF page labels, so the number printed on the
+    page is the only reliable citation. OCR may attach punctuation; accept a
+    short number-ish token in the margin.
+    """
+    candidates: list[str] = []
+    for block in blocks:
+        text = block.get("text", "").strip()
+        bbox = block.get("bbox") or [0, 0, 0, 0]
+        center_y = (float(bbox[1]) + float(bbox[3])) / 2
+        height = float(bbox[3]) - float(bbox[1])
+        if height > page_height * 0.05:
+            continue
+        if not (center_y < page_height * 0.10 or center_y > page_height * 0.90):
+            continue
+        # Roman numerals from OCR are mostly single letters from logos or
+        # decorations. Keep numeric page numbers only; PDF page labels still
+        # cover real roman numbering.
+        if re.fullmatch(r"\d{1,4}", text):
+            candidates.append(text)
+            continue
+        if re.fullmatch(r"[^\w]{0,3}\d{1,4}[^\w]{0,3}", text):
+            match = re.search(r"\d{1,4}", text)
+            if match:
+                candidates.append(match.group(0))
+    return candidates[-1] if candidates else None
+
+
+def tesseract_confidence(page, dpi: int, language: str, tesseract: str) -> float | None:
+    """Median Tesseract word confidence for one page, 0-100.
+
+    PyMuPDF's OCR path does not expose confidence, so this runs Tesseract once
+    more on the page image. It is slower; pass --no-ocr-confidence to skip it.
+    """
+    handle, name = tempfile.mkstemp(suffix=".png")
+    os.close(handle)
+    path = Path(name)
+    try:
+        pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+        pixmap.save(path)
+        def run(lang: str):
+            return subprocess.run(
+                [
+                    tesseract,
+                    str(path),
+                    "stdout",
+                    "-l",
+                    lang,
+                    "--psm",
+                    "3",
+                    "tsv",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+
+        proc = run(language)
+        if proc.returncode != 0 and language != "eng":
+            proc = run("eng")
+        if proc.returncode != 0:
+            return None
+        values: list[float] = []
+        for row in csv.DictReader(proc.stdout.splitlines(), delimiter="\t"):
+            if row.get("level") != "5":
+                continue
+            try:
+                value = float(row.get("conf", "-1"))
+            except ValueError:
+                continue
+            if value >= 0:
+                values.append(value)
+        return round(statistics.median(values), 1) if values else None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        path.unlink(missing_ok=True)
+
+
 # ------------------------------------------------------------------ extract
 
 
@@ -327,7 +465,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     all_sizes: list[float] = []
     rendered = 0
     ocr_pages = 0
-    ocr_available = find_tesseract() is not None
+    tesseract = find_tesseract()
+    ocr_available = tesseract is not None
     ocr_warned = False
 
     if args.ocr and not ocr_available:
@@ -370,15 +509,26 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                     message="Tesseract is not available; scanned pages keep their page images only",
                 )
 
-        all_sizes.extend(sizes)
+        if not ocr_used:
+            all_sizes.extend(sizes)
         try:
             printed_page = page.get_label()
         except Exception:  # noqa: BLE001
             printed_page = None
+        if not printed_page:
+            printed_page = detect_printed_page(blocks, float(page.rect.height))
+
+        ocr_confidence = None
+        if ocr_used and args.ocr_confidence and tesseract:
+            ocr_confidence = tesseract_confidence(
+                page, args.ocr_dpi, args.ocr_language, tesseract
+            )
+
         pages.append(
             {
                 "page": index,
                 "printed_page": printed_page or None,
+                "ocr_confidence": ocr_confidence,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(float(page.rect.height), 1),
@@ -396,7 +546,25 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     body_size = statistics.median(all_sizes) if all_sizes else 10.0
     margins = repeated_margins(pages, pages_total)
 
-    title = (doc.metadata or {}).get("title") or pdf.stem
+    # If several pages expose a printed number, the offset between the scan
+    # position and the printed number is usually constant. Use the median to
+    # fill pages where margin OCR missed the number; ignore outliers.
+    offsets: list[int] = []
+    for page in pages:
+        printed = page.get("printed_page")
+        if printed and printed.isdigit():
+            diff = int(printed) - int(page["page"])
+            if -10 <= diff <= 10:
+                offsets.append(diff)
+    page_offset = int(statistics.median(offsets)) if len(offsets) >= 3 else None
+    if page_offset is not None:
+        # The offset is more reliable than one noisy OCR margin. Apply it to
+        # every page so the printed sequence is consistent.
+        for page in pages:
+            printed = int(page["page"]) + page_offset
+            page["printed_page"] = str(printed) if printed > 0 else None
+
+    title = args.title or (doc.metadata or {}).get("title") or pdf.stem
     author = (doc.metadata or {}).get("author") or None
 
     parts: list[str] = [f"# {title}\n"]
@@ -414,7 +582,14 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         kept: list[dict] = []
         page_chars = 0
         page_parts: list[str] = [f"\n<!-- lore:page {index} -->\n"]
-        classifications = classify_blocks(page["blocks"], body_size)
+        # Font sizes from Tesseract are not layout information. Treat OCR pages
+        # as body text so OCR noise cannot become hundreds of headings; the
+        # chunker still finds exercises from numbered text.
+        classifications = (
+            classify_ocr_blocks(page["blocks"])
+            if ocr
+            else classify_blocks(page["blocks"], body_size)
+        )
 
         for block, (heading, level) in zip(page["blocks"], classifications):
             key = normalize(block["text"])
@@ -475,6 +650,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "chars": page_chars,
                 "needs_ocr": page_chars < 40,
                 "ocr": ocr,
+                "ocr_confidence": page.get("ocr_confidence"),
                 "blocks": len(kept),
             }
         )
@@ -522,6 +698,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "dpi": args.dpi,
         "page_images": rendered,
         "ocr_dpi": args.ocr_dpi,
+        "page_offset": page_offset,
         "outline": outline,
         "page_labels": page_labels,
         "duration_ms": duration_ms,
@@ -572,6 +749,11 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
             for item in rects:
                 rect = item[0] if isinstance(item, tuple) else item
                 if rect.width < 80 or rect.height < 60:
+                    continue
+                # A scanned book is one image per page. That is the page image,
+                # not a figure crop; cropping it again adds hundreds of MB.
+                page_area = float(page.rect.width) * float(page.rect.height)
+                if page_area > 0 and (float(rect.width) * float(rect.height)) / page_area >= 0.85:
                     continue
                 candidates.append((rect, xref))
 
@@ -649,6 +831,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract = sub.add_parser("extract", help="extract a PDF into a book folder")
     extract.add_argument("--pdf", required=True)
     extract.add_argument("--out", required=True)
+    extract.add_argument("--title", default=None, help="display title for book.md and meta.json")
     extract.add_argument("--dpi", type=int, default=140)
     extract.add_argument("--ocr-dpi", type=int, default=300)
     extract.add_argument("--figure-dpi", type=int, default=170)
@@ -657,6 +840,12 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--no-page-images", dest="page_images", action="store_false")
     extract.add_argument("--no-figures", dest="figures", action="store_false")
     extract.add_argument("--no-ocr", dest="ocr", action="store_false")
+    extract.add_argument(
+        "--ocr-confidence",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="run Tesseract a second time to record a median confidence per OCR page",
+    )
     extract.add_argument("--ocr-language", default="deu+eng")
     extract.set_defaults(page_images=True, figures=True, ocr=True)
     extract.set_defaults(func=cmd_extract)

@@ -11,6 +11,7 @@ pub enum Icon {
     Search,
     Catalog,
     Review,
+    Health,
     Models,
     Settings,
 }
@@ -244,6 +245,29 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32)
                 ],
                 Stroke::new(1.8_f32, color),
             ));
+        }
+        Icon::Health => {
+            painter.circle_stroke(center, 8.0, Stroke::new(1.7_f32, color));
+            painter.line_segment(
+                [center + Vec2::new(-4.5, 0.0), center + Vec2::new(-1.0, 0.0)],
+                Stroke::new(1.7_f32, color),
+            );
+            painter.line_segment(
+                [center + Vec2::new(-1.0, 0.0), center + Vec2::new(0.0, -3.8)],
+                Stroke::new(1.7_f32, color),
+            );
+            painter.line_segment(
+                [center + Vec2::new(0.0, -3.8), center + Vec2::new(1.5, 3.0)],
+                Stroke::new(1.7_f32, color),
+            );
+            painter.line_segment(
+                [center + Vec2::new(1.5, 3.0), center + Vec2::new(2.5, 0.0)],
+                Stroke::new(1.7_f32, color),
+            );
+            painter.line_segment(
+                [center + Vec2::new(2.5, 0.0), center + Vec2::new(5.0, 0.0)],
+                Stroke::new(1.7_f32, color),
+            );
         }
         Icon::Models => {
             let rect = egui::Rect::from_center_size(center, Vec2::new(16.0, 16.0));

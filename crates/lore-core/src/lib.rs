@@ -1,15 +1,18 @@
 //! Lore domain: vault layout, SQLite state, configuration and machine profile.
 
+pub mod assist;
 pub mod bookfile;
 pub mod catalog;
 pub mod chunk;
 pub mod config;
 pub mod corrections;
+pub mod curriculum;
 pub mod db;
 pub mod error;
 pub mod eval;
 pub mod export;
 pub mod fsutil;
+pub mod health;
 pub mod machine;
 pub mod model;
 pub mod models;
@@ -19,6 +22,10 @@ pub mod revision;
 pub mod summaries;
 pub mod vault;
 
+pub use assist::{
+    Proposal, append_proposal, apply as apply_proposal, mark as mark_proposal, metadata_prompt,
+    new_metadata_proposal, parse_json_reply, proposals_path, read_proposals, write_proposals,
+};
 pub use bookfile::{
     BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
     read_book_file, write_book_file,
@@ -37,6 +44,11 @@ pub use corrections::{
     ApplyReport, Correction, CorrectionConflict, CorrectionOp, apply_corrections, load_corrections,
     new_correction, text_hash, upsert_correction, write_corrections,
 };
+pub use curriculum::{
+    Curriculum, CurriculumNode, TagFile, TagSuggestion, approve_tag, curriculum_dir,
+    decide as decide_tag, flatten as flatten_curriculum, list_curricula, load_curriculum,
+    save_curriculum, suggest as suggest_tags, suggest_for_book,
+};
 pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Stats, Store};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
@@ -45,6 +57,7 @@ pub use export::{
     export, import,
 };
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
+pub use health::{BookHealth, HealthIssue, HealthMetrics, check_all, check_book, write_health};
 pub use machine::{MachineProfile, machine_path};
 pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
 pub use models::{

@@ -16,6 +16,12 @@ use crate::error::{CoreError, Result};
 #[derive(Debug, Clone, Deserialize)]
 pub struct PageDoc {
     pub page: u32,
+    /// Number printed on the page, when the PDF label or OCR found one.
+    #[serde(default)]
+    pub printed_page: Option<String>,
+    /// True when the page text came from OCR.
+    #[serde(default)]
+    pub ocr: bool,
     #[serde(default)]
     pub width: f32,
     #[serde(default)]
@@ -52,7 +58,21 @@ pub struct Chunk {
     /// detected even if an older chunk id is still present.
     #[serde(default)]
     pub text_hash: String,
+    /// Number printed on the page, for citations a reader can follow.
+    #[serde(default)]
+    pub printed_pages: Option<String>,
+    /// Exercise label such as `5.4`, when this unit is an exercise or solution.
+    #[serde(default)]
+    pub exercise_label: Option<String>,
+    /// For a solution unit, the exercise unit it belongs to.
+    #[serde(default)]
+    pub solution_unit_id: Option<String>,
+    /// Pipeline version that produced this unit.
+    #[serde(default)]
+    pub pipeline_version: String,
 }
+
+pub const PIPELINE_VERSION: &str = "0.3.0";
 
 /// Page marker written into `book.md` by the sidecar. Keep this in one place so
 /// the preview and the extractor cannot drift apart again.
@@ -98,6 +118,10 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) -> Result<()> {
 struct BlockRecord {
     page: u32,
     #[serde(default)]
+    printed_page: Option<String>,
+    #[serde(default)]
+    tier: u8,
+    #[serde(default)]
     block_id: String,
     text: String,
     #[serde(default)]
@@ -115,7 +139,7 @@ struct BlockRecord {
 /// Read `blocks.jsonl` (one block per line, with geometry) and group by page.
 pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
     let text = std::fs::read_to_string(path)?;
-    let mut pages: BTreeMap<u32, Vec<Block>> = BTreeMap::new();
+    let mut pages: BTreeMap<u32, (Option<String>, bool, Vec<Block>)> = BTreeMap::new();
 
     for line in text.lines() {
         let line = line.trim();
@@ -126,7 +150,14 @@ pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
         let record: BlockRecord = serde_json::from_str(line)
             .map_err(|error| CoreError::msg(format!("bad block in {}: {error}", path.display())))?;
 
-        pages.entry(record.page).or_default().push(Block {
+        let entry = pages.entry(record.page).or_default();
+        if entry.0.is_none() {
+            entry.0 = record.printed_page.clone();
+        }
+        if record.tier == 1 {
+            entry.1 = true;
+        }
+        entry.2.push(Block {
             block_id: if record.block_id.is_empty() {
                 None
             } else {
@@ -142,8 +173,10 @@ pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
 
     Ok(pages
         .into_iter()
-        .map(|(page, blocks)| PageDoc {
+        .map(|(page, (printed_page, ocr, blocks))| PageDoc {
             page,
+            printed_page,
+            ocr,
             width: 0.0,
             height: 0.0,
             blocks,
@@ -172,6 +205,8 @@ struct Builder<'a> {
     lines: Vec<String>,
     start_page: Option<u32>,
     end_page: u32,
+    start_printed: Option<String>,
+    end_printed: Option<String>,
     chars: usize,
     body_chars: usize,
     seen_ids: HashSet<String>,
@@ -187,6 +222,8 @@ impl<'a> Builder<'a> {
             lines: Vec::new(),
             start_page: None,
             end_page: 0,
+            start_printed: None,
+            end_printed: None,
             chars: 0,
             body_chars: 0,
             seen_ids: HashSet::new(),
@@ -197,11 +234,15 @@ impl<'a> Builder<'a> {
         self.lines.is_empty()
     }
 
-    fn push(&mut self, text: &str, page: u32, counts_as_body: bool) {
+    fn push(&mut self, text: &str, page: u32, printed_page: Option<&str>, counts_as_body: bool) {
         if self.start_page.is_none() {
             self.start_page = Some(page);
+            self.start_printed = printed_page.map(str::to_string);
         }
         self.end_page = page;
+        if printed_page.is_some() {
+            self.end_printed = printed_page.map(str::to_string);
+        }
         self.chars += text.chars().count();
         if counts_as_body {
             self.body_chars += text.chars().count();
@@ -215,6 +256,8 @@ impl<'a> Builder<'a> {
             self.chars = 0;
             self.body_chars = 0;
             self.start_page = None;
+            self.start_printed = None;
+            self.end_printed = None;
             return;
         }
 
@@ -223,6 +266,11 @@ impl<'a> Builder<'a> {
             format!("{start}-{}", self.end_page)
         } else {
             start.to_string()
+        };
+        let printed_pages = match (&self.start_printed, &self.end_printed) {
+            (Some(first), Some(last)) if first != last => Some(format!("{first}-{last}")),
+            (Some(first), _) => Some(first.clone()),
+            _ => None,
         };
 
         let text = self.lines.join("\n\n");
@@ -250,6 +298,9 @@ impl<'a> Builder<'a> {
         } else {
             self.kind
         };
+        let exercise_label = (kind == "exercise" || kind == "solution")
+            .then(|| extract_exercise_label(&text))
+            .flatten();
 
         out.push(Chunk {
             chunk_id,
@@ -260,6 +311,10 @@ impl<'a> Builder<'a> {
             tokens,
             text: text.clone(),
             text_hash: content_hash(&text),
+            printed_pages,
+            exercise_label,
+            solution_unit_id: None,
+            pipeline_version: PIPELINE_VERSION.to_string(),
         });
 
         // Keep chapter/section for continuations, drop the content.
@@ -267,6 +322,8 @@ impl<'a> Builder<'a> {
         self.chars = 0;
         self.body_chars = 0;
         self.start_page = None;
+        self.start_printed = None;
+        self.end_printed = None;
     }
 }
 
@@ -295,7 +352,7 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                 }
 
                 builder.kind = classify(builder.chapter.as_deref(), builder.section.as_deref());
-                builder.push(text, page.page, false);
+                builder.push(text, page.page, page.printed_page.as_deref(), false);
                 continue;
             }
 
@@ -304,12 +361,88 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                 builder.flush(&mut out, options.min_chars);
             }
 
-            builder.push(text, page.page, true);
+            builder.push(text, page.page, page.printed_page.as_deref(), true);
+        }
+
+        // OCR text has no reliable paragraph flow across a page boundary.
+        // Page-sized units keep citations exact and avoid mid-sentence joins.
+        if page.ocr {
+            builder.flush(&mut out, options.min_chars);
         }
     }
 
     builder.flush(&mut out, options.min_chars);
+    attach_solution_links(&mut out);
     out
+}
+
+/// Pull an exercise label from the first lines of a unit.
+fn extract_exercise_label(text: &str) -> Option<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+        .find_map(label_from_line)
+}
+
+fn label_from_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    let lower = line.to_lowercase();
+    for prefix in ["aufgabe", "task", "exercise", "übung", "uebung"] {
+        if lower.starts_with(prefix) {
+            let rest = line[prefix.len()..].trim_start();
+            let label: String = rest
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+                .collect();
+            let label = label.trim_matches('.').to_string();
+            if !label.is_empty() {
+                return Some(label);
+            }
+        }
+    }
+
+    let label: String = line
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+        .collect();
+    let label = label.trim_matches('.').to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let remainder = line[label.len()..].trim_start();
+    // A bare `13` in the margin is usually a page number, not an exercise.
+    // Dotted labels such as `5.4` are safe even when they stand alone.
+    if (remainder.is_empty() && label.contains('.'))
+        || remainder.starts_with('.')
+        || remainder.starts_with(')')
+        || remainder.starts_with(' ')
+    {
+        Some(label)
+    } else {
+        None
+    }
+}
+
+/// Link solution units to an exercise with the same label in the same book.
+fn attach_solution_links(chunks: &mut [Chunk]) {
+    let exercises: std::collections::HashMap<String, String> = chunks
+        .iter()
+        .filter(|chunk| chunk.kind == "exercise")
+        .filter_map(|chunk| {
+            chunk
+                .exercise_label
+                .as_ref()
+                .map(|label| (label.clone(), chunk.chunk_id.clone()))
+        })
+        .collect();
+
+    for chunk in chunks {
+        if chunk.kind == "solution"
+            && let Some(label) = &chunk.exercise_label
+        {
+            chunk.solution_unit_id = exercises.get(label).cloned();
+        }
+    }
 }
 
 /// Normalise a heading into exact word tokens. This avoids the substring traps
@@ -435,9 +568,10 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     }
 }
 
-/// A block of numbered items is an exercise even when the heading is generic.
+/// A block of numbered or lettered items is an exercise even when the heading
+/// is generic. English workbooks use `a)`, `b)`, `c)` as often as `1.`, `2.`.
 fn looks_like_exercise(text: &str) -> bool {
-    let mut numbered = 0usize;
+    let mut markers = 0usize;
     for line in text.lines() {
         let line = line.trim_start();
         let mut chars = line.chars().peekable();
@@ -447,10 +581,20 @@ fn looks_like_exercise(text: &str) -> bool {
             digits += 1;
         }
         if digits > 0 && digits <= 3 && matches!(chars.next(), Some('.') | Some(')')) {
-            numbered += 1;
+            markers += 1;
+            continue;
+        }
+
+        let mut letters = 0usize;
+        while chars.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+            chars.next();
+            letters += 1;
+        }
+        if letters == 1 && matches!(chars.next(), Some(')')) {
+            markers += 1;
         }
     }
-    numbered >= 2
+    markers >= 2
 }
 
 #[cfg(test)]
@@ -482,6 +626,8 @@ mod tests {
     fn page(number: u32, blocks: Vec<Block>) -> PageDoc {
         PageDoc {
             page: number,
+            printed_page: None,
+            ocr: false,
             width: 595.0,
             height: 842.0,
             blocks,
@@ -599,6 +745,50 @@ mod tests {
         assert_eq!(classify(Some("Example"), None), "explanation");
         assert_eq!(classify(Some("Lösungen"), None), "solution");
         assert_eq!(classify(Some("Aufgaben"), None), "exercise");
+    }
+
+    #[test]
+    fn printed_pages_and_solution_links_are_recorded() {
+        let mut exercise_page = page(
+            4,
+            vec![
+                heading("Übungen", 2),
+                body("Aufgabe 5.4\nAddiere 1/2 und 1/3. Erkläre dein Ergebnis."),
+            ],
+        );
+        exercise_page.printed_page = Some("78".into());
+        let mut solution_page = page(
+            9,
+            vec![
+                heading("Lösungen", 2),
+                body("5.4\nDie Lösung ist 5/6, weil die Nenner gleichnamig gemacht werden."),
+            ],
+        );
+        solution_page.printed_page = Some("83".into());
+
+        let chunks = chunk_book(
+            "math",
+            &[exercise_page, solution_page],
+            &ChunkOptions::default(),
+        );
+        let exercise = chunks
+            .iter()
+            .find(|chunk| chunk.kind == "exercise")
+            .unwrap();
+        let solution = chunks
+            .iter()
+            .find(|chunk| chunk.kind == "solution")
+            .unwrap();
+
+        assert_eq!(exercise.printed_pages.as_deref(), Some("78"));
+        assert_eq!(exercise.exercise_label.as_deref(), Some("5.4"));
+        assert_eq!(solution.printed_pages.as_deref(), Some("83"));
+        assert_eq!(solution.exercise_label.as_deref(), Some("5.4"));
+        assert_eq!(
+            solution.solution_unit_id.as_deref(),
+            Some(exercise.chunk_id.as_str())
+        );
+        assert_eq!(exercise.pipeline_version, PIPELINE_VERSION);
     }
 
     #[test]

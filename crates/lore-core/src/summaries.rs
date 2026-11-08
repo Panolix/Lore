@@ -273,6 +273,10 @@ mod tests {
             tokens: 10,
             text: text.to_string(),
             text_hash: crate::chunk::content_hash(text),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         }
     }
 

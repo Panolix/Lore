@@ -92,6 +92,9 @@ struct UnitRecord {
     tokens: u32,
     text: String,
     text_hash: String,
+    exercise_label: Option<String>,
+    solution_unit_id: Option<String>,
+    pipeline_version: String,
     citation: Citation,
     tags: Vec<String>,
 }
@@ -295,9 +298,15 @@ fn unit_record(vault: &Vault, book: &crate::model::Book, chunk: &Chunk) -> UnitR
         tokens: chunk.tokens,
         text: chunk.text.clone(),
         text_hash: chunk.text_hash.clone(),
+        exercise_label: chunk.exercise_label.clone(),
+        solution_unit_id: chunk.solution_unit_id.clone(),
+        pipeline_version: chunk.pipeline_version.clone(),
         citation: Citation {
             scan_pages: chunk.pages.clone(),
-            printed_pages: printed_range(vault, &book.slug, &chunk.pages),
+            printed_pages: chunk
+                .printed_pages
+                .clone()
+                .or_else(|| printed_range(vault, &book.slug, &chunk.pages)),
             chunk_id: chunk.chunk_id.clone(),
         },
         tags: book.tags.clone(),
@@ -627,6 +636,21 @@ fn units_to_chunks(units: &Path, chunks: &Path) -> Result<()> {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            printed_pages: value
+                .get("citation")
+                .and_then(|value| value.get("printed_pages"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            exercise_label: value
+                .get("exercise_label")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            solution_unit_id: None,
+            pipeline_version: value
+                .get("pipeline_version")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_string(),
         };
         if !chunk.chunk_id.is_empty() {
             output.push_str(&serde_json::to_string(&chunk)?);
@@ -723,6 +747,10 @@ mod tests {
             tokens: 20,
             text: "Ein Bruch beschreibt einen Teil eines Ganzen.".into(),
             text_hash: crate::chunk::content_hash("Ein Bruch beschreibt einen Teil eines Ganzen."),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         };
         store.replace_chunks(id, &[chunk]).unwrap();
 

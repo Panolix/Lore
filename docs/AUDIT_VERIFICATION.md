@@ -90,6 +90,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-At the time of writing: 60 core tests, 5 extractor tests and 1 MCP test pass.
+At the time of writing: 68 core tests, 5 extractor tests and 1 MCP test pass.
 An end-to-end `lore rescan`, `lore list --json`, `lore export` and `lore import`
-roundtrip was also run against the local fixture vault.
+roundtrip was run against the local fixture vault. A real 24-page scanned
+English textbook was imported with OCR: 31 units, printed-page offset detection,
+a health report and 10 gold questions (keyword recall@5 0.90, MRR 0.90).
+The GUI, model downloads and model-quality checks were not run.

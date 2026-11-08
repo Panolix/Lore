@@ -614,6 +614,10 @@ mod tests {
             tokens: 10,
             text: "text".into(),
             text_hash: String::new(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         }
     }
 

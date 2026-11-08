@@ -26,7 +26,8 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
 - PDF ingestion through a Python sidecar: text, blocks with geometry, page
   images, figure crops, repeated header/footer removal with a log, heading
   detection, PDF page labels, the PDF outline, and a Tesseract fallback at
-  300 dpi for low-text scans.
+  300 dpi for low-text scans. OCR pages get a median confidence score, and a
+  stable page offset fills printed page numbers where margin OCR missed them.
 - Content-addressed passage IDs and a text hash beside every vector, so a
   correction or rechunk cannot silently keep a stale embedding.
 - Exercise/solution/vocabulary/assessment classification uses whole words, not
@@ -46,6 +47,11 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   `lore import` brings one back into a vault.
 - Review queues for figure captions and summaries with `ai_generated` and
   `reviewed` flags. AI text is editable, and a regeneration keeps reviewed rows.
+- Per-book `health.json` and a Health screen: OCR confidence, missing text,
+  printed-page and exercise gaps, tiny/oversized units and truncated endings.
+- Curriculum YAML import and rule-based tag suggestions with approve/reject.
+- A local assistant that only writes proposals (`proposals.jsonl`); a human
+  approves or rejects them.
 
 Not built yet: Word/PowerPoint/image ingestion, spread splitting, printed-page
 citations in every result, curriculum taxonomy and approved tags, the local
@@ -57,6 +63,7 @@ assistant, and installers. The roadmap is tracked in `docs/PLAN_STATUS.md`.
 |---|---|
 | Rust | 1.92+ (edition 2024) |
 | Python | 3.10+ with `pymupdf==2.1` (`python -m pip install -r sidecar/requirements.txt`) |
+| OCR | Tesseract with the languages you need, for example `deu` and `eng` |
 | GPU | Optional. The fixed profile in `machine.toml` targets an RTX 4090; CPU and other GPUs build and run, but the model picks are tuned for that machine. |
 
 The app finds the sidecar automatically and falls back to a system Python.
@@ -98,10 +105,15 @@ cargo run -p lore-cli -- --vault ./vault models pull --recommended
 cargo run -p lore-cli -- --vault ./vault summarize
 cargo run -p lore-cli -- --vault ./vault catalog
 
-# 7. Rebuild the database from the vault files at any time
+# 7. Check extraction quality and rebuild the database at any time
+cargo run -p lore-cli -- --vault ./vault health
 cargo run -p lore-cli -- --vault ./vault rescan
 
-# 8. Open the app
+# 8. Import a curriculum and suggest tags
+cargo run -p lore-cli -- --vault ./vault curriculum import curriculum.yaml
+cargo run -p lore-cli -- --vault ./vault tags suggest --book <slug>
+
+# 9. Open the app
 cargo run -p lore-app
 ```
 
@@ -164,6 +176,10 @@ stop Lore before syncing `.lore/`.
 | `lore embed` / `caption` / `summarize` | Run optional model stages. |
 | `lore eval` | Recall@5, recall@10 and MRR against a gold question set. |
 | `lore catalog` | Build the cross-book catalog. |
+| `lore health` | OCR confidence, page/exercise gaps and unit sanity. |
+| `lore curriculum import\|list\|show` | Manage curriculum taxonomies. |
+| `lore tags suggest\|list\|approve\|reject` | Rule-based curriculum tags. |
+| `lore assist run` / `lore proposals` | Local assistant proposals, never applied automatically. |
 | `lore models list\|pull\|use\|remove\|verify\|dir` | Manage the GGUF catalog. |
 | `lore serve` | Read-only MCP server over stdio. |
 | `lore doctor` | Environment, sidecar, machine and model diagnostics. |

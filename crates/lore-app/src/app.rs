@@ -44,6 +44,7 @@ pub(crate) enum Screen {
     Search,
     Catalog,
     Review,
+    Health,
     Models,
     Settings,
 }
@@ -343,6 +344,7 @@ pub struct LoreApp {
     pub(crate) screen: Screen,
     pub(crate) catalog: Option<lore_core::Catalog>,
     pub(crate) review_items: Option<Vec<ReviewItem>>,
+    pub(crate) health_reports: Option<Vec<lore_core::BookHealth>>,
     pub(crate) review_editing: Option<String>,
     pub(crate) review_draft: String,
     pub(crate) sort_by: SortBy,
@@ -475,6 +477,7 @@ impl LoreApp {
             screen: Screen::Library,
             catalog: None,
             review_items: None,
+            health_reports: None,
             review_editing: None,
             review_draft: String::new(),
             sort_by: SortBy::Recent,
@@ -528,6 +531,7 @@ impl LoreApp {
                     "search" => Screen::Search,
                     "catalog" => Screen::Catalog,
                     "review" => Screen::Review,
+                    "health" => Screen::Health,
                     "models" => Screen::Models,
                     _ => Screen::Library,
                 };
@@ -2400,6 +2404,7 @@ impl LoreApp {
                             Screen::Review,
                             format!("Review  {}6", mod_key()),
                         ),
+                        (Icon::Health, Screen::Health, "Health".to_string()),
                         (
                             Icon::Models,
                             Screen::Models,
@@ -2414,6 +2419,9 @@ impl LoreApp {
                             self.screen = screen;
                             self.catalog = None;
                             self.review_items = None;
+                            if screen == Screen::Health {
+                                self.health_reports = None;
+                            }
                             if screen == Screen::Search {
                                 self.focus_search = true;
                             }
@@ -2669,6 +2677,7 @@ impl LoreApp {
             Screen::Search => self.search_view(ctx),
             Screen::Catalog => self.catalog_view(ctx),
             Screen::Review => self.review_view(ctx),
+            Screen::Health => self.health_view(ctx),
             Screen::Models => self.models_view(ctx),
             Screen::Settings => self.settings_view(ctx),
         }

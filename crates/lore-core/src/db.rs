@@ -74,8 +74,12 @@ CREATE TABLE IF NOT EXISTS chunks (
     pages     TEXT NOT NULL,
     kind      TEXT NOT NULL,
     tokens    INTEGER NOT NULL DEFAULT 0,
-    text      TEXT NOT NULL,
-    text_hash TEXT NOT NULL DEFAULT ''
+    text             TEXT NOT NULL,
+    text_hash        TEXT NOT NULL DEFAULT '',
+    printed_pages    TEXT,
+    exercise_label   TEXT,
+    solution_unit_id TEXT,
+    pipeline_version TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -171,6 +175,8 @@ pub struct SearchHit {
     pub section: Option<String>,
     pub pages: String,
     pub kind: String,
+    pub printed_pages: Option<String>,
+    pub exercise_label: Option<String>,
     #[serde(skip_serializing)]
     pub text: String,
     pub snippet: String,
@@ -263,11 +269,19 @@ impl Store {
             let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if !chunk_columns.iter().any(|column| column == "text_hash") {
-            self.conn.execute(
-                "ALTER TABLE chunks ADD COLUMN text_hash TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
+        for (column, definition) in [
+            ("text_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("printed_pages", "TEXT"),
+            ("exercise_label", "TEXT"),
+            ("solution_unit_id", "TEXT"),
+            ("pipeline_version", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !chunk_columns.iter().any(|existing| existing == column) {
+                self.conn.execute(
+                    &format!("ALTER TABLE chunks ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
         }
         let embedding_columns: Vec<String> = {
             let mut stmt = self.conn.prepare("PRAGMA table_info(embeddings)")?;
@@ -773,8 +787,9 @@ impl Store {
         for chunk in chunks {
             tx.execute(
                 r#"INSERT INTO chunks
-                   (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+                   (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
                 params![
                     book_id,
                     chunk.chunk_id,
@@ -785,6 +800,10 @@ impl Store {
                     chunk.tokens,
                     chunk.text,
                     chunk.text_hash,
+                    chunk.printed_pages,
+                    chunk.exercise_label,
+                    chunk.solution_unit_id,
+                    chunk.pipeline_version,
                 ],
             )?;
 
@@ -810,7 +829,8 @@ impl Store {
 
     pub fn chunks(&self, book_id: i64) -> Result<Vec<Chunk>> {
         let mut stmt = self.conn.prepare(
-            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash
+            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version
              FROM chunks WHERE book_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![book_id], |row| {
@@ -823,6 +843,10 @@ impl Store {
                 tokens: row.get::<_, i64>(5)? as u32,
                 text: row.get(6)?,
                 text_hash: row.get(7)?,
+                printed_pages: row.get(8)?,
+                exercise_label: row.get(9)?,
+                solution_unit_id: row.get(10)?,
+                pipeline_version: row.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -915,7 +939,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
-                   c.pages, c.kind, c.text, e.vector
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector
             FROM embeddings e
             JOIN chunks c ON c.chunk_id = e.chunk_id
                 AND (e.text_hash = '' OR e.text_hash = c.text_hash)
@@ -927,8 +951,8 @@ impl Store {
         )?;
 
         let rows = stmt.query_map(params![model, filters.book_id, filters.kind], |row| {
-            let text: String = row.get(8)?;
-            let blob: Vec<u8> = row.get(9)?;
+            let text: String = row.get(10)?;
+            let blob: Vec<u8> = row.get(11)?;
             let snippet: String = text.chars().take(220).collect();
 
             Ok((
@@ -941,6 +965,8 @@ impl Store {
                     section: row.get(5)?,
                     pages: row.get(6)?,
                     kind: row.get(7)?,
+                    printed_pages: row.get(8)?,
+                    exercise_label: row.get(9)?,
                     text,
                     snippet,
                     score: 0.0,
@@ -1006,7 +1032,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version
                  FROM chunks WHERE chunk_id = ?1",
                 params![chunk_id],
                 |row| {
@@ -1019,9 +1046,55 @@ impl Store {
                         tokens: row.get::<_, i64>(5)? as u32,
                         text: row.get(6)?,
                         text_hash: row.get(7)?,
+                        printed_pages: row.get(8)?,
+                        exercise_label: row.get(9)?,
+                        solution_unit_id: row.get(10)?,
+                        pipeline_version: row.get(11)?,
                     })
                 },
             )
+            .optional()?)
+    }
+
+    pub fn find_unit_by_exercise_label(
+        &self,
+        book_id: i64,
+        label: &str,
+        kind: Option<&str>,
+    ) -> Result<Option<Chunk>> {
+        self.chunk_by_query(
+            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version
+             FROM chunks
+             WHERE book_id = ?1 AND exercise_label = ?2 AND (?3 IS NULL OR kind = ?3)
+             ORDER BY id LIMIT 1",
+            params![book_id, label, kind],
+        )
+    }
+
+    fn chunk_by_query(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Option<Chunk>> {
+        Ok(self
+            .conn
+            .query_row(sql, parameters, |row| {
+                Ok(Chunk {
+                    chunk_id: row.get(0)?,
+                    chapter: row.get(1)?,
+                    section: row.get(2)?,
+                    pages: row.get(3)?,
+                    kind: row.get(4)?,
+                    tokens: row.get::<_, i64>(5)? as u32,
+                    text: row.get(6)?,
+                    text_hash: row.get(7)?,
+                    printed_pages: row.get(8)?,
+                    exercise_label: row.get(9)?,
+                    solution_unit_id: row.get(10)?,
+                    pipeline_version: row.get(11)?,
+                })
+            })
             .optional()?)
     }
 
@@ -1117,7 +1190,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
-                   c.pages, c.kind, c.text,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    snippet(chunks_fts, 5, '«', '»', ' … ', 22) AS snip,
                    bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score
             FROM chunks_fts
@@ -1149,7 +1222,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
-                   c.pages, c.kind, c.text,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    substr(c.text, 1, 220) AS snip,
                    0.0 AS score
             FROM chunks c
@@ -1182,7 +1255,7 @@ fn fts_query(query: &str) -> String {
 }
 
 fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
-    let score: f64 = row.get(10)?;
+    let score: f64 = row.get(12)?;
     Ok(SearchHit {
         chunk_id: row.get(0)?,
         book_id: row.get(1)?,
@@ -1192,8 +1265,10 @@ fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         section: row.get(5)?,
         pages: row.get(6)?,
         kind: row.get(7)?,
-        text: row.get(8)?,
-        snippet: row.get(9)?,
+        printed_pages: row.get(8)?,
+        exercise_label: row.get(9)?,
+        text: row.get(10)?,
+        snippet: row.get(11)?,
         score: -score,
     })
 }
@@ -1279,6 +1354,10 @@ mod tests {
             tokens: 20,
             text: text.to_string(),
             text_hash: crate::chunk::content_hash(text),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         }
     }
 

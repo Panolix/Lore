@@ -46,7 +46,12 @@ to the consumer.
     chunks.jsonl
     summaries.json
     corrections.jsonl
+    health.json              # extraction quality report
+    curriculum_tags.json     # tag suggestions and decisions
     stages.json
+  curriculum/
+    GY-EN-9-2019.yaml        # editable taxonomy
+  proposals.jsonl            # local assistant proposals, awaiting a decision
   catalog/
     catalog.json
     topics.json
@@ -58,6 +63,14 @@ to the consumer.
 `book.json` is authoritative for the library list, metadata, tags and stage
 status. The sidecar's `meta.json` is a report about one extraction, not the
 library record.
+
+## Health report
+
+`health.json` records OCR pages, low-confidence pages, printed page coverage,
+exercise number gaps, tiny or oversized units, units that end mid-sentence,
+uncaptioned figures and duplicate ids. It is written after ingest and by
+`lore health`, and the app has a Health screen for it. A low printed-page
+coverage is reported as incomplete detection, not as a book defect.
 
 ## Data model
 
@@ -97,13 +110,20 @@ PDF
             scope figure ids with the book slug, restore reviewed records
                └─ chunk (Rust)
                    apply corrections, classify units, content-addressed ids
-                      └─ enrich (optional, local model)
-                          captions, summaries, topic overviews, all flagged
-                             └─ index
-                                 FTS5 + vectors in SQLite
-                                    └─ serve / export
-                                        MCP, CLI --json, bundle
+                      └─ check
+                          health.json: OCR confidence, page/exercise gaps
+                             └─ enrich (optional, local model)
+                                 captions, summaries, topic overviews, all flagged
+                                    └─ index
+                                        FTS5 + vectors in SQLite
+                                           └─ serve / export
+                                               MCP, CLI --json, bundle
 ```
+
+Tags are a separate overlay: a curriculum YAML is imported once, rule-based
+suggestions are written to `curriculum_tags.json`, and a human approves or
+rejects them. The assistant writes only to `proposals.jsonl`; approving a
+proposal is a separate, explicit command.
 
 ## Corrections
 

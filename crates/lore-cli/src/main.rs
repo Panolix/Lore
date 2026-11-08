@@ -93,6 +93,15 @@ enum Command {
     /// Rebuild the database from book.json, chunks.jsonl and figures.json.
     Rescan,
 
+    /// Check extraction health: OCR confidence, page and exercise gaps, units.
+    Health {
+        #[arg(long)]
+        book: Option<String>,
+        /// Machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Write a portable bundle: manifest, units with citations, figures, tags.
     Export {
         /// Destination folder. It must be empty or absent.
@@ -155,6 +164,30 @@ enum Command {
 
     /// List corrections for a book.
     Corrections { slug: String },
+
+    /// Import and inspect curriculum taxonomies.
+    Curriculum {
+        #[command(subcommand)]
+        command: CurriculumCommand,
+    },
+
+    /// Suggest, list and approve curriculum tags for a book.
+    Tags {
+        #[command(subcommand)]
+        command: TagsCommand,
+    },
+
+    /// Ask the local helper for a proposal. It never applies changes itself.
+    Assist {
+        #[command(subcommand)]
+        command: AssistCommand,
+    },
+
+    /// List, approve or reject assistant proposals.
+    Proposals {
+        #[command(subcommand)]
+        command: ProposalsCommand,
+    },
 
     /// Download, list or select local GGUF models.
     Models {
@@ -245,6 +278,73 @@ enum Command {
         /// Report what would be removed without changing anything.
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssistCommand {
+    /// Run a typed assistant task.
+    Run {
+        /// Only `infer-metadata` is implemented.
+        #[arg(long, default_value = "infer-metadata")]
+        task: String,
+        #[arg(long)]
+        book: String,
+        /// Print the prompt without loading a model.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProposalsCommand {
+    List,
+    Approve { id: String },
+    Reject { id: String },
+}
+
+#[derive(Subcommand)]
+enum CurriculumCommand {
+    /// Copy a curriculum YAML/JSON into the vault and validate it.
+    Import { file: PathBuf },
+    /// List the stored curricula.
+    List,
+    /// Print one curriculum tree.
+    Show { id: String },
+}
+
+#[derive(Subcommand)]
+enum TagsCommand {
+    /// Compute rule-based tag suggestions for one book.
+    Suggest {
+        #[arg(long)]
+        book: String,
+        /// Curriculum id; defaults to the only stored curriculum.
+        #[arg(long)]
+        curriculum: Option<String>,
+    },
+    /// List current suggestions.
+    List {
+        #[arg(long)]
+        book: String,
+    },
+    /// Approve a suggestion.
+    Approve {
+        #[arg(long)]
+        book: String,
+        #[arg(long)]
+        unit: String,
+        #[arg(long)]
+        node: String,
+    },
+    /// Reject a suggestion.
+    Reject {
+        #[arg(long)]
+        book: String,
+        #[arg(long)]
+        unit: String,
+        #[arg(long)]
+        node: String,
     },
 }
 
@@ -533,13 +633,21 @@ async fn main() -> CliResult {
                     .as_deref()
                     .or(hit.chapter.as_deref())
                     .unwrap_or("(untitled section)");
+                let page_label = match &hit.printed_pages {
+                    Some(printed) => format!("p.{printed} (scan {})", hit.pages),
+                    None => format!("p.{}", hit.pages),
+                };
                 println!(
-                    "{:>2}. {:.2}  {} · p.{} · {}",
+                    "{:>2}. {:.2}  {} · {} · {}{}",
                     index + 1,
                     hit.score,
                     hit.book_title,
-                    hit.pages,
-                    hit.kind
+                    page_label,
+                    hit.kind,
+                    hit.exercise_label
+                        .as_ref()
+                        .map(|label| format!(" · {label}"))
+                        .unwrap_or_default()
                 );
                 println!("    id   {}", hit.chunk_id);
                 println!("    {location}");
@@ -588,6 +696,41 @@ async fn main() -> CliResult {
                 "rescan: {} book(s), {} chunk(s), {} figure(s), {} removed",
                 report.books, report.chunks, report.figures, report.removed
             );
+        }
+
+        Command::Health { book, json } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let reports = if let Some(slug) = book {
+                vec![lore_core::check_book(&vault, &store, &slug)?]
+            } else {
+                lore_core::check_all(&vault, &store)?
+            };
+            for report in &reports {
+                let _ = lore_core::write_health(&vault, report);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+                return Ok(());
+            }
+            for report in &reports {
+                println!(
+                    "{} · {} page(s) · {} unit(s) · {} issue(s)",
+                    report.title,
+                    report.metrics.pages,
+                    report.metrics.chunks,
+                    report.issues.len()
+                );
+                if report.issues.is_empty() {
+                    println!("  no issues");
+                }
+                for issue in &report.issues {
+                    println!(
+                        "  [{}] {} × {} · {}",
+                        issue.severity, issue.code, issue.count, issue.message
+                    );
+                }
+            }
         }
 
         Command::Export {
@@ -1340,6 +1483,259 @@ async fn main() -> CliResult {
                 );
             }
             println!("wrote {}", dir.display());
+        }
+
+        Command::Assist { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            match command {
+                AssistCommand::Run {
+                    task,
+                    book,
+                    dry_run,
+                } => {
+                    if task != "infer-metadata" {
+                        return Err(format!("unknown assistant task '{task}'").into());
+                    }
+                    let book_record = store
+                        .find_by_slug(&book)?
+                        .ok_or_else(|| format!("no book with slug '{book}'"))?;
+                    let sample = std::fs::read_to_string(vault.book_markdown(&book))
+                        .unwrap_or_default()
+                        .chars()
+                        .take(8_000)
+                        .collect::<String>();
+                    let prompt = lore_core::metadata_prompt(&book_record, &sample);
+                    if dry_run {
+                        println!("{prompt}");
+                        return Ok(());
+                    }
+
+                    let config = VaultConfig::load(&vault.config_path());
+                    let spec = models::by_id(&config.helper_model).ok_or_else(|| {
+                        format!(
+                            "selected helper model '{}' is not in the catalog",
+                            config.helper_model
+                        )
+                    })?;
+                    if !spec.installed(&models::default_models_dir()) {
+                        return Err(format!(
+                            "{} is not downloaded. Run: lore models pull {}",
+                            spec.id, spec.id
+                        )
+                        .into());
+                    }
+                    let router = start_router()?;
+                    let reply = router
+                        .chat(&spec.id, &prompt, 500, 0.1)
+                        .map_err(|error| error.to_string())?;
+                    let after = lore_core::parse_json_reply(&reply)?;
+                    let before = serde_json::json!({
+                        "title": book_record.title,
+                        "subject": book_record.subject,
+                        "grade": book_record.grade,
+                        "language": book_record.language,
+                        "material_type": book_record.material_type,
+                        "tags": book_record.tags,
+                    });
+                    let proposal = lore_core::new_metadata_proposal(
+                        &book,
+                        Some(before),
+                        after,
+                        Some(spec.id.clone()),
+                    );
+                    let id = proposal.id.clone();
+                    lore_core::append_proposal(&vault, &proposal)?;
+                    println!(
+                        "proposal {id} written to {}",
+                        lore_core::proposals_path(&vault).display()
+                    );
+                    println!("review it with: lore proposals list");
+                }
+            }
+        }
+
+        Command::Proposals { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            match command {
+                ProposalsCommand::List => {
+                    let proposals = lore_core::read_proposals(&vault)?;
+                    if proposals.is_empty() {
+                        println!("No proposals yet. Run: lore assist run --book <slug>");
+                    }
+                    for proposal in proposals {
+                        println!(
+                            "{:<8} {:<16} {:<24} {}",
+                            proposal.status, proposal.task, proposal.target, proposal.id
+                        );
+                        if let Some(model) = proposal.model {
+                            println!("         model {model}");
+                        }
+                        println!("         {}", proposal.after);
+                    }
+                }
+                ProposalsCommand::Approve { id } => {
+                    let proposals = lore_core::read_proposals(&vault)?;
+                    let proposal = proposals
+                        .iter()
+                        .find(|proposal| proposal.id == id)
+                        .ok_or_else(|| format!("no proposal '{id}'"))?;
+                    let message = lore_core::apply_proposal(&vault, &store, proposal)?;
+                    lore_core::mark_proposal(&vault, &id, "approved")?;
+                    println!("{message}");
+                }
+                ProposalsCommand::Reject { id } => {
+                    if lore_core::mark_proposal(&vault, &id, "rejected")? {
+                        println!("rejected {id}");
+                    } else {
+                        println!("no proposal '{id}'");
+                    }
+                }
+            }
+        }
+
+        Command::Curriculum { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let dir = lore_core::curriculum_dir(&vault);
+            std::fs::create_dir_all(&dir)?;
+            match command {
+                CurriculumCommand::Import { file } => {
+                    let curriculum = lore_core::load_curriculum(&file)?;
+                    let target = dir.join(format!("{}.yaml", curriculum.id));
+                    lore_core::save_curriculum(&target, &curriculum)?;
+                    println!("imported {}", lore_core::curriculum::summary(&curriculum));
+                    println!("written  {}", target.display());
+                }
+                CurriculumCommand::List => {
+                    let files = lore_core::list_curricula(&vault)?;
+                    if files.is_empty() {
+                        println!(
+                            "No curricula yet. Import one with: lore curriculum import <file.yaml>"
+                        );
+                    }
+                    for path in files {
+                        match lore_core::load_curriculum(&path) {
+                            Ok(curriculum) => {
+                                println!("{}", lore_core::curriculum::summary(&curriculum));
+                            }
+                            Err(error) => println!("{}: {error}", path.display()),
+                        }
+                    }
+                }
+                CurriculumCommand::Show { id } => {
+                    let files = lore_core::list_curricula(&vault)?;
+                    let path = files
+                        .into_iter()
+                        .find(|path| {
+                            path.file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .is_some_and(|stem| stem.eq_ignore_ascii_case(&id))
+                        })
+                        .ok_or_else(|| format!("no curriculum with id '{id}'"))?;
+                    let curriculum = lore_core::load_curriculum(&path)?;
+                    println!("{}", lore_core::curriculum::summary(&curriculum));
+                    for (depth, node) in lore_core::flatten_curriculum(&curriculum) {
+                        println!("{}{}  {}", "  ".repeat(depth), node.id, node.label);
+                    }
+                }
+            }
+        }
+
+        Command::Tags { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            match command {
+                TagsCommand::Suggest { book, curriculum } => {
+                    let files = lore_core::list_curricula(&vault)?;
+                    if files.is_empty() {
+                        return Err("no curriculum stored; run `lore curriculum import`".into());
+                    }
+                    let path = if let Some(id) = curriculum {
+                        files
+                            .into_iter()
+                            .find(|path| {
+                                path.file_stem()
+                                    .and_then(|stem| stem.to_str())
+                                    .is_some_and(|stem| stem.eq_ignore_ascii_case(&id))
+                            })
+                            .ok_or_else(|| format!("no curriculum with id '{id}'"))?
+                    } else if files.len() == 1 {
+                        files[0].clone()
+                    } else {
+                        let book = store
+                            .find_by_slug(&book)?
+                            .ok_or_else(|| format!("no book with slug '{book}'"))?;
+                        files
+                            .into_iter()
+                            .find(|path| {
+                                lore_core::load_curriculum(path)
+                                    .map(|curriculum| {
+                                        curriculum.subject.eq_ignore_ascii_case(&book.subject)
+                                            && curriculum.grade == book.grade.unwrap_or(0)
+                                    })
+                                    .unwrap_or(false)
+                            })
+                            .ok_or_else(|| {
+                                "several curricula match; pass --curriculum <id>".to_string()
+                            })?
+                    };
+                    let curriculum = lore_core::load_curriculum(&path)?;
+                    let file = lore_core::suggest_for_book(&vault, &store, &curriculum, &book)?;
+                    println!(
+                        "{} suggestion(s) from {}",
+                        file.suggestions.len(),
+                        curriculum.id
+                    );
+                    for suggestion in file.suggestions.iter().take(20) {
+                        println!(
+                            "  {:.2}  {}  {}  {}",
+                            suggestion.score,
+                            suggestion.node_id,
+                            suggestion.unit_id,
+                            suggestion.label
+                        );
+                    }
+                }
+                TagsCommand::List { book } => {
+                    let file = lore_core::curriculum::read_tags(&vault, &book)?;
+                    if file.suggestions.is_empty() {
+                        println!("No suggestions yet. Run: lore tags suggest --book {book}");
+                    }
+                    for suggestion in file.suggestions {
+                        println!(
+                            "{:<8} {:.2}  {:<22} {:<26} {}",
+                            suggestion.status,
+                            suggestion.score,
+                            suggestion.node_id,
+                            suggestion.unit_id,
+                            suggestion.label
+                        );
+                    }
+                }
+                TagsCommand::Approve { book, unit, node } => {
+                    let found = lore_core::approve_tag(&vault, &store, &book, &unit, &node)?;
+                    println!(
+                        "{}",
+                        if found {
+                            "approved and added to book tags"
+                        } else {
+                            "no matching suggestion"
+                        }
+                    );
+                }
+                TagsCommand::Reject { book, unit, node } => {
+                    let found = lore_core::decide_tag(&vault, &book, &unit, &node, "rejected")?;
+                    println!(
+                        "{}",
+                        if found {
+                            "rejected"
+                        } else {
+                            "no matching suggestion"
+                        }
+                    );
+                }
+            }
         }
 
         Command::Models { command } => {

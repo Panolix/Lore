@@ -34,6 +34,7 @@ pub enum SidecarError {
 
 #[derive(Debug, Clone)]
 pub struct ExtractOptions {
+    pub title: Option<String>,
     pub dpi: u32,
     /// OCR is rendered separately; Tesseract wants 300 dpi or more.
     pub ocr_dpi: u32,
@@ -44,6 +45,7 @@ pub struct ExtractOptions {
 impl Default for ExtractOptions {
     fn default() -> Self {
         Self {
+            title: None,
             dpi: 140,
             ocr_dpi: 300,
             render_pages: true,
@@ -183,6 +185,9 @@ impl Sidecar {
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONIOENCODING", "utf-8");
 
+        if let Some(title) = &opts.title {
+            command.arg("--title").arg(title);
+        }
         if !opts.render_pages {
             command.arg("--no-page-images");
         }

@@ -221,6 +221,7 @@ pub fn ingest(
     });
 
     let options = ExtractOptions {
+        title: Some(title.clone()),
         dpi: request.dpi,
         ocr_dpi: request.ocr_dpi,
         render_pages: request.page_images,
@@ -568,7 +569,7 @@ pub fn ingest(
     // Auto tags: the subject and grade are explicit, the rest comes from the
     // chapter structure. They are stored as metadata for agents and filters.
     if request.tags.is_empty() {
-        let tags = auto_tags(&title, &subject, grade, &material_type, &chunks);
+        let tags = auto_tags(&subject, grade, &material_type, &chunks);
         if !tags.is_empty() {
             let _ = store.set_book_tags(book_id, &tags);
         }
@@ -624,6 +625,9 @@ pub fn ingest(
             &book_dir,
             error.to_string(),
         );
+    }
+    if let Ok(health) = lore_core::check_book(vault, store, &slug) {
+        let _ = lore_core::write_health(vault, &health);
     }
 
     let summary = format!(
@@ -695,6 +699,9 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
     write_stage_manifest(store, book_id, &book_dir);
     if let Some(book) = store.get_book(book_id)? {
         write_book_file(&book_dir, &book, env!("CARGO_PKG_VERSION"))?;
+    }
+    if let Ok(health) = lore_core::check_book(vault, store, &book.slug) {
+        let _ = lore_core::write_health(vault, &health);
     }
 
     Ok(chunks.len())
@@ -828,7 +835,6 @@ fn push_tag(tags: &mut Vec<String>, tag: String) {
 }
 
 fn auto_tags(
-    title: &str,
     subject: &str,
     grade: Option<u8>,
     material_type: &str,
@@ -844,9 +850,6 @@ fn auto_tags(
     }
     if !material_type.trim().is_empty() && material_type != "book" {
         push_tag(&mut tags, material_type.to_string());
-    }
-    if !title.trim().is_empty() {
-        push_tag(&mut tags, title.to_string());
     }
 
     let generic = [
@@ -869,10 +872,7 @@ fn auto_tags(
         };
         let chapter = chapter.trim();
         let lower = chapter.to_lowercase();
-        if chapter.len() < 3
-            || chapter.len() > 48
-            || generic.iter().any(|word| lower.contains(word))
-        {
+        if !plausible_heading(chapter) || generic.iter().any(|word| lower.contains(word)) {
             continue;
         }
         push_tag(&mut tags, chapter.to_string());
@@ -880,6 +880,32 @@ fn auto_tags(
 
     tags.truncate(8);
     tags
+}
+
+/// OCR often produces lines that look like headings but are noise. Keep only
+/// short, mostly alphanumeric lines with a normal vowel ratio.
+fn plausible_heading(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let length = chars.len();
+    if !(3..=48).contains(&length) {
+        return false;
+    }
+    let letters = chars.iter().filter(|ch| ch.is_alphabetic()).count();
+    let clean = chars
+        .iter()
+        .filter(|ch| ch.is_alphanumeric() || ch.is_whitespace())
+        .count();
+    let vowels = chars
+        .iter()
+        .filter(|ch| {
+            matches!(
+                ch.to_lowercase().next().unwrap_or(**ch),
+                'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü'
+            )
+        })
+        .count();
+
+    letters >= 3 && clean as f32 / length as f32 >= 0.78 && vowels as f32 / letters as f32 >= 0.20
 }
 
 fn prettify_stem(path: &Path) -> String {
@@ -906,6 +932,10 @@ mod tests {
             tokens: 10,
             text: text.to_string(),
             text_hash: lore_core::chunk::content_hash(text),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         }
     }
 
@@ -929,13 +959,7 @@ mod tests {
             chunk("Kapitel 3: Zellen", "text"),
             chunk("Kapitel 2: Photosynthese", "text"),
         ];
-        let tags = auto_tags(
-            "Biologie 6 Pflanzen",
-            "Biology",
-            Some(6),
-            "worksheet",
-            &chunks,
-        );
+        let tags = auto_tags("Biology", Some(6), "worksheet", &chunks);
         assert!(tags.contains(&"biology".to_string()));
         assert!(tags.contains(&"grade 6".to_string()));
         assert!(tags.contains(&"worksheet".to_string()));

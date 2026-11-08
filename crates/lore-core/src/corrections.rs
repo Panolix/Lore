@@ -202,6 +202,8 @@ mod tests {
     fn page(blocks: Vec<Block>) -> PageDoc {
         PageDoc {
             page: 1,
+            printed_page: None,
+            ocr: false,
             width: 595.0,
             height: 842.0,
             blocks,

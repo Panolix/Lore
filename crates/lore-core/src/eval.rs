@@ -207,10 +207,13 @@ fn is_relevant(question: &EvalQuestion, hit: &SearchHit) -> bool {
         return true;
     }
 
+    // Prefer the number printed on the page; fall back to the scan position
+    // for books where no printed number was found.
+    let pages = hit.printed_pages.as_deref().unwrap_or(&hit.pages);
     if question
         .expect_pages
         .iter()
-        .any(|page| page_in_range(&hit.pages, page))
+        .any(|page| page_in_range(pages, page))
     {
         return true;
     }
@@ -250,7 +253,13 @@ fn page_in_range(chunk_pages: &str, expected: &str) -> bool {
 }
 
 fn summarise(hit: &SearchHit) -> String {
-    format!("{} · p.{} · {}", hit.book_title, hit.pages, hit.kind)
+    match &hit.printed_pages {
+        Some(printed) => format!(
+            "{} · p.{} (scan {}) · {}",
+            hit.book_title, printed, hit.pages, hit.kind
+        ),
+        None => format!("{} · p.{} · {}", hit.book_title, hit.pages, hit.kind),
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +278,10 @@ mod tests {
             tokens: 10,
             text: text.to_string(),
             text_hash: crate::chunk::content_hash(text),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
         }
     }
 

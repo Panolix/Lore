@@ -73,6 +73,8 @@ mod tests {
             section: None,
             pages: "1".into(),
             kind: "explanation".into(),
+            printed_pages: None,
+            exercise_label: None,
             text: format!("text of {id}"),
             snippet: format!("snippet of {id}"),
             score: 0.0,

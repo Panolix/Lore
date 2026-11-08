@@ -1,5 +1,6 @@
 mod book;
 mod catalog;
+mod health;
 mod jobs;
 mod library;
 mod models;

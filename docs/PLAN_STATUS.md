@@ -56,18 +56,23 @@ tree and covered by tests where the test can run without a model or a real book.
 - [ ] Extraction bake-off: PyMuPDF vs Docling; Tesseract vs Docling OCR vs
       PaddleOCR-VL.
 - [ ] Spread splitting and per-page printed/scan-side mapping.
-- [ ] Exercise labels, solution links and unit-level printed pages.
-- [ ] OCR confidence per page and the per-book health report.
+- [x] Exercise labels, solution links and unit-level printed pages (when the
+      text or margin OCR provides them).
+- [x] OCR confidence per page and the per-book `health.json` report.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
+- [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
+      31 units, health report, keyword recall@5 0.90 on 10 gold questions.
 - [ ] 5–10 real pages per book type as private fixtures.
-- [ ] 10–20 real questions per book in `lore eval`.
+- [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
 - [ ] Checkpoint: one grade 7 history book through opencode.
 
 ## Phase 3 — curriculum, tags, assistant, model checks
 
-- [ ] Import Saxon curricula as editable YAML with German/English aliases.
-- [ ] Tag suggestions with approve/reject and a shared queue.
-- [ ] Local assistant with typed JSON jobs and `proposals.jsonl`.
+- [x] Import curricula as editable YAML with German/English aliases.
+- [x] Rule-based tag suggestions with approve/reject (CLI).
+- [x] Local assistant with typed metadata jobs and `proposals.jsonl`.
+- [ ] Embedding similarity, model re-rank and the shared in-app Suggestions
+      queue for tags and proposals.
 - [ ] Role-specific model check recorded in the catalog.
 - [ ] Curriculum-node filters and `list_topics` from the taxonomy (the current
       endpoint reads the cross-book catalog).
