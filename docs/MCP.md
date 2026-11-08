@@ -56,6 +56,7 @@ stdout is reserved for the protocol.
 | `list_materials` | Same, with subject/grade/type/language/tag filters |
 | `search` | Ranked passages with book, section, pages, kind and `chunk_id` |
 | `get_unit` / `get_chunk` | Full text and citation for one unit |
+| `get_exercise` | An exercise by label (for example `5.4`) plus its solution unit |
 | `get_page` | Page text, scan page, printed label and page-image path |
 | `get_outline` | PDF outline when present, otherwise chapters from the chunker |
 | `get_related` | Previous/next units in reading order |
@@ -66,7 +67,8 @@ stdout is reserved for the protocol.
 
 `search` accepts `query`, optional `book`, `kind` (`explanation`, `exercise`,
 `solution`, `summary`, `vocabulary`, `assessment`, `table`), `subject`, `grade`,
-`material_type`, `language`, `tag`, and `limit` (1–50).
+`material_type`, `language`, `tag`, and `limit` (1–50). Results include
+`printed_pages` and `exercise_label` when the book has them.
 
 `get_page` accepts `book`, `page`, and `numbering`: `scan` (default) is the
 position in the file; `printed` looks up the label printed on the page using

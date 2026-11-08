@@ -61,7 +61,7 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] OCR confidence per page and the per-book `health.json` report.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
 - [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
-      31 units, health report, keyword recall@5 0.90 on 10 gold questions.
+      30 units, health report, keyword recall@5 1.00 on 10 gold questions.
 - [ ] 5–10 real pages per book type as private fixtures.
 - [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).
 - [ ] Checkpoint: one grade 7 history book through opencode.
@@ -105,7 +105,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [ ] Merge `pill`, `badge` and the inline status pill.
 - [ ] Collapse the type scale and remove `+ 0.5` literals.
 - [ ] Neutral passage-kind chips and one selected style.
-- [ ] Three-pane Library, Health screen, Suggestions screen, Export screen.
+- [x] Health screen with per-book issues and metrics.
+- [ ] Three-pane Library, Suggestions screen, Export screen.
 - [ ] Move model loading and catalog builds off the UI thread.
 - [ ] Screenshot review at 1100×700.
 

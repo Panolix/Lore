@@ -515,6 +515,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             printed_page = page.get_label()
         except Exception:  # noqa: BLE001
             printed_page = None
+        printed_from_pdf = bool(printed_page)
         if not printed_page:
             printed_page = detect_printed_page(blocks, float(page.rect.height))
 
@@ -528,6 +529,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             {
                 "page": index,
                 "printed_page": printed_page or None,
+                "printed_from_pdf": printed_from_pdf,
                 "ocr_confidence": ocr_confidence,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
@@ -558,9 +560,11 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 offsets.append(diff)
     page_offset = int(statistics.median(offsets)) if len(offsets) >= 3 else None
     if page_offset is not None:
-        # The offset is more reliable than one noisy OCR margin. Apply it to
-        # every page so the printed sequence is consistent.
+        # The offset is more reliable than one noisy OCR margin, but never
+        # overwrite a real PDF page label (roman front matter, custom labels).
         for page in pages:
+            if page.get("printed_from_pdf"):
+                continue
             printed = int(page["page"]) + page_offset
             page["printed_page"] = str(printed) if printed > 0 else None
 
@@ -647,6 +651,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             {
                 "page": index,
                 "printed_page": page.get("printed_page"),
+                "printed_from_pdf": page.get("printed_from_pdf", False),
                 "chars": page_chars,
                 "needs_ocr": page_chars < 40,
                 "ocr": ocr,

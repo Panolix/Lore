@@ -46,6 +46,18 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - The local evaluation set is still synthetic; real-book gold questions are the
   next quality gate.
 
+## Real-book check (8 November 2026)
+
+A 24-page sample of a scanned English textbook (Cornelsen, grade 9) was ingested
+with Tesseract OCR at 300 dpi:
+
+- 24 pages, 45,065 characters, 31 units, no full-page false figures
+- printed-page offset detected as −2 and applied to 22 pages
+- health report: 1 page with too little text, 1 low-confidence OCR page, 1 tiny unit
+- 10 real gold questions: keyword recall@5 1.00, recall@10 1.00, MRR 1.00
+- OCR text is usable for search but still noisy on image-heavy pages; this is the
+  baseline before Docling/PaddleOCR-VL.
+
 ## Verify it yourself
 
 1. Put one real grade 7 book in a vault.

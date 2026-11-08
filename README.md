@@ -91,6 +91,7 @@ cargo run -p lore-cli -- --vault ./vault init
 cargo run -p lore-cli -- --vault ./vault add material.pdf \
     --subject mathematics --grade 6 --type worksheet --language auto
 # add --no-embed to skip the automatic embedding step
+# add --no-ocr-confidence for a faster OCR run without confidence scores
 
 # 3. Check the environment
 cargo run -p lore-cli -- --vault ./vault doctor

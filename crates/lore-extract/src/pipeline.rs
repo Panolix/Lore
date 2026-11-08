@@ -21,6 +21,7 @@ pub struct IngestRequest {
     pub tags: Vec<String>,
     pub dpi: u32,
     pub ocr_dpi: u32,
+    pub ocr_confidence: bool,
     pub page_images: bool,
     pub figures: bool,
 }
@@ -37,6 +38,7 @@ impl IngestRequest {
             tags: Vec::new(),
             dpi: 140,
             ocr_dpi: 300,
+            ocr_confidence: true,
             page_images: true,
             figures: true,
         }
@@ -224,6 +226,7 @@ pub fn ingest(
         title: Some(title.clone()),
         dpi: request.dpi,
         ocr_dpi: request.ocr_dpi,
+        ocr_confidence: request.ocr_confidence,
         render_pages: request.page_images,
         figures: request.figures,
     };
@@ -872,7 +875,11 @@ fn auto_tags(
         };
         let chapter = chapter.trim();
         let lower = chapter.to_lowercase();
-        if !plausible_heading(chapter) || generic.iter().any(|word| lower.contains(word)) {
+        if !plausible_heading(chapter)
+            || generic.iter().any(|word| lower.contains(word))
+            || (lower.starts_with("unit ") && lower.split_whitespace().count() <= 3)
+            || (lower.starts_with("part ") && lower.split_whitespace().count() <= 3)
+        {
             continue;
         }
         push_tag(&mut tags, chapter.to_string());

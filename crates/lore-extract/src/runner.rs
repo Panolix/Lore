@@ -38,6 +38,7 @@ pub struct ExtractOptions {
     pub dpi: u32,
     /// OCR is rendered separately; Tesseract wants 300 dpi or more.
     pub ocr_dpi: u32,
+    pub ocr_confidence: bool,
     pub render_pages: bool,
     pub figures: bool,
 }
@@ -48,6 +49,7 @@ impl Default for ExtractOptions {
             title: None,
             dpi: 140,
             ocr_dpi: 300,
+            ocr_confidence: true,
             render_pages: true,
             figures: true,
         }
@@ -187,6 +189,9 @@ impl Sidecar {
 
         if let Some(title) = &opts.title {
             command.arg("--title").arg(title);
+        }
+        if !opts.ocr_confidence {
+            command.arg("--no-ocr-confidence");
         }
         if !opts.render_pages {
             command.arg("--no-page-images");

@@ -53,6 +53,9 @@ enum Command {
         /// Skip automatic embeddings after ingest.
         #[arg(long)]
         no_embed: bool,
+        /// Skip the second Tesseract pass that records OCR confidence.
+        #[arg(long)]
+        no_ocr_confidence: bool,
     },
 
     /// List books in the vault.
@@ -411,6 +414,7 @@ async fn main() -> CliResult {
             language,
             material_type,
             no_embed,
+            no_ocr_confidence,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -431,6 +435,7 @@ async fn main() -> CliResult {
             request.material_type = material_type.unwrap_or_default();
             request.dpi = vault_config.dpi;
             request.ocr_dpi = vault_config.ocr_dpi;
+            request.ocr_confidence = !no_ocr_confidence;
             request.page_images = vault_config.page_images;
             request.figures = vault_config.figures;
 
