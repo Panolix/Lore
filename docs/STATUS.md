@@ -63,6 +63,18 @@ with Tesseract OCR at 300 dpi:
 - OCR text is usable for search but still noisy on image-heavy pages; this is the
   baseline before Docling/PaddleOCR-VL.
 
+The complete 252-page book was then ingested in one run:
+
+- 252 pages, 830,855 characters, 483 units
+- 250 of 252 pages have a printed page number; no landscape/spread pages
+- health: 1 page with too little text, 7 low-confidence OCR pages, 11 tiny units
+  and 6 oversized units
+- 10 questions on the full book: keyword recall@5 0.90, recall@10 0.90, MRR 0.72
+- 229 rule-based curriculum tag candidates (many vocabulary sections; the queue
+  needs filtering or book-level tag suggestions before it feels small)
+- no figure crops: this scan is one full-page image per page, which is kept as
+  the page image and deliberately not duplicated as a figure.
+
 ## Verify it yourself
 
 1. Put one real grade 7 book in a vault.

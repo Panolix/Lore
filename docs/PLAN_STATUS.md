@@ -62,6 +62,8 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Figure, two-book and German false-positive regression tests (synthetic).
 - [x] A 24-page real English textbook run: Tesseract OCR, printed-page offset,
       41 units, health report, keyword recall@5 1.00 on 10 gold questions.
+- [x] The complete 252-page run: 483 units, 250 printed pages, health report,
+      and keyword recall@5 0.90 / MRR 0.72 on the full-book gold questions.
 - [x] Partial ingest ranges (`lore add --first-page/--last-page`) for large scans.
 - [ ] 5–10 real pages per book type as private fixtures.
 - [ ] 10–20 real questions per book in `lore eval` (done for the 24-page sample).

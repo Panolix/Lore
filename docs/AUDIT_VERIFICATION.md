@@ -94,5 +94,7 @@ At the time of writing: 70 core tests, 5 extractor tests and 1 MCP test pass.
 An end-to-end `lore rescan`, `lore list --json`, `lore export` and `lore import`
 roundtrip was run against the local fixture vault. A real 24-page scanned
 English textbook was imported with OCR: 41 units, printed-page offset detection,
-a health report and 10 gold questions (keyword recall@5 1.00, MRR 1.00).
+a health report and 10 gold questions (keyword recall@5 1.00, MRR 1.00). The
+complete 252-page scan was then processed into 483 units; 250 pages carry a
+printed number and the full-book keyword set scores recall@5 0.90 / MRR 0.72.
 The GUI, model downloads and model-quality checks were not run.
