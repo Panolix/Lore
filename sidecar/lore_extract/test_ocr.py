@@ -122,6 +122,19 @@ class OcrLayoutTests(unittest.TestCase):
         ]
         self.assertEqual(classify_ocr_blocks(blocks), [(False, 0)] * 7)
 
+    def test_cross_references_do_not_make_a_page_a_contents_page(self):
+        # A body page can cite "Unit 1: p. 14" twice; only bare "Unit 3" lines
+        # are a table of contents.
+        blocks = [
+            {"text": "GF 1 The tenses Die Zeitformen"},
+            {"text": "Unit 1: p. 14, exercise 2"},
+            {"text": "Some body text follows here."},
+            {"text": "Unit 2: p. 40, exercise 5"},
+            {"text": "More body text that is long enough to count as a paragraph."},
+        ]
+        result = classify_ocr_blocks(blocks)
+        self.assertEqual(result[0], (True, 2))
+
     def test_low_resolution_scan_is_not_upscaled_to_300(self):
         class Page:
             rect = type("Rect", (), {"width": 2025.0, "height": 2771.0})()

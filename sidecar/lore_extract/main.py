@@ -256,6 +256,11 @@ def compact_table(text: str) -> str:
 
 TABLE_CHUNK_CHARS = 1800
 
+# A table row whose cell is a grammar-file section label ("3.1 Active and
+# passive", "3.2The passive: use"). Docling swallows these into table cells, so
+# they have to be recovered as headings or the whole section is lost.
+TABLE_SECTION = re.compile(r"^\d{1,2}\.\d{1,2}\s*[A-Z].{0,60}$")
+
 
 def needs_tesseract_fallback(blocks: list[dict], threshold: int = 40) -> bool:
     """True when an extractor returned (almost) no text for a page.
@@ -267,37 +272,71 @@ def needs_tesseract_fallback(blocks: list[dict], threshold: int = 40) -> bool:
     return sum(len(block.get("text", "")) for block in blocks) < threshold
 
 
-def split_table_text(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[str]:
-    """Split a Markdown table into row groups that keep the header.
+def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
+    """Split a Markdown table into row groups, one per N.N section label.
+
+    Returns `[{"heading": str | None, "text": markdown}]`. The heading is only
+    set on the first chunk of a group so a section starts exactly once.
 
     A reconstructed grammar table can be several thousand characters, which
-    would become one oversized retrieval unit. Row groups keep citations and
-    search results precise, and repeat the header so a row stands alone.
+    would become one oversized retrieval unit. Docling also swallows section
+    labels ("3.2 The passive: use") into table cells, so those rows are
+    recovered here as headings — otherwise the section is lost.
     """
-    lines = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 3 or not all(line.lstrip().startswith("|") for line in lines):
-        return [text]
+    lines = [line.strip() for line in compact_table(text).splitlines() if line.strip()]
+    if len(lines) < 3 or not all(line.startswith("|") for line in lines):
+        return [{"heading": None, "text": text}]
 
     header = [lines[0]]
     body = lines[1:]
-    if re.fullmatch(r"\|[\s:|-]+\|?", body[0].strip()):
+    if re.fullmatch(r"\|[\s:|-]+\|?", body[0]):
         header.append(body[0])
         body = body[1:]
-
     prefix = "\n".join(header)
-    parts: list[str] = []
+
+    # The first line is often the section label itself ("3.1 Active and passive").
+    header_cells = [cell.strip() for cell in header[0].strip("|").split("|")]
+    heading: str | None = next(
+        (cell for cell in header_cells if TABLE_SECTION.match(cell)), None
+    )
+    groups: list[tuple[str | None, list[str]]] = []
     rows: list[str] = []
-    size = len(prefix)
     for row in body:
-        if rows and size + len(row) + 1 > limit:
-            parts.append(prefix + "\n" + "\n".join(rows))
-            rows = []
-            size = len(prefix)
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        section = next((cell for cell in cells if TABLE_SECTION.match(cell)), None)
+        if section:
+            if rows:
+                groups.append((heading, rows))
+                rows = []
+            heading = section
         rows.append(row)
-        size += len(row) + 1
     if rows:
-        parts.append(prefix + "\n" + "\n".join(rows))
-    return parts or [text]
+        groups.append((heading, rows))
+
+    out: list[dict] = []
+    for group_heading, group_rows in groups:
+        current: list[str] = []
+        size = len(prefix)
+        for row in group_rows:
+            if current and size + len(row) + 1 > limit:
+                out.append(
+                    {"heading": group_heading, "text": prefix + "\n" + "\n".join(current)}
+                )
+                group_heading = None
+                current = []
+                size = len(prefix)
+            current.append(row)
+            size += len(row) + 1
+        if current:
+            out.append(
+                {"heading": group_heading, "text": prefix + "\n" + "\n".join(current)}
+            )
+    return out or [{"heading": None, "text": text}]
+
+
+def split_table_text(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[str]:
+    """Split a Markdown table into header-repeating row groups."""
+    return [part["text"] for part in table_blocks(text, limit)]
 
 
 @dataclass
@@ -525,7 +564,10 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
     # chapter headings poisons the chapter of every following page, so a page
     # full of dotted leaders is a table of contents, not structure.
     page_text = "\n".join(block.get("text", "") for block in blocks)
-    unit_mentions = len(re.findall(r"(?im)^unit\s+[0-9a-z]\b", page_text))
+    # A contents page lists bare "Unit 3" lines. A body page can also mention
+    # "Unit 1: p. 14, exercise 2" twice as a cross-reference, so only a
+    # standalone unit line counts towards the contents guard.
+    unit_mentions = len(re.findall(r"(?im)^unit\s+[0-9a-z]\s*$", page_text))
     overview_markers = sum(
         marker in page_text.lower() for marker in ("skills file", "grammar file", "dictionary")
     )
@@ -544,7 +586,11 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
         lower = text.lower().rstrip(":").strip()
         words = lower.split()
         level = 0
-        if re.match(r"^unit\s+[0-9a-z]\b", lower) and len(words) <= 8:
+        if (
+            re.match(r"^unit\s+[0-9a-z]\b", lower)
+            and len(words) <= 8
+            and not re.search(r"[:;]|\bp\.\s*\d|exercise", lower)
+        ):
             level = 1
         elif lower.startswith(("grammar file", "skills file", "dictionary", "wordbank")) and len(
             words
@@ -1161,30 +1207,36 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         blocks: list[dict] = []
 
         for block in (raw or {}).get("blocks", []):
-            heading = bool(block.get("heading"))
-            kind = "table" if block.get("table") else ("heading" if heading else "paragraph")
-            parts = (
-                split_table_text(compact_table(block["text"]))
-                if block.get("table")
-                else [block["text"]]
-            )
-            for part in parts:
+            if block.get("table"):
+                for piece in table_blocks(block["text"]):
+                    blocks.append(
+                        {
+                            "text": piece["text"],
+                            "bbox": block["bbox"],
+                            "size": 0.0,
+                            "bold": False,
+                            "heading": False,
+                            "level": 0,
+                            "type": "table",
+                            "heading_before": piece["heading"],
+                        }
+                    )
+            else:
                 blocks.append(
                     {
-                        "text": part,
+                        "text": block["text"],
                         "bbox": block["bbox"],
                         "size": 0.0,
-                        "bold": heading,
-                        "heading": heading,
-                        "level": int(block.get("level", 0)) if heading else 0,
-                        "type": kind,
+                        "bold": False,
+                        "heading": False,
+                        "level": 0,
+                        "type": "paragraph",
                     }
                 )
 
         # Docling sometimes returns nothing for a dense page (its layout model
         # drops the three glossary columns). Never let that page lose its text:
         # fall back to Tesseract for that page only.
-        classified = True
         confidence = None
         ocr_dpi = None
         if (
@@ -1204,7 +1256,6 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             )
             if ocr_blocks:
                 blocks = ocr_blocks
-                classified = False
                 fallback_pages += 1
                 emit(
                     event="warn",
@@ -1215,6 +1266,31 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                         "used Tesseract for this page"
                     ),
                 )
+
+        # Lore's keyword classifier decides headings for both extractors:
+        # Docling's own labels mark table labels and example sentences as
+        # headings. Table section labels are inserted afterwards.
+        for block, (heading, level) in zip(blocks, classify_ocr_blocks(blocks)):
+            block["heading"] = heading
+            block["level"] = level
+
+        expanded: list[dict] = []
+        for block in blocks:
+            label = block.pop("heading_before", None)
+            if label:
+                expanded.append(
+                    {
+                        "text": label,
+                        "bbox": block["bbox"],
+                        "size": 0.0,
+                        "bold": True,
+                        "heading": True,
+                        "level": 2,
+                        "type": "heading",
+                    }
+                )
+            expanded.append(block)
+        blocks = expanded
 
         try:
             printed_page = page.get_label()
@@ -1240,11 +1316,9 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "width": round(float(page.rect.width), 1),
                 "height": round(height, 1),
                 "ocr": ocr_used,
-                # Docling labels are already meaningful; do not re-guess them
-                # from font sizes or numbered-text heuristics. A Tesseract
-                # fallback page has no labels, so it goes through the normal
-                # OCR classifier.
-                "classified": classified,
+                # Headings were already resolved above (keyword classifier plus
+                # table section labels), so the writer must keep them.
+                "classified": True,
             }
         )
 

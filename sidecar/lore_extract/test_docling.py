@@ -12,6 +12,7 @@ from lore_extract.main import (  # noqa: E402
     needs_tesseract_fallback,
     pick_extractor,
     split_table_text,
+    table_blocks,
 )
 
 
@@ -52,6 +53,47 @@ class TableLayoutTests(unittest.TestCase):
     def test_split_table_leaves_a_short_table_alone(self):
         table = "| a | b |\n| --- | --- |\n| 1 | 2 |"
         self.assertEqual(split_table_text(table, limit=2000), [table])
+
+    def test_table_section_rows_become_group_headings(self):
+        table = (
+            "| kind | example | note |\n"
+            "| --- | --- | --- |\n"
+            "| | 3.1 Active and passive | Aktiv |\n"
+            "| Active | John wrote | 1971 |\n"
+            "| | 3.2 The passive: use | Gebrauch |\n"
+            "| 1 | It was scored | minute |"
+        )
+        parts = table_blocks(table)
+
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[0]["heading"], "3.1 Active and passive")
+        self.assertEqual(parts[1]["heading"], "3.2 The passive: use")
+        self.assertIn("John wrote", parts[0]["text"])
+        self.assertIn("It was scored", parts[1]["text"])
+        # The header repeats, so a group still reads as a table.
+        for part in parts:
+            self.assertTrue(part["text"].startswith("| kind | example | note |"))
+
+    def test_table_header_can_be_the_section_label(self):
+        table = (
+            "| 3.1 Active and passive | 3.1 Active and passive | Aktiv |\n"
+            "| --- | --- | --- |\n"
+            "| Active | John wrote | 1971 |"
+        )
+        parts = table_blocks(table)
+
+        self.assertEqual(parts[0]["heading"], "3.1 Active and passive")
+
+    def test_table_section_heading_is_not_repeated_after_a_split(self):
+        rows = "\n".join(f"| row {index} | {'x' * 60} |" for index in range(40))
+        table = (
+            "| a | b |\n| --- | --- |\n| | 9.9 A long section |\n" + rows
+        )
+        parts = table_blocks(table, limit=500)
+
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(parts[0]["heading"], "9.9 A long section")
+        self.assertTrue(all(part["heading"] is None for part in parts[1:]))
 
 
 class FallbackTests(unittest.TestCase):
