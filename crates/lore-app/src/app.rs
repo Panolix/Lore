@@ -8,8 +8,9 @@ use std::time::Duration;
 use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
-    AppConfig, Book, FigureRow, MachineProfile, SearchFilters, SearchHit, Store, Vault,
-    VaultConfig, default_vault_root, read_figures, read_summaries, write_figures, write_summaries,
+    AppConfig, Book, ExportOptions, ExportTarget, FigureRow, MachineProfile, SearchFilters,
+    SearchHit, Store, Vault, VaultConfig, default_vault_root, read_figures, read_summaries,
+    write_figures, write_summaries,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -271,6 +272,10 @@ enum UiEvent {
         run: u64,
         message: String,
     },
+    ExportDone {
+        message: String,
+        ok: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,6 +332,8 @@ pub(crate) enum DetailAction {
     Back,
     OpenFolder,
     Delete,
+    SuggestTags,
+    AssistMetadata,
 }
 
 fn server_options(
@@ -391,6 +398,14 @@ pub struct LoreApp {
     pub(crate) confirm_model_delete: Option<String>,
     pub(crate) merge_topic: Option<String>,
     pub(crate) merge_target: String,
+    pub(crate) export_open: bool,
+    pub(crate) export_dir: Option<PathBuf>,
+    pub(crate) export_exclude_ai: bool,
+    pub(crate) export_images: bool,
+    pub(crate) export_embeddings: bool,
+    pub(crate) export_source: bool,
+    pub(crate) export_target: usize,
+    pub(crate) export_book: Option<String>,
     pub(crate) upload_open: bool,
     pub(crate) upload_subject: String,
     pub(crate) upload_grade: String,
@@ -522,6 +537,14 @@ impl LoreApp {
             confirm_model_delete: None,
             merge_topic: None,
             merge_target: String::new(),
+            export_open: false,
+            export_dir: None,
+            export_exclude_ai: false,
+            export_images: true,
+            export_embeddings: false,
+            export_source: false,
+            export_target: 0,
+            export_book: None,
             upload_open: false,
             upload_subject: String::new(),
             upload_grade: String::new(),
@@ -990,12 +1013,14 @@ impl LoreApp {
                 UiEvent::ModelJobDone { run, message } => {
                     let mut summaries = false;
                     let mut catalog = false;
+                    let mut proposals = false;
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Done;
                         job.progress = 1.0;
                         job.message = message.clone();
                         summaries = job.title.starts_with("Summaries");
                         catalog = job.title.starts_with("Catalog synthesis");
+                        proposals = job.title.starts_with("Metadata suggestion");
                     }
                     self.set_toast(message, false);
                     reload = true;
@@ -1004,6 +1029,9 @@ impl LoreApp {
                     }
                     if catalog {
                         self.catalog = None;
+                    }
+                    if proposals {
+                        self.suggestion_items = None;
                     }
                     ctx.request_repaint();
                 }
@@ -1014,6 +1042,9 @@ impl LoreApp {
                     }
                     self.set_toast(message, true);
                     reload = true;
+                }
+                UiEvent::ExportDone { message, ok } => {
+                    self.set_toast(message, !ok);
                 }
             }
         }
@@ -1683,6 +1714,50 @@ impl LoreApp {
         Ok(())
     }
 
+    pub(crate) fn suggest_tags(&mut self, book: &Book) {
+        let files = lore_core::list_curricula(&self.vault).unwrap_or_default();
+        if files.is_empty() {
+            self.set_toast(
+                "No curriculum stored. Import one in Settings → Index → Curriculum.",
+                true,
+            );
+            return;
+        }
+        let curriculum = files
+            .iter()
+            .find_map(|path| {
+                lore_core::load_curriculum(path).ok().filter(|curriculum| {
+                    curriculum.subject.eq_ignore_ascii_case(&book.subject)
+                        && curriculum.grade == book.grade.unwrap_or(curriculum.grade)
+                })
+            })
+            .or_else(|| {
+                files
+                    .first()
+                    .and_then(|path| lore_core::load_curriculum(path).ok())
+            });
+        let Some(curriculum) = curriculum else {
+            self.set_toast("Could not read the stored curriculum", true);
+            return;
+        };
+        match lore_core::suggest_for_book(&self.vault, &self.store, &curriculum, &book.slug) {
+            Ok(file) => {
+                self.review_mode = ReviewMode::Suggestions;
+                self.suggestion_items = None;
+                self.screen = Screen::Review;
+                self.set_toast(
+                    format!(
+                        "{} tag suggestions from {} — review them in Suggestions",
+                        file.suggestions.len(),
+                        curriculum.id
+                    ),
+                    false,
+                );
+            }
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
     pub(crate) fn rebuild_index(&mut self) {
         match self.store.rebuild_fts() {
             Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} passages"), false),
@@ -1923,6 +1998,103 @@ impl LoreApp {
     }
 
     /// Run chapter and section summaries for one book in the background.
+    /// Ask the local helper for metadata. The reply becomes a proposal; it is
+    /// never applied to the book without approval.
+    pub(crate) fn start_metadata_assist(&mut self, book: Book) {
+        let title = format!("Metadata suggestion · {}", book.title);
+        if self
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Running && job.title == title)
+        {
+            self.set_toast("A metadata suggestion is already running", false);
+            return;
+        }
+        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
+            self.set_toast("Selected helper model is not in the catalog", true);
+            return;
+        };
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+
+        let run = self.next_run;
+        self.next_run += 1;
+        self.jobs.push(JobView {
+            run,
+            title,
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "loading helper model".to_string(),
+        });
+
+        let tx = self.tx.clone();
+        let vault = self.vault.clone();
+        let models_dir = self.models_dir.clone();
+        let spec_id = spec.id.clone();
+        let prompt_book = book.clone();
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let sample = std::fs::read_to_string(vault.book_markdown(&book.slug))
+                    .unwrap_or_default()
+                    .chars()
+                    .take(8_000)
+                    .collect::<String>();
+                let prompt = lore_core::metadata_prompt(&prompt_book, &sample);
+                let preset =
+                    models::write_presets(&models_dir).map_err(|error| error.to_string())?;
+                let binary = lore_infer::default_llama_server()
+                    .ok_or_else(|| "llama-server not found".to_string())?;
+                let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
+                    .map_err(|error| error.to_string())?;
+                let _ = tx.send(UiEvent::ModelJob {
+                    run,
+                    progress: 0.3,
+                    message: "asking the helper".to_string(),
+                });
+                let reply = router
+                    .chat(&spec_id, &prompt, 500, 0.1)
+                    .map_err(|error| error.to_string())?;
+                let after =
+                    lore_core::parse_json_reply(&reply).map_err(|error| error.to_string())?;
+                let before = serde_json::json!({
+                    "title": prompt_book.title,
+                    "subject": prompt_book.subject,
+                    "grade": prompt_book.grade,
+                    "language": prompt_book.language,
+                    "material_type": prompt_book.material_type,
+                    "tags": prompt_book.tags,
+                });
+                let proposal = lore_core::new_metadata_proposal(
+                    &book.slug,
+                    Some(before),
+                    after,
+                    Some(spec_id),
+                );
+                lore_core::append_proposal(&vault, &proposal).map_err(|error| error.to_string())?;
+                Ok(format!(
+                    "Proposal {} written — review it in Suggestions",
+                    proposal.id
+                ))
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
+                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                }
+            }
+        });
+    }
+
     pub(crate) fn start_summaries(&mut self, book: Book, force: bool) {
         let title = format!("Summaries · {}", book.title);
         if self
@@ -2304,6 +2476,9 @@ impl LoreApp {
                             theme::BUTTON_BG
                         });
 
+                        if widgets::secondary_button(ui, "Export").clicked() {
+                            self.export_open = true;
+                        }
                         let response = ui.add_enabled(can_add, button);
                         if response.clicked() {
                             self.add_book_dialog();
@@ -2467,6 +2642,177 @@ impl LoreApp {
                     }
                 });
             });
+    }
+
+    pub(crate) fn export_dialog(&mut self, ctx: &egui::Context) {
+        if !self.export_open {
+            return;
+        }
+
+        let mut open = true;
+        let mut choose = false;
+        let mut run = false;
+        let mut cancel = false;
+        let books: Vec<String> = self.books.iter().map(|book| book.slug.clone()).collect();
+
+        egui::Window::new("Export bundle")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.label(
+                    RichText::new(
+                        "A bundle is a portable folder: manifest, book.json, units with citations, tags and optional images, vectors and source PDFs. It works without MCP.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Folder").size(theme::FONT_SMALL));
+                    let label = self
+                        .export_dir
+                        .as_ref()
+                        .map(|path| short_path(path))
+                        .unwrap_or_else(|| "Choose…".to_string());
+                    if widgets::secondary_button(ui, label).clicked() {
+                        choose = true;
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Books").size(theme::FONT_SMALL));
+                    egui::ComboBox::from_id_salt("export-book")
+                        .selected_text(
+                            self.export_book
+                                .as_deref()
+                                .unwrap_or("All books"),
+                        )
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.export_book.is_none(), "All books")
+                                .clicked()
+                            {
+                                self.export_book = None;
+                            }
+                            for slug in &books {
+                                if ui
+                                    .selectable_label(
+                                        self.export_book.as_deref() == Some(slug),
+                                        slug,
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_book = Some(slug.clone());
+                                }
+                            }
+                        });
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Harness").size(theme::FONT_SMALL));
+                    egui::ComboBox::from_id_salt("export-target")
+                        .selected_text(match self.export_target {
+                            1 => "opencode",
+                            2 => "Claude Desktop",
+                            _ => "generic",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.export_target, 0, "generic");
+                            ui.selectable_value(&mut self.export_target, 1, "opencode");
+                            ui.selectable_value(&mut self.export_target, 2, "Claude Desktop");
+                        });
+                });
+
+                ui.add_space(8.0);
+                ui.checkbox(&mut self.export_exclude_ai, "Exclude AI captions and summaries");
+                ui.checkbox(&mut self.export_images, "Include page images and figure crops");
+                ui.checkbox(&mut self.export_embeddings, "Include stored vectors");
+                ui.checkbox(&mut self.export_source, "Include source PDFs");
+
+                ui.add_space(10.0);
+                if self.export_dir.is_none() {
+                    ui.label(
+                        RichText::new("Choose an empty folder first.")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::AMBER),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, "Export").clicked() {
+                        run = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel {
+            open = false;
+        }
+        if choose
+            && let Some(folder) = rfd::FileDialog::new()
+                .set_title("Choose an empty folder for the bundle")
+                .pick_folder()
+        {
+            self.export_dir = Some(folder);
+        }
+        if open && run {
+            if let Some(dir) = self.export_dir.clone() {
+                self.start_export(dir);
+                open = false;
+            } else {
+                self.set_toast("Choose an export folder first", true);
+            }
+        }
+        self.export_open = open;
+    }
+
+    fn start_export(&mut self, dir: PathBuf) {
+        let mut options = ExportOptions::new(dir);
+        options.book = self.export_book.clone();
+        options.exclude_ai = self.export_exclude_ai;
+        options.include_images = self.export_images;
+        options.include_embeddings = self.export_embeddings;
+        options.include_source = self.export_source;
+        options.target = match self.export_target {
+            1 => ExportTarget::Opencode,
+            2 => ExportTarget::ClaudeDesktop,
+            _ => ExportTarget::Generic,
+        };
+
+        let vault = self.vault.clone();
+        let db = self.vault.db_path();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = Store::open(&db).and_then(|store| {
+                lore_core::export(&vault, &store, &options)
+                    .map_err(|error| lore_core::CoreError::msg(error.to_string()))
+            });
+            let (message, ok) = match result {
+                Ok(report) => (
+                    format!(
+                        "Exported {} books, {} units to {}",
+                        report.books,
+                        report.units,
+                        report
+                            .manifest
+                            .parent()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default()
+                    ),
+                    true,
+                ),
+                Err(error) => (format!("Export failed: {error}"), false),
+            };
+            let _ = tx.send(UiEvent::ExportDone { message, ok });
+        });
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
@@ -2744,6 +3090,7 @@ impl eframe::App for LoreApp {
         self.rail(ctx);
         self.dispatch(ctx);
         self.upload_dialog(ctx);
+        self.export_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
         self.draw_toast(ctx);

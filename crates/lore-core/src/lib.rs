@@ -13,6 +13,7 @@ pub mod eval;
 pub mod export;
 pub mod fsutil;
 pub mod health;
+pub mod lookup;
 pub mod machine;
 pub mod model;
 pub mod models;
@@ -58,6 +59,10 @@ pub use export::{
 };
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{BookHealth, HealthIssue, HealthMetrics, check_all, check_book, write_health};
+pub use lookup::{
+    exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
+    topics_payload, truncate_chars,
+};
 pub use machine::{MachineProfile, machine_path};
 pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
 pub use models::{

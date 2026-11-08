@@ -33,8 +33,9 @@ is an RTX 4090 with a 21 GB VRAM budget.
   fills gaps when several pages agree.
 - Curriculum import and rule-based tag suggestions exist; embedding similarity
   and model re-ranking are not wired in yet.
-- The local assistant writes metadata proposals; the app has no Suggestions
-  queue for them yet, and tag approval is CLI-only.
+- The local assistant writes metadata proposals and the app's Review screen
+  approves or rejects them. Tag suggestions and curriculum import also work in
+  the GUI; the CLI remains available for automation.
 - Export/import bundles exist; installers and per-system sidecar bundles do not.
 - The app still runs some inspection work on the UI thread; a slow first search
   can freeze the window while a model loads.

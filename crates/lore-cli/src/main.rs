@@ -87,6 +87,45 @@ enum Command {
         json: bool,
     },
 
+    /// Return one unit (passage) by id.
+    Unit {
+        chunk_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Return one page by scan position or printed number.
+    Page {
+        book: String,
+        page: u32,
+        /// Interpret `page` as the number printed on the page.
+        #[arg(long)]
+        printed: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Return the PDF outline or the chapter list.
+    Outline {
+        book: String,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Return an exercise by label (`5.4`) and its solution when found.
+    Exercise {
+        book: String,
+        label: String,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List approved catalog topics.
+    Topics {
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Rebuild chunks and figures for one book from its extraction output.
     Rechunk { slug: String },
 
@@ -658,6 +697,179 @@ async fn main() -> CliResult {
                 println!("    {location}");
                 println!("    {}", hit.snippet.replace('\n', " "));
                 println!();
+            }
+        }
+
+        Command::Unit { chunk_id, json } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let Some(chunk) = store.chunk(&chunk_id)? else {
+                return Err(format!("no unit '{chunk_id}'").into());
+            };
+            if json {
+                let payload = serde_json::json!({
+                    "chunk_id": chunk.chunk_id,
+                    "chapter": chunk.chapter,
+                    "section": chunk.section,
+                    "pages": chunk.pages,
+                    "printed_pages": chunk.printed_pages,
+                    "kind": chunk.kind,
+                    "exercise_label": chunk.exercise_label,
+                    "solution_unit_id": chunk.solution_unit_id,
+                    "tokens": chunk.tokens,
+                    "text": chunk.text,
+                    "verbatim": true,
+                    "citation": {
+                        "scan_pages": chunk.pages,
+                        "printed_pages": chunk.printed_pages,
+                        "exercise_label": chunk.exercise_label,
+                        "chunk_id": chunk.chunk_id,
+                    }
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "{} · {} · {}{}",
+                    chunk.chunk_id,
+                    chunk.pages,
+                    chunk.kind,
+                    chunk
+                        .printed_pages
+                        .as_ref()
+                        .map(|pages| format!(" · printed {pages}"))
+                        .unwrap_or_default()
+                );
+                println!("{}", chunk.text);
+            }
+        }
+
+        Command::Page {
+            book,
+            page,
+            printed,
+            json,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            if store.find_by_slug(&book)?.is_none() {
+                return Err(format!("no book with slug '{book}'").into());
+            }
+            let scan_page = if printed {
+                lore_core::printed_to_scan(&vault, &book, &page.to_string())
+                    .ok_or_else(|| format!("no page with printed number {page}"))?
+            } else {
+                page
+            };
+            let payload = lore_core::page_payload(&vault, &book, scan_page)
+                .ok_or_else(|| format!("no text for page {scan_page}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "{} · scan {} · printed {}",
+                    book,
+                    scan_page,
+                    payload
+                        .get("printed_page")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("?")
+                );
+                println!(
+                    "{}",
+                    payload
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                );
+            }
+        }
+
+        Command::Outline { book, json } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let payload = lore_core::outline_payload(&vault, &store, &book)?
+                .ok_or_else(|| format!("no book with slug '{book}'"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                for item in payload
+                    .get("outline")
+                    .and_then(|value| value.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let title = item
+                        .get("title")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default();
+                    let pages = item
+                        .get("pages")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            item.get("page")
+                                .and_then(|value| value.as_u64())
+                                .map(|page| page.to_string())
+                        })
+                        .unwrap_or_default();
+                    let level = item
+                        .get("level")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(1);
+                    println!(
+                        "{}{}  {}",
+                        "  ".repeat(level.saturating_sub(1) as usize),
+                        title,
+                        pages
+                    );
+                }
+            }
+        }
+
+        Command::Exercise { book, label, json } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let payload = lore_core::exercise_payload(&store, &book, &label)?
+                .ok_or_else(|| format!("no exercise {label} in {book}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "{}",
+                    payload
+                        .get("exercise")
+                        .and_then(|value| value.get("text"))
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                );
+            }
+        }
+
+        Command::Topics { json } => {
+            let vault = open_vault(&cli.vault)?;
+            let payload =
+                lore_core::topics_payload(&vault)?.ok_or("no catalog yet; run `lore catalog`")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                for topic in payload
+                    .get("topics")
+                    .and_then(|value| value.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    println!(
+                        "{} · {} chapter(s)",
+                        topic
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default(),
+                        topic
+                            .get("books")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0)
+                    );
+                }
             }
         }
 

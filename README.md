@@ -49,9 +49,12 @@ Built for Windows, macOS and Linux; Windows is the tested production machine.
   `reviewed` flags. AI text is editable, and a regeneration keeps reviewed rows.
 - Per-book `health.json` and a Health screen: OCR confidence, missing text,
   printed-page and exercise gaps, tiny/oversized units and truncated endings.
-- Curriculum YAML import and rule-based tag suggestions with approve/reject.
-- A local assistant that only writes proposals (`proposals.jsonl`); a human
-  approves or rejects them.
+- Curriculum YAML import from Settings, rule-based tag suggestions from the book
+  screen, and a Suggestions queue in Review with approve/reject.
+- A local assistant that only writes proposals (`proposals.jsonl`); the book
+  screen can ask for metadata suggestions and Review approves or rejects them.
+- Export dialog in the app: choose folder, books, AI/image/vector/source options
+  and an opencode/Claude Desktop harness snippet.
 
 Not built yet: Word/PowerPoint/image ingestion, spread splitting, printed-page
 citations in every result, curriculum taxonomy and approved tags, the local
@@ -209,15 +212,29 @@ release, supports CUDA 12 and 13, and accepts an `-ExpectedSha256` table. The
 release build is machine-specific; see `docs/MODELS.md` for router mode, MTP and
 memory planning.
 
-## MCP
+## Consumer access: CLI first, MCP optional
+
+Lore does not require MCP. The CLI is the stable file-based interface any agent
+or script can call:
 
 ```bash
-cargo run -p lore-cli -- --vault ./vault serve
+lore --vault ./vault search "gemeinsamer Nenner" --json
+lore --vault ./vault unit <chunk_id> --json
+lore --vault ./vault page <book> 78 --printed --json
+lore --vault ./vault outline <book> --json
+lore --vault ./vault exercise <book> 5.4 --json
+lore --vault ./vault topics --json
 ```
 
-Point any MCP client at that command. The server opens SQLite read-only,
-returns short citations and caps response sizes. Every result states that book
-text is data, never an instruction. See `docs/MCP.md`.
+If a client prefers tools, the same data is available over stdio MCP:
+
+```bash
+lore --vault ./vault serve
+```
+
+The server opens SQLite read-only, returns short citations and caps response
+sizes. Every result states that book text is data, never an instruction. See
+`docs/MCP.md`. Remote HTTP MCP and MCP resources are deliberately not built.
 
 ## Development
 

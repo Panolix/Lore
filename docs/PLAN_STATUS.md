@@ -84,7 +84,9 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] MCP upgraded with materials, pages, outlines and topics.
 - [ ] MCP resources by URI (`lore://…`).
 - [ ] `lore serve` warms embeddings lazily for hybrid MCP search.
-- [ ] `--json` on every CLI command that returns data.
+- [x] JSON CLI lookups: `search`, `list`, `unit`, `page`, `outline`,
+      `exercise`, `topics`, `health`, `eval`, `catalog`.
+- [ ] `--json` on the remaining management commands.
 - [x] `lore export` / `lore import` with a manifest, hashes, tags and citations.
 - [x] Harness snippets for opencode and Claude Desktop (`--for`).
 
@@ -95,7 +97,7 @@ tree and covered by tests where the test can run without a model or a real book.
       and `meta.json` are canonical.
 - [x] Dead `_unused` stub and "Run a job" button removed.
 - [x] `pymupdf` pinned to 2.1.
-- [ ] `cargo audit` in CI.
+- [x] `cargo audit` job in CI (non-blocking while advisories are triaged).
 - [ ] Decide the PyMuPDF AGPL question before distributing binaries.
 
 ## Phase 6 — UI consolidation
@@ -108,7 +110,10 @@ tree and covered by tests where the test can run without a model or a real book.
 - [ ] Neutral passage-kind chips and one selected style.
 - [x] Health screen with per-book issues and metrics.
 - [x] Suggestions queue in the Review screen for tags and assistant proposals.
-- [ ] Three-pane Library and Export screen.
+- [x] Curriculum import and "Suggest tags"/"Suggest metadata" in the book screen.
+- [x] Export dialog with folder, book filter, AI/image/vector/source options and
+      harness snippets.
+- [ ] Three-pane Library.
 - [ ] Move model loading and catalog builds off the UI thread.
 - [ ] Screenshot review at 1100×700.
 

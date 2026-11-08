@@ -1,7 +1,20 @@
 # Using Lore from an agent (MCP)
 
-Lore exposes the vault over the Model Context Protocol, read-only, on stdio.
-Any MCP client can use it: opencode, Claude Desktop, or a custom agent.
+MCP is optional. The same read-only data is available from the CLI with
+`--json`, which is the simpler route for opencode, scripts and file-based tools:
+
+```bash
+lore --vault ./vault search "query" --json
+lore --vault ./vault unit <chunk_id> --json
+lore --vault ./vault page <book> <page> --printed --json
+lore --vault ./vault outline <book> --json
+lore --vault ./vault exercise <book> <label> --json
+lore --vault ./vault topics --json
+```
+
+Use MCP when a client prefers tools and resources. Lore exposes the vault over
+the Model Context Protocol, read-only, on stdio. Any MCP client can use it:
+opencode, Claude Desktop, or a custom agent.
 
 ## Build
 

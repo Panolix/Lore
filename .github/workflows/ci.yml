@@ -73,6 +73,18 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
+  # Dependency audit. It is reported but does not block a personal build while
+  # the tree catches up with upstream advisories.
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   # macOS bills at 10x on private repos, so it only runs for tags and manual
   # dispatches. It cannot live in the matrix above: `matrix` is not available
   # in a job-level `if` (Actions evaluates the condition before expansion).

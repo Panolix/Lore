@@ -150,6 +150,8 @@ impl LoreApp {
             }
             DetailAction::OpenFolder => crate::app::reveal(&self.vault.book_dir(&book.slug)),
             DetailAction::Delete => self.confirm_delete = Some(book.id),
+            DetailAction::SuggestTags => self.suggest_tags(&book),
+            DetailAction::AssistMetadata => self.start_metadata_assist(book.clone()),
             DetailAction::None => {}
         }
     }
@@ -219,6 +221,12 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
             }
             if widgets::secondary_button(ui, "Edit").clicked() {
                 detail.editing = true;
+            }
+            if widgets::secondary_button(ui, "Suggest tags").clicked() {
+                *action = DetailAction::SuggestTags;
+            }
+            if widgets::secondary_button(ui, "Suggest metadata").clicked() {
+                *action = DetailAction::AssistMetadata;
             }
             if widgets::ghost_button(ui, "← All materials").clicked() {
                 *action = DetailAction::Back;

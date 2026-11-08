@@ -12,8 +12,10 @@ impl LoreApp {
         let mut reveal_cache = false;
         let mut reprobe = false;
         let mut rebuild = false;
+        let mut rescan = false;
         let mut open_models = false;
         let mut setup_models = false;
+        let mut import_curriculum = false;
 
         let stats = self.stats.clone();
         let section = self.settings_section;
@@ -384,12 +386,68 @@ impl LoreApp {
                                                     {
                                                         rebuild = true;
                                                     }
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        "Rescan vault",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        rescan = true;
+                                                    }
                                                     ui.label(
                                                         RichText::new("Derived from the extracted passages")
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT_SOFT),
                                                     );
                                                 });
+                                            });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(ui, "Curriculum");
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Import the Saxon curriculum for a subject and grade once. Tag suggestions match headings against it; you approve each tag.",
+                                                    )
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(8.0);
+                                                let files = lore_core::list_curricula(&self.vault)
+                                                    .unwrap_or_default();
+                                                if files.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("No curricula stored yet")
+                                                            .size(theme::FONT_CAPTION)
+                                                            .color(theme::TEXT_SOFT),
+                                                    );
+                                                }
+                                                for path in files.iter().take(8) {
+                                                    if let Ok(curriculum) =
+                                                        lore_core::load_curriculum(path)
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{} · {} · grade {}",
+                                                                curriculum.id,
+                                                                curriculum.subject,
+                                                                curriculum.grade
+                                                            ))
+                                                            .size(theme::FONT_CAPTION)
+                                                            .color(theme::TEXT),
+                                                        );
+                                                    }
+                                                }
+                                                ui.add_space(8.0);
+                                                if widgets::secondary_button(
+                                                    ui,
+                                                    "Import curriculum…",
+                                                )
+                                                .clicked()
+                                                {
+                                                    import_curriculum = true;
+                                                }
                                             });
                                         }
 
@@ -598,6 +656,46 @@ impl LoreApp {
 
         if rebuild {
             self.rebuild_index();
+        }
+        if rescan {
+            match lore_core::rescan(&self.vault, &self.store) {
+                Ok(report) => {
+                    self.reload();
+                    self.set_toast(
+                        format!(
+                            "Rescanned {} books, {} passages",
+                            report.books, report.chunks
+                        ),
+                        false,
+                    );
+                }
+                Err(error) => self.set_toast(error.to_string(), true),
+            }
+        }
+
+        if import_curriculum
+            && let Some(path) = rfd::FileDialog::new()
+                .set_title("Choose a curriculum YAML or JSON")
+                .add_filter("Curriculum", &["yaml", "yml", "json"])
+                .pick_file()
+        {
+            match lore_core::load_curriculum(&path) {
+                Ok(curriculum) => {
+                    let target = lore_core::curriculum_dir(&self.vault)
+                        .join(format!("{}.yaml", curriculum.id));
+                    match lore_core::save_curriculum(&target, &curriculum) {
+                        Ok(()) => self.set_toast(
+                            format!(
+                                "Imported {} · {} · grade {}",
+                                curriculum.id, curriculum.subject, curriculum.grade
+                            ),
+                            false,
+                        ),
+                        Err(error) => self.set_toast(error.to_string(), true),
+                    }
+                }
+                Err(error) => self.set_toast(error.to_string(), true),
+            }
         }
 
         if change_vault
