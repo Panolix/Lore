@@ -30,8 +30,8 @@
       "released": "2026-06",
       "reviewed": "2026-11",
       "status": "recommended",
-      "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Best German retrieval in the current comparison; the 4B beats the 8B at a third of the cost. Leave the batch and ubatch at 2048 or higher: an embedding prompt must fit in one ubatch."
+      "measured": { "tokens_per_s": null, "gold_set": 0.94 },
+      "notes": "Verified on the full-book 16-question set: 460 vectors in 16.7 s at 2560 dimensions, hybrid MRR 0.94 and recall@5 1.00. Best German retrieval in the current comparison; the 4B beats the 8B at a third of the cost. Leave the batch and ubatch at 2048 or higher: an embedding prompt must fit in one ubatch."
     },
     {
       "id": "bge-m3-q8",
@@ -113,8 +113,8 @@
       "released": "2026-06",
       "reviewed": "2026-11",
       "status": "supported",
-      "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Fast fallback when the 4B reranker does not fit beside the embedding model."
+      "measured": { "tokens_per_s": null, "gold_set": 0.90 },
+      "notes": "Installed locally. On the full-book set hybrid + 0.6B rerank scored recall@5 0.94 / MRR 0.90, against recall@5 1.00 / MRR 0.94 for hybrid without rerank. Keep it opt-in until a verified 4B reranker is available."
     },
     {
       "id": "qwen3.8-27b-ud-q4-xl",

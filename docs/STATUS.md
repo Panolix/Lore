@@ -26,6 +26,9 @@ is an RTX 4090 with a 21 GB VRAM budget.
 - Whole-word exercise/solution/vocabulary/assessment classification; numbered
   bodies are exercises even when the heading is generic.
 - Keyword search, embeddings, hybrid retrieval and cross-encoder reranking.
+  Qwen3-Embedding 4B is downloaded and selected: 460 vectors in 16.7 seconds,
+  2560 dimensions, hybrid MRR 0.94 on the full-book set. The installed 0.6B
+  reranker did not improve that set, so rerank is opt-in by default.
 - One llama.cpp router with per-model presets, two-model memory limit, context
   and KV settings, prefixes, MTP and reasoning control.
 - Data-file model catalog with two models per role, pinned revisions (where
@@ -69,6 +72,9 @@ is an RTX 4090 with a 21 GB VRAM budget.
   can freeze the window while a model loads.
 - `models.json` uses `revision: "main"` and no SHA-256 for the default entries
   until a trusted download is verified with `lore models verify` and pinned.
+- The Qwen3-Reranker 4B GGUF download currently returns HTTP 401. The 0.6B
+  fallback is installed but scored lower than hybrid order on the full book
+  (MRR 0.90 vs 0.94), so the app starts with rerank off.
 - `lore caption` and `lore summarize` keep working through the router, but the
   background ingest thread still starts a single-model server for automatic
   embedding.
@@ -100,9 +106,13 @@ the German pack and layout fixes:
   ß, curly quotes and the pound sign survive. Dictionary forms such as
   `Verkäufer/in` are indexed as `Verkäuferin`, so the obvious search works.
 - 16 questions across all four units and the grammar file: keyword recall@5
-  1.00, recall@10 1.00, MRR 0.95
+  1.00, recall@10 1.00, MRR 0.95; hybrid recall@5 1.00, recall@10 1.00, MRR 0.94;
+  hybrid + 0.6B rerank recall@5 0.94, recall@10 1.00, MRR 0.90
 - 25 book-level curriculum tag candidates; the app shows the 12 heading matches
   by default and hides text-only matches behind "All matches"
+- Qwen3-Embedding 4B embedded 460 units in 16.7 seconds (2560 dimensions);
+  hybrid retrieval reaches MRR 0.94. The 4B reranker download is unavailable
+  (401), and the 0.6B fallback is worse than hybrid order, so rerank is opt-in.
 - no figure crops: this scan is one full-page image per page, which is kept as
   the page image and deliberately not duplicated as a figure.
 - unit boundaries for this book are recorded in `structure.json` (Unit 1

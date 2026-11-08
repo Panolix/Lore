@@ -157,7 +157,10 @@ impl Default for SearchState {
             selected: None,
             elapsed_ms: 0.0,
             hybrid: false,
-            rerank: true,
+            // The installed 0.6B reranker did not beat hybrid order on the
+            // full-book gold set (MRR 0.90 vs 0.94). Keep it opt-in until a
+            // verified reranker is installed.
+            rerank: false,
         }
     }
 }

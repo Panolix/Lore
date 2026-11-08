@@ -89,7 +89,11 @@ tree and covered by tests where the test can run without a model or a real book.
 - [x] Shared in-app Suggestions queue for tag suggestions and assistant
       proposals.
 - [ ] Embedding similarity and model re-rank for tag suggestions.
-- [ ] Role-specific model check recorded in the catalog.
+- [x] Qwen3-Embedding 4B checked on the full book: 460 vectors, 2560 dims,
+      hybrid MRR 0.94.
+- [ ] Reranker check: the 4B download is unavailable (401) and the 0.6B fallback
+      scored below hybrid order, so rerank is opt-in. Helper/vision and
+      PaddleOCR-VL checks remain.
 - [ ] Curriculum-node filters and `list_topics` from the taxonomy (the current
       endpoint reads the cross-book catalog).
 - [ ] Map tagging from title, legend and caption.

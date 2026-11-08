@@ -85,9 +85,15 @@ or download the models; model and speed claims remain untested on this machine.
 ## Claims that need a real machine
 
 The audit's model picks, MTP depths and speed numbers come from other hardware.
-`docs/MODELS.md` records them as a shortlist, not as measured facts. The model
-check (embedding recall/MRR, reranker lift, JSON compliance, OCR accuracy) has
-not been run here.
+`docs/MODELS.md` records them as a shortlist, not as measured facts.
+
+The embedding and reranker checks were run on the full book on 8 November 2026:
+
+- Qwen3-Embedding 4B: 460 vectors in 16.7 s, 2560 dimensions, hybrid recall@5
+  1.00 / MRR 0.94 on the 16-question set.
+- Qwen3-Reranker 0.6B: hybrid + rerank recall@5 0.94 / MRR 0.90, below hybrid
+  order. The 4B reranker download returns HTTP 401, so rerank is opt-in.
+- Helper/vision JSON compliance and PaddleOCR-VL accuracy have not been run.
 
 ## Verification commands
 
