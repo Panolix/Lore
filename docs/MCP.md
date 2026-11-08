@@ -70,7 +70,7 @@ stdout is reserved for the protocol.
 
 `get_page` accepts `book`, `page`, and `numbering`: `scan` (default) is the
 position in the file; `printed` looks up the label printed on the page using
-`structure.jsonl`.
+`meta.json` `page_labels`.
 
 Example:
 
