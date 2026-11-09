@@ -739,7 +739,7 @@ mod tests {
         let chosen = recommended_set(21_000);
         assert_eq!(chosen[0].id, "qwen3-embedding-4b-q4");
         assert_eq!(chosen[1].id, "qwen3-reranker-4b-q4");
-        assert_eq!(chosen[2].id, "qwen3.8-27b-ud-q4-xl");
+        assert_eq!(chosen[2].id, "qwen3vl-8b-instruct-q4");
         assert_eq!(chosen[3].id, "paddleocr-vl-1.6-q8");
 
         let small = recommended_set(1_000);

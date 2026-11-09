@@ -53,9 +53,9 @@ and “not implemented” statements are not current instructions.
   `pip list --outdated` also reports transitive packages (e.g. huggingface_hub,
   docling-parse) and unrelated packages in the shared venv; do not bulk-upgrade
   them without a clean Docling environment and a compatibility test.
-- The selected Qwen3-Embedding 4B is installed. The selected 4B reranker, 27B
-  helper/vision and PaddleOCR-VL model are **not downloaded**. Installed older
-  models include Qwen3.5 9B, Qwen3VL 8B and a 0.6B reranker.
+- The selected Qwen3-Embedding 4B and Qwen3-VL 8B helper/vision model are
+  installed. The selected 4B reranker, optional 27B helper/vision model and
+  PaddleOCR-VL model are **not downloaded**.
 
 ## What is now implemented
 
@@ -113,9 +113,10 @@ and “not implemented” statements are not current instructions.
   `media_descriptions.json` with model and source hash. Page images/maps require
   `--position`/`--id`; table cells are never replaced. An external vision agent or
   human can submit reviewed text with `media-review --text ... --ai` without a
-  local helper model. The official Qwen3-VL 8B fallback is installed; a nine-image
-  demo benchmark found usable drafts but still misreads the Louis XIV portrait's
-  pose/crown. GUI media-description review remains open.
+  local helper model. The official Qwen3-VL 8B is the installed/recommended local
+  helper and vision model; a nine-image demo benchmark found usable drafts but
+  still misreads the Louis XIV portrait's pose/crown. GUI media-description review
+  remains open.
 
 ### Supported uploads and honest gaps
 

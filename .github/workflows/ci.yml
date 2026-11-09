@@ -78,12 +78,11 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
-  # Dependency audit. It is reported but does not block a personal build while
-  # the tree catches up with upstream advisories.
+  # Dependency audit. Blocks on vulnerabilities; unmaintained advisories are
+  # reported as warnings by audit-check v2 and do not fail the check.
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       contents: read
       checks: write

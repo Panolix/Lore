@@ -144,9 +144,9 @@
       "memory_mb": { "weights": 4800, "typical_total": 7000 },
       "released": "2025-09",
       "reviewed": "2026-11",
-      "status": "supported",
+      "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Official Qwen vision-language GGUF, already installed locally. Lighter local fallback for figure/map descriptions; compare against the 27B helper and external vision on real material before promotion. No MTP preset."
+      "notes": "Official Qwen vision-language GGUF. Recommended local helper/vision default: installed, fast enough for figure/map drafts, but its descriptions remain review-only until the broader quality comparison is complete."
     },
     {
       "id": "qwen3.8-27b-ud-q4-xl",
@@ -178,9 +178,9 @@
       "memory_mb": { "weights": 17500, "typical_total": 20000 },
       "released": "2026-08",
       "reviewed": "2026-11",
-      "status": "recommended",
+      "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Dense vision-language quality candidate. Local helper/vision/synthesis accuracy and JSON-compliance validation remains open. MTP depth 4 is a proposed preset, not a verified optimum."
+      "notes": "Optional dense vision-language quality candidate, not downloaded. It would consume most of the 24 GB 4090 budget; compare it with the installed 8B/external vision before promoting it. MTP depth 4 is a proposed preset, not a verified optimum."
     },
     {
       "id": "gemma-4-26b-a4b-ud-q4-xl",

@@ -70,7 +70,7 @@ more automatic synthesis or model tuning. Distribution/licensing remains open.
 | Component | Requirement |
 |---|---|
 | Rust | 1.92+ (CI and current local build use 1.99.1), edition 2024 |
-| Python | 3.10+, `python -m pip install -r sidecar/requirements.txt` |
+| Python | 3.11+ (PyMuPDF 2.1 requires it), `python -m pip install -r sidecar/requirements.txt` |
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data. Windows packaged build 5.5.3; `LORE_TESSERACT` can point at a user-local/current install |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
 | Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
@@ -216,7 +216,9 @@ python -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'
 
 Normal tests use synthetic/temp fixtures and do not download models or require
 publisher PDFs. GPU/scaling probes are explicitly ignored. CI runs Windows/Linux;
-macOS runs on tags/manual dispatch. Dependency audit is non-blocking during triage.
+macOS runs on tags/manual dispatch. Dependency audit blocks on vulnerabilities;
+known unmaintained transitive crates are tracked in
+[`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md).
 
 ## License
 

@@ -25,7 +25,7 @@ results and server flags. The shipped picks for the fixed machine profile
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 4B Q4_K_M | Qwen3-Reranker 0.6B Q8 |
-| Helper and vision | Qwen3.8 27B UD-Q4_K_XL | Qwen3-VL 8B Q4_K_M (installed local) or Gemma 4 26B A4B UD-Q4_K_XL |
+| Helper and vision | Qwen3-VL 8B Q4_K_M (installed local) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
 | Document OCR | PaddleOCR-VL 1.6 Q8 | Granite-Docling 258M Q8 |
 
 Qwen3-Embedding 4B is the current baseline: the local full-book check is good (hybrid MRR 0.94), but
@@ -33,8 +33,10 @@ does not prove it is the best 4090 model or that it beats 8B locally. The publis
 reranker numbers and helper/vision notes are shortlist context, not reproducible
 local validation. The original 4B reranker URL was unavailable (401); it now uses
 a pinned DevQuasar quantization, not an official Qwen GGUF. Installed 0.6B
-reranking reduced local MRR, so it remains opt-in. The selected 27B helper is not
-downloaded; the installed official Qwen3-VL 8B is a catalogued supported fallback.
+reranking reduced local MRR, so it remains opt-in. Qwen3-VL 8B is the recommended
+local helper/vision default: it is installed and practical on the 4090. The 27B is
+an optional quality candidate, not downloaded, and would consume most of the GPU
+budget; compare it with the 8B/external vision before promoting it.
 
 ### Local vision benchmark (9 November 2026)
 

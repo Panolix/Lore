@@ -29,11 +29,12 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   drafts are model-labelled in `media_descriptions.json`, approved separately,
   and never replace source captions/cells. Tables use extracted cells instead.
   External/human reviewed text can be supplied without downloading a local helper.
-- Official Qwen3-VL 8B vision fallback is catalogued, pinned to the official GGUF
-  revision/hashes and installed locally. A nine-image demo benchmark (maps,
-  drawings, a framed portrait, a text-only excerpt, a cartoon, Versailles and a
-  worksheet) found usable descriptions, but the portrait pose/crown is still
-  misread; descriptions remain review-only drafts. The 27B comparison is open.
+- Official Qwen3-VL 8B is the recommended local helper/vision model, pinned to
+  the official GGUF revision/hashes and installed locally. A nine-image demo
+  benchmark (maps, drawings, a framed portrait, a text-only excerpt, a cartoon,
+  Versailles and a worksheet) found usable descriptions, but the portrait
+  pose/crown is still misread; descriptions remain review-only drafts. The 27B is
+  an optional, non-downloaded quality candidate; its comparison is open.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
