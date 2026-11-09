@@ -100,6 +100,10 @@ and “not implemented” statements are not current instructions.
   Media associations are explicit: `unit_content`, `caption_reference`,
   `same_position`, `page_context`. Positional context is **not** proof of required
   task context; a vision-capable agent or reviewed description is needed for maps.
+- Every media descriptor and search result now carries a deterministic brief:
+  caption/origin, table shape/preview and bounded nearby text. `ai_description`
+  stays null until an optional reviewed description exists; original bytes/full
+  cells still come from `get_media`.
 
 ### Supported uploads and honest gaps
 
@@ -126,6 +130,8 @@ and “not implemented” statements are not current instructions.
 - Docling environment is permanent and auto-discovered; local vault OCR is
   `rapidocr-torch`.
 - Category export smoke: 2 English-7 books / 3 units / 2 figures.
+- CLI search smoke now returns deterministic media briefs (caption/table preview/
+  nearby text) without changing citations; `get_media` remains the full source access.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.
 - Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;

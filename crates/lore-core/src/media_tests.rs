@@ -102,26 +102,45 @@ fn exercise_context_uses_blocks_and_caption_refs_without_claiming_nearby_graphic
         assert_eq!(item["source_location"]["kind"], "section");
         assert!(item["source_location"]["printed_pages"].is_null());
     }
-    assert_eq!(
-        items
-            .iter()
-            .find(|item| item["media_id"] == "table:table-a")
-            .unwrap()["relation"],
-        "unit_content"
+    let table = items
+        .iter()
+        .find(|item| item["media_id"] == "table:table-a")
+        .unwrap();
+    assert_eq!(table["relation"], "unit_content");
+    assert_eq!(table["brief"]["table_shape"]["rows"], 3);
+    assert_eq!(table["brief"]["table_shape"]["columns"], 2);
+    assert!(
+        table["brief"]["table_preview"]
+            .as_str()
+            .unwrap()
+            .contains("School | 1950")
     );
+    assert!(table["brief"]["ai_description"].is_null());
+    let figure = items
+        .iter()
+        .find(|item| item["media_id"] == "worksheet-p0001-f01")
+        .unwrap();
+    assert_eq!(figure["relation"], "caption_reference");
     assert_eq!(
-        items
-            .iter()
-            .find(|item| item["media_id"] == "worksheet-p0001-f01")
-            .unwrap()["relation"],
-        "caption_reference"
+        figure["brief"]["caption"],
+        "Map of the old bridge and school."
     );
-    assert_eq!(
-        items
+    assert_eq!(figure["brief"]["caption_origin"], "source");
+    assert!(
+        figure["brief"]["nearby_text"]
+            .as_str()
+            .unwrap()
+            .contains("Use the map")
+    );
+    let briefs = unit_briefs(&vault, &book, exercise).unwrap();
+    assert_eq!(briefs["count"], 3);
+    assert_eq!(briefs["items"].as_array().unwrap().len(), 3);
+    assert!(
+        briefs["items"]
+            .as_array()
+            .unwrap()
             .iter()
-            .find(|item| item["media_id"] == "worksheet-p0001-f02")
-            .unwrap()["relation"],
-        "same_position"
+            .all(|item| item["brief"]["ai_description"].is_null())
     );
     let exercise = crate::exercise_payload(&vault, &store, &book.slug, "1")
         .unwrap()

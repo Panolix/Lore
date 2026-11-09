@@ -137,7 +137,9 @@ Example:
 
 The result includes a `citation_rule` asking the agent to quote exercises
 verbatim and cite book, section and page. `get_unit` marks text with
-`"verbatim": true`.
+`"verbatim": true`. Search results also carry deterministic `media` briefs
+(caption/table preview/nearby text); use `get_media` for original bytes or full
+cells. `ai_description` is null unless a reviewed description exists.
 
 ## Safety
 

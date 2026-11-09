@@ -39,6 +39,8 @@ original source or interprets a map without access to its visual content.
   corrections and vector text hashes prevent silently using stale embeddings.
 - Source block/caption/position media associations for all passage kinds; independent
   graphic-only discovery, full table Markdown/cells and original image bytes via CLI/MCP.
+- Deterministic media briefs in search/unit/page results: caption, table shape/preview
+  and nearby source text, with no unreviewed AI interpretation.
 - Opt-in Docling OCR backend selection with GUI/CLI/config control and runtime metadata;
   CUDA Torch is measured faster on synthetic pages, while `auto` remains the default
   until private-material quality validation.

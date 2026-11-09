@@ -18,7 +18,9 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Independent graphic-only media discovery; full table Markdown/cells and actual
   original-resolution image bytes through CLI JSON and native MCP image blocks.
   Explicit association types, pagination, bounded responses and missing-media errors.
-+- Opt-in Docling OCR engine choice (`auto`, `rapidocr`, `rapidocr-torch`,
+- Deterministic media briefs in search/unit/page results: caption, table shape/preview
+  and nearby text, with no unreviewed AI interpretation.
+- Opt-in Docling OCR engine choice (`auto`, `rapidocr`, `rapidocr-torch`,
   `tesseract`) in config/CLI/GUI, with language-aware RapidOCR selection and
   recorded requested engine/device/runtime in `meta.json`. Default stays `auto`.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.

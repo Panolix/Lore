@@ -804,13 +804,28 @@ async fn real_main() -> CliResult {
             hits.truncate(limit);
 
             if json {
+                let mut results = Vec::with_capacity(hits.len());
+                for hit in &hits {
+                    let mut value = serde_json::to_value(hit)?;
+                    if let (Some(book), Some(chunk)) =
+                        (store.get_book(hit.book_id)?, store.chunk(&hit.chunk_id)?)
+                    {
+                        match lore_core::media::unit_briefs(&vault, &book, &chunk) {
+                            Ok(media) => value["media"] = media,
+                            Err(error) => {
+                                value["media_error"] = serde_json::json!(error.to_string())
+                            }
+                        }
+                    }
+                    results.push(value);
+                }
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "query": query,
                         "mode": mode_label(hybrid, reranked),
-                        "count": hits.len(),
-                        "results": hits,
+                        "count": results.len(),
+                        "results": results,
                     }))?
                 );
                 return Ok(());

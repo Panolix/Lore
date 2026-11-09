@@ -52,6 +52,23 @@ context. A vision-capable consumer must inspect the image; a text-only consumer
 needs a suitable reviewed description. Image delivery is tested separately from
 visual understanding and pedagogical suitability.
 
+## Deterministic media briefs
+
+Every descriptor now carries a compact `brief` for routing without opening the
+full source:
+
+- source/AI caption and its origin;
+- table row/column shape and a bounded Markdown preview;
+- bounded nearby text from the same source position;
+- `ai_description: null` until an optional reviewed description exists;
+- the original `media_id`, typed citation and availability.
+
+Search results and `get_unit`/`get_page` include these briefs. A search result can
+show that a passage has a linked table or figure without loading the original
+bytes. `get_media` remains the way to inspect full pixels or complete table
+cells. Briefs are deterministic source metadata, not a substitute for the image
+or a claim that the asset is required.
+
 Listings are independent of OCR/body-text chunks, so graphic-only material is
 accessible through `list_materials` → `list_media`. Unit context returns at most
 100 descriptors with explicit count/truncation; listings support `next_offset`

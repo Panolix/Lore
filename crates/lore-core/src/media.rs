@@ -19,6 +19,7 @@ const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_ASSETS: usize = 20_000;
 const CONTEXT_LIMIT: usize = 100;
+const BRIEF_LIMIT: usize = 8;
 
 /// Native references survive figure review, cache rebuilds and portable bundles.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -315,6 +316,49 @@ impl Catalog {
         })
     }
 
+    fn brief(&self, asset: &Asset) -> Value {
+        let mut preview = None;
+        let mut table_shape = Value::Null;
+        if let Some(text) = &asset.table_text {
+            preview = Some(crate::truncate_chars(text, 1200));
+        }
+        if let Some(data) = &asset.table_data {
+            let rows = data.get("num_rows").and_then(Value::as_u64);
+            let columns = data.get("num_cols").and_then(Value::as_u64);
+            if rows.is_some() || columns.is_some() {
+                table_shape = json!({"rows": rows, "columns": columns});
+            }
+        }
+        let nearby = self
+            .blocks
+            .iter()
+            .filter(|block| {
+                block.page == asset.position
+                    && block.kind != "table"
+                    && block.kind != "heading"
+                    && !block.text.trim().is_empty()
+            })
+            .take(3)
+            .map(|block| block.text.trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let caption = asset
+            .figure
+            .as_ref()
+            .and_then(|figure| figure.caption.as_deref());
+        json!({
+            "caption": caption.map(|text| crate::truncate_chars(text, 800)),
+            "caption_origin": asset.figure.as_ref().and_then(|figure| {
+                figure.caption.as_ref().map(|_| if figure.ai_generated { "ai" } else { "source" })
+            }),
+            "table_shape": table_shape,
+            "table_preview": preview,
+            "nearby_text": (!nearby.trim().is_empty()).then(|| crate::truncate_chars(&nearby, 800)),
+            "ai_description": Value::Null,
+            "description_status": "none",
+        })
+    }
+
     fn descriptor(&self, book: &Book, asset: &Asset) -> Result<Value> {
         let format = SourceFormat::from_path(Path::new(&book.source_file))?;
         let available = asset
@@ -326,7 +370,7 @@ impl Catalog {
             "source_file": book.source_file, "position": asset.position,
             "source_location": format.location(&asset.position.to_string(), self.labels.get(&asset.position).map(String::as_str)),
             "path": asset.path, "available": available, "provenance": asset.provenance,
-            "block_ids": asset.block_ids, "bbox": asset.bbox,
+            "block_ids": asset.block_ids, "bbox": asset.bbox, "brief": self.brief(asset),
         });
         if let Some(figure) = &asset.figure {
             value["figure_id"] = json!(asset.id);
@@ -344,6 +388,58 @@ impl Catalog {
             value["reviewed"] = json!(figure.reviewed);
         }
         Ok(value)
+    }
+
+    fn context_assets<'a>(
+        &'a self,
+        chunk: &Chunk,
+    ) -> Result<(Vec<(&'a Asset, &'static str)>, usize)> {
+        let (start, end) = position_range(&chunk.pages)?;
+        let current_blocks: HashSet<&str> = self
+            .blocks
+            .iter()
+            .filter(|block| {
+                chunk.block_ids.contains(&block.block_id)
+                    && !block.text.trim().is_empty()
+                    && chunk.text.contains(block.text.trim())
+                    && (start..=end).contains(&block.page)
+            })
+            .map(|block| block.block_id.as_str())
+            .collect();
+        let refs: HashSet<&str> = self
+            .blocks
+            .iter()
+            .filter(|block| current_blocks.contains(block.block_id.as_str()))
+            .filter_map(|block| block.provenance.source_ref.as_deref())
+            .collect();
+        let selected: Vec<_> = self
+            .assets
+            .iter()
+            .filter(|asset| (start..=end).contains(&asset.position))
+            .map(|asset| {
+                let relation = if asset
+                    .block_ids
+                    .iter()
+                    .any(|id| current_blocks.contains(id.as_str()))
+                {
+                    "unit_content"
+                } else if asset
+                    .provenance
+                    .caption_refs
+                    .iter()
+                    .any(|reference| refs.contains(reference.as_str()))
+                {
+                    "caption_reference"
+                } else if asset.kind == "page_image" {
+                    "page_context"
+                } else {
+                    "same_position"
+                };
+                (asset, relation)
+            })
+            .collect();
+        let count = selected.len();
+        Ok((selected, count))
     }
 }
 
@@ -389,58 +485,46 @@ pub fn list_payload(
 /// Explicitly distinguish exact block/caption evidence from broader page context.
 pub fn unit_context(vault: &Vault, book: &Book, chunk: &Chunk) -> Result<Value> {
     let catalog = Catalog::load(vault, book)?;
-    let (start, end) = position_range(&chunk.pages)?;
-    let current_blocks: HashSet<&str> = catalog
-        .blocks
-        .iter()
-        .filter(|block| {
-            chunk.block_ids.contains(&block.block_id)
-                && !block.text.trim().is_empty()
-                && chunk.text.contains(block.text.trim())
-                && (start..=end).contains(&block.page)
-        })
-        .map(|block| block.block_id.as_str())
-        .collect();
-    let refs: HashSet<&str> = catalog
-        .blocks
-        .iter()
-        .filter(|block| current_blocks.contains(block.block_id.as_str()))
-        .filter_map(|block| block.provenance.source_ref.as_deref())
-        .collect();
-    let selected: Vec<_> = catalog
-        .assets
-        .iter()
-        .filter(|asset| (start..=end).contains(&asset.position))
-        .collect();
+    let (selected, count) = catalog.context_assets(chunk)?;
     let items = selected
         .iter()
         .take(CONTEXT_LIMIT)
-        .map(|asset| {
+        .map(|(asset, relation)| {
             let mut item = catalog.descriptor(book, asset)?;
-            item["relation"] = json!(if asset
-                .block_ids
-                .iter()
-                .any(|id| current_blocks.contains(id.as_str()))
-            {
-                "unit_content"
-            } else if asset
-                .provenance
-                .caption_refs
-                .iter()
-                .any(|reference| refs.contains(reference.as_str()))
-            {
-                "caption_reference"
-            } else if asset.kind == "page_image" {
-                "page_context"
-            } else {
-                "same_position"
-            });
+            item["relation"] = json!(relation);
             Ok(item)
         })
         .collect::<Result<Vec<_>>>()?;
     bounded_text(
-        json!({"count":selected.len(),"returned":items.len(),"truncated":selected.len()>items.len(),"items":items,
+        json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
         "note":"unit_content links original blocks; caption_reference links a native caption. same_position/page_context may include unrelated material: inspect the source to decide what the lesson task requires. Use list_media for all assets."}),
+    )
+}
+
+/// Compact deterministic context for search results and routing. It contains
+/// captions, table previews/shapes and nearby text, never an AI interpretation.
+pub fn unit_briefs(vault: &Vault, book: &Book, chunk: &Chunk) -> Result<Value> {
+    let catalog = Catalog::load(vault, book)?;
+    let (selected, count) = catalog.context_assets(chunk)?;
+    let items = selected
+        .iter()
+        .take(BRIEF_LIMIT)
+        .map(|(asset, relation)| {
+            let descriptor = catalog.descriptor(book, asset)?;
+            Ok(json!({
+                "media_id": descriptor["media_id"],
+                "kind": descriptor["kind"],
+                "relation": relation,
+                "source_location": descriptor["source_location"],
+                "available": descriptor["available"],
+                "caption": descriptor["brief"]["caption"],
+                "brief": descriptor["brief"],
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    bounded_text(
+        json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
+        "note":"Deterministic source briefs for routing. Use get_media for original pixels/full table. ai_description is null unless a reviewed description exists."}),
     )
 }
 
