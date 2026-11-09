@@ -160,6 +160,18 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("curriculum_tags.json"),
             true,
         )?;
+        let descriptions =
+            crate::read_media_descriptions(&book_dir.join("media_descriptions.json"))?;
+        let descriptions: Vec<_> = descriptions
+            .into_iter()
+            .filter(|description| !options.exclude_ai || !description.ai_generated)
+            .collect();
+        if !descriptions.is_empty() {
+            crate::write_media_descriptions(
+                &out_dir.join("media_descriptions.json"),
+                &descriptions,
+            )?;
+        }
         copy_if(
             &book_dir.join("structure.json"),
             &out_dir.join("structure.json"),
@@ -1314,6 +1326,26 @@ mod tests {
         )
         .unwrap();
 
+        crate::write_media_descriptions(
+            &book_dir.join("media_descriptions.json"),
+            &[
+                crate::MediaDescription {
+                    media_id: "page:1".into(),
+                    text: "AI description".into(),
+                    ai_generated: true,
+                    reviewed: true,
+                    ..Default::default()
+                },
+                crate::MediaDescription {
+                    media_id: "page:2".into(),
+                    text: "Manual description".into(),
+                    reviewed: true,
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+
         let mut options = ExportOptions::new(base.join("bundle"));
         options.exclude_ai = true;
         export(&vault, &store, &options).unwrap();
@@ -1321,6 +1353,11 @@ mod tests {
         let figures =
             std::fs::read_to_string(base.join("bundle/books/math6/figures.json")).unwrap();
         assert!(!figures.contains("AI text"));
+        let descriptions =
+            std::fs::read_to_string(base.join("bundle/books/math6/media_descriptions.json"))
+                .unwrap();
+        assert!(descriptions.contains("Manual description"));
+        assert!(!descriptions.contains("AI description"));
         assert!(!base.join("bundle/books/math6/summaries.json").is_file());
 
         std::fs::remove_dir_all(base).ok();

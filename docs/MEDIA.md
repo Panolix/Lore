@@ -110,8 +110,10 @@ slice. The original image remains available through `get_media` regardless.
 - Figure native refs, caption refs and provenance survive review, rescan and bundles.
 - PDF Docling refs carry a conversion-batch `source_scope`; provenance page numbers
   are translated back to source positions.
-- Bundles include `source-blocks.jsonl` for media provenance. Imported corrected
-  units remain authoritative; this file is deliberately not a rechunk input.
+- Bundles include `source-blocks.jsonl` for media provenance and
+  `media_descriptions.json` when present. `--exclude-ai` removes AI-generated
+  descriptions but keeps manual reviewed ones. Imported corrected units remain
+  authoritative; source blocks are deliberately not a rechunk input.
 - Image-excluded bundles still expose figure metadata with `available: false`.
   Pixel retrieval fails explicitly instead of pretending a path is image access.
 - Per image: **8 MiB raw**, **32 megapixels**, maximum axis **16,384 pixels**;
