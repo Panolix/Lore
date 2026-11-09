@@ -81,10 +81,10 @@ Verified locally on Rust **1.99.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **`344b085` Add GPU OCR, library categories, and scoped agent access**;
-local verification is below; push/CI follows the handoff commit. The previous
-checkpoint was `f7cf0f3`; its source-media verification is preserved in the
-archived handoff.
+Delivery checkpoint: **`e3d7ae0` Recover low-coverage Docling pages with Tesseract**
+plus **`c52422d` deterministic media briefs**; the broader setup/category
+checkpoint was `344b085`. Local verification is below; remote CI follows the
+handoff docs commit.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
