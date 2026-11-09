@@ -63,13 +63,17 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
       and handled-failure folder rollback.
 - [x] Persistent diagnostics/panic records, OS-random keys, scale-save de-noising,
       selected-model vector validation and CI audit check permissions.
-- [ ] Native-window smoke for the new loading/confirmation/recovery/image paths.
-      Office/image Sections/Slides/Image reader smoke passed; broader controls remain.
-- [ ] Move remaining Review writes/bulk actions and Settings rescan off-thread.
-- [ ] Stronger interrupted-import/proposal recovery UI and cross-process catalog coordination.
-      Current import is not crash-atomic; cache rebuild may be needed after rollback.
-- [ ] Triage upstream unmaintained dependencies; audit still intentionally non-blocking.
-- [ ] Model/key process-command-line visibility and port reservation, renderer fallback.
+- [x] Native-window smoke for startup, WGPU/Glow, Settings/Index rescan, Search with
+      media thumbnails and Review recovery retry. Broader confirmation/dialog controls
+      remain covered by kittest rather than a native click-through.
+- [x] Move Review writes/bulk actions, Settings rescan and keyword-index rebuild to a
+      FIFO background vault worker; rescan preserves unchanged embeddings.
+- [x] Interrupted proposal recovery card/CLI and interrupted-import journal/CLI, plus
+      a cross-process catalog lock. Imports are recoverable, not power-loss atomic.
+- [x] Triage upstream unmaintained dependencies; document decisions and make the CI
+      vulnerability audit blocking. See `docs/DEPENDENCIES.md`.
+- [x] Model key via temporary file, `--port 0` with authenticated health, preserved
+      failure logs and a Glow renderer fallback.
 
 ## 3. Useful agent support, not mandatory import stages
 
@@ -82,16 +86,19 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
 - [ ] Check the corrected 4B reranker's runtime/template and quality before enabling it.
 - [x] Optional reviewed media descriptions for figure crops/page images/maps;
       drafts are model-labelled and reviewed separately, never replacing source
-      captions or table cells. External/human reviewed text is supported. GUI
-      media-description review remains open.
+      captions or table cells. External/human reviewed text is supported.
+- [ ] Add the Desktop Review tab for media descriptions; the CLI is still the
+      review path for those drafts.
 - [x] Benchmark Qwen3-VL 8B on nine real demo images; the prompt no longer uses
       unrelated page text, text-only crops are handled, and the remaining portrait
       pose/word-bank errors keep descriptions review-only.
 - [x] Add a conservative no-match gate for hybrid retrieval: when keyword finds
       nothing and the best dense similarity is below 0.35, return no candidates.
       Real demo negatives are now 2/2; keyword remains the default.
-- [ ] Calibrate/validate the hybrid gate on larger held-out and private material,
-      and expose a user/config threshold if needed.
+- [x] Calibrate the hybrid gate on a 20-question demo set (12 positive, 8 absent):
+      floors 0.30–0.45 kept negatives 8/8; 0.25 admitted one false positive. Keep 0.35.
+- [ ] Validate the hybrid gate on private held-out lesson material, and expose a
+      user/config threshold if needed.
 - [ ] Make semantic retrieval available consistently to the chosen consumer route.
       CLI supports hybrid; stdio MCP search currently remains keyword-based.
 

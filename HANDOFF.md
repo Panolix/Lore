@@ -118,6 +118,21 @@ and “not implemented” statements are not current instructions.
   still misreads the Louis XIV portrait's pose/crown. GUI media-description review
   remains open.
 
+### Reliability, recovery and startup
+
+- One FIFO vault-write worker handles Review approvals/edits, bulk review,
+  Settings rescan and keyword-index rebuild off the egui thread; stale events are
+  rejected and rescan preserves unchanged embeddings.
+- Interrupted proposals have a Review recovery card with Retry/Dismiss and
+  `lore proposals recover`; interrupted bundle imports have a journal and
+  `lore import-recover` plus `lore doctor` diagnostics. Catalog writers use a
+  cross-process lock.
+- Model startup writes a temporary key file instead of exposing the key on the
+  command line, asks llama-server for an ephemeral port, requires authenticated
+  health, preserves failure logs and falls back to Glow if WGPU fails.
+- Native smoke covered WGPU startup, Glow, Settings/Index rescan, Search with media
+  thumbnails and a real Review Retry (proposal approved, `book.json` updated).
+
 ### Supported uploads and honest gaps
 
 - Supported: PDF, DOCX, PPTX, PNG, JPEG, TIFF, BMP.
@@ -133,8 +148,8 @@ and “not implemented” statements are not current instructions.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **229 pass, 2 ignored** on Windows
-  (56 app, 13 CLI/MCP, 137 core, 22 extraction, 1 inference).
+- `cargo test --workspace --locked`: **247 pass, 2 ignored** on Windows
+  (63 app, 13 CLI/MCP, 144 core, 22 extraction, 5 inference).
 - Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.
@@ -169,18 +184,18 @@ and “not implemented” statements are not current instructions.
    multi-page exercises. Check correct pages/citations and whether the agent can
    actually inspect required visuals. Do not reprocess the real 252-page book merely
    to smoke-test a change.
-4. Decide the visual interpretation contract: vision-capable consumer, reviewed Lore
-   descriptions, or both. Current media delivery is not image understanding.
-5. Validate OCR choices on private material before promoting `rapidocr-torch` to the
-   universal default. On this machine the local vault already opts in.
-6. Decide embedding/reranking promotion from the private lesson set:
-   - embedding 4B is installed and a sensible baseline;
-   - 4B reranker is not downloaded and needs a gold-set comparison;
-   - 27B helper/vision is optional, not needed for core retrieval, and will consume
-     most of the 4090 VRAM.
-7. Remaining gaps: whole-slide/vector rendering, richer map/region crops, private
-   multi-material lesson validation, semantic MCP retrieval, and reliable exercise/
-   solution context. Tesseract 5.5.4/Rust 1.99.1 updates are maintenance, not blockers.
+4. Finish the visual contract: add the Desktop Review tab for media descriptions,
+   or explicitly rely on the external vision agent. Qwen3-VL 8B drafts remain
+   review-only.
+5. Decide the agent route: CLI hybrid is implemented; stdio MCP search is still
+   keyword-only. Either add hybrid to MCP or document keyword-only as the supported
+   path.
+6. Resolve the public-release blockers: PyMuPDF/AGPL decision, installer/sidecar
+   packaging, version/tag/release mechanics and platform validation. See
+   `docs/DEPENDENCIES.md` and `docs/LICENSING.md`.
+7. Remaining quality work: private OCR/hybrid calibration, whole-slide/vector
+   rendering and richer map/region crops. Do not add more enrichment before the
+   real lesson set is measured.
 
 ## Verify safely
 

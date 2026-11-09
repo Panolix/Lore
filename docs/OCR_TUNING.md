@@ -84,6 +84,34 @@ PPTX 161 chars/2 slides/1 unit; PNG 184 OCR chars/1 unit) and wrote:
 marker. A runtime marker is not a full model-quality claim; inspect it when
 tuning, especially after environment changes.
 
+## Forced-image comparison (9 November 2026)
+
+Text-layer PDFs mostly bypass OCR, so the same rendered page images were imported
+as PNGs into isolated vaults with `--ocr-engine` set explicitly. Inputs: a
+portrait/text page, a table worksheet, the Europe 1648 map, an English body-parts
+worksheet and an image-only Versailles painting. Each import used `--no-embed`.
+
+| Image | RapidOCR ONNX | RapidOCR Torch | Tesseract |
+|---|---:|---:|---:|
+| Portrait/text page | 5,136 chars | **5,143** | 5,142 |
+| Table worksheet | 1,788 | **1,910** | 1,895 |
+| Europe 1648 map | 446 | **454** | 214 |
+| Body-parts worksheet | 199 | 202 | **211** |
+| Versailles painting | 0 | 0 | 0 |
+
+Torch produced the highest text yield on the map and table page and was the only
+backend to recover the “Sweden” label there; all three recovered “Holy Roman
+Empire” and “Europe”. None invented text on the image-only painting. Wall time
+for the five image imports was roughly 10–11 s each with Torch, 10–14 s with ONNX
+and 10–14 s with Tesseract. A sampled peak for the map page was ~2.1 GiB Python
+working set with Torch and ~2.2 GiB with ONNX, so the CUDA path did not cost more
+memory in this small check.
+
+This supports keeping `rapidocr-torch` as the local vault choice and is not enough
+to change the universal `auto` default. The body-parts word bank is still only
+partly recovered by every backend, and table structure/word accuracy were not
+scored here. A larger private set remains required.
+
 ## What remains
 
 1. Run the same comparison on representative **private** pages: clean text,

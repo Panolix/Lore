@@ -24,6 +24,7 @@ original source or interprets a map without access to its visual content.
 - [`HANDOFF.md`](HANDOFF.md): current continuation; historical sessions are archived in `docs/history/`.
 - [`docs/MEDIA.md`](docs/MEDIA.md): original media delivery, source associations and consumer checks.
 - [`docs/OCR_TUNING.md`](docs/OCR_TUNING.md): Docling OCR backend choice, GPU measurements and limits.
+- [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md): dependency audit, unmaintained crates and release-sensitive licenses.
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
 
 ## Implemented in v0.2
@@ -52,6 +53,11 @@ original source or interprets a map without access to its visual content.
 - Optional reviewable tags, semantic candidates, captions, summaries and metadata proposals.
 - Background material/Review/Health inspection with explicit errors; bounded image
   decoding and a 64 MiB texture LRU. Health inspection does not implicitly write files.
+- One background vault-write worker for Review writes/bulk review, rescan and index
+  rebuild; interrupted proposals/imports have recovery paths and catalog writers
+  use a cross-process lock.
+- Model startup uses a temporary key file, an ephemeral authenticated port and a
+  Glow fallback if WGPU fails.
 - Safe remembered-vault recovery, bulk approval confirmation and individually
   reviewed embedding-only candidates. Journaled proposal decisions prevent blind reapplication.
 - Cross-book catalog, merge/undo and background synthesis, independent of core retrieval.
@@ -61,9 +67,9 @@ original source or interprets a map without access to its visual content.
   persistent application logs/panic records and OS-random model-server keys.
 
 **Still missing:** validated required-context/visual interpretation for real lesson tasks,
-whole-slide/vector rendering, realistic multi-material knowledge/exercise validation, and
-native smoke for the latest loading/recovery paths. Those are higher priority than
-more automatic synthesis or model tuning. Distribution/licensing remains open.
+the Desktop Review tab for media descriptions, whole-slide/vector rendering, realistic
+multi-material knowledge/exercise validation, and public-release licensing/packaging.
+MCP search is still keyword-only; CLI/desktop support hybrid retrieval.
 
 ## Requirements
 

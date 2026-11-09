@@ -48,6 +48,15 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Preserved failed/missing startup locations and recovery controls; local logs/panic hook.
 - Bulk approval confirmation with embedding-only exclusions; journaled proposal
   approval prevents a failed final decision write from allowing blind reapplication.
+- One FIFO background vault-write worker for Review approvals/edits, bulk review,
+  Settings rescan and keyword-index rebuild; stale events are rejected and the UI
+  stays responsive. Rescan preserves unchanged embeddings and reports partial work.
+- Interrupted proposal recovery card with Retry/Dismiss in the desktop Review screen
+  and `lore proposals recover`; interrupted import journal with `lore import-recover`
+  and startup diagnostics. Catalog/override writers use a cross-process lock.
+- Model startup uses a temporary key file instead of a command-line key, `--port 0`
+  with authenticated health discovery, preserved failure logs and a Glow renderer
+  fallback if WGPU initialization fails.
 - Bounded off-thread image previews, 64 MiB texture LRU and file/reload invalidation.
 - Pinned catalog weights/projectors, corrected sources/filenames, isolated projectors.
 - Portable bundles with complete checksums, nested files, curriculum definitions,
@@ -67,23 +76,26 @@ Embeddings retrieve similar text, not tags/summaries or visual interpretations.
 Automatic enrichment remains optional; visual understanding is required when the
 lesson task depends on a map/diagram, with its provider/interface still to be chosen.
 
-The OCR backend choice is implemented but its quality is only measured on synthetic
-English/German pages. Private scans, tables, glossaries, maps and full-route
-retrieval validation remain required before changing the `auto` default. Torch
-CUDA was ~2.4× faster warm on the synthetic fixture; see `OCR_TUNING.md`.
+The OCR backend choice is implemented and was measured on synthetic pages plus
+five forced-image demo pages (portrait/text, table, map, worksheet, painting).
+`rapidocr-torch` gave the best text yield/map labels; the image-only painting
+produced no invented text. Private scans, glossaries, table structure and full-
+route retrieval validation remain required before changing the `auto` default.
+See `OCR_TUNING.md`.
 
-Native smoke for the new worker/confirmation/recovery paths, full lesson-quality
-validation, and broader vision quality checks remain open.
-Review writes and Settings rescan still contain synchronous work. Imports are
-not power-loss atomic; derived cache/vector rebuild may be needed after rollback.
-Interrupted `applying` proposals need explicit inspection/recovery.
+Native smoke covered startup with WGPU, the Glow fallback, Settings/Index rescan,
+Search with media thumbnails, and the Review recovery retry (it applied the
+proposal and updated `book.json`). Broader native confirmation/dialog coverage
+still relies on kittest tests. The background worker keeps Review/rescan/index
+writes off the egui thread; imports are journaled and recoverable but still not
+power-loss atomic. Full private lesson-quality and broader vision validation remain open.
 
 ## Verification
 
 Verified locally on Rust **1.99.1**:
 
-- `cargo test --workspace --locked`: **229 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
-  137 core, 22 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- `cargo test --workspace --locked`: **247 pass, 2 ignored** on Windows (63 app, 13 CLI/MCP,
+  144 core, 22 extraction, 5 inference). Ignored GPU/scaling probes were not run here.
 - Python sidecar: **41 pass**.
 - Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
   through `LORE_TESSERACT`; 5.5.4 has no packaged Windows installer.
@@ -137,9 +149,15 @@ used; no real-vault OCR/vector rebuild, model selection or remembered settings c
 Real demo retrieval evaluation: 12 questions (10 positive, 2 absent-topic
 negatives). **Keyword:** recall@5/10 1.00/1.00, MRR 1.00, negatives 2/2.
 **Hybrid (4B):** recall@5/10 1.00/1.00, MRR 0.95, negatives 2/2 after the
-no-keyword dense-similarity gate. The gate is conservative (0.35) and applies
-only when keyword retrieval finds nothing; exact keyword hits are never suppressed.
-Keep keyword as the default; hybrid remains optional and model-specific.
+no-keyword dense-similarity gate.
+
+A second 20-question demo set (12 positive, 8 absent) was used to calibrate the
+gate. **Keyword:** recall@5/10 1.00/1.00, MRR 1.00, negatives 8/8. **Hybrid:**
+recall@5/10 1.00/1.00, MRR 0.96; floors **0.30–0.45** all kept negatives 8/8,
+while **0.25** admitted one false positive. The release gate stays **0.35**; it
+applies only when keyword retrieval finds nothing, so exact keyword hits are never
+suppressed. Keep keyword as the default; hybrid remains optional and model-specific.
+Private held-out calibration is still required.
 
 ## Earlier measurements (unchanged, not re-run here)
 
