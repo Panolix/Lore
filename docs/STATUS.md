@@ -29,6 +29,9 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   drafts are model-labelled in `media_descriptions.json`, approved separately,
   and never replace source captions/cells. Tables use extracted cells instead.
   External/human reviewed text can be supplied without downloading a local helper.
+- Official Qwen3-VL 8B vision fallback is catalogued, pinned to the official GGUF
+  revision/hashes and installed locally. It generated a real Ludwig XIV portrait
+  description in 4.6 s; the broader 27B/external comparison remains open.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.

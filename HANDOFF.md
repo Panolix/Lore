@@ -113,7 +113,8 @@ and “not implemented” statements are not current instructions.
   `media_descriptions.json` with model and source hash. Page images/maps require
   `--position`/`--id`; table cells are never replaced. An external vision agent or
   human can submit reviewed text with `media-review --text ... --ai` without a
-  local helper model. GUI media-description review remains open.
+  local helper model. The official Qwen3-VL 8B fallback is installed and produced
+  a real portrait description in 4.6 s; GUI media-description review remains open.
 
 ### Supported uploads and honest gaps
 

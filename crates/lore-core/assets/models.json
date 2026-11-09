@@ -117,6 +117,38 @@
       "notes": "Installed locally. On the full-book set hybrid + 0.6B rerank scored recall@5 0.94 / MRR 0.90, against recall@5 1.00 / MRR 0.94 for hybrid without rerank. Keep it opt-in until a verified 4B reranker is available."
     },
     {
+      "id": "qwen3vl-8b-instruct-q4",
+      "role": "helper_vision",
+      "label": "Qwen3-VL 8B",
+      "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+      "file": "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+      "revision": "f982a07559d4a2f6c8744d840bf6fccab30eea96",
+      "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2",
+      "source": "official",
+      "license": "Apache-2.0",
+      "languages": ["de", "en"],
+      "size_mb": 4795,
+      "mmproj": {
+        "file": "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+        "sha256": "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38",
+        "size_mb": 1105
+      },
+      "server": {
+        "ngl": 99,
+        "ctx": 16384,
+        "kv": "f16",
+        "parallel": 1,
+        "jinja": true,
+        "reasoning": "off"
+      },
+      "memory_mb": { "weights": 4800, "typical_total": 7000 },
+      "released": "2025-09",
+      "reviewed": "2026-11",
+      "status": "supported",
+      "measured": { "tokens_per_s": null, "gold_set": null },
+      "notes": "Official Qwen vision-language GGUF, already installed locally. Lighter local fallback for figure/map descriptions; compare against the 27B helper and external vision on real material before promotion. No MTP preset."
+    },
+    {
       "id": "qwen3.8-27b-ud-q4-xl",
       "role": "helper_vision",
       "label": "Qwen3.8 27B",
