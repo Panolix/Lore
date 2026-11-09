@@ -13,6 +13,8 @@ Old phase checklists are archived in `history/` rather than mixed with current w
 - [x] Curriculum/node material filters and taxonomy lookup in GUI/CLI/MCP.
 - [x] GUI subject/grade/type filters for a mixed teaching library, intersected
       with curriculum membership before keyword/dense ranking and limits.
+- [x] Library virtual subject/grade categories (metadata-based, no physical path),
+      Add pre-filled from the selected category and category-scoped bundle export.
 - [x] Native DOCX, PPTX and single-image ingestion through Docling, including
       source preservation, typed citations, GUI picker/drop and native sample checks.
 - [x] Preserve source block/native figure refs through caches and bundles; expose
@@ -31,11 +33,13 @@ Old phase checklists are archived in `history/` rather than mixed with current w
       select for the lesson → correct printed/scan/material citation.
 - [ ] Decide the visual interpretation contract: consuming vision-capable agent,
       Lore-provided reviewed descriptions, or both. Text embeddings alone do not cover maps.
-- [ ] Quality-first hardware tuning: the existing Docling environment has CUDA
-      PyTorch but CPU-only ONNX Runtime providers. Compare a compatible GPU OCR
-      route on fixed English/German text, tables, maps and photos; verify provider
-      placement, accuracy, throughput and peak memory before changing defaults.
-      Make the isolated Docling environment persistent (currently temp-only).
+- [x] Add opt-in Docling OCR selection (`auto|rapidocr|rapidocr-torch|tesseract`),
+      runtime metadata and a synthetic CPU/GPU comparison; default remains `auto`.
+      See `docs/OCR_TUNING.md`; Torch CUDA was ~2.4× faster warm on synthetic pages.
+- [ ] Validate OCR engine/language choices on private clean text, tables, glossaries,
+      maps and photos, including the full layout/table route and retrieval quality.
+      Verify accuracy, throughput and peak memory before changing any default.
+- [ ] Make the isolated Docling environment persistent/discoverable (currently temp-only).
 
 The current full-book section-label score is a baseline, not proof of this full workflow.
 

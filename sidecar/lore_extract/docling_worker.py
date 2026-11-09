@@ -37,6 +37,115 @@ SKIP_LABELS = {
 
 HEADING_LABELS = {"section_header", "title"}
 
+# Tesseract language codes used by Lore map to PP-OCR recognizers. RapidOCR
+# accepts one recognizer per run; the `latin` script model is the best fit for
+# mixed German/English material on ONNX Runtime. Torch uses its PP-OCRv4/v6
+# language model instead (the `latin` Torch checkpoint is an older generation).
+TESSERACT_TO_PPOCR = {
+    "deu": "de",
+    "ger": "de",
+    "eng": "en",
+    "fra": "fr",
+    "fre": "fr",
+    "spa": "es",
+    "ita": "it",
+    "nld": "nl",
+    "dut": "nl",
+    "por": "pt",
+    "pol": "pl",
+    "swe": "sv",
+    "dan": "da",
+    "nor": "no",
+    "fin": "fi",
+    "ces": "cs",
+    "cze": "cs",
+    "slk": "sk",
+    "slo": "sk",
+    "slv": "sl",
+    "hrv": "hr",
+    "ron": "ro",
+    "rum": "ro",
+    "hun": "hu",
+    "tur": "tr",
+    "cat": "ca",
+    "glg": "gl",
+    "eus": "eu",
+    "baq": "eu",
+    "isl": "is",
+    "ice": "is",
+    "mlt": "mt",
+    "cym": "cy",
+    "wel": "cy",
+    "gle": "ga",
+    "roh": "rm",
+    "lat": "la",
+    "sqi": "sq",
+    "alb": "sq",
+    "rus": "cyrillic",
+    "ukr": "cyrillic",
+    "bul": "cyrillic",
+    "srp": "cyrillic",
+}
+LATIN_PPOCR = {
+    "af", "az", "bs", "ca", "cs", "cy", "da", "de", "en", "es", "et", "eu",
+    "fi", "fil", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la",
+    "lb", "lt", "lv", "mi", "ms", "mt", "nl", "no", "oc", "pl", "pt", "qu",
+    "rm", "ro", "sk", "sl", "sq", "sr-Latn", "sv", "sw", "tr", "uz", "vi",
+}
+SKIP_OCR_LANGUAGES = {"osd", "equ", "snum", "auto", ""}
+
+
+def rapidocr_languages(value: str, backend: str) -> list[str]:
+    """Translate a Tesseract-style language hint to RapidOCR's one-language API.
+
+    RapidOCR ignores everything after the first language. For mixed Latin-script
+    material, ONNX Runtime can use its `latin` script recognizer; Torch keeps the
+    first language's PP-OCRv4/v6 recognizer. This affects recognition quality and
+    must be validated on real material before changing defaults.
+    """
+    codes = []
+    for part in str(value or "").replace("+", " ").split():
+        code = part.strip()
+        if code.lower() in SKIP_OCR_LANGUAGES:
+            continue
+        code = TESSERACT_TO_PPOCR.get(code.lower(), code)
+        if code and code not in codes:
+            codes.append(code)
+    if not codes:
+        return ["ch"]
+    if len(codes) > 1:
+        if backend == "onnxruntime" and all(code in LATIN_PPOCR for code in codes):
+            return ["latin"]
+        return [codes[0]]
+    return codes
+
+
+def ocr_runtime(args) -> str:
+    """Best-effort report of the backend/device requested for OCR.
+
+    This is verification metadata, not a second probe of model quality. For
+    `auto`, Docling chooses the engine internally; explicit RapidOCR choices
+    report the actual accelerator availability without running a model.
+    """
+    engine = getattr(args, "ocr_engine", "auto")
+    if engine == "auto":
+        return "docling-auto"
+    if engine == "tesseract":
+        return "tesseract"
+    device = getattr(args, "device", "auto")
+    try:
+        if engine == "rapidocr-torch":
+            import torch
+
+            return "torch-cuda" if device != "cpu" and torch.cuda.is_available() else "torch-cpu"
+        import onnxruntime
+
+        has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+        return "onnxruntime-cuda" if device != "cpu" and has_cuda else "onnxruntime-cpu"
+    except Exception:  # noqa: BLE001 - metadata must not break extraction
+        return engine
+
+
 
 def docling_version() -> str:
     try:
@@ -102,6 +211,15 @@ def build_converter(args):
             lang=[part for part in args.ocr_language.split("+") if part],
             tesseract_cmd=args.tesseract,
             path=args.tessdata,
+        )
+    elif args.ocr and args.ocr_engine in {"rapidocr", "rapidocr-torch"}:
+        from docling.datamodel.pipeline_options import RapidOcrOptions
+
+        backend = "torch" if args.ocr_engine == "rapidocr-torch" else "onnxruntime"
+        pipeline.ocr_options = RapidOcrOptions(
+            backend=backend,
+            lang=rapidocr_languages(args.ocr_language, backend),
+            print_verbose=False,
         )
 
     return DocumentConverter(
@@ -201,6 +319,9 @@ def convert(args) -> dict:
     return {
         "tool": f"docling {docling_version()}",
         "pages": sorted(pages, key=lambda page: page["page"]),
+        "ocr_engine": getattr(args, "ocr_engine", "auto"),
+        "ocr_device": getattr(args, "device", "auto"),
+        "ocr_runtime": ocr_runtime(args),
     }
 
 
@@ -333,6 +454,8 @@ def convert_material(args) -> dict:
     print(f"lore-progress {len(pages)} {len(pages)}",file=sys.stderr,flush=True)
     return {"tool":f"docling {docling_version()}","source_format":source_format,
         "location_kind":{"docx":"section","pptx":"slide","image":"image"}[source_format],
+        "ocr_engine":getattr(args,"ocr_engine","auto"),"ocr_device":getattr(args,"device","auto"),
+        "ocr_runtime":ocr_runtime(args),
         "pages":pages,"figures":figures,"rendered":rendered}
 
 
@@ -351,7 +474,10 @@ def main(argv: list[str] | None = None) -> int:
         "--ocr", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument(
-        "--ocr-engine", default="auto", choices=["auto", "tesseract"]
+        "--ocr-engine",
+        default="auto",
+        choices=["auto", "rapidocr", "rapidocr-torch", "tesseract"],
+        help="OCR engine inside Docling; auto keeps Docling's own default",
     )
     parser.add_argument("--ocr-language", default="deu+eng")
     parser.add_argument("--tesseract", default="tesseract")

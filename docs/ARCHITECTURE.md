@@ -323,7 +323,10 @@ events, keeping the 180-second watchdog fed during a long book. The interpreter
 is `LORE_DOCLING_PYTHON` when set, otherwise the sidecar's own Python.
 Docling blocks keep their labels (`section_header` becomes a heading, `table`
 stays a table), and long Markdown tables are compacted and split into
-header-repeating row groups before `blocks.jsonl` is written.
+header-repeating row groups before `blocks.jsonl` is written. The optional
+`docling_ocr` choice selects Docling's automatic OCR, explicit RapidOCR
+(ONNX/Torch) or Tesseract; `meta.json` records the requested engine/device and a
+best-effort `ocr_runtime` marker for tuning.
 
 ## MCP
 

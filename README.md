@@ -23,6 +23,8 @@ original source or interprets a map without access to its visual content.
 - [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md): the single active backlog.
 - [`HANDOFF.md`](HANDOFF.md): current continuation; historical sessions are archived in `docs/history/`.
 - [`docs/MEDIA.md`](docs/MEDIA.md): original media delivery, source associations and consumer checks.
+- [`docs/OCR_TUNING.md`](docs/OCR_TUNING.md): Docling OCR backend choice, GPU measurements and limits.
+- [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
 
 ## Implemented in v0.2
 
@@ -37,9 +39,14 @@ original source or interprets a map without access to its visual content.
   corrections and vector text hashes prevent silently using stale embeddings.
 - Source block/caption/position media associations for all passage kinds; independent
   graphic-only discovery, full table Markdown/cells and original image bytes via CLI/MCP.
+- Opt-in Docling OCR backend selection with GUI/CLI/config control and runtime metadata;
+  CUDA Torch is measured faster on synthetic pages, while `auto` remains the default
+  until private-material quality validation.
 - Keyword/hybrid retrieval; background warm model router and optional reranking.
 - GUI subject/grade/material-type filters, approved curriculum/node filters and
   CLI/MCP taxonomy lookup. Filters apply before ranking/limits.
+- Library virtual subject/grade categories for folder-like browsing, Add prefill
+  and category-scoped bundle export or agent queries.
 - Optional reviewable tags, semantic candidates, captions, summaries and metadata proposals.
 - Background material/Review/Health inspection with explicit errors; bounded image
   decoding and a 64 MiB texture LRU. Health inspection does not implicitly write files.
@@ -68,8 +75,11 @@ more automatic synthesis or model tuning. Distribution/licensing remains open.
 | Workstation | Ryzen 7 7800X3D, 32 GB RAM, RTX 4090 24 GB; quality-first CPU/GPU placement and model choices |
 
 The sidecar is discovered automatically. `LORE_PYTHON` overrides its interpreter;
-`LORE_DOCLING_PYTHON` selects an isolated Docling environment. `lore doctor` checks
-sidecar/OCR/models. Windows is the primary tested machine; Linux/macOS builds
+`LORE_DOCLING_PYTHON` selects an isolated Docling environment. The install script's
+default folder (`%LOCALAPPDATA%\Lore\docling-venv` on Windows) is discovered
+automatically, so a permanent setup needs no environment variable. `lore doctor`
+checks sidecar/OCR/models.
+ Windows is the primary tested machine; Linux/macOS builds
 exist but broader native/platform packaging validation is still open.
 
 On Ubuntu/Debian the desktop build needs X11/Wayland/GL headers, e.g.:
@@ -119,6 +129,7 @@ from the material menu, or use `lore add <pdf> --force --extractor docling`.
 # <vault>/lore.toml
 extractor = "auto"
 docling_device = "auto"
+docling_ocr = "auto"   # auto | rapidocr | rapidocr-torch | tesseract
 ```
 
 Earlier layout/retrieval trade-offs: [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
@@ -131,12 +142,20 @@ CLI JSON is a simple local interface; MCP is optional:
 
 ```bash
 lore --vault ./vault search "passive voice" --book <slug> --json
+lore --vault ./vault search "passive voice" --subject English --grade 7 --json
 lore --vault ./vault unit <chunk_id> --json
 lore --vault ./vault exercise <book> <label> --json
 lore --vault ./vault media <book> --json
 lore --vault ./vault media <book> --id <media_id> --json
 lore --vault ./vault page <book> 78 --printed --json
 lore --vault ./vault serve
+```
+
+Export only one subject/grade for an agent:
+
+```bash
+lore --vault ./vault export ./english-7 --subject English --grade 7 \
+  --include-images --include-source --for opencode
 ```
 
 MCP search accepts subject/grade/material-type filters, for example:

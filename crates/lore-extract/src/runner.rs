@@ -49,8 +49,11 @@ pub struct ExtractOptions {
     pub device: String,
     /// Docling TableFormer mode: `accurate` or `fast`.
     pub table_mode: String,
-    /// OCR engine inside Docling: `auto` keeps Docling's own choice.
+    /// OCR engine inside Docling: `auto`, `rapidocr`, `rapidocr-torch` or
+    /// `tesseract`.
     pub docling_ocr: String,
+    /// Tesseract-style OCR language hint, for example `deu+eng`.
+    pub ocr_language: String,
 }
 
 impl Default for ExtractOptions {
@@ -68,6 +71,7 @@ impl Default for ExtractOptions {
             device: "auto".to_string(),
             table_mode: "accurate".to_string(),
             docling_ocr: "auto".to_string(),
+            ocr_language: "deu+eng".to_string(),
         }
     }
 }
@@ -227,6 +231,8 @@ impl Sidecar {
             .arg(&opts.table_mode)
             .arg("--ocr-engine")
             .arg(&opts.docling_ocr)
+            .arg("--ocr-language")
+            .arg(&opts.ocr_language)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

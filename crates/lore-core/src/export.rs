@@ -1102,6 +1102,39 @@ mod tests {
     }
 
     #[test]
+    fn export_subject_and_grade_select_only_the_category_and_a_book_override_wins() {
+        let store = Store::open_in_memory().unwrap();
+        let mut english7 = sample_book();
+        english7.slug = "english7".into();
+        english7.title = "English 7".into();
+        english7.subject = "English".into();
+        english7.grade = Some(7);
+        let mut english8 = english7.clone();
+        english8.slug = "english8".into();
+        english8.title = "English 8".into();
+        english8.grade = Some(8);
+        let mut history7 = english7.clone();
+        history7.slug = "history7".into();
+        history7.title = "History 7".into();
+        history7.subject = "History".into();
+        for book in [&english7, &english8, &history7] {
+            store.upsert_book(book).unwrap();
+        }
+
+        let mut options = ExportOptions::new(std::env::temp_dir());
+        options.subject = Some("English".into());
+        options.grade = Some(7);
+        let selected = select_books(&store, &options).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].slug, "english7");
+
+        options.book = Some("english8".into());
+        let selected = select_books(&store, &options).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].slug, "english8");
+    }
+
+    #[test]
     fn bundle_roundtrip_keeps_units_tags_and_extractor() {
         let base = std::env::temp_dir().join(format!("lore-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

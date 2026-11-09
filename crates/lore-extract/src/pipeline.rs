@@ -31,7 +31,12 @@ pub struct IngestRequest {
     pub extractor: Option<String>,
     pub docling_device: String,
     pub docling_table_mode: String,
+    /// OCR engine inside Docling: `auto`, `rapidocr`, `rapidocr-torch` or
+    /// `tesseract`.
     pub docling_ocr: String,
+    /// Explicit OCR language hint (Tesseract-style, e.g. `deu+eng`). Empty
+    /// derives it from the material language.
+    pub ocr_language: Option<String>,
     /// Re-extract a finished book in place instead of returning the existing id.
     pub force: bool,
 }
@@ -57,6 +62,7 @@ impl IngestRequest {
             docling_device: "auto".to_string(),
             docling_table_mode: "accurate".to_string(),
             docling_ocr: "auto".to_string(),
+            ocr_language: None,
             force: false,
         }
     }
@@ -104,6 +110,13 @@ pub fn ingest(
         return Err(CoreError::msg(format!(
             "Material not found: {}",
             request.source.display()
+        )));
+    }
+    if !lore_core::config::is_valid_docling_ocr(&request.docling_ocr) {
+        return Err(CoreError::msg(format!(
+            "unknown Docling OCR engine '{}'; expected {}",
+            request.docling_ocr,
+            lore_core::config::DOCLING_OCR_ENGINES.join(", ")
         )));
     }
 
@@ -280,6 +293,10 @@ pub fn ingest(
         device: request.docling_device.clone(),
         table_mode: request.docling_table_mode.clone(),
         docling_ocr: request.docling_ocr.clone(),
+        ocr_language: request
+            .ocr_language
+            .clone()
+            .unwrap_or_else(|| default_ocr_language(&language)),
     };
 
     let mut process = match sidecar.spawn_extract(&source, &book_dir, &options) {
@@ -910,6 +927,16 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
+/// Tesseract-style language hint for the sidecar. English/German books use the
+/// matching pack; auto/other material keeps the bilingual default.
+fn default_ocr_language(language: &str) -> String {
+    match language.trim().to_lowercase().as_str() {
+        "de" | "ger" | "deu" => "deu".to_string(),
+        "en" | "eng" => "eng".to_string(),
+        _ => "deu+eng".to_string(),
+    }
+}
+
 /// Cheap language guess from the extracted text: German function words plus
 /// umlauts against English function words. Good enough for the two languages
 /// the fixture library uses; an explicit language is never overridden.
@@ -1227,6 +1254,14 @@ mod tests {
             "en"
         );
         assert!(detect_language("12345").is_empty());
+    }
+
+    #[test]
+    fn ocr_language_follows_material_language() {
+        assert_eq!(default_ocr_language("de"), "deu");
+        assert_eq!(default_ocr_language("en"), "eng");
+        assert_eq!(default_ocr_language("auto"), "deu+eng");
+        assert_eq!(default_ocr_language("fr"), "deu+eng");
     }
 
     #[test]

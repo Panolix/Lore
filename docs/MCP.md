@@ -5,6 +5,7 @@ MCP is optional. The same read-only data is available from the CLI with
 
 ```bash
 lore --vault ./vault search "query" --json
+lore --vault ./vault search "passive voice" --subject English --grade 7 --json
 lore --vault ./vault unit <chunk_id> --json
 lore --vault ./vault page <book> <page> --printed --json
 lore --vault ./vault outline <book> --json
@@ -13,6 +14,10 @@ lore --vault ./vault media <book> --json
 lore --vault ./vault media <book> --id <media_id> --json
 lore --vault ./vault topics --json
 ```
+
+Use `--subject`, `--grade` and `--material-type` to keep an agent inside one
+category. `lore export <folder> --subject English --grade 7` writes a bundle
+containing only that category.
 
 Use MCP when a client prefers tools and resources. Lore exposes the vault over
 the Model Context Protocol, read-only, on stdio. Any MCP client can use it:

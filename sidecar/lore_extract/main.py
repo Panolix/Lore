@@ -368,6 +368,9 @@ class ExtractRun:
     rendered: int = 0
     ocr_pages: int = 0
     ocr_backend: str | None = None
+    ocr_engine: str = "auto"
+    ocr_device: str = "auto"
+    ocr_runtime: str | None = None
     ocr_language: str = "deu+eng"
     ocr_language_available: bool = True
     ocr_tessdata: Path | None = None
@@ -1162,6 +1165,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             rendered=rendered,
             ocr_pages=ocr_pages,
             ocr_backend="tesseract" if ocr_pages else None,
+            ocr_engine="tesseract",
+            ocr_device="cpu",
+            ocr_runtime="tesseract" if ocr_pages else None,
             ocr_language=ocr_language,
             ocr_language_available=ocr_language_available,
             ocr_tessdata=ocr_tessdata,
@@ -1399,6 +1405,9 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 if fallback_pages
                 else ("docling" if ocr_pages else None)
             ),
+            ocr_engine=payload.get("ocr_engine", args.ocr_engine),
+            ocr_device=payload.get("ocr_device", args.device),
+            ocr_runtime=payload.get("ocr_runtime"),
             ocr_language=ocr_language,
             ocr_language_available=ocr_language == args.ocr_language,
             ocr_tessdata=tessdata,
@@ -1441,6 +1450,8 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
         first_page=pages[0]["page"],last_page=pages[-1]["page"],pages=pages,rendered=payload["rendered"],
         ocr_pages=len(pages) if payload["source_format"]=="image" else 0,
         ocr_backend="docling" if payload["source_format"]=="image" else None,
+        ocr_engine=payload.get("ocr_engine", args.ocr_engine),ocr_device=payload.get("ocr_device", args.device),
+        ocr_runtime=payload.get("ocr_runtime"),
         source_format=payload["source_format"],location_kind=payload["location_kind"],figures_override=payload["figures"]))
 
 
@@ -1629,6 +1640,9 @@ def _finalize(run: ExtractRun) -> int:
         "needs_ocr": needs_ocr,
         "ocr_pages": run.ocr_pages,
         "ocr_backend": run.ocr_backend,
+        "ocr_engine": run.ocr_engine,
+        "ocr_device": run.ocr_device,
+        "ocr_runtime": run.ocr_runtime,
         "figures": figures,
         "body_size": round(float(body_size), 1),
         "source": pdf.name,
@@ -1800,7 +1814,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument(
         "--ocr-engine",
         default="auto",
-        choices=["auto", "tesseract"],
+        choices=["auto", "rapidocr", "rapidocr-torch", "tesseract"],
         help="OCR engine inside Docling; auto keeps Docling's own default",
     )
     extract.add_argument(

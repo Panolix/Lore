@@ -164,6 +164,58 @@ impl LoreApp {
                                                 );
 
                                                 ui.add_space(14.0);
+                                                let ocr_label = |value: &str| match value {
+                                                    "rapidocr" => "RapidOCR (ONNX)",
+                                                    "rapidocr-torch" => "RapidOCR (CUDA Torch)",
+                                                    "tesseract" => "Tesseract",
+                                                    _ => "Auto (Docling default)",
+                                                };
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Docling OCR")
+                                                            .size(theme::FONT_BODY),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            egui::ComboBox::from_id_salt(
+                                                                "vault-docling-ocr",
+                                                            )
+                                                            .selected_text(ocr_label(
+                                                                &self.vault_config.docling_ocr,
+                                                            ))
+                                                            .show_ui(ui, |ui| {
+                                                                for value in
+                                                                    lore_core::config::DOCLING_OCR_ENGINES
+                                                                {
+                                                                    if ui
+                                                                        .selectable_value(
+                                                                            &mut self
+                                                                                .vault_config
+                                                                                .docling_ocr,
+                                                                            value.to_string(),
+                                                                            ocr_label(value),
+                                                                        )
+                                                                        .changed()
+                                                                    {
+                                                                        dirty = true;
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                    );
+                                                });
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Auto keeps Docling's current choice. CUDA Torch uses the RTX 4090 \
+                                                         when the extraction device resolves to CUDA; validate OCR quality \
+                                                         on your own English/German material before making it the default.",
+                                                    )
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+
+                                                ui.add_space(14.0);
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         RichText::new("Page image DPI")

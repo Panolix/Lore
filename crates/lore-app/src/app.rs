@@ -497,6 +497,9 @@ pub struct LoreApp {
     pub(crate) sort_by: SortBy,
     pub(crate) settings_section: SettingsSection,
     pub(crate) filter: String,
+    /// Virtual library folders derived from material metadata, not disk paths.
+    pub(crate) library_subject: Option<String>,
+    pub(crate) library_grade: Option<u8>,
     pub(crate) jobs: Vec<JobView>,
     pub(crate) next_run: u64,
 
@@ -522,6 +525,8 @@ pub struct LoreApp {
     pub(crate) export_source: bool,
     pub(crate) export_target: usize,
     pub(crate) export_book: Option<String>,
+    pub(crate) export_subject: Option<String>,
+    pub(crate) export_grade: Option<u8>,
     pub(crate) upload_open: bool,
     pub(crate) upload_subject: String,
     pub(crate) upload_grade: String,
@@ -641,6 +646,8 @@ impl LoreApp {
             sort_by: SortBy::Recent,
             settings_section: SettingsSection::Vault,
             filter: String::new(),
+            library_subject: None,
+            library_grade: None,
             jobs: Vec::new(),
             next_run: 1,
             search: SearchState::default(),
@@ -663,6 +670,8 @@ impl LoreApp {
             export_source: false,
             export_target: 0,
             export_book: None,
+            export_subject: None,
+            export_grade: None,
             upload_open: false,
             upload_subject: String::new(),
             upload_grade: String::new(),
@@ -1379,6 +1388,7 @@ impl LoreApp {
         request.figures = self.vault_config.figures;
         // The pipeline resolves the saved book override before the vault default.
         request.docling_device = self.vault_config.docling_device.clone();
+        request.docling_ocr = self.vault_config.docling_ocr.clone();
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
         request.force = force;
@@ -1789,6 +1799,8 @@ impl LoreApp {
                     self.search.grade = None;
                     self.search.material_type = None;
                     self.search.curriculum = None;
+                    self.library_subject = None;
+                    self.library_grade = None;
                     self.catalog_worker.reset();
                     self.catalog_work = CatalogState::default();
                     self.catalog = None;
@@ -3180,6 +3192,26 @@ impl LoreApp {
         let mut run = false;
         let mut cancel = false;
         let books: Vec<String> = self.books.iter().map(|book| book.slug.clone()).collect();
+        let mut subjects: Vec<String> = self
+            .books
+            .iter()
+            .map(|book| book.subject.clone())
+            .filter(|subject| !subject.trim().is_empty())
+            .collect();
+        subjects.sort_by_key(|subject| subject.to_lowercase());
+        subjects.dedup();
+        let mut grades: Vec<u8> = self
+            .books
+            .iter()
+            .filter(|book| {
+                self.export_subject
+                    .as_deref()
+                    .is_none_or(|subject| book.subject == subject)
+            })
+            .filter_map(|book| book.grade)
+            .collect();
+        grades.sort_unstable();
+        grades.dedup();
 
         egui::Window::new("Export bundle")
             .open(&mut open)
@@ -3234,10 +3266,77 @@ impl LoreApp {
                                     .clicked()
                                 {
                                     self.export_book = Some(slug.clone());
+                                    self.export_subject = None;
+                                    self.export_grade = None;
                                 }
                             }
                         });
                 });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Category").size(theme::FONT_SMALL));
+                    egui::ComboBox::from_id_salt("export-subject")
+                        .selected_text(
+                            self.export_subject
+                                .as_deref()
+                                .unwrap_or("All subjects"),
+                        )
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.export_subject.is_none(), "All subjects")
+                                .clicked()
+                            {
+                                self.export_subject = None;
+                                self.export_grade = None;
+                                self.export_book = None;
+                            }
+                            for subject in &subjects {
+                                if ui
+                                    .selectable_label(
+                                        self.export_subject.as_deref() == Some(subject),
+                                        subject,
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_subject = Some(subject.clone());
+                                    self.export_grade = None;
+                                    self.export_book = None;
+                                }
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("export-grade")
+                        .selected_text(
+                            self.export_grade
+                                .map(|grade| format!("Grade {grade}"))
+                                .unwrap_or_else(|| "All grades".to_string()),
+                        )
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.export_grade.is_none(), "All grades")
+                                .clicked()
+                            {
+                                self.export_grade = None;
+                                self.export_book = None;
+                            }
+                            for grade in &grades {
+                                if ui
+                                    .selectable_label(self.export_grade == Some(*grade), format!("Grade {grade}"))
+                                    .clicked()
+                                {
+                                    self.export_grade = Some(*grade);
+                                    self.export_book = None;
+                                }
+                            }
+                        });
+                });
+                ui.label(
+                    RichText::new(
+                        "A category exports only its materials. A selected book overrides the category.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+                );
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -3303,6 +3402,8 @@ impl LoreApp {
     fn start_export(&mut self, dir: PathBuf) {
         let mut options = ExportOptions::new(dir);
         options.book = self.export_book.clone();
+        options.subject = self.export_subject.clone();
+        options.grade = self.export_grade;
         options.exclude_ai = self.export_exclude_ai;
         options.include_images = self.export_images;
         options.include_embeddings = self.export_embeddings;

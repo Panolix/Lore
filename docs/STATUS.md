@@ -18,10 +18,15 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Independent graphic-only media discovery; full table Markdown/cells and actual
   original-resolution image bytes through CLI JSON and native MCP image blocks.
   Explicit association types, pagination, bounded responses and missing-media errors.
++- Opt-in Docling OCR engine choice (`auto`, `rapidocr`, `rapidocr-torch`,
+  `tesseract`) in config/CLI/GUI, with language-aware RapidOCR selection and
+  recorded requested engine/device/runtime in `meta.json`. Default stays `auto`.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
   Subtrees include descendants; unreviewed candidates are not material membership.
+- Library virtual subject/grade categories for folder-like browsing and upload
+  prefill; category-scoped export and agent filters avoid sending all grades.
 - Reviewable tags/semantic candidates, metadata proposals, captions and summaries;
   compact page reader, background catalog and merge/undo.
 - Background material, Review and Health inspection with corrupt-file warnings;
@@ -48,6 +53,11 @@ Embeddings retrieve similar text, not tags/summaries or visual interpretations.
 Automatic enrichment remains optional; visual understanding is required when the
 lesson task depends on a map/diagram, with its provider/interface still to be chosen.
 
+The OCR backend choice is implemented but its quality is only measured on synthetic
+English/German pages. Private scans, tables, glossaries, maps and full-route
+retrieval validation remain required before changing the `auto` default. Torch
+CUDA was ~2.4× faster warm on the synthetic fixture; see `OCR_TUNING.md`.
+
 Native smoke for the new worker/confirmation/recovery paths, full lesson-quality
 validation, and corrected model runtime/vision quality checks remain open.
 Review writes and Settings rescan still contain synchronous work. Imports are
@@ -58,9 +68,9 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.94.1**:
 
-- `cargo test --workspace --locked`: **216 pass, 2 ignored** on Windows (54 app, 11 CLI/MCP,
-  131 core, 19 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
-- Python sidecar: **35 pass**.
+- `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
+  133 core, 20 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- Python sidecar: **40 pass**.
 - Locked workspace clippy/all targets with `-D warnings`: pass.
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
@@ -83,9 +93,12 @@ the originals; reads preserve master files. See `MEDIA.md` and the current hando
 
 Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.149.0,
 docling-core 2.106.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
-ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. Layout can use the GPU;
-RapidOCR recognition remains CPU-side. The existing Docling venv is temporary
-and requires an explicit interpreter setting. See `MODELS.md` for tuning targets.
+ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. The default OCR route is
+still CPU-side. The opt-in `rapidocr-torch` route used CUDA end-to-end on synthetic
+DOCX/PPTX/PNG samples and recorded `ocr_runtime: torch-cuda`. Warm synthetic dense
+pages were ~0.72 s/page vs ~1.73 s/page for ONNX, with ~602 MiB peak VRAM. No
+default changed; private quality validation remains. The existing Docling venv is
+temporary and requires an explicit interpreter setting. See `OCR_TUNING.md`.
 
 Native checks used existing models/cache in offline mode. No real-vault OCR/vector
 rebuild, model selection or remembered settings changed. Synthetic checks do not

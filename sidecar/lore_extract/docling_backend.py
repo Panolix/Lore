@@ -30,12 +30,33 @@ def sidecar_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def default_python_candidates() -> list[Path]:
+    """Stable Docling environment locations created by the install script.
+
+    The environment is deliberately separate from Lore's sidecar interpreter
+    because Docling pulls in PyTorch and model runtimes. `%TEMP%` is not a stable
+    installation location; the default installer target is used here.
+    """
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        return [Path(local) / "Lore" / "docling-venv" / "Scripts" / "python.exe"] if local else []
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Application Support" / "Lore" / "docling-venv" / "bin" / "python"]
+    data = os.environ.get("XDG_DATA_HOME")
+    return [(Path(data) if data else Path.home() / ".local" / "share") / "lore" / "docling-venv" / "bin" / "python"]
+
+
 def external_python() -> str | None:
     value = os.environ.get("LORE_DOCLING_PYTHON")
-    if not value:
-        return None
-    path = Path(value).expanduser()
-    return str(path) if path.is_file() else None
+    if value:
+        # An explicitly configured but missing interpreter is an error, not a
+        # reason to silently use a different environment.
+        path = Path(value).expanduser()
+        return str(path) if path.is_file() else None
+    for path in default_python_candidates():
+        if path.is_file():
+            return str(path)
+    return None
 
 
 def interpreter() -> str:

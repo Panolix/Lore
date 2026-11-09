@@ -54,12 +54,16 @@ class MaterialTests(unittest.TestCase):
                 out = Path(folder)/"out"
                 args = build_parser().parse_args(["extract","--source",str(source),"--out",str(out),"--no-figures"])
                 payload = {"tool":"fake Docling","source_format":suffix if suffix!="png" else "image","location_kind":kind,"figures":[],"rendered":0,
+                    "ocr_engine":"rapidocr-torch","ocr_device":"cuda","ocr_runtime":"torch-cuda",
                     "pages":[{"page":1,"width":0.0,"height":0.0,"source_refs":["#/texts/0"],"blocks":[{"text":"Rewrite these original sentences in the passive voice.","bbox":[0,0,0,0],"table":False,"heading":False,"level":0,"source_ref":"#/texts/0"}]}]}
                 with mock.patch.object(docling_backend,"available",return_value=True),mock.patch.object(docling_backend,"version",return_value="test"),mock.patch.object(docling_backend,"collect",return_value=payload),mock.patch("lore_extract.main.load_pymupdf") as pdf,contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cmd_extract(args),0)
                     pdf.assert_not_called()
                 meta = json.loads((out/"meta.json").read_text(encoding="utf-8"))
                 self.assertEqual(meta["location_kind"],kind)
+                self.assertEqual(meta["ocr_engine"],"rapidocr-torch")
+                self.assertEqual(meta["ocr_device"],"cuda")
+                self.assertEqual(meta["ocr_runtime"],"torch-cuda")
                 self.assertIsNone(meta["page_labels"][0]["printed_page"])
                 record = json.loads((out/"blocks.jsonl").read_text(encoding="utf-8").strip())
                 self.assertEqual(record["source_ref"],"#/texts/0")

@@ -1,6 +1,9 @@
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -98,6 +101,32 @@ class TableLayoutTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
+    def test_rapidocr_languages_use_a_multilingual_model_for_mixed_latin_text(self):
+        self.assertEqual(docling_worker.rapidocr_languages("deu+eng", "onnxruntime"), ["latin"])
+        self.assertEqual(docling_worker.rapidocr_languages("eng", "onnxruntime"), ["en"])
+        self.assertEqual(docling_worker.rapidocr_languages("deu+eng", "torch"), ["de"])
+        self.assertEqual(docling_worker.rapidocr_languages("eng", "torch"), ["en"])
+        self.assertEqual(docling_worker.rapidocr_languages("", "onnxruntime"), ["ch"])
+        self.assertEqual(docling_worker.rapidocr_languages("osd", "onnxruntime"), ["ch"])
+        self.assertEqual(docling_worker.rapidocr_languages("latin", "onnxruntime"), ["latin"])
+
+    def test_rapidocr_language_mapping_keeps_cyrillic_as_a_script_model(self):
+        self.assertEqual(docling_worker.rapidocr_languages("rus+eng", "onnxruntime"), ["cyrillic"])
+        self.assertEqual(docling_worker.rapidocr_languages("rus+eng", "torch"), ["cyrillic"])
+
+    def test_ocr_engine_choices_include_torch_but_not_unknown_aliases(self):
+        from lore_extract.main import build_parser
+        for engine in ["auto", "rapidocr", "rapidocr-torch", "tesseract"]:
+            args = build_parser().parse_args(["extract", "--source", "book.pdf", "--out", "out", "--ocr-engine", engine])
+            self.assertEqual(args.ocr_engine, engine)
+        with self.assertRaises(SystemExit):
+            with redirect_stderr(StringIO()):
+                build_parser().parse_args(["extract", "--source", "book.pdf", "--out", "out", "--ocr-engine", "onnxruntime"])
+
+    def test_ocr_runtime_reports_explicit_choices_without_loading_models(self):
+        self.assertEqual(docling_worker.ocr_runtime(SimpleNamespace(ocr_engine="auto", device="auto")), "docling-auto")
+        self.assertEqual(docling_worker.ocr_runtime(SimpleNamespace(ocr_engine="tesseract", device="cpu")), "tesseract")
+
     def test_pdf_batch_refs_have_scopes_and_shifted_source_provenance(self):
         converter = mock.Mock()
         converter.convert.return_value = SimpleNamespace(document=object())
@@ -140,6 +169,17 @@ class ExtractorSelectionTests(unittest.TestCase):
             os.environ, {"LORE_DOCLING_PYTHON": "C:/does/not/exist/python.exe"}
         ):
             self.assertIsNone(docling_backend.external_python())
+
+    def test_stable_default_environment_is_discovered_without_an_env_var(self):
+        with tempfile.TemporaryDirectory() as folder:
+            python = Path(folder) / "python.exe"
+            python.write_bytes(b"fixture")
+            environment = {key: value for key, value in os.environ.items() if key != "LORE_DOCLING_PYTHON"}
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                docling_backend, "default_python_candidates", return_value=[python]
+            ):
+                self.assertEqual(docling_backend.external_python(), str(python))
+                self.assertEqual(docling_backend.interpreter(), str(python))
 
     def test_external_interpreter_wins_over_the_sidecar_python(self):
         with mock.patch.dict(

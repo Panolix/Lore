@@ -23,6 +23,9 @@ The PDF path is unchanged and the original real textbook was not re-extracted.
 - `book.md`/`blocks.jsonl` keep the common reader/index contract. Legacy numeric
   `page`/`pages` fields represent positions; **use the location kind** for non-PDFs.
 - `meta.json` records `source_format`, `location_kind`, section titles and item refs.
+  It also records the requested `ocr_engine`, `ocr_device` and best-effort
+  `ocr_runtime` for the optional Docling OCR choice (`auto`, `rapidocr`,
+  `rapidocr-torch`, `tesseract`); see `OCR_TUNING.md`.
 - `docling.json` retains native table cells, structure, provenance and embedded pixels.
 - New blocks also keep full table Markdown/cells before row splitting, native item
   refs and provenance. Units retain contributing block IDs; figure/caption refs

@@ -12,6 +12,20 @@ An English grade 7 passive-voice exercise is one evaluation case within that sco
 **Lore supplies inspectable source evidence; the agent plans the lesson.** Lore
 is not another autonomous lesson-planning agent or a chat app.
 
+## Organization
+
+Subject and grade are required metadata, not physical disk folders. The Library
+shows them as **virtual categories** (`English → Grade 7`, `History → Grade 7`,
+…); adding material from a category pre-fills its subject and grade. This keeps
+the master vault portable while giving the teacher a folder-like place to upload
+and browse. One vault can hold several subjects without mixing their searches,
+exports or agent scope.
+
+Category-scoped export and CLI/MCP filters let a teacher send only the intended
+grade/subject to an AI agent. A single material can still be exported separately.
+Physical paths are not used as the category contract; metadata and stable IDs are
+what survive rescans and bundles.
+
 ## Minimal architecture, complete material coverage
 
 ```

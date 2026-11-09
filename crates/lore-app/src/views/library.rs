@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use egui::{Align, Layout, RichText, ScrollArea, Vec2};
+use lore_core::Book;
 
 use crate::app::{LoreApp, SortBy};
 use crate::theme;
@@ -27,15 +30,22 @@ impl LoreApp {
     fn library_home(&mut self, ui: &mut egui::Ui) {
         let mut add = false;
         let mut export = false;
-        let mut open = None;
 
         let stats = self.stats.clone();
-        let subtitle = format!(
-            "{} · {} · {}",
-            crate::app::plural(stats.total, "material"),
-            crate::app::plural(stats.chunks, "passage"),
-            crate::app::plural(stats.figures, "figure"),
-        );
+        let category = library_category_label(self.library_subject.as_deref(), self.library_grade);
+        let subtitle = match category {
+            Some(category) => format!(
+                "{category} · {} · {}",
+                crate::app::plural(stats.total, "material"),
+                crate::app::plural(stats.chunks, "passage"),
+            ),
+            None => format!(
+                "{} · {} · {}",
+                crate::app::plural(stats.total, "material"),
+                crate::app::plural(stats.chunks, "passage"),
+                crate::app::plural(stats.figures, "figure"),
+            ),
+        };
 
         widgets::page_header(ui, "Library", Some(&subtitle), |ui| {
             if widgets::primary_button(ui, "Add material").clicked() {
@@ -46,31 +56,128 @@ impl LoreApp {
             }
         });
 
-        ui.add_space(theme::SPACE_XL);
+        ui.add_space(theme::SPACE_LG);
+
+        if self.books.is_empty() {
+            self.empty_library(ui, &mut add);
+        } else {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(190.0, ui.available_height()),
+                    Layout::top_down(Align::Min),
+                    |ui| self.library_categories(ui),
+                );
+                ui.add_space(theme::SPACE_MD);
+                ui.separator();
+                ui.add_space(theme::SPACE_MD);
+                ui.vertical(|ui| self.library_materials(ui));
+            });
+        }
+
+        if add {
+            self.add_book_dialog();
+            self.upload_subject = self.library_subject.clone().unwrap_or_default();
+            self.upload_grade = self
+                .library_grade
+                .map(|grade| grade.to_string())
+                .unwrap_or_default();
+        }
+        if export {
+            self.export_open = true;
+            self.export_book = None;
+            self.export_subject = self.library_subject.clone();
+            self.export_grade = self.library_grade;
+        }
+    }
+
+    fn library_categories(&mut self, ui: &mut egui::Ui) {
+        let categories = library_categories(&self.books);
+        let total = self.books.len();
+
+        ui.label(
+            RichText::new("CATEGORIES")
+                .size(theme::FONT_MICRO)
+                .color(theme::TEXT_SOFT),
+        );
+        ui.add_space(6.0);
+
+        if ui
+            .selectable_label(
+                self.library_subject.is_none() && self.library_grade.is_none(),
+                format!("All materials ({total})"),
+            )
+            .clicked()
+        {
+            self.library_subject = None;
+            self.library_grade = None;
+        }
+
+        for category in categories {
+            let selected_subject = self.library_subject.as_deref() == Some(&category.subject);
+            let selected = selected_subject && self.library_grade.is_none();
+            if ui
+                .selectable_label(
+                    selected,
+                    format!("{} ({})", category.subject, category.count),
+                )
+                .clicked()
+            {
+                self.library_subject = Some(category.subject.clone());
+                self.library_grade = None;
+            }
+
+            if selected_subject {
+                for (grade, count) in &category.grades {
+                    let selected_grade = self.library_grade == Some(*grade);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        if ui
+                            .selectable_label(selected_grade, format!("Grade {grade} ({count})"))
+                            .clicked()
+                        {
+                            self.library_grade = Some(*grade);
+                        }
+                    });
+                }
+            }
+        }
+
+        if self.library_subject.is_some() || self.library_grade.is_some() {
+            ui.add_space(8.0);
+            if ui.small_button("Clear category").clicked() {
+                self.library_subject = None;
+                self.library_grade = None;
+            }
+        }
+    }
+
+    fn library_materials(&mut self, ui: &mut egui::Ui) {
+        let mut open = None;
+        let needle = self.filter.trim().to_lowercase();
 
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Search materials")
-                    .desired_width(280.0)
+                    .hint_text("Search in this category")
+                    .desired_width(300.0)
                     .margin(Vec2::new(10.0, 7.0)),
             );
 
-            let needle = self.filter.trim().to_lowercase();
             let total = self.books.len();
             let matching = self
                 .books
                 .iter()
                 .filter(|book| {
-                    needle.is_empty()
-                        || book.title.to_lowercase().contains(&needle)
-                        || book.subject.to_lowercase().contains(&needle)
-                        || book.slug.contains(&needle)
+                    book_matches(
+                        book,
+                        &needle,
+                        self.library_subject.as_deref(),
+                        self.library_grade,
+                    )
                 })
                 .count();
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Sort belongs with the list, not with the page actions.
                 egui::ComboBox::from_id_salt("sort-books")
                     .selected_text(RichText::new(self.sort_by.label()).size(theme::FONT_SMALL))
                     .show_ui(ui, |ui| {
@@ -78,7 +185,10 @@ impl LoreApp {
                             ui.selectable_value(&mut self.sort_by, sort, sort.label());
                         }
                     });
-                if !needle.is_empty() {
+                if !needle.is_empty()
+                    || self.library_subject.is_some()
+                    || self.library_grade.is_some()
+                {
                     ui.label(
                         RichText::new(format!("{matching} of {total}"))
                             .size(theme::FONT_CAPTION)
@@ -90,80 +200,73 @@ impl LoreApp {
 
         ui.add_space(theme::SPACE_LG);
 
-        if self.books.is_empty() {
-            self.empty_library(ui, &mut add);
-        } else {
-            let needle = self.filter.trim().to_lowercase();
-            let mut visible: Vec<_> = self
-                .books
-                .iter()
-                .filter(|book| {
-                    needle.is_empty()
-                        || book.title.to_lowercase().contains(&needle)
-                        || book.subject.to_lowercase().contains(&needle)
-                        || book.slug.contains(&needle)
-                })
-                .cloned()
-                .collect();
-            match self.sort_by {
-                SortBy::Recent => {}
-                SortBy::Title => visible.sort_by_key(|book| book.title.to_lowercase()),
-                SortBy::Subject => visible.sort_by(|a, b| {
-                    a.subject
-                        .to_lowercase()
-                        .cmp(&b.subject.to_lowercase())
-                        .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                }),
-            }
+        let needle = self.filter.trim().to_lowercase();
+        let mut visible: Vec<_> = self
+            .books
+            .iter()
+            .filter(|book| {
+                book_matches(
+                    book,
+                    &needle,
+                    self.library_subject.as_deref(),
+                    self.library_grade,
+                )
+            })
+            .cloned()
+            .collect();
+        match self.sort_by {
+            SortBy::Recent => {}
+            SortBy::Title => visible.sort_by_key(|book| book.title.to_lowercase()),
+            SortBy::Subject => visible.sort_by(|a, b| {
+                a.subject
+                    .to_lowercase()
+                    .cmp(&b.subject.to_lowercase())
+                    .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            }),
+        }
 
-            if visible.is_empty() {
-                ui.add_space(theme::SPACE_XL);
-                ui.label(
-                    RichText::new("No materials match that search.")
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                );
-            } else {
-                ScrollArea::vertical()
-                    .id_salt("library-grid")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let gap = theme::SPACE_MD;
-                        let columns = if ui.available_width() >= 780.0 { 2 } else { 1 };
-                        let column_width =
-                            (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+        if visible.is_empty() {
+            ui.add_space(theme::SPACE_XL);
+            ui.label(
+                RichText::new("No materials match this category/search.")
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_MUTED),
+            );
+            return;
+        }
 
-                        for chunk in visible.chunks(columns) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for book in chunk {
-                                    let response = ui
-                                        .allocate_ui_with_layout(
-                                            Vec2::new(column_width, 76.0),
-                                            Layout::top_down(Align::Min),
-                                            |ui| {
-                                                ui.set_width(column_width);
-                                                widgets::book_card(ui, book, false)
-                                            },
-                                        )
-                                        .inner;
-                                    if response.clicked() {
-                                        open = Some(book.id);
-                                    }
-                                }
-                            });
-                            ui.add_space(gap);
+        ScrollArea::vertical()
+            .id_salt("library-grid")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let gap = theme::SPACE_MD;
+                let columns = if ui.available_width() >= 580.0 { 2 } else { 1 };
+                let column_width =
+                    (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+
+                for chunk in visible.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for book in chunk {
+                            let response = ui
+                                .allocate_ui_with_layout(
+                                    Vec2::new(column_width, 76.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(column_width);
+                                        widgets::book_card(ui, book, false)
+                                    },
+                                )
+                                .inner;
+                            if response.clicked() {
+                                open = Some(book.id);
+                            }
                         }
                     });
-            }
-        }
+                    ui.add_space(gap);
+                }
+            });
 
-        if add {
-            self.add_book_dialog();
-        }
-        if export {
-            self.export_open = true;
-        }
         if let Some(id) = open {
             self.select(id);
         }
@@ -187,5 +290,120 @@ impl LoreApp {
                 *add = true;
             }
         });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LibraryCategory {
+    subject: String,
+    count: usize,
+    grades: Vec<(u8, usize)>,
+}
+
+fn library_category_label(subject: Option<&str>, grade: Option<u8>) -> Option<String> {
+    match (subject, grade) {
+        (Some(subject), Some(grade)) => Some(format!("{subject} · Grade {grade}")),
+        (Some(subject), None) => Some(subject.to_string()),
+        _ => None,
+    }
+}
+
+fn library_categories(books: &[Book]) -> Vec<LibraryCategory> {
+    let mut grouped: BTreeMap<String, BTreeMap<u8, usize>> = BTreeMap::new();
+    for book in books {
+        let subject = book.subject.trim();
+        if subject.is_empty() {
+            continue;
+        }
+        let grades = grouped.entry(subject.to_string()).or_default();
+        if let Some(grade) = book.grade {
+            *grades.entry(grade).or_default() += 1;
+        }
+    }
+
+    grouped
+        .into_iter()
+        .map(|(subject, grades)| LibraryCategory {
+            count: books
+                .iter()
+                .filter(|book| book.subject.trim() == subject)
+                .count(),
+            subject,
+            grades: grades.into_iter().collect(),
+        })
+        .collect()
+}
+
+fn book_matches(book: &Book, needle: &str, subject: Option<&str>, grade: Option<u8>) -> bool {
+    if let Some(subject) = subject
+        && book.subject != subject
+    {
+        return false;
+    }
+    if let Some(grade) = grade
+        && book.grade != Some(grade)
+    {
+        return false;
+    }
+    needle.is_empty()
+        || book.title.to_lowercase().contains(needle)
+        || book.subject.to_lowercase().contains(needle)
+        || book.slug.contains(needle)
+        || book.material_type.to_lowercase().contains(needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(subject: &str, grade: Option<u8>, title: &str) -> Book {
+        Book::new(title, title, None, subject, grade, "en", "sha")
+    }
+
+    #[test]
+    fn categories_group_subjects_and_grades_for_the_library_tree() {
+        let books = vec![
+            book("English", Some(7), "English 7"),
+            book("English", Some(7), "Worksheets"),
+            book("English", Some(8), "English 8"),
+            book("History", Some(7), "History 7"),
+        ];
+        let categories = library_categories(&books);
+        assert_eq!(categories.len(), 2);
+        assert_eq!(categories[0].subject, "English");
+        assert_eq!(categories[0].count, 3);
+        assert_eq!(categories[0].grades, vec![(7, 2), (8, 1)]);
+        assert_eq!(categories[1].subject, "History");
+        assert_eq!(categories[1].grades, vec![(7, 1)]);
+    }
+
+    #[test]
+    fn category_and_search_filters_intersect() {
+        let books = [
+            book("English", Some(7), "Passive voice worksheet"),
+            book("English", Some(8), "Passive voice review"),
+            book("History", Some(7), "Post-war Europe"),
+        ];
+        assert_eq!(
+            books
+                .iter()
+                .filter(|book| book_matches(book, "passive", Some("English"), Some(7)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            books
+                .iter()
+                .filter(|book| book_matches(book, "", Some("English"), None))
+                .count(),
+            2
+        );
+        assert_eq!(
+            books
+                .iter()
+                .filter(|book| book_matches(book, "europe", None, Some(7)))
+                .count(),
+            1
+        );
     }
 }

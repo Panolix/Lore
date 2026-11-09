@@ -67,26 +67,34 @@ llama_cpp_build = "CUDA 12"   # or "CUDA 13"
 Changing machines means editing this file. `lore doctor` prints it and checks
 that `llama-server --version` runs.
 
-### Current extraction runtime and first tuning target
+### Current extraction runtime and OCR tuning
 
 The existing environment is `%TEMP%\docling-venv\Scripts\python.exe`:
 Docling **2.149.0**, docling-core **2.106.0**, PyTorch **2.14.1+cu130**,
 RapidOCR **3.10.0**, ONNX Runtime **1.31.1**. CUDA is available to PyTorch and
 identifies the RTX 4090. ONNX Runtime exposes only `AzureExecutionProvider` and
 `CPUExecutionProvider`; **CUDAExecutionProvider is absent**. This provider name
-does not mean Lore uses an Azure/cloud service. RapidOCR recognition is CPU-side
-even when Docling layout/table models are configured for CUDA.
+does not mean Lore uses an Azure/cloud service. RapidOCR recognition was CPU-side
+by default.
 
-The current process and user environment have no `LORE_DOCLING_PYTHON` setting.
-Native verification explicitly selects the temporary interpreter in its child
-environment. A persistent, discoverable installation remains setup work.
+Lore now has an opt-in Docling OCR choice: `docling_ocr = "auto"` (default,
+unchanged), `"rapidocr"`, `"rapidocr-torch"` or `"tesseract"`. `lore add` accepts
+`--ocr-engine` and `--ocr-language`; **Settings → Extraction** exposes the same
+choice. See [`OCR_TUNING.md`](OCR_TUNING.md) for commands, measurements and
+limitations.
 
-Current Docling supports configurable RapidOCR backends/languages/model sizes.
-Compare a version-compatible GPU ONNX route (preserving recognition models) with
-other supported engines on fixed German/English text, tables, maps and photos.
-Changing to Torch can also change supported OCR model generations/languages;
-GPU placement alone is not a quality result. Record provider, exact versions,
-accuracy, throughput and peak memory before promoting a backend/default.
+On dense synthetic English/German pages, RapidOCR Torch on CUDA was ~2.4× faster
+warm than the current ONNX CPU route (~0.72 s vs ~1.73 s per page) with ~602 MiB
+peak VRAM. Text was identical on one page and had minor OCR substitutions on two
+others. An explicit ONNX `latin` recognizer scored better than the default on one
+synthetic page, but that is not real-material proof. **No default was changed.**
+Validate private material and the full extraction route before preferring a
+backend.
+
+The current process and user environment have no persistent
+`LORE_DOCLING_PYTHON` setting. Native verification explicitly selects the
+temporary interpreter in its child environment. A persistent, discoverable
+installation remains setup work.
 
 Reference checked for this continuation: current Docling `RapidOcrOptions` and
 pipeline documentation via Context7. The installed versions above, not current

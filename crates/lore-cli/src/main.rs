@@ -63,6 +63,12 @@ enum Command {
         /// Docling device: auto, cpu or cuda.
         #[arg(long, value_name = "DEVICE")]
         device: Option<String>,
+        /// Docling OCR engine. Auto keeps Docling's default.
+        #[arg(long, value_name = "ENGINE", value_parser = ["auto", "rapidocr", "rapidocr-torch", "tesseract"])]
+        ocr_engine: Option<String>,
+        /// OCR language hint, for example deu+eng. Defaults from --language.
+        #[arg(long, value_name = "LANGS")]
+        ocr_language: Option<String>,
         /// First PDF page or PowerPoint slide (1-based); unavailable for Word.
         #[arg(long)]
         first_page: Option<u32>,
@@ -87,6 +93,15 @@ enum Command {
         /// Restrict to one book (slug).
         #[arg(long)]
         book: Option<String>,
+        /// Restrict to one subject, as stored on the material.
+        #[arg(long)]
+        subject: Option<String>,
+        /// Restrict to one grade.
+        #[arg(long)]
+        grade: Option<u8>,
+        /// Restrict to one material type, for example book or worksheet.
+        #[arg(long = "material-type")]
+        material_type: Option<String>,
         /// Restrict to books with approved tags from this curriculum ID.
         #[arg(long)]
         curriculum: Option<String>,
@@ -526,6 +541,8 @@ async fn real_main() -> CliResult {
             no_ocr_confidence,
             extractor,
             device,
+            ocr_engine,
+            ocr_language,
             first_page,
             last_page,
             force,
@@ -555,6 +572,8 @@ async fn real_main() -> CliResult {
             request.ocr_confidence = !no_ocr_confidence;
             request.extractor = extractor;
             request.docling_device = device.unwrap_or_else(|| vault_config.docling_device.clone());
+            request.docling_ocr = ocr_engine.unwrap_or_else(|| vault_config.docling_ocr.clone());
+            request.ocr_language = ocr_language;
             request.first_page = first_page;
             request.last_page = last_page;
             request.page_images =
@@ -677,6 +696,9 @@ async fn real_main() -> CliResult {
         Command::Search {
             query,
             book,
+            subject,
+            grade,
+            material_type,
             curriculum,
             curriculum_node,
             kind,
@@ -698,7 +720,28 @@ async fn real_main() -> CliResult {
                 None => None,
             };
 
-            let book_ids = curriculum
+            let metadata_filter = subject.is_some() || grade.is_some() || material_type.is_some();
+            let mut allowed: Option<std::collections::HashSet<i64>> = if metadata_filter {
+                Some(
+                    store
+                        .list_books()?
+                        .into_iter()
+                        .filter(|book| {
+                            subject
+                                .as_deref()
+                                .is_none_or(|value| book.subject.eq_ignore_ascii_case(value))
+                                && grade.is_none_or(|value| book.grade == Some(value))
+                                && material_type.as_deref().is_none_or(|value| {
+                                    book.material_type.eq_ignore_ascii_case(value)
+                                })
+                        })
+                        .map(|book| book.id)
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let curriculum_ids = curriculum
                 .map(|curriculum_id| {
                     lore_core::taxonomy::approved_book_ids(
                         &vault,
@@ -710,10 +753,17 @@ async fn real_main() -> CliResult {
                     )
                 })
                 .transpose()?;
+            if let Some(ids) = curriculum_ids {
+                let ids: std::collections::HashSet<i64> = ids.into_iter().collect();
+                allowed = Some(match allowed {
+                    Some(metadata_books) => metadata_books.intersection(&ids).copied().collect(),
+                    None => ids,
+                });
+            }
             let filters = SearchFilters {
                 book_id,
                 kind,
-                book_ids,
+                book_ids: allowed.map(|ids| ids.into_iter().collect()),
             };
             let config = VaultConfig::load(&vault.config_path());
             let want_rerank = !no_rerank;
@@ -2535,7 +2585,11 @@ async fn real_main() -> CliResult {
             println!("sidecar      {}", sidecar.dir().display());
             println!("python       {}", sidecar.python().display());
             println!("available    {}", sidecar.available());
-
+            let config = VaultConfig::load(&vault.config_path());
+            println!(
+                "extraction   {} · OCR {} · device {}",
+                config.extractor, config.docling_ocr, config.docling_device
+            );
             match sidecar.probe() {
                 Ok(probe) => {
                     println!("python ver   {}", probe.python);
@@ -2880,6 +2934,57 @@ mod tests {
                 }
             }
         ));
+    }
+
+    #[test]
+    fn search_accepts_subject_grade_and_material_type_filters() {
+        let cli = Cli::try_parse_from([
+            "lore",
+            "search",
+            "passive voice",
+            "--subject",
+            "English",
+            "--grade",
+            "7",
+            "--material-type",
+            "worksheet",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Search {
+                subject: Some(ref subject),
+                grade: Some(7),
+                material_type: Some(ref material_type),
+                ..
+            } if subject == "English" && material_type == "worksheet"
+        ));
+    }
+
+    #[test]
+    fn ocr_engine_and_language_flags_are_explicit_and_validated() {
+        let cli = Cli::try_parse_from([
+            "lore",
+            "add",
+            "book.pdf",
+            "--ocr-engine",
+            "rapidocr-torch",
+            "--ocr-language",
+            "deu+eng",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Add {
+                ocr_engine: Some(ref engine),
+                ocr_language: Some(ref language),
+                ..
+            } if engine == "rapidocr-torch" && language == "deu+eng"
+        ));
+        assert!(
+            Cli::try_parse_from(["lore", "add", "book.pdf", "--ocr-engine", "onnxruntime"])
+                .is_err()
+        );
     }
 
     #[test]

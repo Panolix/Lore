@@ -137,6 +137,11 @@ pub struct VaultConfig {
     /// Docling inference device: `auto`, `cpu` or `cuda`.
     #[serde(default = "default_docling_device")]
     pub docling_device: String,
+    /// Docling OCR engine: `auto`, `rapidocr`, `rapidocr-torch` or `tesseract`.
+    /// `auto` keeps Docling's own choice. `rapidocr-torch` uses CUDA when the
+    /// resolved device is CUDA and PyTorch is available.
+    #[serde(default = "default_docling_ocr")]
+    pub docling_ocr: String,
     /// The assistant proposes edits; it never applies them without approval.
     #[serde(default)]
     pub assistant_enabled: bool,
@@ -157,6 +162,7 @@ impl Default for VaultConfig {
             ocr_model: default_ocr_model(),
             extractor: default_extractor(),
             docling_device: default_docling_device(),
+            docling_ocr: default_docling_ocr(),
             assistant_enabled: false,
         }
     }
@@ -193,6 +199,9 @@ impl VaultConfig {
         }
         if crate::models::by_id(&config.ocr_model).is_none() {
             config.ocr_model = default_ocr_model();
+        }
+        if !is_valid_docling_ocr(&config.docling_ocr) {
+            config.docling_ocr = default_docling_ocr();
         }
         config.version = 2;
         config
@@ -233,6 +242,18 @@ fn default_extractor() -> String {
 
 fn default_docling_device() -> String {
     "auto".to_string()
+}
+
+fn default_docling_ocr() -> String {
+    "auto".to_string()
+}
+
+/// OCR engines accepted by the Docling worker. Keep this list aligned with
+/// `sidecar/lore_extract/docling_worker.py` and the CLI/GUI choices.
+pub const DOCLING_OCR_ENGINES: [&str; 4] = ["auto", "rapidocr", "rapidocr-torch", "tesseract"];
+
+pub fn is_valid_docling_ocr(value: &str) -> bool {
+    DOCLING_OCR_ENGINES.contains(&value)
 }
 
 /// Some Windows editors write a UTF-8 BOM; TOML does not accept it.
@@ -283,5 +304,27 @@ summarizer_model = "qwen3.5-9b-q4"
         let config: VaultConfig = toml::from_str(text).unwrap();
         assert_eq!(config.helper_model, "qwen3.5-9b-q4");
         assert_eq!(config.ocr_dpi, 300);
+        assert_eq!(config.docling_ocr, "auto");
+    }
+
+    #[test]
+    fn docling_ocr_choice_roundtrips_and_unknown_values_fall_back_to_auto() {
+        let config = VaultConfig {
+            docling_ocr: "rapidocr-torch".into(),
+            ..Default::default()
+        };
+        assert_eq!(config.docling_ocr, "rapidocr-torch");
+        let text = toml::to_string(&config).unwrap();
+        let parsed: VaultConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.docling_ocr, "rapidocr-torch");
+
+        let invalid =
+            "version = 2\nocr_model = \"paddleocr-vl-1.6-q8\"\ndocling_ocr = \"not-an-engine\"\n";
+        let invalid: VaultConfig = toml::from_str(invalid).unwrap();
+        let repaired = VaultConfig::repair_model_ids(invalid);
+        assert_eq!(repaired.docling_ocr, "auto");
+        assert!(is_valid_docling_ocr("rapidocr"));
+        assert!(is_valid_docling_ocr("tesseract"));
+        assert!(!is_valid_docling_ocr("onnxruntime"));
     }
 }
