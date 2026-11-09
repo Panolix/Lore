@@ -2,9 +2,10 @@
 //! figure captions, chapter/section summaries and cross-book topic overviews.
 
 use lore_core::{
-    Book, CoreError, ModelSpec, Result, Stage, StageStatus, Store, SummaryRow, SummarySource,
-    Vault, attach_parents, chapter_sources, read_figures, section_sources, write_figures,
-    write_stage_manifest, write_summaries,
+    Book, CoreError, MediaDescription, ModelSpec, Result, Stage, StageStatus, Store, SummaryRow,
+    SummarySource, Vault, attach_parents, chapter_sources, description_path, read_figures,
+    read_media_descriptions, section_sources, upsert_media_description, write_figures,
+    write_media_descriptions, write_stage_manifest, write_summaries,
 };
 use lore_infer::{LlamaServer, Router};
 
@@ -76,6 +77,19 @@ pub struct SummaryOutcome {
     pub chapters: usize,
     pub sections: usize,
     pub skipped: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MediaDescriptionOutcome {
+    pub written: usize,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaDescriptionRequest {
+    pub ids: Vec<String>,
+    pub position: Option<u32>,
+    pub force: bool,
 }
 
 /// Caption a book's figure crops. Figures that already have a caption are
@@ -162,8 +176,126 @@ pub fn caption_book<C: ModelClient + ?Sized>(
     })
 }
 
-/// Write section summaries, then chapter overviews built from them. Books that
-/// already have summaries are skipped unless `force` is set.
+/// Describe figure crops and selected page images/maps with a vision model.
+/// Default selection is figure crops only; `ids` or `position` opt into page
+/// images. Tables are deliberately excluded because their cells are the evidence.
+pub fn describe_media_book<C: ModelClient + ?Sized>(
+    server: &C,
+    vault: &Vault,
+    store: &Store,
+    book: &Book,
+    model_id: &str,
+    request: &MediaDescriptionRequest,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<MediaDescriptionOutcome> {
+    let path = description_path(&vault.book_dir(&book.slug));
+    let mut rows = read_media_descriptions(&path)?;
+    let assets = lore_core::media::image_assets(vault, book)?;
+    let selected: Vec<_> = assets
+        .into_iter()
+        .filter(|asset| asset.available)
+        .filter(|asset| {
+            if !request.ids.is_empty() {
+                request.ids.iter().any(|id| id == &asset.media_id)
+            } else if let Some(position) = request.position {
+                asset.position == position
+            } else {
+                asset.kind == "figure"
+            }
+        })
+        .collect();
+
+    let total = selected.len();
+    let todo = selected
+        .iter()
+        .filter(|asset| media_needs_description(&rows, asset, request.force))
+        .count();
+    if todo == 0 {
+        return Ok(MediaDescriptionOutcome {
+            written: 0,
+            skipped: total,
+        });
+    }
+
+    store.begin_stage(book.id, Stage::Caption)?;
+    let mut written = 0usize;
+    for asset in selected {
+        if !media_needs_description(&rows, &asset, request.force) {
+            continue;
+        }
+        let source = vault.book_dir(&book.slug).join(&asset.path);
+        let bytes = std::fs::read(&source)
+            .map_err(|error| CoreError::msg(format!("{}: {error}", source.display())))?;
+        let mime = if asset.path.to_ascii_lowercase().ends_with(".jpg")
+            || asset.path.to_ascii_lowercase().ends_with(".jpeg")
+        {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        let description =
+            server.describe_image(&bytes, mime, &media_description_prompt(book, &asset), 220)?;
+        if description.is_empty() {
+            continue;
+        }
+        let source_hash = lore_core::sha256_file(&source)?;
+        upsert_media_description(
+            &mut rows,
+            MediaDescription {
+                media_id: asset.media_id.clone(),
+                text: description,
+                ai_generated: true,
+                reviewed: false,
+                model: Some(model_id.to_string()),
+                source_hash,
+                ..Default::default()
+            },
+        )?;
+        draw_progress(&mut written, todo, &asset.media_id, progress);
+        write_media_descriptions(&path, &rows)?;
+    }
+
+    let message = format!("{written} media description(s) · {model_id}");
+    store.finish_stage(
+        book.id,
+        Stage::Caption,
+        StageStatus::Done,
+        Some(&message),
+        Some(model_id),
+    )?;
+    write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
+    Ok(MediaDescriptionOutcome {
+        written,
+        skipped: total.saturating_sub(written),
+    })
+}
+
+fn media_needs_description(
+    rows: &[MediaDescription],
+    asset: &lore_core::media::ImageAssetRef,
+    force: bool,
+) -> bool {
+    match rows.iter().find(|row| row.media_id == asset.media_id) {
+        // Never replace a human-reviewed description without an explicit edit.
+        Some(row) if row.reviewed => false,
+        Some(_) => force,
+        None => true,
+    }
+}
+
+fn draw_progress(
+    written: &mut usize,
+    todo: usize,
+    media_id: &str,
+    progress: &mut dyn FnMut(f32, &str),
+) {
+    *written += 1;
+    progress(
+        *written as f32 / todo as f32,
+        &format!("media {}/{} · {media_id}", *written, todo),
+    );
+}
+
 pub fn summarize_book<C: ModelClient + ?Sized>(
     server: &C,
     vault: &Vault,
@@ -392,6 +524,49 @@ fn caption_prompt(book: &Book, figure: &lore_core::FigureRow) -> String {
     )
 }
 
+fn media_description_prompt(book: &Book, asset: &lore_core::media::ImageAssetRef) -> String {
+    let grade = book
+        .grade
+        .map(|grade| format!("Grade {grade}. "))
+        .unwrap_or_default();
+    let caption = asset
+        .brief
+        .get("caption")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let nearby = asset
+        .brief
+        .get("nearby_text")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    format!(
+        "Describe this {kind} from a school teaching material for a teacher's searchable \
+         knowledge base. Book: {title}. Subject: {subject}. {grade}Source position: {position}. \
+         Language code: {language}.\n\
+         Source caption: {caption}\nNearby source text: {nearby}\n\
+         Describe only what is visible: the important visual content, labels, symbols, map \
+         regions or values, and what a teacher could use it for. Do not invent facts, do not \
+         write a lesson plan, do not repeat the book title, and write 2-4 sentences in the \
+         language of the material.",
+        kind = if asset.kind == "page_image" {
+            "source page image"
+        } else {
+            "figure"
+        },
+        title = book.title,
+        subject = book.subject,
+        grade = grade,
+        position = asset.position,
+        language = book.language,
+        caption = if caption.is_empty() {
+            "(none)"
+        } else {
+            caption
+        },
+        nearby = if nearby.is_empty() { "(none)" } else { nearby },
+    )
+}
+
 fn summary_prompt(book: &Book, source: &SummarySource, text: &str) -> String {
     let language = language_name(&book.language);
     let grade = book
@@ -478,5 +653,109 @@ fn language_name(code: &str) -> &'static str {
         "pl" => "Polish",
         "tr" => "Turkish",
         _ => "the language of the book",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeVision;
+
+    impl ModelClient for FakeVision {
+        fn describe_image(
+            &self,
+            _image: &[u8],
+            _mime: &str,
+            _prompt: &str,
+            _max_tokens: u32,
+        ) -> Result<String> {
+            Ok("A labelled map of Europe in 1648.".into())
+        }
+
+        fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn media_descriptions_start_as_drafts_and_reviewed_text_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new(
+            "history7",
+            "History 7",
+            None,
+            "History",
+            Some(7),
+            "en",
+            "sha",
+        );
+        book.source_file = "source.png".into();
+        book.id = store.upsert_book(&book).unwrap();
+        let root = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(root.join("figures")).unwrap();
+        std::fs::write(root.join("figures/map.png"), b"fixture pixels").unwrap();
+        lore_core::write_figures(
+            &root.join("figures.json"),
+            &[lore_core::FigureRow {
+                figure_id: "p0001-f01".into(),
+                page: 1,
+                path: "figures/map.png".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+
+        let outcome = describe_media_book(
+            &FakeVision,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            &MediaDescriptionRequest::default(),
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(outcome.written, 1);
+        let rows = read_media_descriptions(&description_path(&root)).unwrap();
+        assert_eq!(rows[0].text, "A labelled map of Europe in 1648.");
+        assert!(!rows[0].reviewed);
+        assert_eq!(rows[0].model.as_deref(), Some("fake-vision"));
+
+        let skipped = describe_media_book(
+            &FakeVision,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            &MediaDescriptionRequest::default(),
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(skipped.written, 0);
+        assert_eq!(skipped.skipped, 1);
+
+        lore_core::set_media_reviewed(&description_path(&root), "history7-p0001-f01", true)
+            .unwrap();
+        let reviewed = describe_media_book(
+            &FakeVision,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            &MediaDescriptionRequest {
+                force: true,
+                ..Default::default()
+            },
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(reviewed.written, 0);
+        assert_eq!(
+            read_media_descriptions(&description_path(&root)).unwrap()[0].text,
+            "A labelled map of Europe in 1648."
+        );
     }
 }

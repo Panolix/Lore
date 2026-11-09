@@ -6,8 +6,9 @@ use lore_core::{
     AppConfig, CatalogBook, CatalogChapter, CorrectionOp, ExportOptions, ExportTarget,
     MachineProfile, SearchFilters, SearchHit, Store, Vault, VaultConfig, apply_corrections,
     apply_overrides, build_catalog, carry_over_synthesis, chapters_from_chunks, default_vault_root,
-    load_corrections, machine_path, new_correction, read_blocks, read_catalog, read_figures,
-    read_overrides, rescan, upsert_correction, write_catalog, write_overrides,
+    description_path, load_corrections, machine_path, new_correction, read_blocks, read_catalog,
+    read_figures, read_media_descriptions, read_overrides, rescan, set_media_reviewed,
+    upsert_correction, write_catalog, write_overrides,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest, rechunk};
 use lore_infer::{LlamaServer, Mode, Router, ServerOptions};
@@ -312,6 +313,44 @@ enum Command {
         /// Replace captions that already exist.
         #[arg(long)]
         force: bool,
+    },
+
+    /// Describe figure crops or selected page images/maps with a vision model.
+    MediaDescribe {
+        /// Book slug.
+        book: String,
+        /// Exact media id (from `lore media <book>`).
+        #[arg(long)]
+        id: Option<String>,
+        /// Describe every image asset at this source position.
+        #[arg(long)]
+        position: Option<u32>,
+        /// Regenerate an existing draft; reviewed descriptions are never replaced.
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// List, approve, reject, or edit reviewed media descriptions.
+    MediaReview {
+        /// Book slug.
+        book: String,
+        /// Media id to approve/reject/edit.
+        #[arg(long)]
+        id: Option<String>,
+        /// Store this externally/human-provided text as reviewed.
+        #[arg(long, conflicts_with_all = ["approve", "reject"])]
+        text: Option<String>,
+        /// Mark externally provided text as AI-generated.
+        #[arg(long, requires = "text")]
+        ai: bool,
+        /// Mark the description reviewed.
+        #[arg(long, conflicts_with = "reject")]
+        approve: bool,
+        /// Return the description to draft state.
+        #[arg(long)]
+        reject: bool,
+        #[arg(long)]
+        json: bool,
     },
 
     /// Write chapter and section summaries with the selected summarizer.
@@ -1764,6 +1803,130 @@ async fn real_main() -> CliResult {
                 started.elapsed().as_secs_f32(),
                 spec.label
             );
+        }
+
+        Command::MediaDescribe {
+            book,
+            id,
+            position,
+            force,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let config = VaultConfig::load(&vault.config_path());
+            let spec = models::by_id(&config.helper_model).ok_or_else(|| {
+                format!(
+                    "selected helper model '{}' is not in the catalog. Run: lore models list",
+                    config.helper_model
+                )
+            })?;
+            let models_dir = models::default_models_dir();
+            if !spec.installed(&models_dir) {
+                return Err(format!(
+                    "{} is not downloaded. Run: lore models pull {}",
+                    spec.id, spec.id
+                )
+                .into());
+            }
+            if spec.mmproj_path(&models_dir).is_none() {
+                return Err(format!("{} has no vision projector", spec.id).into());
+            }
+            let book = store
+                .find_by_slug(&book)?
+                .ok_or_else(|| format!("no book with slug '{book}'"))?;
+            let router = start_router()?;
+            let helper = lore_extract::RouterHelper {
+                router: &router,
+                spec,
+            };
+            let started = std::time::Instant::now();
+            let ids: Vec<String> = id.into_iter().collect();
+            let outcome = lore_extract::enrich::describe_media_book(
+                &helper,
+                &vault,
+                &store,
+                &book,
+                &spec.id,
+                &lore_extract::enrich::MediaDescriptionRequest {
+                    ids,
+                    position,
+                    force,
+                },
+                &mut |_, message| eprintln!("  {message}"),
+            )?;
+            println!(
+                "{}: {} description(s) written, {} skipped in {:.1}s with {}",
+                book.title,
+                outcome.written,
+                outcome.skipped,
+                started.elapsed().as_secs_f32(),
+                spec.label
+            );
+        }
+
+        Command::MediaReview {
+            book,
+            id,
+            text,
+            ai,
+            approve,
+            reject,
+            json,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let book = store
+                .find_by_slug(&book)?
+                .ok_or_else(|| format!("no book with slug '{book}'"))?;
+            let path = description_path(&vault.book_dir(&book.slug));
+            if let Some(text) = text {
+                let id = id.ok_or("--text requires --id")?;
+                let mut rows = read_media_descriptions(&path)?;
+                lore_core::upsert_media_description(
+                    &mut rows,
+                    lore_core::MediaDescription {
+                        media_id: id.clone(),
+                        text,
+                        ai_generated: ai,
+                        reviewed: true,
+                        model: ai.then(|| "external".to_string()),
+                        ..Default::default()
+                    },
+                )?;
+                lore_core::write_media_descriptions(&path, &rows)?;
+                println!("{id} · reviewed");
+                return Ok(());
+            }
+            if let Some(id) = id {
+                if !approve && !reject {
+                    return Err("choose --approve or --reject with --id".into());
+                }
+                if !set_media_reviewed(&path, &id, approve)? {
+                    return Err(format!("no media description for {id}").into());
+                }
+                println!("{} · {}", id, if approve { "reviewed" } else { "draft" });
+                return Ok(());
+            }
+            let rows = read_media_descriptions(&path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else if rows.is_empty() {
+                println!("No media descriptions yet.");
+            } else {
+                for row in rows {
+                    println!(
+                        "{}  {}  {}  {}",
+                        row.media_id,
+                        if row.reviewed { "reviewed" } else { "draft" },
+                        row.model.unwrap_or_else(|| "manual".into()),
+                        row.text
+                            .chars()
+                            .take(140)
+                            .collect::<String>()
+                            .replace('\n', " ")
+                    );
+                }
+            }
         }
 
         Command::Summarize { book, force } => {

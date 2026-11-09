@@ -80,6 +80,10 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
 - [ ] Broader held-out semantic candidate/negative testing. Raw cosine is not confidence.
 - [ ] Validate summary faithfulness and, if needed, caption accuracy on real graphics.
 - [ ] Check the corrected 4B reranker's runtime/template and quality before enabling it.
+- [x] Optional reviewed media descriptions for figure crops/page images/maps;
+      drafts are model-labelled and reviewed separately, never replacing source
+      captions or table cells. External/human reviewed text is supported. GUI
+      media-description review remains open.
 - [x] Add a conservative no-match gate for hybrid retrieval: when keyword finds
       nothing and the best dense similarity is below 0.35, return no candidates.
       Real demo negatives are now 2/2; keyword remains the default.

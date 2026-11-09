@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::media_description::{MediaDescription, description_path, read_media_descriptions};
 use crate::{Book, Chunk, CoreError, FigureRow, Result, SourceFormat, Vault};
 
 pub const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -39,6 +40,16 @@ pub struct SourceProvenance {
 pub struct MediaImage {
     pub mime_type: String,
     pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImageAssetRef {
+    pub media_id: String,
+    pub kind: String,
+    pub position: u32,
+    pub path: String,
+    pub available: bool,
+    pub brief: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +97,7 @@ struct Catalog {
     assets: Vec<Asset>,
     blocks: Vec<SourceBlock>,
     labels: HashMap<u32, String>,
+    descriptions: Vec<MediaDescription>,
 }
 
 fn valid_relative(value: &str) -> bool {
@@ -161,6 +173,7 @@ impl Catalog {
         let root = book_root(vault, &book.slug)?;
         let mut assets = Vec::new();
         let mut labels = HashMap::new();
+        let descriptions = read_media_descriptions(&description_path(&root))?;
         if let Some(bytes) = optional_bytes(&root, "meta.json")? {
             let meta: Value = serde_json::from_slice(&bytes)?;
             for label in meta["page_labels"].as_array().into_iter().flatten() {
@@ -313,6 +326,7 @@ impl Catalog {
             assets,
             blocks,
             labels,
+            descriptions,
         })
     }
 
@@ -346,6 +360,19 @@ impl Catalog {
             .figure
             .as_ref()
             .and_then(|figure| figure.caption.as_deref());
+        let description = self
+            .descriptions
+            .iter()
+            .find(|description| description.media_id == asset.id);
+        let reviewed = description.filter(|description| description.reviewed);
+        let draft = description.filter(|description| !description.reviewed);
+        let description_status = if reviewed.is_some() {
+            "reviewed"
+        } else if draft.is_some() {
+            "draft"
+        } else {
+            "none"
+        };
         json!({
             "caption": caption.map(|text| crate::truncate_chars(text, 800)),
             "caption_origin": asset.figure.as_ref().and_then(|figure| {
@@ -354,8 +381,10 @@ impl Catalog {
             "table_shape": table_shape,
             "table_preview": preview,
             "nearby_text": (!nearby.trim().is_empty()).then(|| crate::truncate_chars(&nearby, 800)),
-            "ai_description": Value::Null,
-            "description_status": "none",
+            "ai_description": reviewed.map(|description| crate::truncate_chars(&description.text, 1200)),
+            "description_status": description_status,
+            "description_draft": draft.map(|description| crate::truncate_chars(&description.text, 1200)),
+            "description_model": description.and_then(|description| description.model.as_deref()),
         })
     }
 
@@ -450,6 +479,31 @@ fn bounded_text(value: Value) -> Result<Value> {
         ));
     }
     Ok(value)
+}
+
+/// Image assets that can be sent to a vision model. Tables are excluded; they
+/// keep their extracted cells/table preview instead of an AI description.
+pub fn image_assets(vault: &Vault, book: &Book) -> Result<Vec<ImageAssetRef>> {
+    let catalog = Catalog::load(vault, book)?;
+    let mut assets = Vec::new();
+    for asset in &catalog.assets {
+        let Some(path) = asset.path.as_deref() else {
+            continue;
+        };
+        if asset.kind == "table" {
+            continue;
+        }
+        let available = contained_file(&catalog.root, path)?.is_some();
+        assets.push(ImageAssetRef {
+            media_id: asset.id.clone(),
+            kind: asset.kind.to_string(),
+            position: asset.position,
+            path: path.to_string(),
+            available,
+            brief: catalog.brief(asset),
+        });
+    }
+    Ok(assets)
 }
 
 pub fn list_payload(

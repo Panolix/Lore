@@ -25,6 +25,10 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Opt-in Docling OCR engine choice (`auto`, `rapidocr`, `rapidocr-torch`,
   `tesseract`) in config/CLI/GUI, with language-aware RapidOCR selection and
   recorded requested engine/device/runtime in `meta.json`. Default stays `auto`.
+- Optional reviewed media descriptions for figure crops, page images and maps:
+  drafts are model-labelled in `media_descriptions.json`, approved separately,
+  and never replace source captions/cells. Tables use extracted cells instead.
+  External/human reviewed text can be supplied without downloading a local helper.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
@@ -72,11 +76,14 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.99.1**:
 
-- `cargo test --workspace --locked`: **224 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
-  134 core, 20 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- `cargo test --workspace --locked`: **228 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
+  137 core, 21 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
 - Python sidecar: **41 pass**.
 - Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
   through `LORE_TESSERACT`; 5.5.4 has no packaged Windows installer.
+- Optional media-description CLI tested end-to-end on the demo map: external text
+  could be stored as reviewed, appeared as `ai_description`, and rejected back to
+  draft; reviewed descriptions are not overwritten by `media-describe --force`.
 - Locked workspace clippy/all targets with `-D warnings`: pass.
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.

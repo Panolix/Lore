@@ -16,6 +16,7 @@ pub mod health;
 pub mod lookup;
 pub mod machine;
 pub mod media;
+pub mod media_description;
 pub mod model;
 pub mod models;
 pub mod rerank;
@@ -69,6 +70,11 @@ pub use lookup::{
     topics_payload, truncate_chars, unit_payload,
 };
 pub use machine::{MachineProfile, machine_path};
+pub use media_description::{
+    MediaDescription, description_path, read_media_descriptions,
+    set_reviewed as set_media_reviewed, upsert as upsert_media_description,
+    write_media_descriptions,
+};
 pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
 pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,

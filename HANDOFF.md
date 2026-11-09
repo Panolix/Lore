@@ -107,6 +107,12 @@ and “not implemented” statements are not current instructions.
   caption/origin, table shape/preview and bounded nearby text. `ai_description`
   stays null until an optional reviewed description exists; original bytes/full
   cells still come from `get_media`.
+- Optional vision descriptions can be generated with `lore media-describe`,
+  reviewed with `lore media-review --approve/--reject`, and stored separately in
+  `media_descriptions.json` with model and source hash. Page images/maps require
+  `--position`/`--id`; table cells are never replaced. An external vision agent or
+  human can submit reviewed text with `media-review --text ... --ai` without a
+  local helper model. GUI media-description review remains open.
 
 ### Supported uploads and honest gaps
 
@@ -123,8 +129,8 @@ and “not implemented” statements are not current instructions.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **224 pass, 2 ignored** on Windows
-  (56 app, 13 CLI/MCP, 134 core, 20 extraction, 1 inference).
+- `cargo test --workspace --locked`: **228 pass, 2 ignored** on Windows
+  (56 app, 13 CLI/MCP, 137 core, 21 extraction, 1 inference).
 - Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.

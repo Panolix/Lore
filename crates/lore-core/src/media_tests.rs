@@ -151,6 +151,62 @@ fn exercise_context_uses_blocks_and_caption_refs_without_claiming_nearby_graphic
 }
 
 #[test]
+fn descriptions_are_reviewed_overlay_and_never_replace_source_briefs() {
+    let (_dir, vault, _store, book, _chunks) = fixture("png");
+    let path = crate::media_description::description_path(&vault.book_dir(&book.slug));
+    crate::write_media_descriptions(
+        &path,
+        &[
+            crate::MediaDescription {
+                media_id: "page:3".into(),
+                text: "Reviewed page description".into(),
+                ai_generated: true,
+                reviewed: true,
+                model: Some("test-vision".into()),
+                source_hash: "hash".into(),
+                ..Default::default()
+            },
+            crate::MediaDescription {
+                media_id: "worksheet-p0001-f01".into(),
+                text: "Draft figure description".into(),
+                ai_generated: true,
+                reviewed: false,
+                model: Some("test-vision".into()),
+                source_hash: "hash".into(),
+                ..Default::default()
+            },
+        ],
+    )
+    .unwrap();
+    let payload = list_payload(&vault, &book, Some(3), 0, 50).unwrap();
+    assert_eq!(
+        payload["items"][0]["brief"]["description_status"],
+        "reviewed"
+    );
+    assert_eq!(
+        payload["items"][0]["brief"]["ai_description"],
+        "Reviewed page description"
+    );
+    assert!(payload["items"][0]["brief"]["description_draft"].is_null());
+    let figures = list_payload(&vault, &book, Some(1), 0, 50).unwrap();
+    let figure = figures["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["media_id"] == "worksheet-p0001-f01")
+        .unwrap();
+    assert_eq!(figure["brief"]["description_status"], "draft");
+    assert!(figure["brief"]["ai_description"].is_null());
+    assert_eq!(
+        figure["brief"]["description_draft"],
+        "Draft figure description"
+    );
+    let assets = image_assets(&vault, &book).unwrap();
+    assert_eq!(assets.len(), 3);
+    assert!(!assets.iter().any(|asset| asset.kind == "table"));
+}
+
+#[test]
 fn content_fetch_delivers_original_pixels_and_complete_table_with_citations() {
     for (format, kind) in [
         ("pdf", "page"),

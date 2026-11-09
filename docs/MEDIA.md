@@ -74,7 +74,37 @@ accessible through `list_materials` → `list_media`. Unit context returns at mo
 100 descriptors with explicit count/truncation; listings support `next_offset`
 pagination. Text payloads also state when their passage text is truncated.
 
-## Preservation and bounds
+## Reviewed AI descriptions
+
+Descriptions are optional and never replace the original caption, image or table
+cells. Generate drafts with the selected helper/vision model:
+
+```powershell
+lore media-describe history7-europe-map-1648 --position 1
+lore media-describe history7-source --id history7-source-p0001-f01 --force
+lore media-review history7-europe-map-1648 --json
+lore media-review history7-europe-map-1648 --id page:1 --approve
+lore media-review history7-europe-map-1648 --id page:1 \
+  --text "External vision review: Europe in 1648 ..." --ai
+```
+
+The `--text` form lets a larger external vision agent or a human store a reviewed
+description without downloading a local helper model. With `--ai`, it is marked
+AI-generated; without it, it is treated as manual. A draft can still be generated
+by `media-describe` when the selected helper/vision model is installed.
+
+Default generation covers figure crops. Page images/maps require `--position` or
+`--id`; tables are deliberately excluded because their extracted cells are the
+evidence. Drafts are stored in `media_descriptions.json` with the model and source
+image hash. A media brief exposes:
+
+- `ai_description` only when reviewed;
+- `description_draft` for an unreviewed draft;
+- `description_status` (`none`, `draft` or `reviewed`) and the model id.
+
+`lore media-review --reject` returns a description to draft state. There is not yet
+a Desktop Review tab for media descriptions; the CLI is the review path in this
+slice. The original image remains available through `get_media` regardless.
 
 - `chunks.jsonl`/SQLite retain contributing `block_ids` without changing text IDs.
 - Figure native refs, caption refs and provenance survive review, rescan and bundles.
