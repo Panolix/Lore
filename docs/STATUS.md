@@ -65,10 +65,10 @@ Verified locally on Rust **1.94.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **Add cited source media access for lesson knowledge**; use
-git history for its hash and GitHub Actions for remote CI. The previous checkpoint
-was `a26b9ae`; its native-import verification is preserved in the archived handoff.
-Remote CI for this delivery checkpoint is separate from local verification.
+Delivery checkpoint: **`f7cf0f3` Add cited source media access for lesson knowledge**;
+pushed to `origin/main`, with Ubuntu, Windows and security-audit CI passing
+(`actions/runs/42637739016`). The previous checkpoint was `a26b9ae`; its native-import
+verification is preserved in the archived handoff.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
