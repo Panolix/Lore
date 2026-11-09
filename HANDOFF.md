@@ -15,8 +15,9 @@ and “not implemented” statements are not current instructions.
 ## Current checkpoint
 
 - Branch: `main`, clean and synchronized with `origin/main`.
-- Delivery commits: **`e3d7ae0` Recover low-coverage Docling pages with Tesseract**
-  and **`c52422d` Add deterministic media briefs to search results**.
+- Delivery commits: **`c054249` Add conservative hybrid no-match gate**,
+  **`e3d7ae0` Recover low-coverage Docling pages with Tesseract**, and
+  **`c52422d` Add deterministic media briefs to search results**.
   The broader setup/language/category checkpoint was `344b085`.
 - Previous checkpoint: `f7cf0f3` Add cited source media access for lesson knowledge.
 - User-confirmed scope: a local knowledge-base builder for **English and History
