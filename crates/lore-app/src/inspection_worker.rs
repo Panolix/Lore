@@ -347,6 +347,46 @@ fn load_review(vault: &Vault, store: &Store) -> Result<ReviewOutput, String> {
                 .errors
                 .push(format!("{} / summaries.json: {error}", book.title)),
         }
+        let media_assets = lore_core::media::image_assets(vault, &book).unwrap_or_default();
+        match lore_core::read_media_descriptions(&lore_core::description_path(&base)) {
+            Ok(descriptions) => {
+                for (index, description) in descriptions.into_iter().enumerate() {
+                    if description.reviewed || description.text.trim().is_empty() {
+                        continue;
+                    }
+                    let asset = media_assets
+                        .iter()
+                        .find(|asset| asset.media_id == description.media_id);
+                    let model = description
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| "manual".to_string());
+                    output.items.push(ReviewItem {
+                        kind: ReviewKind::MediaDescription,
+                        key: format!("media:{}:{}", book.slug, description.media_id),
+                        book_id: book.id,
+                        book_title: book.title.clone(),
+                        ref_id: description.media_id.clone(),
+                        title: format!("Media description {}", description.media_id),
+                        badge: format!("media · {model}"),
+                        pages: asset
+                            .map(|asset| asset.position.to_string())
+                            .unwrap_or_default(),
+                        order: asset
+                            .map(|asset| 1000 + asset.position)
+                            .unwrap_or(1000 + index as u32),
+                        text: description.text,
+                        draft: None,
+                        image: asset
+                            .filter(|asset| asset.available)
+                            .map(|asset| base.join(&asset.path)),
+                    });
+                }
+            }
+            Err(error) => output
+                .errors
+                .push(format!("{} / media_descriptions.json: {error}", book.title)),
+        }
         match lore_core::curriculum::read_tags(vault, &book.slug) {
             Ok(file) => {
                 for suggestion in file

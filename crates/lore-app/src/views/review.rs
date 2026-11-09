@@ -41,7 +41,14 @@ impl LoreApp {
             match &confirmation {
                 ReviewConfirmation::Content(items) => {
                     let figures = items.iter().filter(|item| item.kind == ReviewKind::Figure).count();
-                    ui.label(format!("{figures} figure captions · {} summaries", count - figures));
+                    let summaries = items
+                        .iter()
+                        .filter(|item| item.kind == ReviewKind::Summary)
+                        .count();
+                    let media = count - figures - summaries;
+                    ui.label(format!(
+                        "{figures} figure captions · {summaries} summaries · {media} media descriptions"
+                    ));
                 }
                 ReviewConfirmation::Suggestions(_) => { ui.label("Embedding-only candidates are excluded and require individual review."); }
             }
@@ -412,6 +419,7 @@ impl LoreApp {
                         ReviewKind::Summary => {
                             detail.tab = DetailTab::Summaries;
                         }
+                        ReviewKind::MediaDescription => {}
                     }
                 }
             }
@@ -439,14 +447,17 @@ impl LoreApp {
                 ReviewKind::Summary => {
                     review_writes::review_summary_file(vault, &book, &item.ref_id, None)?
                 }
+                ReviewKind::MediaDescription => {
+                    review_writes::approve_media_description(vault, &book, &item.ref_id)?
+                }
             }
             Ok(VaultOutcome {
                 changed: 1,
                 failed: 0,
-                message: if is_summary {
-                    "Summary approved".to_string()
-                } else {
-                    "Figure description approved".to_string()
+                message: match item.kind {
+                    ReviewKind::Summary => "Summary approved".to_string(),
+                    ReviewKind::MediaDescription => "Media description approved".to_string(),
+                    ReviewKind::Figure => "Figure description approved".to_string(),
                 },
                 reload: false,
                 review_dirty: true,
@@ -491,6 +502,9 @@ impl LoreApp {
                         }
                         ReviewKind::Summary => {
                             review_writes::review_summary_file(vault, &book, &item.ref_id, None)
+                        }
+                        ReviewKind::MediaDescription => {
+                            review_writes::approve_media_description(vault, &book, &item.ref_id)
                         }
                     };
                     if result.is_ok() {
@@ -538,14 +552,17 @@ impl LoreApp {
                 ReviewKind::Summary => {
                     review_writes::review_summary_file(vault, &book, &item.ref_id, Some(&text))?
                 }
+                ReviewKind::MediaDescription => {
+                    review_writes::save_media_description(vault, &book, &item.ref_id, &text)?
+                }
             }
             Ok(VaultOutcome {
                 changed: 1,
                 failed: 0,
-                message: if is_summary {
-                    "Summary saved".to_string()
-                } else {
-                    "Figure description saved".to_string()
+                message: match item.kind {
+                    ReviewKind::Summary => "Summary saved".to_string(),
+                    ReviewKind::MediaDescription => "Media description saved".to_string(),
+                    ReviewKind::Figure => "Figure description saved".to_string(),
                 },
                 reload: false,
                 review_dirty: true,
@@ -569,11 +586,20 @@ impl LoreApp {
                 ReviewKind::Summary => {
                     review_writes::restore_summary_file(vault, &book, &item.ref_id)?
                 }
+                ReviewKind::MediaDescription => {
+                    review_writes::restore_media_description(vault, &book, &item.ref_id)?
+                }
             }
             Ok(VaultOutcome {
                 changed: 1,
                 failed: 0,
-                message: "AI draft restored".to_string(),
+                message: match item.kind {
+                    ReviewKind::Summary => "AI draft restored".to_string(),
+                    ReviewKind::MediaDescription => {
+                        "Media description returned to draft".to_string()
+                    }
+                    ReviewKind::Figure => "AI draft restored".to_string(),
+                },
                 reload: false,
                 review_dirty: true,
                 catalog_dirty: is_summary,
@@ -922,6 +948,7 @@ fn review_card(
         let (label, fg) = match item.kind {
             ReviewKind::Figure => ("figure", theme::PURPLE),
             ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
+            ReviewKind::MediaDescription => (item.badge.as_str(), theme::ACCENT),
         };
 
         ui.horizontal(|ui| {

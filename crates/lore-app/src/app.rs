@@ -61,6 +61,7 @@ pub(crate) enum Screen {
 pub(crate) enum ReviewKind {
     Figure,
     Summary,
+    MediaDescription,
 }
 
 #[derive(Clone)]
