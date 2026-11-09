@@ -120,6 +120,12 @@ vocabulary labels. This is pipeline/real-material smoke evidence, not a full
 classroom-quality or model-superiority benchmark. Only a temporary demo vault was
 used; no real-vault OCR/vector rebuild, model selection or remembered settings changed.
 
+Real demo retrieval evaluation: 12 questions (10 positive, 2 absent-topic
+negatives). **Keyword:** recall@5/10 1.00/1.00, MRR 1.00, negatives 2/2.
+**Hybrid (4B):** recall@5/10 1.00/1.00, MRR 0.95, negatives 0/2 — semantic search
+still returns nearby candidates for absent topics. Keep keyword as the default;
+hybrid remains optional until a calibrated abstention/no-match rule exists.
+
 ## Earlier measurements (unchanged, not re-run here)
 
 - Full English textbook: 252 pages, 673,603 characters, 460 units, 250 printed

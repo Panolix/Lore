@@ -141,6 +141,10 @@ and “not implemented” statements are not current instructions.
 - The English-8 worksheet exposed Docling's missed text box (212 vs 340 native
   chars). The new non-table coverage fallback recovered 300 chars including the
   vocabulary labels; table pages are excluded from this replacement.
+- Real demo eval (12 questions, 10 positive/2 absent): keyword recall@5 1.00,
+  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 0/2.
+  Keyword remains the safe default; abstention/calibration is required before
+  making hybrid the default.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.
 - Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;

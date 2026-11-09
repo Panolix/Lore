@@ -1333,7 +1333,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                         else "docling_low_text"
                     ),
                     message=(
-                        f"page {index}: Docling found {docling_chars} characters "
+                        f"Docling found {docling_chars} characters "
                         f"({native_chars} in the PDF text layer); "
                         "used Tesseract for this page"
                     ),

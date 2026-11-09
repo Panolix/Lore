@@ -2857,7 +2857,10 @@ fn report(event: PipelineEvent) {
                 }
             }
             ExtractEvent::Warn { page, message, .. } => {
-                eprintln!("\n  ! page {}: {message}", page.unwrap_or(0));
+                let prefix = page
+                    .map(|page| format!("page {page}: "))
+                    .unwrap_or_default();
+                eprintln!("\n  ! {prefix}{message}");
             }
             ExtractEvent::Done { .. } => eprintln!(),
             ExtractEvent::Error { message } => eprintln!("\n  error: {message}"),
