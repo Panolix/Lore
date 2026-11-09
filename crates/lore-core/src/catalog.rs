@@ -8,6 +8,43 @@ use std::path::Path;
 
 use crate::chunk::Chunk;
 use crate::error::Result;
+use crate::vault::Vault;
+
+pub struct CatalogWriteGuard {
+    _file: std::fs::File,
+}
+
+fn catalog_lock_path(vault: &Vault) -> std::path::PathBuf {
+    vault.cache_dir().join("catalog.lock")
+}
+
+/// Advisory cross-process lock for catalog/override writers. It deliberately
+/// fails fast instead of queueing behind a long synthesis run.
+pub fn catalog_write_guard(vault: &Vault) -> Result<CatalogWriteGuard> {
+    let path = catalog_lock_path(vault);
+    std::fs::create_dir_all(path.parent().expect("catalog-lock directory"))?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    for attempt in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Ok(CatalogWriteGuard { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) if attempt < 19 => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(crate::CoreError::msg(
+                    "Another Lore process is writing the catalog; retry",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    unreachable!("bounded catalog lock attempts return")
+}
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CatalogChapter {
@@ -1384,5 +1421,15 @@ mod tests {
             Some("correct overview")
         );
         assert!(next.topics[0].synthesis_ai_generated);
+    }
+
+    #[test]
+    fn catalog_writer_lock_rejects_a_second_writer_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let first = catalog_write_guard(&vault).unwrap();
+        assert!(catalog_write_guard(&vault).is_err());
+        drop(first);
+        assert!(catalog_write_guard(&vault).is_ok());
     }
 }

@@ -479,25 +479,37 @@ impl LoreApp {
                                                 );
                                                 kv(ui, "Ranking", "Keyword and title weighted");
                                                 ui.add_space(14.0);
-                                                ui.horizontal(|ui| {
-                                                    if ui.button("Rebuild keyword index").clicked()
-                                                    {
-                                                        rebuild = true;
-                                                    }
-                                                    if widgets::secondary_button(
-                                                        ui,
-                                                        "Rescan vault",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        rescan = true;
-                                                    }
+                                                let vault_busy = self.vault_write_busy();
+                                                ui.add_enabled_ui(!vault_busy, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        if ui.button("Rebuild keyword index").clicked()
+                                                        {
+                                                            rebuild = true;
+                                                        }
+                                                        if widgets::secondary_button(
+                                                            ui,
+                                                            "Rescan vault",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            rescan = true;
+                                                        }
+                                                        ui.label(
+                                                            RichText::new(
+                                                                "Derived from the extracted passages",
+                                                            )
+                                                            .size(theme::FONT_CAPTION)
+                                                            .color(theme::TEXT_SOFT),
+                                                        );
+                                                    });
+                                                });
+                                                if vault_busy {
                                                     ui.label(
-                                                        RichText::new("Derived from the extracted passages")
+                                                        RichText::new(&self.vault_work.message)
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT_SOFT),
                                                     );
-                                                });
+                                                }
                                             });
 
                                             ui.add_space(10.0);
@@ -750,19 +762,7 @@ impl LoreApp {
             self.rebuild_index();
         }
         if rescan {
-            match lore_core::rescan(&self.vault, &self.store) {
-                Ok(report) => {
-                    self.reload();
-                    self.set_toast(
-                        format!(
-                            "Rescanned {} books, {} passages",
-                            report.books, report.chunks
-                        ),
-                        false,
-                    );
-                }
-                Err(error) => self.set_toast(error.to_string(), true),
-            }
+            self.rescan_vault();
         }
 
         if import_curriculum

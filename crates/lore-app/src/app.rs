@@ -9,8 +9,7 @@ use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, ExportOptions, ExportTarget, FigureRow, MachineProfile, SearchHit, Store,
-    Vault, VaultConfig, default_vault_root, read_figures, read_summaries, write_figures,
-    write_summaries,
+    Vault, VaultConfig, default_vault_root, read_figures,
 };
 use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 
@@ -23,6 +22,7 @@ use crate::inspection_worker::{
 };
 use crate::search_worker::{SearchEvent, SearchInput, SearchOutput, SearchRequest, SearchWorker};
 use crate::theme;
+use crate::vault_worker::{TaskContext, VaultEvent, VaultOutcome, VaultState, VaultWorker};
 use crate::widgets::{self, Icon};
 
 /// How many hits the Search screen shows.
@@ -479,11 +479,14 @@ pub struct LoreApp {
     semantic_tag_jobs: HashMap<u64, i64>,
     pub(crate) catalog_work: CatalogState,
     catalog_worker: CatalogWorker,
+    pub(crate) vault_work: VaultState,
+    vault_worker: VaultWorker,
     pub(crate) review_items: Option<Vec<ReviewItem>>,
     pub(crate) review_mode: ReviewMode,
     pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
     pub(crate) review_pending: Option<u64>,
     pub(crate) review_errors: Vec<String>,
+    pub(crate) incomplete_proposals: Vec<lore_core::Proposal>,
     pub(crate) review_confirmation: Option<ReviewConfirmation>,
     /// Suggestions default to heading matches; text-only matches are noisier.
     pub(crate) suggestion_all: bool,
@@ -630,11 +633,14 @@ impl LoreApp {
             semantic_tag_jobs: HashMap::new(),
             catalog_work: CatalogState::default(),
             catalog_worker: CatalogWorker::new(cc.egui_ctx.clone()),
+            vault_work: VaultState::default(),
+            vault_worker: VaultWorker::new(cc.egui_ctx.clone()),
             review_items: None,
             review_mode: ReviewMode::Content,
             suggestion_items: None,
             review_pending: None,
             review_errors: Vec::new(),
+            incomplete_proposals: Vec::new(),
             review_confirmation: None,
             suggestion_all: false,
             suggestion_book: None,
@@ -924,6 +930,7 @@ impl LoreApp {
                 Ok(InspectionOutput::Review(output)) => {
                     self.review_items = Some(output.items);
                     self.suggestion_items = Some(output.suggestions);
+                    self.incomplete_proposals = output.incomplete;
                     self.review_errors = output.errors;
                 }
                 Ok(InspectionOutput::Health(reports)) => self.health_reports = Some(reports),
@@ -932,6 +939,7 @@ impl LoreApp {
                     1 => {
                         self.review_items = Some(Vec::new());
                         self.suggestion_items = Some(Vec::new());
+                        self.incomplete_proposals.clear();
                         self.review_errors = vec![error];
                     }
                     _ => {
@@ -1784,6 +1792,7 @@ impl LoreApp {
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
         if !self.deleting_models.is_empty()
             || self.catalog_work.mutation
+            || self.vault_work.pending.is_some()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
         {
             self.set_toast("Wait for running jobs before switching vaults", true);
@@ -1803,6 +1812,8 @@ impl LoreApp {
                     self.library_grade = None;
                     self.catalog_worker.reset();
                     self.catalog_work = CatalogState::default();
+                    self.vault_worker.reset();
+                    self.vault_work = VaultState::default();
                     self.catalog = None;
                     self.merge_topic = None;
                     self.vault = vault;
@@ -1851,20 +1862,7 @@ impl LoreApp {
 
     /// Approve an AI figure description without changing its text.
     pub(crate) fn approve_figure(&mut self, book: &Book, figure_id: &str) -> Result<(), String> {
-        self.store
-            .set_figure_reviewed(figure_id, true)
-            .map_err(|error| error.to_string())?;
-
-        let path = self.vault.book_dir(&book.slug).join("figures.json");
-        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
-        if let Some(figure) = figures
-            .iter_mut()
-            .find(|figure| figure.figure_id == figure_id)
-        {
-            figure.reviewed = true;
-        }
-        write_figures(&path, &figures).map_err(|error| error.to_string())?;
-        Ok(())
+        crate::review_writes::approve_figure(&self.vault, &self.store, book, figure_id)
     }
 
     /// Replace a figure description with edited text and mark it reviewed.
@@ -1875,35 +1873,7 @@ impl LoreApp {
         figure_id: &str,
         text: &str,
     ) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("figures.json");
-        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
-        let Some(figure) = figures
-            .iter_mut()
-            .find(|figure| figure.figure_id == figure_id)
-        else {
-            return Err("figure not found".to_string());
-        };
-
-        let draft = figure
-            .ai_draft
-            .clone()
-            .or_else(|| figure.caption.clone())
-            .unwrap_or_default();
-        if let Some(previous) = figure.caption.clone() {
-            figure
-                .revisions
-                .push(lore_core::Revision::now(previous, figure.ai_generated));
-        }
-        self.store
-            .set_figure_edit(figure_id, text, &draft)
-            .map_err(|error| error.to_string())?;
-
-        figure.ai_draft = Some(draft);
-        figure.caption = Some(text.to_string());
-        figure.ai_generated = true;
-        figure.reviewed = true;
-        write_figures(&path, &figures).map_err(|error| error.to_string())?;
-        Ok(())
+        crate::review_writes::save_figure_text(&self.vault, &self.store, book, figure_id, text)
     }
 
     /// Undo an edit: restore the AI draft and mark it unreviewed.
@@ -1912,31 +1882,7 @@ impl LoreApp {
         book: &Book,
         figure_id: &str,
     ) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("figures.json");
-        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
-        let Some(figure) = figures
-            .iter_mut()
-            .find(|figure| figure.figure_id == figure_id)
-        else {
-            return Err("figure not found".to_string());
-        };
-        let Some(draft) = figure.ai_draft.clone() else {
-            return Err("no AI draft to restore".to_string());
-        };
-        if let Some(previous) = figure.caption.clone() {
-            figure
-                .revisions
-                .push(lore_core::Revision::now(previous, figure.ai_generated));
-        }
-        self.store
-            .restore_figure_draft(figure_id, &draft)
-            .map_err(|error| error.to_string())?;
-        figure.caption = Some(draft);
-        figure.ai_draft = None;
-        figure.ai_generated = true;
-        figure.reviewed = false;
-        write_figures(&path, &figures).map_err(|error| error.to_string())?;
-        Ok(())
+        crate::review_writes::restore_figure_draft(&self.vault, &self.store, book, figure_id)
     }
 
     /// Restore a historical figure revision. The current text becomes a
@@ -1947,30 +1893,13 @@ impl LoreApp {
         figure_id: &str,
         index: usize,
     ) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("figures.json");
-        let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
-        let Some(figure) = figures
-            .iter_mut()
-            .find(|figure| figure.figure_id == figure_id)
-        else {
-            return Err("figure not found".to_string());
-        };
-        let Some(previous) = figure.revisions.get(index).cloned() else {
-            return Err("revision not found".to_string());
-        };
-        if let Some(current) = figure.caption.clone() {
-            figure
-                .revisions
-                .push(lore_core::Revision::now(current, figure.ai_generated));
-        }
-        self.store
-            .set_figure_caption(figure_id, &previous.text, previous.ai_generated)
-            .map_err(|error| error.to_string())?;
-        figure.caption = Some(previous.text);
-        figure.ai_generated = previous.ai_generated;
-        figure.reviewed = false;
-        write_figures(&path, &figures).map_err(|error| error.to_string())?;
-        Ok(())
+        crate::review_writes::restore_figure_revision(
+            &self.vault,
+            &self.store,
+            book,
+            figure_id,
+            index,
+        )
     }
 
     /// Approve a summary in the vault, or replace its text and approve it.
@@ -1980,24 +1909,14 @@ impl LoreApp {
         id: &str,
         text: Option<&str>,
     ) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("summaries.json");
-        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
-        if !lore_core::apply_review(&mut rows, id, text) {
-            return Err("summary not found".to_string());
-        }
-        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        crate::review_writes::review_summary_file(&self.vault, book, id, text)?;
         let _ = self.build_catalog_from_vault();
         Ok(())
     }
 
     /// Undo a summary edit and restore the AI draft.
     pub(crate) fn restore_summary_file(&mut self, book: &Book, id: &str) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("summaries.json");
-        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
-        if !lore_core::restore_draft(&mut rows, id) {
-            return Err("no AI draft to restore".to_string());
-        }
-        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        crate::review_writes::restore_summary_file(&self.vault, book, id)?;
         let _ = self.build_catalog_from_vault();
         Ok(())
     }
@@ -2009,12 +1928,7 @@ impl LoreApp {
         id: &str,
         index: usize,
     ) -> Result<(), String> {
-        let path = self.vault.book_dir(&book.slug).join("summaries.json");
-        let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
-        if !lore_core::restore_revision(&mut rows, id, index) {
-            return Err("revision not found".to_string());
-        }
-        write_summaries(&path, &rows).map_err(|error| error.to_string())?;
+        crate::review_writes::restore_summary_revision(&self.vault, book, id, index)?;
         let _ = self.build_catalog_from_vault();
         Ok(())
     }
@@ -2257,9 +2171,127 @@ impl LoreApp {
     }
 
     pub(crate) fn rebuild_index(&mut self) {
-        match self.store.rebuild_fts() {
-            Ok(count) => self.set_toast(format!("Keyword index rebuilt · {count} passages"), false),
-            Err(error) => self.set_toast(error.to_string(), true),
+        self.submit_vault("Rebuilding keyword index…", |_vault, store, _ctx| {
+            let count = store.rebuild_fts().map_err(|error| error.to_string())?;
+            Ok(VaultOutcome {
+                changed: count,
+                failed: 0,
+                message: format!("Keyword index rebuilt · {count} passages"),
+                reload: true,
+                review_dirty: false,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn rescan_vault(&mut self) {
+        self.submit_vault("Rescanning vault…", |vault, store, ctx| {
+            let control = ctx.control();
+            let mut progress = |fraction: f32, message: &str| {
+                ctx.progress(Some(fraction), message);
+            };
+            let report = lore_core::rescan_with_control(
+                vault,
+                store,
+                &|| control.is_current(),
+                &mut progress,
+            )
+            .map_err(|error| error.to_string())?;
+            let message = if report.canceled {
+                format!(
+                    "Rescan stopped after {} books, {} passages",
+                    report.books, report.chunks
+                )
+            } else {
+                format!(
+                    "Rescanned {} books, {} passages",
+                    report.books, report.chunks
+                )
+            };
+            Ok(VaultOutcome {
+                changed: report.books,
+                failed: 0,
+                message,
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: false,
+                search_dirty: true,
+            })
+        });
+    }
+
+    pub(crate) fn submit_vault<F>(&mut self, message: impl Into<String>, task: F) -> Option<u64>
+    where
+        F: FnOnce(&Vault, &Store, &mut TaskContext<'_>) -> Result<VaultOutcome, String>
+            + Send
+            + 'static,
+    {
+        if self.vault_work.pending.is_some() {
+            self.set_toast("Wait for the current vault operation to finish", true);
+            return None;
+        }
+        let id = self.vault_worker.submit(
+            self.vault.clone(),
+            self.vault.db_path().to_path_buf(),
+            Box::new(task),
+        );
+        self.vault_work.begin(id, message);
+        Some(id)
+    }
+
+    pub(crate) fn vault_write_busy(&self) -> bool {
+        self.vault_work.pending.is_some()
+    }
+
+    fn poll_vault(&mut self) {
+        for event in self.vault_worker.poll() {
+            match event {
+                VaultEvent::Progress {
+                    id,
+                    progress,
+                    message,
+                } => {
+                    if self.vault_work.update(id, progress, message) {
+                        // Progress text is drawn in the status bar/review header.
+                    }
+                }
+                VaultEvent::Finished { id, result } => {
+                    if !self.vault_work.finish(id) {
+                        continue;
+                    }
+                    match result {
+                        Ok(outcome) => {
+                            tracing::debug!(
+                                changed = outcome.changed,
+                                failed = outcome.failed,
+                                "vault operation finished"
+                            );
+                            if outcome.reload {
+                                self.reload();
+                            }
+                            if outcome.review_dirty {
+                                self.review_items = None;
+                                self.suggestion_items = None;
+                                self.request_review();
+                            }
+                            if outcome.catalog_dirty {
+                                let _ = self.build_catalog_from_vault();
+                            }
+                            if outcome.search_dirty {
+                                self.invalidate_search();
+                            }
+                            self.set_toast(outcome.message, outcome.failed > 0);
+                        }
+                        Err(error) => {
+                            self.set_toast(error, true);
+                            self.review_items = None;
+                            self.suggestion_items = None;
+                            self.request_review();
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3140,6 +3172,8 @@ impl LoreApp {
             Some("Searching · model loading runs in the background".to_string())
         } else if self.catalog_work.pending.is_some() {
             Some(self.catalog_work.message.clone())
+        } else if self.vault_work.pending.is_some() {
+            Some(self.vault_work.message.clone())
         } else {
             None
         };
@@ -3744,6 +3778,7 @@ impl eframe::App for LoreApp {
 
         self.poll_search();
         self.poll_inspection();
+        self.poll_vault();
         self.images.poll(ctx);
         self.poll_events(ctx);
         self.poll_catalog();
@@ -3776,6 +3811,7 @@ impl eframe::App for LoreApp {
             || self.review_pending.is_some()
             || self.health_pending.is_some()
             || self.catalog_work.pending.is_some()
+            || self.vault_work.pending.is_some()
             || !self.deleting_models.is_empty()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
             || !self.downloads.is_empty()

@@ -29,18 +29,20 @@ pub mod taxonomy;
 pub mod vault;
 
 pub use assist::{
-    Proposal, append_proposal, apply as apply_proposal, mark as mark_proposal, metadata_prompt,
-    new_metadata_proposal, parse_json_reply, proposals_path, read_proposals, write_proposals,
+    Proposal, ProposalRecovery, append_proposal, apply as apply_proposal, incomplete_proposals,
+    mark as mark_proposal, metadata_prompt, new_metadata_proposal, parse_json_reply,
+    proposals_path, read_proposals, recover_proposal, write_proposals,
 };
 pub use bookfile::{
     BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
     read_book_file, write_book_file,
 };
 pub use catalog::{
-    Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, TopicRef,
-    apply_overrides, build as build_catalog, build_with_control as build_catalog_with_control,
-    carry_over_synthesis, chapters_from_chunks, read_catalog, read_overrides, render_markdown,
-    write_catalog, write_overrides,
+    Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, CatalogWriteGuard,
+    TopicRef, apply_overrides, build as build_catalog,
+    build_with_control as build_catalog_with_control, carry_over_synthesis, catalog_write_guard,
+    chapters_from_chunks, read_catalog, read_overrides, render_markdown, write_catalog,
+    write_overrides,
 };
 pub use chunk::{
     Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book, content_hash,
@@ -60,8 +62,9 @@ pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Stats, Store};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use export::{
-    BUNDLE_SCHEMA_VERSION, ExportOptions, ExportReport, ExportTarget, ImportReport, Manifest,
-    export, import,
+    BUNDLE_SCHEMA_VERSION, ExportOptions, ExportReport, ExportTarget, ImportJournal,
+    ImportJournalEntry, ImportRecovery, ImportRecoveryAction, ImportReport, Manifest, export,
+    import, recover_import, scan_import_recovery,
 };
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{BookHealth, HealthIssue, HealthMetrics, check_all, check_book, write_health};
@@ -79,7 +82,7 @@ pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus}
 pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
-pub use rescan::{RescanReport, rescan, scope_figures};
+pub use rescan::{RescanReport, rescan, rescan_with_control, scope_figures};
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{

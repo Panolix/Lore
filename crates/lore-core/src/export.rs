@@ -625,7 +625,161 @@ pub struct ImportReport {
     pub units: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportJournalEntry {
+    pub destination: String,
+    pub staged: String,
+    pub backup: Option<String>,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportJournal {
+    pub phase: String,
+    pub entries: Vec<ImportJournalEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportRecovery {
+    pub staging: PathBuf,
+    pub phase: String,
+    pub entries: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportRecoveryAction {
+    /// Put the pre-import master folders back.
+    Restore,
+    /// Keep the imported folders and rebuild the cache.
+    Keep,
+}
+
+fn import_lock(vault: &Vault) -> Result<std::fs::File> {
+    std::fs::create_dir_all(vault.cache_dir())?;
+    let path = vault.cache_dir().join("import.lock");
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.try_lock()
+        .map_err(|error| CoreError::msg(format!("another bundle import is active: {error}")))?;
+    Ok(file)
+}
+
+fn journal_path(staging: &Path) -> PathBuf {
+    staging.join("journal.json")
+}
+
+fn write_journal(staging: &Path, journal: &ImportJournal) -> Result<()> {
+    crate::fsutil::write_json_atomic(&journal_path(staging), journal)
+}
+
+pub fn scan_import_recovery(vault: &Vault) -> Result<Vec<ImportRecovery>> {
+    let dir = vault.cache_dir().join("import");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let staging = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(".import.") {
+            continue;
+        }
+        let journal = match std::fs::read_to_string(journal_path(&staging))
+            .ok()
+            .and_then(|text| serde_json::from_str::<ImportJournal>(&text).ok())
+        {
+            Some(journal) if journal.phase != "committed" => journal,
+            Some(_) => continue,
+            None => ImportJournal {
+                phase: "unknown".into(),
+                entries: Vec::new(),
+            },
+        };
+        found.push(ImportRecovery {
+            staging,
+            phase: journal.phase,
+            entries: journal.entries.len(),
+        });
+    }
+    Ok(found)
+}
+
+/// Restore or keep an interrupted import. Restore puts the old master folders
+/// back; Keep adopts the imported folders. Both rebuild the cache afterwards.
+pub fn recover_import(
+    vault: &Vault,
+    store: &Store,
+    staging: &Path,
+    action: ImportRecoveryAction,
+) -> Result<String> {
+    let _lock = import_lock(vault)?;
+    let cache = vault.cache_dir().join("import");
+    let staging = std::path::absolute(staging)?;
+    if !staging.starts_with(&cache)
+        || !staging
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(".import."))
+    {
+        return Err(CoreError::msg("not a Lore import recovery folder"));
+    }
+    let journal: ImportJournal = serde_json::from_str(
+        &std::fs::read_to_string(journal_path(&staging)).map_err(|error| {
+            CoreError::msg(format!(
+                "recovery journal missing at {}: {error}",
+                journal_path(&staging).display()
+            ))
+        })?,
+    )?;
+    if journal.phase == "committed" {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Ok("import was already committed; recovery folder removed".into());
+    }
+    if action == ImportRecoveryAction::Restore {
+        for entry in journal.entries.iter().rev() {
+            let destination = vault.root().join(&entry.destination);
+            if !destination.starts_with(vault.root()) {
+                return Err(CoreError::msg("import journal path escapes the vault"));
+            }
+            let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
+            if let Some(backup) = &backup {
+                if !backup.starts_with(&staging) || !backup.exists() {
+                    return Err(CoreError::msg(format!(
+                        "recovery backup is missing: {}",
+                        backup.display()
+                    )));
+                }
+                if destination.exists() {
+                    std::fs::remove_dir_all(&destination)?;
+                }
+                std::fs::rename(backup, &destination)?;
+            } else if entry.installed && destination.exists() {
+                // The bundle introduced a new folder and did not replace anything.
+                std::fs::remove_dir_all(&destination)?;
+            }
+        }
+    }
+    crate::rescan::rescan(vault, store)?;
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(match action {
+        ImportRecoveryAction::Restore => "restored the pre-import master folders".into(),
+        ImportRecoveryAction::Keep => "kept the imported folders and rebuilt the cache".into(),
+    })
+}
+
 pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Result<ImportReport> {
+    let _lock = import_lock(vault)?;
     let manifest_path = bundle.join("manifest.json");
     let text = std::fs::read_to_string(&manifest_path).map_err(|error| {
         CoreError::msg(format!(
@@ -768,6 +922,30 @@ fn import_staged(
     }
 
     let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut journal = ImportJournal {
+        phase: "committing".into(),
+        entries: replacements
+            .iter()
+            .enumerate()
+            .map(|(index, (staged, destination))| {
+                Ok(ImportJournalEntry {
+                    destination: destination
+                        .strip_prefix(vault.root())
+                        .map_err(|error| CoreError::msg(error.to_string()))?
+                        .to_string_lossy()
+                        .to_string(),
+                    staged: staged
+                        .strip_prefix(staging)
+                        .map_err(|error| CoreError::msg(error.to_string()))?
+                        .to_string_lossy()
+                        .to_string(),
+                    backup: destination.exists().then(|| format!("backup-{index}")),
+                    installed: false,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    write_journal(staging, &journal)?;
     let commit = (|| -> Result<()> {
         for (index, (staged, destination)) in replacements.iter().enumerate() {
             let backup = if destination.exists() {
@@ -778,6 +956,8 @@ fn import_staged(
                 None
             };
             installed.push((destination.clone(), backup));
+            journal.entries[index].installed = true;
+            write_journal(staging, &journal)?;
             std::fs::rename(staged, destination)?;
         }
         crate::rescan::rescan(vault, store)?;
@@ -811,6 +991,8 @@ fn import_staged(
             "import failed; master folders rolled back: {error}; rollback errors: {rollback_errors:?}. Rebuild the derived cache with lore rescan if needed."
         )));
     }
+    journal.phase = "committed".into();
+    let _ = write_journal(staging, &journal);
     Ok(report)
 }
 
@@ -1450,5 +1632,48 @@ mod tests {
             std::fs::read(vault.book_dir("math6").join("book.json")).unwrap(),
             original
         );
+    }
+
+    #[test]
+    fn interrupted_import_journal_can_restore_or_keep_the_new_folders() {
+        for (action, expected) in [
+            (ImportRecoveryAction::Restore, "Old"),
+            (ImportRecoveryAction::Keep, "New"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = Vault::open(dir.path().join("vault")).unwrap();
+            let store = Store::open(vault.db_path()).unwrap();
+            let staging = vault.cache_dir().join("import/.import.test");
+            let backup = staging.join("backup-0");
+            let old = crate::Book::new("book", "Old", None, "", None, "en", "sha");
+            let new = crate::Book::new("book", "New", None, "", None, "en", "sha");
+            crate::bookfile::write_book_file(&backup, &old, "test").unwrap();
+            crate::bookfile::write_book_file(&vault.book_dir("book"), &new, "test").unwrap();
+            let journal = ImportJournal {
+                phase: "committing".into(),
+                entries: vec![ImportJournalEntry {
+                    destination: "books/book".into(),
+                    staged: "books/book".into(),
+                    backup: Some("backup-0".into()),
+                    installed: true,
+                }],
+            };
+            std::fs::write(
+                journal_path(&staging),
+                serde_json::to_string_pretty(&journal).unwrap(),
+            )
+            .unwrap();
+
+            assert_eq!(scan_import_recovery(&vault).unwrap().len(), 1);
+            recover_import(&vault, &store, &staging, action).unwrap();
+            assert!(!staging.exists());
+            assert_eq!(
+                read_book_file(&vault.book_dir("book"))
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                expected
+            );
+        }
     }
 }

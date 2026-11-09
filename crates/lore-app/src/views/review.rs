@@ -4,7 +4,9 @@ use crate::app::{
     DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, Screen,
     SuggestionItem, SuggestionKind,
 };
+use crate::review_writes;
 use crate::theme;
+use crate::vault_worker::VaultOutcome;
 use crate::widgets;
 
 enum Action {
@@ -19,6 +21,7 @@ enum Action {
     ApproveSuggestion(SuggestionItem),
     RejectSuggestion(SuggestionItem),
     Bulk(Vec<SuggestionItem>, bool),
+    RecoverProposal(lore_core::Proposal, bool),
     RefreshSuggestions,
 }
 
@@ -175,7 +178,44 @@ impl LoreApp {
 
                     ui.add_space(theme::SPACE_LG);
 
+                    if self.vault_work.pending.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(&self.vault_work.message);
+                        });
+                        ui.add_space(theme::SPACE_SM);
+                    }
+
                     for error in &self.review_errors { ui.colored_label(theme::RED, error); }
+                    if !self.incomplete_proposals.is_empty() {
+                        widgets::card(ui, |ui| {
+                            ui.colored_label(
+                                theme::RED,
+                                "An assistant proposal was interrupted while applying.",
+                            );
+                            for proposal in &self.incomplete_proposals {
+                                ui.label(format!("{} · {}", proposal.task, proposal.target));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Retry apply").clicked() {
+                                        action = Some(Action::RecoverProposal(
+                                            proposal.clone(),
+                                            true,
+                                        ));
+                                    }
+                                    if ui.button("Dismiss…").clicked() {
+                                        action = Some(Action::RecoverProposal(
+                                            proposal.clone(),
+                                            false,
+                                        ));
+                                    }
+                                });
+                            }
+                            ui.label(
+                                "Dismiss closes the journal record; it does not undo target changes.",
+                            );
+                        });
+                        ui.add_space(theme::SPACE_SM);
+                    }
                     if self.review_pending.is_some() { ui.spinner(); ui.label("Loading review queue…"); return; }
                     if !self.review_errors.is_empty() && items.is_empty() && no_suggestions {
                         ui.label("Some files could not be read. Fix the reported files, then Refresh; this is not an empty review queue.");
@@ -326,254 +366,38 @@ impl LoreApp {
                 self.review_items = None;
             }
             Action::Approve(item) => {
-                if !content_is_current(&self.vault, &self.store, &item).unwrap_or(false) {
-                    self.review_items = None;
-                    self.set_toast(
-                        "Review item changed or is unavailable; refresh before approving",
-                        true,
-                    );
-                    return;
-                }
-                let Some(book) = self
-                    .books
-                    .iter()
-                    .find(|book| book.id == item.book_id)
-                    .cloned()
-                else {
-                    return;
-                };
-                let result = match item.kind {
-                    ReviewKind::Figure => self
-                        .approve_figure(&book, &item.ref_id)
-                        .map(|_| "Figure description approved"),
-                    ReviewKind::Summary => self
-                        .review_summary_file(&book, &item.ref_id, None)
-                        .map(|_| "Summary approved"),
-                };
-                match result {
-                    Ok(message) => {
-                        if let Some(items) = &mut self.review_items {
-                            items.retain(|candidate| candidate.key != item.key);
-                        }
-                        self.set_toast(message, false);
-                    }
-                    Err(error) => self.set_toast(error, true),
-                }
+                self.start_review_approve(item);
             }
             Action::ApproveAll(items) => {
-                let total = items.len();
-                let mut approved = 0usize;
-                let mut failed = 0usize;
-                for item in items {
-                    if !content_is_current(&self.vault, &self.store, &item).unwrap_or(false) {
-                        failed += 1;
-                        continue;
-                    }
-                    let Some(book) = self
-                        .books
-                        .iter()
-                        .find(|book| book.id == item.book_id)
-                        .cloned()
-                    else {
-                        failed += 1;
-                        continue;
-                    };
-                    let result = match item.kind {
-                        ReviewKind::Figure => self.approve_figure(&book, &item.ref_id),
-                        ReviewKind::Summary => self
-                            .review_summary_file(&book, &item.ref_id, None)
-                            .map(|_| ()),
-                    };
-                    if result.is_ok() {
-                        approved += 1;
-                    } else {
-                        failed += 1;
-                    }
-                }
-                self.review_items = None;
-                self.set_toast(
-                    format!("Approved {approved} of {total}; {failed} failed"),
-                    failed > 0,
-                );
+                self.start_review_approve_all(items);
             }
             Action::RefreshSuggestions => {
                 self.suggestion_items = None;
             }
             Action::ApproveSuggestion(item) => {
-                let result: Result<String, String> = match item.kind {
-                    SuggestionKind::Tag => lore_core::approve_tag(
-                        &self.vault,
-                        &self.store,
-                        &item.book_slug,
-                        &item.unit_id,
-                        &item.node_id,
-                    )
-                    .map(|_| "Tag approved and added to the book".to_string())
-                    .map_err(|error| error.to_string()),
-                    SuggestionKind::Proposal => {
-                        lore_core::assist::approve(&self.vault, &self.store, &item.proposal_id)
-                            .map_err(|error| error.to_string())
-                    }
-                };
-                match result {
-                    Ok(message) => {
-                        self.suggestion_items = None;
-                        self.reload();
-                        self.set_toast(message, false);
-                    }
-                    Err(error) => self.set_toast(error, true),
-                }
+                self.start_suggestion(item, true);
             }
             Action::RejectSuggestion(item) => {
-                let result = match item.kind {
-                    SuggestionKind::Tag => lore_core::decide_tag(
-                        &self.vault,
-                        &item.book_slug,
-                        &item.unit_id,
-                        &item.node_id,
-                        "rejected",
-                    )
-                    .map(|_| "Suggestion rejected".to_string()),
-                    SuggestionKind::Proposal => {
-                        lore_core::mark_proposal(&self.vault, &item.proposal_id, "rejected")
-                            .map(|_| "Proposal rejected".to_string())
-                    }
-                };
-                match result {
-                    Ok(message) => {
-                        self.suggestion_items = None;
-                        self.invalidate_search();
-                        self.set_toast(message, false);
-                    }
-                    Err(error) => self.set_toast(error.to_string(), true),
-                }
+                self.start_suggestion(item, false);
             }
             Action::Bulk(items, approve) => {
-                let total = items.len();
-                let mut changed = 0usize;
-                let mut failed = 0usize;
-                for item in items {
-                    let result: Result<(), String> = match item.kind {
-                        SuggestionKind::Tag => {
-                            let changed = if approve {
-                                lore_core::approve_tag(
-                                    &self.vault,
-                                    &self.store,
-                                    &item.book_slug,
-                                    &item.unit_id,
-                                    &item.node_id,
-                                )
-                            } else {
-                                lore_core::decide_tag(
-                                    &self.vault,
-                                    &item.book_slug,
-                                    &item.unit_id,
-                                    &item.node_id,
-                                    "rejected",
-                                )
-                            };
-                            match changed {
-                                Ok(true) => Ok(()),
-                                Ok(false) => Err("suggestion no longer exists".to_string()),
-                                Err(error) => Err(error.to_string()),
-                            }
-                        }
-                        SuggestionKind::Proposal => {
-                            if approve {
-                                lore_core::assist::approve(
-                                    &self.vault,
-                                    &self.store,
-                                    &item.proposal_id,
-                                )
-                                .map(|_| ())
-                                .map_err(|error| error.to_string())
-                            } else {
-                                lore_core::mark_proposal(&self.vault, &item.proposal_id, "rejected")
-                                    .map(|_| ())
-                                    .map_err(|error| error.to_string())
-                            }
-                        }
-                    };
-                    if result.is_ok() {
-                        changed += 1;
-                    } else {
-                        failed += 1;
-                    }
-                }
-                self.suggestion_items = None;
-                if changed > 0 {
-                    self.reload();
-                }
-                self.set_toast(
-                    format!(
-                        "{} {changed} of {total} suggestions",
-                        if approve { "Approved" } else { "Rejected" }
-                    ),
-                    failed > 0,
-                );
+                self.start_suggestion_bulk(items, approve);
+            }
+            Action::RecoverProposal(proposal, retry) => {
+                self.start_recover_proposal(proposal, retry);
             }
             Action::Edit(item) => {
                 self.review_editing = Some(item.key.clone());
                 self.review_draft = item.text.clone();
             }
             Action::Save(item, text) => {
-                let text = text.trim().to_string();
-                if text.is_empty() {
-                    self.set_toast("Text cannot be empty", true);
-                    return;
-                }
-                let Some(book) = self
-                    .books
-                    .iter()
-                    .find(|book| book.id == item.book_id)
-                    .cloned()
-                else {
-                    return;
-                };
-                let result = match item.kind {
-                    ReviewKind::Figure => self
-                        .save_figure_text(&book, &item.ref_id, &text)
-                        .map(|_| "Figure description saved"),
-                    ReviewKind::Summary => self
-                        .review_summary_file(&book, &item.ref_id, Some(&text))
-                        .map(|_| "Summary saved"),
-                };
-                match result {
-                    Ok(message) => {
-                        self.review_editing = None;
-                        self.review_items = None;
-                        self.set_toast(message, false);
-                    }
-                    Err(error) => self.set_toast(error, true),
-                }
+                self.start_review_save(item, text);
             }
             Action::Cancel => {
                 self.review_editing = None;
             }
             Action::Restore(item) => {
-                let Some(book) = self
-                    .books
-                    .iter()
-                    .find(|book| book.id == item.book_id)
-                    .cloned()
-                else {
-                    return;
-                };
-                let result = match item.kind {
-                    ReviewKind::Figure => self
-                        .restore_figure_draft(&book, &item.ref_id)
-                        .map(|_| "AI draft restored"),
-                    ReviewKind::Summary => self
-                        .restore_summary_file(&book, &item.ref_id)
-                        .map(|_| "AI draft restored"),
-                };
-                match result {
-                    Ok(message) => {
-                        self.review_items = None;
-                        self.set_toast(message, false);
-                    }
-                    Err(error) => self.set_toast(error, true),
-                }
+                self.start_review_restore(item);
             }
             Action::Open(item) => {
                 self.screen = Screen::Library;
@@ -593,38 +417,354 @@ impl LoreApp {
             }
         }
     }
+
+    fn start_review_approve(&mut self, item: ReviewItem) {
+        let is_summary = item.kind == ReviewKind::Summary;
+        self.submit_vault("Approving review item…", move |vault, store, _ctx| {
+            if !review_writes::content_is_current(vault, store, &item)
+                .map_err(|error| error.to_string())?
+            {
+                return Err(
+                    "Review item changed or is unavailable; refresh before approving".to_string(),
+                );
+            }
+            let book = store
+                .get_book(item.book_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "book not found".to_string())?;
+            match item.kind {
+                ReviewKind::Figure => {
+                    review_writes::approve_figure(vault, store, &book, &item.ref_id)?
+                }
+                ReviewKind::Summary => {
+                    review_writes::review_summary_file(vault, &book, &item.ref_id, None)?
+                }
+            }
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: if is_summary {
+                    "Summary approved".to_string()
+                } else {
+                    "Figure description approved".to_string()
+                },
+                reload: false,
+                review_dirty: true,
+                catalog_dirty: is_summary,
+                search_dirty: false,
+            })
+        });
+    }
+
+    fn start_review_approve_all(&mut self, items: Vec<ReviewItem>) {
+        let total = items.len();
+        if total == 0 {
+            return;
+        }
+        self.submit_vault(
+            format!("Approving {total} items…"),
+            move |vault, store, ctx| {
+                let mut changed = 0usize;
+                let mut failed = 0usize;
+                for (index, item) in items.into_iter().enumerate() {
+                    if !ctx.is_current() {
+                        break;
+                    }
+                    ctx.progress(
+                        Some(index as f32 / total as f32),
+                        format!("approving {}/{}", index + 1, total),
+                    );
+                    if !review_writes::content_is_current(vault, store, &item).unwrap_or(false) {
+                        failed += 1;
+                        continue;
+                    }
+                    let Some(book) = store
+                        .get_book(item.book_id)
+                        .map_err(|error| error.to_string())?
+                    else {
+                        failed += 1;
+                        continue;
+                    };
+                    let result = match item.kind {
+                        ReviewKind::Figure => {
+                            review_writes::approve_figure(vault, store, &book, &item.ref_id)
+                        }
+                        ReviewKind::Summary => {
+                            review_writes::review_summary_file(vault, &book, &item.ref_id, None)
+                        }
+                    };
+                    if result.is_ok() {
+                        changed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                Ok(VaultOutcome {
+                    changed,
+                    failed,
+                    message: format!("Approved {changed} of {total}; {failed} failed"),
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: true,
+                    search_dirty: false,
+                })
+            },
+        );
+    }
+
+    fn start_review_save(&mut self, item: ReviewItem, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            self.set_toast("Text cannot be empty", true);
+            return;
+        }
+        let is_summary = item.kind == ReviewKind::Summary;
+        self.submit_vault("Saving review item…", move |vault, store, _ctx| {
+            if !review_writes::content_is_current(vault, store, &item)
+                .map_err(|error| error.to_string())?
+            {
+                return Err(
+                    "Review item changed or is unavailable; refresh before saving".to_string(),
+                );
+            }
+            let book = store
+                .get_book(item.book_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "book not found".to_string())?;
+            match item.kind {
+                ReviewKind::Figure => {
+                    review_writes::save_figure_text(vault, store, &book, &item.ref_id, &text)?
+                }
+                ReviewKind::Summary => {
+                    review_writes::review_summary_file(vault, &book, &item.ref_id, Some(&text))?
+                }
+            }
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: if is_summary {
+                    "Summary saved".to_string()
+                } else {
+                    "Figure description saved".to_string()
+                },
+                reload: false,
+                review_dirty: true,
+                catalog_dirty: is_summary,
+                search_dirty: false,
+            })
+        });
+    }
+
+    fn start_review_restore(&mut self, item: ReviewItem) {
+        let is_summary = item.kind == ReviewKind::Summary;
+        self.submit_vault("Restoring AI draft…", move |vault, store, _ctx| {
+            let book = store
+                .get_book(item.book_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "book not found".to_string())?;
+            match item.kind {
+                ReviewKind::Figure => {
+                    review_writes::restore_figure_draft(vault, store, &book, &item.ref_id)?
+                }
+                ReviewKind::Summary => {
+                    review_writes::restore_summary_file(vault, &book, &item.ref_id)?
+                }
+            }
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "AI draft restored".to_string(),
+                reload: false,
+                review_dirty: true,
+                catalog_dirty: is_summary,
+                search_dirty: false,
+            })
+        });
+    }
+
+    fn start_suggestion(&mut self, item: SuggestionItem, approve: bool) {
+        let is_proposal = item.kind == SuggestionKind::Proposal;
+        self.submit_vault(
+            if approve {
+                "Approving suggestion…"
+            } else {
+                "Rejecting suggestion…"
+            },
+            move |vault, store, _ctx| {
+                let changed = match item.kind {
+                    SuggestionKind::Tag => {
+                        let result = if approve {
+                            lore_core::approve_tag(
+                                vault,
+                                store,
+                                &item.book_slug,
+                                &item.unit_id,
+                                &item.node_id,
+                            )
+                        } else {
+                            lore_core::decide_tag(
+                                vault,
+                                &item.book_slug,
+                                &item.unit_id,
+                                &item.node_id,
+                                "rejected",
+                            )
+                        };
+                        result.map_err(|error| error.to_string())?
+                    }
+                    SuggestionKind::Proposal => {
+                        if approve {
+                            lore_core::assist::approve(vault, store, &item.proposal_id)
+                                .map(|_| true)
+                                .map_err(|error| error.to_string())?
+                        } else {
+                            lore_core::mark_proposal(vault, &item.proposal_id, "rejected")
+                                .map_err(|error| error.to_string())?
+                        }
+                    }
+                };
+                if !changed {
+                    return Err("Suggestion no longer exists".to_string());
+                }
+                Ok(VaultOutcome {
+                    changed: 1,
+                    failed: 0,
+                    message: if approve {
+                        "Suggestion approved".to_string()
+                    } else {
+                        "Suggestion rejected".to_string()
+                    },
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: is_proposal || item.kind == SuggestionKind::Tag,
+                    search_dirty: true,
+                })
+            },
+        );
+    }
+
+    fn start_suggestion_bulk(&mut self, items: Vec<SuggestionItem>, approve: bool) {
+        let total = items.len();
+        if total == 0 {
+            return;
+        }
+        self.submit_vault(
+            format!(
+                "{} {total} suggestions…",
+                if approve { "Approving" } else { "Rejecting" }
+            ),
+            move |vault, store, ctx| {
+                let mut changed = 0usize;
+                let mut failed = 0usize;
+                for (index, item) in items.into_iter().enumerate() {
+                    if !ctx.is_current() {
+                        break;
+                    }
+                    ctx.progress(
+                        Some(index as f32 / total as f32),
+                        format!(
+                            "{} {}/{}",
+                            if approve { "approving" } else { "rejecting" },
+                            index + 1,
+                            total
+                        ),
+                    );
+                    let result: Result<(), String> = match item.kind {
+                        SuggestionKind::Tag => {
+                            let result = if approve {
+                                lore_core::approve_tag(
+                                    vault,
+                                    store,
+                                    &item.book_slug,
+                                    &item.unit_id,
+                                    &item.node_id,
+                                )
+                            } else {
+                                lore_core::decide_tag(
+                                    vault,
+                                    &item.book_slug,
+                                    &item.unit_id,
+                                    &item.node_id,
+                                    "rejected",
+                                )
+                            };
+                            result
+                                .map_err(|error| error.to_string())
+                                .and_then(|changed| {
+                                    changed
+                                        .then_some(())
+                                        .ok_or_else(|| "suggestion no longer exists".to_string())
+                                })
+                        }
+                        SuggestionKind::Proposal => {
+                            if approve {
+                                lore_core::assist::approve(vault, store, &item.proposal_id)
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string())
+                            } else {
+                                lore_core::mark_proposal(vault, &item.proposal_id, "rejected")
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|changed| {
+                                        changed
+                                            .then_some(())
+                                            .ok_or_else(|| "proposal no longer exists".to_string())
+                                    })
+                            }
+                        }
+                    };
+                    if result.is_ok() {
+                        changed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                Ok(VaultOutcome {
+                    changed,
+                    failed,
+                    message: format!(
+                        "{} {changed} of {total} suggestions",
+                        if approve { "Approved" } else { "Rejected" }
+                    ),
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: true,
+                    search_dirty: true,
+                })
+            },
+        );
+    }
+
+    fn start_recover_proposal(&mut self, proposal: lore_core::Proposal, retry: bool) {
+        self.submit_vault(
+            if retry {
+                "Retrying interrupted proposal…"
+            } else {
+                "Dismissing interrupted proposal…"
+            },
+            move |vault, store, _ctx| {
+                let action = if retry {
+                    lore_core::ProposalRecovery::Retry
+                } else {
+                    lore_core::ProposalRecovery::Dismiss
+                };
+                let message = lore_core::recover_proposal(vault, store, &proposal.id, action)
+                    .map_err(|error| error.to_string())?;
+                Ok(VaultOutcome {
+                    changed: 1,
+                    failed: 0,
+                    message,
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: retry,
+                    search_dirty: retry,
+                })
+            },
+        );
+    }
 }
 
 fn bulk_eligible(item: &SuggestionItem) -> bool {
     item.kind == SuggestionKind::Proposal || item.source != "embedding"
-}
-
-fn content_is_current(
-    vault: &lore_core::Vault,
-    store: &lore_core::Store,
-    item: &ReviewItem,
-) -> lore_core::Result<bool> {
-    let Some(book) = store.get_book(item.book_id)? else {
-        return Ok(false);
-    };
-    match item.kind {
-        ReviewKind::Figure => Ok(lore_core::read_figures(
-            &vault.book_dir(&book.slug).join("figures.json"),
-        )?
-        .iter()
-        .any(|figure| {
-            figure.figure_id == item.ref_id
-                && !figure.reviewed
-                && figure.caption.as_deref() == Some(item.text.as_str())
-        })),
-        ReviewKind::Summary => Ok(lore_core::read_summaries(
-            &vault.book_dir(&book.slug).join("summaries.json"),
-        )?
-        .iter()
-        .any(|summary| {
-            summary.id == item.ref_id && !summary.reviewed && summary.text == item.text
-        })),
-    }
 }
 
 fn review_card(
@@ -846,9 +986,9 @@ mod tests {
             draft: None,
             image: None,
         };
-        assert!(content_is_current(&vault, &store, &item).unwrap());
+        assert!(review_writes::content_is_current(&vault, &store, &item).unwrap());
         figure.caption = Some("Changed".into());
         lore_core::write_figures(&path, &[figure]).unwrap();
-        assert!(!content_is_current(&vault, &store, &item).unwrap());
+        assert!(!review_writes::content_is_current(&vault, &store, &item).unwrap());
     }
 }

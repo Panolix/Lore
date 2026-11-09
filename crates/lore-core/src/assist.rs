@@ -104,6 +104,60 @@ pub fn mark(vault: &Vault, id: &str, status: &str) -> Result<bool> {
     Ok(true)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalRecovery {
+    /// Apply the proposal again. Metadata/tag application is idempotent.
+    Retry,
+    /// Mark the incomplete record rejected without claiming to undo target changes.
+    Dismiss,
+}
+
+/// Proposals left in `applying` by a crash or a failed finalization.
+pub fn incomplete_proposals(vault: &Vault) -> Result<Vec<Proposal>> {
+    Ok(read_proposals(vault)?
+        .into_iter()
+        .filter(|proposal| proposal.status == "applying")
+        .collect())
+}
+
+/// Explicit recovery for an interrupted proposal. Retry re-applies the target;
+/// Dismiss only closes the journal record and leaves any partial target changes
+/// in place for inspection.
+pub fn recover_proposal(
+    vault: &Vault,
+    store: &Store,
+    id: &str,
+    action: ProposalRecovery,
+) -> Result<String> {
+    let _lock = proposal_lock(vault)?;
+    let mut proposals = read_proposals(vault)?;
+    let index = proposals
+        .iter()
+        .position(|proposal| proposal.id == id)
+        .ok_or_else(|| crate::CoreError::msg("proposal not found"))?;
+    if proposals[index].status != "applying" {
+        return Err(crate::CoreError::msg(format!(
+            "proposal is {}, not applying",
+            proposals[index].status
+        )));
+    }
+    match action {
+        ProposalRecovery::Retry => {
+            let message = apply(vault, store, &proposals[index])?;
+            proposals[index].status = "approved".into();
+            proposals[index].decided_at = Some(now());
+            write_unlocked(vault, &proposals)?;
+            Ok(format!("{message}; proposal marked approved"))
+        }
+        ProposalRecovery::Dismiss => {
+            proposals[index].status = "rejected".into();
+            proposals[index].decided_at = Some(now());
+            write_unlocked(vault, &proposals)?;
+            Ok("proposal dismissed; partial target changes were not reverted".into())
+        }
+    }
+}
+
 fn proposal_lock(vault: &Vault) -> Result<std::fs::File> {
     let path = vault.cache_dir().join("proposals.lock");
     std::fs::create_dir_all(vault.cache_dir())?;
@@ -264,7 +318,11 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                     "tag proposal needs unit_id and node_id",
                 ));
             }
-            crate::curriculum::approve_tag(vault, store, &proposal.target, unit, node)?;
+            if !crate::curriculum::approve_tag(vault, store, &proposal.target, unit, node)? {
+                return Err(crate::CoreError::msg(
+                    "tag proposal target is no longer a pending suggestion",
+                ));
+            }
             Ok(format!("approved tag {node} for {unit}"))
         }
         other => Err(crate::CoreError::msg(format!(
@@ -334,6 +392,62 @@ mod tests {
             "Approved"
         );
         assert!(approve(&vault, &store, &proposal.id).is_err());
+    }
+
+    #[test]
+    fn interrupted_proposal_can_be_retried_or_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        store
+            .upsert_book(&crate::Book::new(
+                "book", "Original", None, "", None, "en", "test",
+            ))
+            .unwrap();
+        let proposal =
+            new_metadata_proposal("book", None, serde_json::json!({"title":"Approved"}), None);
+        append_proposal(&vault, &proposal).unwrap();
+        let mut rows = read_proposals(&vault).unwrap();
+        rows[0].status = "applying".into();
+        write_proposals(&vault, &rows).unwrap();
+
+        assert_eq!(incomplete_proposals(&vault).unwrap().len(), 1);
+        let message =
+            recover_proposal(&vault, &store, &proposal.id, ProposalRecovery::Retry).unwrap();
+        assert!(message.contains("marked approved"));
+        assert_eq!(read_proposals(&vault).unwrap()[0].status, "approved");
+        assert_eq!(
+            store.find_by_slug("book").unwrap().unwrap().title,
+            "Approved"
+        );
+    }
+
+    #[test]
+    fn dismissing_an_interrupted_proposal_closes_the_journal_without_undoing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        store
+            .upsert_book(&crate::Book::new(
+                "book", "Original", None, "", None, "en", "test",
+            ))
+            .unwrap();
+        let proposal =
+            new_metadata_proposal("book", None, serde_json::json!({"title":"Approved"}), None);
+        append_proposal(&vault, &proposal).unwrap();
+        let result = approve_inner(&vault, &store, &proposal.id, |_, _| {
+            Err(crate::CoreError::msg("simulated final write failure"))
+        });
+        assert!(result.is_err());
+
+        let message =
+            recover_proposal(&vault, &store, &proposal.id, ProposalRecovery::Dismiss).unwrap();
+        assert!(message.contains("not reverted"));
+        assert_eq!(read_proposals(&vault).unwrap()[0].status, "rejected");
+        assert_eq!(
+            store.find_by_slug("book").unwrap().unwrap().title,
+            "Approved"
+        );
     }
 
     #[test]

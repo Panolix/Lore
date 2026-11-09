@@ -298,6 +298,8 @@ fn execute(
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<CatalogOutput, String> {
     check_current(current)?;
+    let _catalog_guard =
+        lore_core::catalog_write_guard(vault).map_err(|error| error.to_string())?;
     let dir = vault.root().join("catalog");
     let mut overrides = lore_core::read_overrides(&dir).map_err(|error| error.to_string())?;
     let previous =

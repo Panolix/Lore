@@ -240,6 +240,20 @@ enum Command {
         force: bool,
     },
 
+    /// List or recover an interrupted bundle import.
+    ImportRecover {
+        /// Recovery folder from `.lore/import`; omit to list.
+        staging: Option<PathBuf>,
+        /// Put the pre-import master folders back.
+        #[arg(long, conflicts_with = "keep")]
+        restore: bool,
+        /// Keep the imported folders and rebuild the cache.
+        #[arg(long)]
+        keep: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List extraction blocks for a book. Use the id with `correct`.
     Blocks {
         slug: String,
@@ -443,8 +457,20 @@ enum AssistCommand {
 #[derive(Subcommand)]
 enum ProposalsCommand {
     List,
-    Approve { id: String },
-    Reject { id: String },
+    Approve {
+        id: String,
+    },
+    Reject {
+        id: String,
+    },
+    /// Recover a proposal left in `applying` by an interruption.
+    Recover {
+        id: String,
+        #[arg(long, conflicts_with = "dismiss")]
+        retry: bool,
+        #[arg(long)]
+        dismiss: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1271,6 +1297,58 @@ async fn real_main() -> CliResult {
             );
         }
 
+        Command::ImportRecover {
+            staging,
+            restore,
+            keep,
+            json,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let Some(staging) = staging else {
+                let found = lore_core::scan_import_recovery(&vault)?;
+                if json {
+                    let rows: Vec<_> = found
+                        .iter()
+                        .map(|item| {
+                            serde_json::json!({
+                                "staging": item.staging,
+                                "phase": item.phase,
+                                "entries": item.entries,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                } else if found.is_empty() {
+                    println!("No interrupted imports.");
+                } else {
+                    for item in found {
+                        println!(
+                            "{}  {}  {} entr{}",
+                            item.staging.display(),
+                            item.phase,
+                            item.entries,
+                            if item.entries == 1 { "y" } else { "ies" }
+                        );
+                    }
+                    println!("Recover with: lore import-recover <folder> --restore|--keep");
+                }
+                return Ok(());
+            };
+            if !restore && !keep {
+                return Err("choose --restore or --keep".into());
+            }
+            let action = if restore {
+                lore_core::ImportRecoveryAction::Restore
+            } else {
+                lore_core::ImportRecoveryAction::Keep
+            };
+            println!(
+                "{}",
+                lore_core::recover_import(&vault, &store, &staging, action)?
+            );
+        }
+
         Command::Blocks { slug, page, limit } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -2023,6 +2101,7 @@ async fn real_main() -> CliResult {
             let store = Store::open(vault.db_path())?;
             let books = store.list_books()?;
             let dir = vault.root().join("catalog");
+            let _catalog_guard = lore_core::catalog_write_guard(&vault)?;
 
             let mut overrides = read_overrides(&dir)?;
             for pair in &merge {
@@ -2038,7 +2117,6 @@ async fn real_main() -> CliResult {
                 for group in &overrides.merges {
                     eprintln!("merge: {}", group.join(" = "));
                 }
-                write_overrides(&dir, &overrides)?;
             }
             let previous = read_catalog(&dir.join("catalog.json"))?;
 
@@ -2118,6 +2196,9 @@ async fn real_main() -> CliResult {
                 return Ok(());
             }
 
+            if !merge.is_empty() || !unmerge.is_empty() {
+                write_overrides(&dir, &overrides)?;
+            }
             write_catalog(&dir, &catalog)?;
 
             println!(
@@ -2239,6 +2320,18 @@ async fn real_main() -> CliResult {
                     } else {
                         println!("no proposal '{id}'");
                     }
+                }
+                ProposalsCommand::Recover { id, retry, dismiss } => {
+                    if !retry && !dismiss {
+                        return Err("choose --retry or --dismiss".into());
+                    }
+                    let action = if retry {
+                        lore_core::ProposalRecovery::Retry
+                    } else {
+                        lore_core::ProposalRecovery::Dismiss
+                    };
+                    let message = lore_core::recover_proposal(&vault, &store, &id, action)?;
+                    println!("{message}");
                 }
             }
         }
@@ -2730,6 +2823,20 @@ async fn real_main() -> CliResult {
             println!("lore {}", env!("CARGO_PKG_VERSION"));
             println!("vault        {}", vault.root().display());
             println!("machine      {}", machine_path(vault.root()).display());
+            let incomplete = lore_core::incomplete_proposals(&vault)?;
+            if !incomplete.is_empty() {
+                println!(
+                    "recovery     {} proposal(s) left applying; run lore proposals recover <id> --retry|--dismiss",
+                    incomplete.len()
+                );
+            }
+            let imports = lore_core::scan_import_recovery(&vault)?;
+            if !imports.is_empty() {
+                println!(
+                    "recovery     {} interrupted import(s); run lore import-recover",
+                    imports.len()
+                );
+            }
             println!(
                 "gpu          {} · {} MiB · budget {} MiB",
                 machine.gpu, machine.gpu_vram_mb, machine.vram_budget_mb

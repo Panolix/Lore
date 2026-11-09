@@ -26,6 +26,7 @@ impl Task {
 pub(crate) struct ReviewOutput {
     pub items: Vec<ReviewItem>,
     pub suggestions: Vec<SuggestionItem>,
+    pub incomplete: Vec<lore_core::Proposal>,
     pub errors: Vec<String>,
 }
 pub(crate) enum Output {
@@ -252,13 +253,14 @@ fn load_review(vault: &Vault, store: &Store) -> Result<ReviewOutput, String> {
     let mut output = ReviewOutput {
         items: Vec::new(),
         suggestions: Vec::new(),
+        incomplete: Vec::new(),
         errors: Vec::new(),
     };
     match lore_core::read_proposals(vault) {
         Ok(proposals) => {
             for proposal in proposals {
                 if proposal.status == "applying" {
-                    output.errors.push(format!("Proposal {} has an incomplete application; inspect proposals.jsonl before recovery.", proposal.id));
+                    output.incomplete.push(proposal.clone());
                 }
                 if proposal.status != "pending" {
                     continue;

@@ -23,6 +23,8 @@ pub struct RescanReport {
     pub chunks: usize,
     pub figures: usize,
     pub removed: usize,
+    #[serde(default)]
+    pub canceled: bool,
 }
 
 /// Prefix legacy figure ids with the book slug. Figure ids used to be globally
@@ -42,6 +44,17 @@ pub fn scope_figures(slug: &str, figures: &mut [FigureRow]) {
 }
 
 pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
+    rescan_with_control(vault, store, &|| true, &mut |_, _| {})
+}
+
+/// Rescan with cancellation between books and coarse progress. A cancelled
+/// run returns the books already rebuilt and leaves the remaining folders alone.
+pub fn rescan_with_control(
+    vault: &Vault,
+    store: &Store,
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<RescanReport> {
     vault.ensure_layout()?;
     ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
 
@@ -53,13 +66,20 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
         Err(error) => return Err(error.into()),
     };
-
+    let mut dirs = Vec::new();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+        if entry.file_type()?.is_dir() {
+            dirs.push(entry.path());
         }
-        let book_dir = entry.path();
+    }
+    let total = dirs.len().max(1);
+
+    for (index, book_dir) in dirs.into_iter().enumerate() {
+        if !current() {
+            report.canceled = true;
+            break;
+        }
         let Some(slug) = book_dir
             .file_name()
             .and_then(|name| name.to_str())
@@ -67,6 +87,10 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
         else {
             continue;
         };
+        progress(
+            index as f32 / total as f32,
+            &format!("book {}/{} · {slug}", index + 1, total),
+        );
 
         let mut file = match read_book_file(&book_dir)? {
             Some(file) => file,
@@ -113,19 +137,19 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
             write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
         }
 
-        let current = store.get_book(book_id)?.unwrap_or(book);
-        let status = if current.chunk_count > 0 {
+        let current_book = store.get_book(book_id)?.unwrap_or(book);
+        let status = if current_book.chunk_count > 0 {
             BookStatus::Ready
-        } else if current.page_count > 0 {
+        } else if current_book.page_count > 0 {
             BookStatus::Extracted
         } else {
             BookStatus::Pending
         };
-        if current.status != status {
+        if current_book.status != status {
             store.set_book_status(book_id, status)?;
         }
 
-        let final_book = store.get_book(book_id)?.unwrap_or(current);
+        let final_book = store.get_book(book_id)?.unwrap_or(current_book);
         write_book_file(&book_dir, &final_book, env!("CARGO_PKG_VERSION"))?;
 
         report.books += 1;
@@ -134,19 +158,22 @@ pub fn rescan(vault: &Vault, store: &Store) -> Result<RescanReport> {
         seen.insert(slug);
     }
 
-    // The database is a cache. A book whose folder disappeared must not keep
-    // appearing in the Library.
-    for book in store.list_books()? {
-        if !seen.contains(&book.slug) {
-            store.delete_book(book.id)?;
-            report.removed += 1;
+    if !report.canceled {
+        // The database is a cache. A book whose folder disappeared must not keep
+        // appearing in the Library.
+        for book in store.list_books()? {
+            if !seen.contains(&book.slug) {
+                store.delete_book(book.id)?;
+                report.removed += 1;
+            }
         }
-    }
 
-    // `summaries.json` is read from disk, but touching it here proves the file
-    // is readable before a consumer depends on it.
-    for slug in &seen {
-        let _ = read_summaries(&vault.book_dir(slug).join("summaries.json"));
+        // `summaries.json` is read from disk, but touching it here proves the file
+        // is readable before a consumer depends on it.
+        for slug in &seen {
+            let _ = read_summaries(&vault.book_dir(slug).join("summaries.json"));
+        }
+        progress(1.0, "vault rescan complete");
     }
 
     Ok(report)
@@ -249,6 +276,43 @@ mod tests {
             book.extractor = Some(crate::config::Extractor::Pymupdf);
             write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
         }
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn rescan_cancels_between_books_and_reports_partial_work() {
+        use std::cell::Cell;
+
+        let base = std::env::temp_dir().join(format!(
+            "lore-rescan-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let vault = Vault::open(&base).unwrap();
+        for slug in ["first", "second"] {
+            let book = crate::model::Book::new(slug, slug, None, "", None, "en", "sha");
+            write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
+        }
+
+        let calls = Cell::new(0usize);
+        let store = Store::open_in_memory().unwrap();
+        let report = rescan_with_control(
+            &vault,
+            &store,
+            &|| {
+                let call = calls.get();
+                calls.set(call + 1);
+                call == 0
+            },
+            &mut |_, _| {},
+        )
+        .unwrap();
+
+        assert!(report.canceled);
+        assert_eq!(report.books, 1);
         std::fs::remove_dir_all(base).ok();
     }
 }
