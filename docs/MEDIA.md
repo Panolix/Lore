@@ -102,9 +102,12 @@ image hash. A media brief exposes:
 - `description_draft` for an unreviewed draft;
 - `description_status` (`none`, `draft` or `reviewed`) and the model id.
 
-`lore media-review --reject` returns a description to draft state. There is not yet
-a Desktop Review tab for media descriptions; the CLI is the review path in this
-slice. The original image remains available through `get_media` regardless.
+`lore media-review --reject` returns a description to draft state. Media drafts
+also appear in the desktop **Review** queue with the source image preview and
+**Approve / Edit / Open source** actions; approval writes the same overlay and
+clears the item from the queue. The CLI remains useful for bulk inspection and
+external/human submissions. The original image remains available through
+`get_media` regardless.
 
 - `chunks.jsonl`/SQLite retain contributing `block_ids` without changing text IDs.
 - Figure native refs, caption refs and provenance survive review, rescan and bundles.

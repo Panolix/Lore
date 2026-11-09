@@ -25,6 +25,7 @@ original source or interprets a map without access to its visual content.
 - [`docs/MEDIA.md`](docs/MEDIA.md): original media delivery, source associations and consumer checks.
 - [`docs/OCR_TUNING.md`](docs/OCR_TUNING.md): Docling OCR backend choice, GPU measurements and limits.
 - [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md): dependency audit, unmaintained crates and release-sensitive licenses.
+- [`docs/RELEASE.md`](docs/RELEASE.md): private release-candidate packaging and public-release checklist.
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
 
 ## Implemented in v0.2
@@ -51,6 +52,12 @@ original source or interprets a map without access to its visual content.
 - Library virtual subject/grade categories for folder-like browsing, Add prefill
   and category-scoped bundle export or agent queries.
 - Optional reviewable tags, semantic candidates, captions, summaries and metadata proposals.
+  Media-description drafts appear in the desktop Review queue with source-image previews.
+- One background vault-write worker for Review/rescan/index; interrupted proposal/import
+  recovery and cross-process catalog locking.
+- MCP search is keyword by default and accepts opt-in hybrid with the selected embedding model.
+- Reproducible Windows portable packaging script; the generated zip is a private
+  release candidate until the PyMuPDF licensing decision is resolved.
 - Background material/Review/Health inspection with explicit errors; bounded image
   decoding and a 64 MiB texture LRU. Health inspection does not implicitly write files.
 - One background vault-write worker for Review writes/bulk review, rescan and index
@@ -67,9 +74,10 @@ original source or interprets a map without access to its visual content.
   persistent application logs/panic records and OS-random model-server keys.
 
 **Still missing:** validated required-context/visual interpretation for real lesson tasks,
-the Desktop Review tab for media descriptions, whole-slide/vector rendering, realistic
-multi-material knowledge/exercise validation, and public-release licensing/packaging.
-MCP search is still keyword-only; CLI/desktop support hybrid retrieval.
+whole-slide/vector rendering, realistic multi-material knowledge/exercise validation,
+and public-release licensing/installer packaging. MCP hybrid is opt-in; keyword
+remains the default. The portable packaging script currently produces a private
+release candidate only.
 
 ## Requirements
 
@@ -173,8 +181,10 @@ MCP search accepts subject/grade/material-type filters, for example:
 ```
 
 Retrieve the original unit/page after searching. A summary is an overview, not
-the source evidence to quote. MCP search is currently keyword-based; CLI/GUI can use
-embeddings. `list_media`/`get_media` supply tables and native MCP image blocks;
+the source evidence to quote. MCP search is keyword by default; pass
+`"hybrid": true` to use the selected embedding model (started lazily; model must be
+installed; 0.45 no-keyword gate). CLI/GUI can also use embeddings.
+`list_media`/`get_media` supply tables and native MCP image blocks;
 CLI media JSON carries original bytes as base64. Same-position media is contextual,
 not proven task membership. Inspect required visuals with a capable consumer;
 byte-integrity tests do not establish map/diagram interpretation quality.

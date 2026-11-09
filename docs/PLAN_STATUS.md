@@ -87,20 +87,27 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
 - [x] Optional reviewed media descriptions for figure crops/page images/maps;
       drafts are model-labelled and reviewed separately, never replacing source
       captions or table cells. External/human reviewed text is supported.
-- [ ] Add the Desktop Review tab for media descriptions; the CLI is still the
-      review path for those drafts.
+- [x] Desktop Review queue for media-description drafts with source-image preview,
+      approve/edit/open-source and background writes; CLI remains available.
 - [x] Benchmark Qwen3-VL 8B on nine real demo images; the prompt no longer uses
       unrelated page text, text-only crops are handled, and the remaining portrait
       pose/word-bank errors keep descriptions review-only.
 - [x] Add a conservative no-match gate for hybrid retrieval: when keyword finds
-      nothing and the best dense similarity is below 0.35, return no candidates.
-      Real demo negatives are now 2/2; keyword remains the default.
-- [x] Calibrate the hybrid gate on a 20-question demo set (12 positive, 8 absent):
-      floors 0.30–0.45 kept negatives 8/8; 0.25 admitted one false positive. Keep 0.35.
-- [ ] Validate the hybrid gate on private held-out lesson material, and expose a
-      user/config threshold if needed.
-- [ ] Make semantic retrieval available consistently to the chosen consumer route.
-      CLI supports hybrid; stdio MCP search currently remains keyword-based.
+      nothing and the best dense similarity is below 0.45, return no candidates.
+      Real demo negatives are 8/8; the real English 9 set is 6/6. Keyword remains
+      the default.
+- [x] Calibrate the hybrid gate on a 20-question demo set (12 positive, 8 absent)
+      and the real English 9 book: floors 0.30–0.45 passed demo negatives; the real
+      book needed 0.45 for 6/6. Keep 0.45.
+- [x] Validate the hybrid gate on the real English 9 full book (8 positive, 6
+      absent/nonsense): keyword 1.00 recall/MRR 0.94, negatives 6/6; hybrid
+      positives 1.00, MRR 0.83, negatives 6/6 only at 0.45. Gate raised to 0.45.
+- [ ] Validate the hybrid gate on a larger private held-out set beyond English 9.
+- [ ] Validate the full private multi-material lesson set (multi-page exercises,
+      tables/maps, wrong-grade negatives and absent topics) end to end.
+- [x] Make semantic retrieval available consistently to the chosen consumer route:
+      CLI/desktop hybrid, and MCP search accepts opt-in `hybrid` with a lazily
+      started embedding model and the 0.45 no-keyword gate. Keyword is still default.
 
 ## 4. Add only in response to observed failures
 
@@ -116,6 +123,8 @@ Existing optional functions can remain; they need not be removed merely to simpl
 
 ## 5. Distribution, only when ready to share
 
+- [x] Reproducible Windows portable packaging script; generated and smoke-tested a
+      private release-candidate zip with third-party notices and no models/private data.
 - [ ] Resolve PyMuPDF/MuPDF AGPL vs commercial/replacement strategy; verify the full dependency chain.
 - [ ] Installers, tested sidecar/model-runtime bundles and macOS/Linux native checks.
 - [ ] GitHub branch protection, description, tags/releases and action-SHA pinning.

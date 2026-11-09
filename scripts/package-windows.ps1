@@ -1,0 +1,105 @@
+# Build a portable Windows folder and zip. This is a staging script, not an
+# installer: Python, llama.cpp, models and Tesseract remain user-installed.
+#
+#   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 0.3.0-rc1
+#
+# The output is intentionally marked as a private release candidate until the
+# PyMuPDF/AGPL distribution decision in docs/LICENSING.md is resolved.
+
+param(
+    [string]$Version = "",
+    [string]$OutDir = "dist",
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot -Parent
+Push-Location $root
+try {
+    if (-not $Version) {
+        $line = Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1
+        if (-not $line) { throw "could not read workspace version from Cargo.toml" }
+        $Version = $line.Matches[0].Groups[1].Value
+    }
+
+    if (-not $SkipBuild) {
+        cargo build --release --locked -p lore-cli -p lore-app
+        if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+    }
+
+    $stage = Join-Path $OutDir "Lore-$Version-windows-x64"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Force $stage | Out-Null
+
+    Copy-Item "target\release\lore.exe" $stage
+    Copy-Item "target\release\lore-app.exe" $stage
+    Copy-Item "README.md","LICENSE","LICENSE-APACHE","LICENSE-MIT" $stage
+    Copy-Item "docs" (Join-Path $stage "docs") -Recurse
+    Copy-Item "sidecar" (Join-Path $stage "sidecar") -Recurse
+    Get-ChildItem (Join-Path $stage "sidecar") -Recurse -Directory -Filter "__pycache__" |
+        Remove-Item -Recurse -Force
+    Get-ChildItem (Join-Path $stage "sidecar") -Recurse -File -Include "*.pyc" |
+        Remove-Item -Force
+    New-Item -ItemType Directory -Force (Join-Path $stage "scripts") | Out-Null
+    Copy-Item "scripts\fetch-llama.ps1","scripts\fetch-tessdata.ps1","scripts\install-docling.ps1" `
+        (Join-Path $stage "scripts")
+    Copy-Item "scripts\package-windows.ps1" (Join-Path $stage "scripts")
+
+    $run = @"
+Lore $Version - portable Windows build
+
+Requirements
+  1. Python 3.11+ on PATH (PyMuPDF 2.1 requires 3.11+).
+  2. python -m pip install -r sidecar\requirements.txt
+  3. Optional but recommended: install Docling and its OCR environment:
+       powershell -ExecutionPolicy Bypass -File scripts\install-docling.ps1 -Persist
+  4. Optional Tesseract 5 with deu/eng data; scripts\fetch-tessdata.ps1 installs
+     local language data.
+  5. Optional local models are not bundled:
+       lore models list
+       lore models pull <id>
+  6. llama.cpp is not bundled:
+       powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
+
+Quick start
+  .\lore.exe --vault .\vault init
+  .\lore.exe --vault .\vault doctor
+  .\lore.exe --vault .\vault add material.pdf --subject English --grade 9 --type book
+  .\lore-app.exe
+
+Private data
+  The vault folder is not included. Publisher materials, model weights, logs,
+  generated media and .lore caches must not be redistributed.
+
+Licensing
+  This portable folder is a private release candidate. PyMuPDF is AGPL/commercial;
+  do not redistribute this folder until docs\LICENSING.md is resolved. See
+  docs\THIRD_PARTY_NOTICES.md.
+"@
+    Set-Content -Path (Join-Path $stage "RUN.txt") -Value $run -Encoding utf8
+
+    $candidate = @"
+PRIVATE RELEASE CANDIDATE - DO NOT REDISTRIBUTE YET
+
+This folder was built from the Lore source tree for local evaluation.
+The PyMuPDF/MuPDF AGPL/commercial decision is still open; see docs\LICENSING.md
+and docs\THIRD_PARTY_NOTICES.md before publishing a binary or installer.
+
+Version: $Version
+Built:   $(Get-Date -Format o)
+"@
+    Set-Content -Path (Join-Path $stage "RELEASE-CANDIDATE.txt") -Value $candidate -Encoding utf8
+
+    $zip = Join-Path $OutDir "Lore-$Version-windows-x64.zip"
+    if (Test-Path $zip) { Remove-Item -Force $zip }
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+
+    $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+    Write-Output "staged: $stage"
+    Write-Output "zip:    $zip"
+    Write-Output "sha256: $hash"
+} finally {
+    Pop-Location
+}

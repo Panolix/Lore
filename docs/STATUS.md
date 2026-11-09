@@ -29,6 +29,8 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   drafts are model-labelled in `media_descriptions.json`, approved separately,
   and never replace source captions/cells. Tables use extracted cells instead.
   External/human reviewed text can be supplied without downloading a local helper.
+  Media drafts also appear in the desktop Review queue with source-image preview,
+  Approve/Edit/Open-source actions and the same background writer.
 - Official Qwen3-VL 8B is the recommended local helper/vision model, pinned to
   the official GGUF revision/hashes and installed locally. A nine-image demo
   benchmark (maps, drawings, a framed portrait, a text-only excerpt, a cartoon,
@@ -36,6 +38,8 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   pose/crown is still misread; descriptions remain review-only drafts. The 27B is
   an optional, non-downloaded quality candidate; its comparison is open.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
+  MCP search is keyword by default and accepts opt-in `hybrid`; the model starts
+  lazily and the 0.45 no-keyword gate applies.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
   Subtrees include descendants; unreviewed candidates are not material membership.
@@ -62,16 +66,19 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Pinned catalog weights/projectors, corrected sources/filenames, isolated projectors.
 - Portable bundles with complete checksums, nested files, curriculum definitions,
   solution links, staged replacement and handled-failure master-folder rollback.
+- Reproducible Windows portable packaging script and a locally smoke-tested
+  release-candidate zip; PyMuPDF licensing still blocks public redistribution.
 - Evaluation supports negative cases, scan/printed page modes, ranges and validated gates.
 
 ## Not yet complete
 
 Office/image import and actual source-media delivery are implemented. Native
 references and positional context connect knowledge units to tables/graphics;
-positional associations are not proof of required task context. The chosen agent's
-visual interpretation and realistic lesson-knowledge selection still need validation.
-Whole-slide previews/vector rendering, legacy Office and multi-frame images are
-not yet supported. Word uses document-order sections, not physical pagination.
+positional associations are not proof of required task context. The real English 9
+set was validated for retrieval and absent-topic behavior; broader lesson-task
+selection, multi-page exercise/table context and visual interpretation still need
+validation. Whole-slide previews/vector rendering, legacy Office and multi-frame
+images are not yet supported. Word uses document-order sections, not physical pagination.
 
 Embeddings retrieve similar text, not tags/summaries or visual interpretations.
 Automatic enrichment remains optional; visual understanding is required when the
@@ -85,17 +92,19 @@ route retrieval validation remain required before changing the `auto` default.
 See `OCR_TUNING.md`.
 
 Native smoke covered startup with WGPU, the Glow fallback, Settings/Index rescan,
-Search with media thumbnails, and the Review recovery retry (it applied the
-proposal and updated `book.json`). Broader native confirmation/dialog coverage
-still relies on kittest tests. The background worker keeps Review/rescan/index
-writes off the egui thread; imports are journaled and recoverable but still not
-power-loss atomic. Full private lesson-quality and broader vision validation remain open.
+Search with media thumbnails, the Review recovery retry (it applied the proposal
+and updated `book.json`) and media-description drafts with image previews. Broader
+native confirmation/dialog coverage still relies on kittest tests. The background
+worker keeps Review/rescan/index writes off the egui thread; imports are journaled
+and recoverable but still not power-loss atomic. Public binary/installer
+distribution remains blocked by the PyMuPDF/AGPL decision; the packaging script
+produces a private release candidate only.
 
 ## Verification
 
 Verified locally on Rust **1.99.1**:
 
-- `cargo test --workspace --locked`: **247 pass, 2 ignored** on Windows (63 app, 13 CLI/MCP,
+- `cargo test --workspace --locked`: **249 pass, 2 ignored** on Windows (64 app, 14 CLI/MCP,
   144 core, 22 extraction, 5 inference). Ignored GPU/scaling probes were not run here.
 - Python sidecar: **41 pass**.
 - Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
@@ -156,10 +165,14 @@ no-keyword dense-similarity gate.
 A second 20-question demo set (12 positive, 8 absent) was used to calibrate the
 gate. **Keyword:** recall@5/10 1.00/1.00, MRR 1.00, negatives 8/8. **Hybrid:**
 recall@5/10 1.00/1.00, MRR 0.96; floors **0.30–0.45** all kept negatives 8/8,
-while **0.25** admitted one false positive. The release gate stays **0.35**; it
-applies only when keyword retrieval finds nothing, so exact keyword hits are never
-suppressed. Keep keyword as the default; hybrid remains optional and model-specific.
-Private held-out calibration is still required.
+while **0.25** admitted one false positive.
+
+The real English 9 book (24-page sample plus the existing 252-page index; no
+re-extraction) changed the choice. **Keyword:** recall@5/10 1.00/1.00, MRR 0.94,
+negatives 6/6. **Hybrid:** recall 1.00, MRR 0.83; absent/nonsense negatives were
+1/6 at 0.25, 3/6 at 0.35 and 4/6 at 0.40, but **6/6 at 0.45** with positives still
+1.00. The release gate is therefore **0.45**; it applies only when keyword finds
+nothing. Keyword remains the default; hybrid stays optional and model-specific.
 
 ## Earlier measurements (unchanged, not re-run here)
 

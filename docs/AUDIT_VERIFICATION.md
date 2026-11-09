@@ -47,18 +47,20 @@ previously lost during Rust rewrites are preserved; contributing block IDs survi
 cache migration and bundle roundtrips. New tests cover path/size bounds, missing
 pixels, old read-only caches, corrected units and general knowledge context.
 Independent CLI/MCP byte-integrity checks are documented in `MEDIA.md`.
-Current continuation: **247 Rust pass, 2 ignored; 41 Python pass** on Rust 1.99.1,
+Current continuation: **249 Rust pass, 2 ignored; 41 Python pass** on Rust 1.99.1,
 with locked clippy and both debug builds passing. Tesseract was updated to 5.5.3
 in a user-local install; Docling is permanent/auto-discovered and the local vault
 opts into Torch CUDA OCR. Category browsing/export, scoped CLI search, media briefs,
-reviewed media descriptions, the conservative hybrid no-match gate, off-thread
-vault writes, interrupted-operation recovery, catalog locking and model-server
-startup hardening were added without changing the source-media contracts. The
-installed Qwen3-VL 8B was benchmarked on nine real demo images; descriptions remain
-review-only drafts. OCR was also compared on five forced-image demo pages, and the
-hybrid gate on a 20-question demo set. Tests use synthetic/temp material; they do
-not certify classroom/model quality. No real vault OCR ran and no new Lore GGUF
-models were downloaded; the real vault helper/vision selection is Qwen3-VL 8B.
+reviewed media descriptions (CLI and desktop Review), the conservative hybrid
+no-match gate, MCP opt-in hybrid, off-thread vault writes, interrupted-operation
+recovery, catalog locking and model-server startup hardening were added without
+changing the source-media contracts. The installed Qwen3-VL 8B was benchmarked on
+nine real demo images; descriptions remain review-only drafts. OCR was compared on
+five forced-image demo pages; hybrid was calibrated on a 20-question demo set and
+the real English 9 book (gate raised to 0.45). A private Windows release-candidate
+zip was packaged and smoke-tested. Tests use synthetic/temp material; they do not
+certify classroom/model quality. No real vault OCR ran and no new Lore GGUF models
+were downloaded; the real vault helper/vision selection is Qwen3-VL 8B.
 
 CI now treats the vulnerability audit as blocking; the latest push run was green on
 Windows, Linux and audit. The six unmaintained transitive crates and distribution-

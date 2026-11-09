@@ -89,8 +89,9 @@ stdout is reserved for the protocol.
 
 `search` accepts `query`, optional `book`, `kind` (`explanation`, `exercise`,
 `solution`, `summary`, `vocabulary`, `assessment`, `table`), `subject`, `grade`,
-`material_type`, `language`, `tag`, `curriculum`, `curriculum_node`, and `limit` (1–50). Results include
-`printed_pages` and `exercise_label` when the book has them.
+`material_type`, `language`, `tag`, `curriculum`, `curriculum_node`, `hybrid`, and
+`limit` (1–50). Results include `printed_pages`, `dense_score` when hybrid, and
+`exercise_label` when the book has them.
 
 Curriculum filters select materials with explicitly approved stable-ID membership
 before result limits; selected nodes include descendants. They intersect the
@@ -98,11 +99,13 @@ other filters. `curriculum_node` requires `curriculum`; unknown IDs are errors.
 `list_topics` optionally accepts `curriculum` and `node` for taxonomy/subtree
 lookup. With no curriculum it retains the cross-book catalog output.
 
-Stdio MCP search remains keyword-based; CLI `search --hybrid` and desktop search
-can use embeddings. Hybrid now carries a conservative no-keyword dense-similarity
-gate (0.35, real demo negatives 2/2); exact keyword hits are never suppressed.
-Keep hybrid optional until a larger private set confirms the threshold.
-`get_media(book, media_id)` and `get_figure(figure_id)` return
+Search is **keyword by default**. Pass `"hybrid": true` to use the selected
+embedding model; the MCP server lazily starts it on the first hybrid request and
+keeps it warm. The model must already be installed. Hybrid uses the same
+conservative no-keyword dense gate (currently 0.45; exact keyword hits are never
+suppressed). Keyword remains the safer default because the real English 9 check
+showed a lower hybrid MRR and a threshold that had to be raised from the demo
+value. `get_media(book, media_id)` and `get_figure(figure_id)` return
 a metadata text block followed by an MCP `image` content block with base64 `data`
 and `mimeType`. Table requests return full extracted Markdown and available native
 cells/spans. An independent stdio client verifies actual byte delivery; the chosen

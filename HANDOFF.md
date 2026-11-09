@@ -146,13 +146,14 @@ and “not implemented” statements are not current instructions.
   not generated automatically**. Installed helper/vision models are not the selected
   catalog quality; captions/summaries remain optional.
 - Embeddings are optional semantic retrieval. Keyword search works without a model.
-  MCP search is keyword-based; CLI/desktop can use hybrid embeddings. Reranking is
-  opt-in and currently known-worse 0.6B; the 4B reranker needs validation before use.
+  MCP search is keyword by default and accepts opt-in `hybrid`; CLI/desktop can also
+  use hybrid embeddings. Reranking is opt-in and currently known-worse 0.6B; the 4B
+  reranker needs validation before use.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **247 pass, 2 ignored** on Windows
-  (63 app, 13 CLI/MCP, 144 core, 22 extraction, 5 inference).
+- `cargo test --workspace --locked`: **249 pass, 2 ignored** on Windows
+  (64 app, 14 CLI/MCP, 144 core, 22 extraction, 5 inference).
 - Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.
@@ -171,9 +172,13 @@ and “not implemented” statements are not current instructions.
   chars). The new non-table coverage fallback recovered 300 chars including the
   vocabulary labels; table pages are excluded from this replacement.
 - Real demo eval (12 questions, 10 positive/2 absent): keyword recall@5 1.00,
-  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 2/2 after
-  the conservative no-keyword dense-similarity gate. Keyword remains the safe
-  default; hybrid stays optional and model-specific.
+  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 2/2 after the
+  no-keyword dense gate. A 20-question demo set then calibrated floors 0.30–0.45;
+  the real English 9 full book (8 positive/6 absent) required **0.45** for 6/6
+  negatives. Keyword remains the default; hybrid stays opt-in.
+- Media-description drafts now appear in the desktop Review queue with image
+  previews; MCP search accepts opt-in `hybrid` and exposes dense scores. The
+  Windows packaging script produced and smoke-tested a private release-candidate zip.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.
 - Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;
@@ -183,22 +188,18 @@ and “not implemented” statements are not current instructions.
 
 1. Check `git status`; run the safe verification commands below before changing code.
 2. Use `docs/PLAN_STATUS.md`, not old handoffs, for the active backlog.
-3. Validate the user’s real English-7 set: PDFs, worksheets, maps, tables and
-   multi-page exercises. Check correct pages/citations and whether the agent can
-   actually inspect required visuals. Do not reprocess the real 252-page book merely
-   to smoke-test a change.
-4. Finish the visual contract: add the Desktop Review tab for media descriptions,
-   or explicitly rely on the external vision agent. Qwen3-VL 8B drafts remain
-   review-only.
-5. Decide the agent route: CLI hybrid is implemented; stdio MCP search is still
-   keyword-only. Either add hybrid to MCP or document keyword-only as the supported
-   path.
-6. Resolve the public-release blockers: PyMuPDF/AGPL decision, installer/sidecar
-   packaging, version/tag/release mechanics and platform validation. See
-   `docs/DEPENDENCIES.md` and `docs/LICENSING.md`.
-7. Remaining quality work: private OCR/hybrid calibration, whole-slide/vector
-   rendering and richer map/region crops. Do not add more enrichment before the
-   real lesson set is measured.
+3. Broaden the private acceptance test beyond the real English 9 retrieval set:
+   multi-page exercises, table/map-dependent tasks, wrong-grade/subject negatives
+   and complete lesson requests. Do not reprocess the real 252-page book merely to
+   smoke-test a change.
+4. Review Qwen3-VL 8B media drafts on real maps/diagrams and compare with external
+   vision before promotion; descriptions remain review-only.
+5. Resolve the public-release blockers: PyMuPDF/AGPL decision, installer/version/tag
+   mechanics and platform validation. The current zip is explicitly a private
+   release candidate. See `docs/LICENSING.md` and `docs/DEPENDENCIES.md`.
+6. Remaining quality work: private OCR validation, whole-slide/vector rendering and
+   richer map/region crops. Do not add more enrichment before the real lesson set
+   is measured.
 
 ## Verify safely
 
