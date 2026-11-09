@@ -970,13 +970,28 @@ impl Store {
                 params![book_id],
             )?;
         }
+        // Drop vectors for chunks that no longer exist *before* deleting the
+        // chunks themselves; otherwise the NOT IN subquery is always empty.
+        if chunks.is_empty() {
+            tx.execute(
+                "DELETE FROM embeddings WHERE book_id = ?1",
+                params![book_id],
+            )?;
+        } else {
+            let chunk_ids = serde_json::to_string(
+                &chunks
+                    .iter()
+                    .map(|chunk| chunk.chunk_id.as_str())
+                    .collect::<Vec<_>>(),
+            )?;
+            tx.execute(
+                "DELETE FROM embeddings
+                 WHERE book_id = ?1
+                   AND chunk_id NOT IN (SELECT value FROM json_each(?2))",
+                params![book_id, chunk_ids],
+            )?;
+        }
         tx.execute("DELETE FROM chunks WHERE book_id = ?1", params![book_id])?;
-        // A content-addressed chunk that changed produces a new id; drop the
-        // vector that belonged to the old text instead of leaving a stale hit.
-        tx.execute(
-            "DELETE FROM embeddings WHERE book_id = ?1 AND chunk_id NOT IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
-            params![book_id],
-        )?;
 
         for chunk in chunks {
             tx.execute(
@@ -1246,6 +1261,27 @@ impl Store {
         model: &str,
         query_vector: Option<&[f32]>,
     ) -> Result<Vec<SearchHit>> {
+        self.search_hybrid_with_floor(
+            query,
+            filters,
+            limit,
+            model,
+            query_vector,
+            MIN_HYBRID_DENSE_SIMILARITY,
+        )
+    }
+
+    /// Hybrid search with an explicit no-keyword dense floor. The public
+    /// `search_hybrid` keeps the conservative release floor.
+    pub fn search_hybrid_with_floor(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+        dense_floor: f32,
+    ) -> Result<Vec<SearchHit>> {
         let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
@@ -1268,7 +1304,7 @@ impl Store {
                 .iter()
                 .filter_map(|hit| hit.dense_score)
                 .fold(f32::NEG_INFINITY, f32::max);
-            if best_dense < MIN_HYBRID_DENSE_SIMILARITY {
+            if best_dense < dense_floor {
                 return Ok(Vec::new());
             }
         }
@@ -2169,6 +2205,62 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("interrupted")
+        );
+    }
+
+    #[test]
+    fn rechunk_preserves_unchanged_embeddings_and_drops_removed_chunks() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let first = chunk("c1", "alpha", "explanation");
+        let second = chunk("c2", "beta", "exercise");
+        store
+            .replace_chunks(id, &[first.clone(), second.clone()])
+            .unwrap();
+        store
+            .replace_embeddings(
+                id,
+                "test-model",
+                2,
+                &[
+                    (
+                        first.chunk_id.clone(),
+                        first.text_hash.clone(),
+                        vec![1.0, 0.0],
+                    ),
+                    (
+                        second.chunk_id.clone(),
+                        second.text_hash.clone(),
+                        vec![0.0, 1.0],
+                    ),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .embeddings_for_model("test-model", &SearchFilters::default())
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Replacing with the same chunk keeps its vector.
+        store
+            .replace_chunks(id, std::slice::from_ref(&first))
+            .unwrap();
+        let remaining = store
+            .embeddings_for_model("test-model", &SearchFilters::default())
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0.chunk_id, first.chunk_id);
+
+        // Removing all chunks drops the remaining vector.
+        store.replace_chunks(id, &[]).unwrap();
+        assert!(
+            store
+                .embeddings_for_model("test-model", &SearchFilters::default())
+                .unwrap()
+                .is_empty()
         );
     }
 

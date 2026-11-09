@@ -423,6 +423,9 @@ enum Command {
         /// Return the fused order without the reranker.
         #[arg(long)]
         no_rerank: bool,
+        /// Override the no-keyword hybrid dense floor (0..1); requires --hybrid.
+        #[arg(long, value_parser = probability)]
+        dense_floor: Option<f32>,
     },
 
     /// Serve the vault to MCP clients over stdio (read-only).
@@ -1540,6 +1543,7 @@ async fn real_main() -> CliResult {
             min_negative_accuracy,
             hybrid,
             no_rerank,
+            dense_floor,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open_read_only(vault.db_path())?;
@@ -1569,6 +1573,9 @@ async fn real_main() -> CliResult {
             }
             if min_recall.is_some() && questions.iter().all(|q| q.expect_none) {
                 return Err("--min-recall requires positive questions".into());
+            }
+            if dense_floor.is_some() && !hybrid {
+                return Err("--dense-floor requires --hybrid".into());
             }
             let config = VaultConfig::load(&vault.config_path());
 
@@ -1616,13 +1623,23 @@ async fn real_main() -> CliResult {
             let report =
                 lore_core::eval::evaluate_with(&store, &questions, limit, |query, filters| {
                     let mut hits = match &model {
-                        Some(model) => store.search_hybrid(
-                            query,
-                            filters,
-                            candidates,
-                            model,
-                            vectors.get(query).map(Vec::as_slice),
-                        )?,
+                        Some(model) => match dense_floor {
+                            Some(floor) => store.search_hybrid_with_floor(
+                                query,
+                                filters,
+                                candidates,
+                                model,
+                                vectors.get(query).map(Vec::as_slice),
+                                floor,
+                            )?,
+                            None => store.search_hybrid(
+                                query,
+                                filters,
+                                candidates,
+                                model,
+                                vectors.get(query).map(Vec::as_slice),
+                            )?,
+                        },
                         None => store.search(query, filters, candidates)?,
                     };
 

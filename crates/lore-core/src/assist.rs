@@ -45,6 +45,7 @@ pub fn read_proposals(vault: &Vault) -> Result<Vec<Proposal>> {
         return Ok(Vec::new());
     }
     let text = std::fs::read_to_string(&path)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut proposals = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -392,6 +393,17 @@ mod tests {
             "Approved"
         );
         assert!(approve(&vault, &store, &proposal.id).is_err());
+    }
+
+    #[test]
+    fn proposals_accept_utf8_bom_from_a_hand_edited_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let proposal =
+            new_metadata_proposal("book", None, serde_json::json!({"title":"New"}), None);
+        let text = format!("\u{feff}{}\n", serde_json::to_string(&proposal).unwrap());
+        std::fs::write(proposals_path(&vault), text).unwrap();
+        assert_eq!(read_proposals(&vault).unwrap().len(), 1);
     }
 
     #[test]

@@ -58,7 +58,9 @@ pub use curriculum::{
     decide as decide_tag, flatten as flatten_curriculum, list_curricula, load_curriculum,
     save_curriculum, suggest as suggest_tags, suggest_for_book,
 };
-pub use db::{FigureRow, SearchFilters, SearchHit, StageRow, Stats, Store};
+pub use db::{
+    FigureRow, MIN_HYBRID_DENSE_SIMILARITY, SearchFilters, SearchHit, StageRow, Stats, Store,
+};
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
 pub use export::{
