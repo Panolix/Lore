@@ -75,10 +75,10 @@ Verified locally on Rust **1.94.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **`f7cf0f3` Add cited source media access for lesson knowledge**;
-pushed to `origin/main`, with Ubuntu, Windows and security-audit CI passing
-(`actions/runs/42637739016`). The previous checkpoint was `a26b9ae`; its native-import
-verification is preserved in the archived handoff.
+Delivery checkpoint: **`344b085` Add GPU OCR, library categories, and scoped agent access**;
+local verification is below; push/CI follows the handoff commit. The previous
+checkpoint was `f7cf0f3`; its source-media verification is preserved in the
+archived handoff.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
@@ -93,12 +93,13 @@ the originals; reads preserve master files. See `MEDIA.md` and the current hando
 
 Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.149.0,
 docling-core 2.106.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
-ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. The default OCR route is
-still CPU-side. The opt-in `rapidocr-torch` route used CUDA end-to-end on synthetic
+ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. Docling now lives in a
+permanent local environment at `%LOCALAPPDATA%\Lore\docling-venv`; the sidecar
+auto-discovers it and `LORE_DOCLING_PYTHON` is also saved for the user. The local
+vault opts into `rapidocr-torch`, which used CUDA end-to-end on synthetic
 DOCX/PPTX/PNG samples and recorded `ocr_runtime: torch-cuda`. Warm synthetic dense
-pages were ~0.72 s/page vs ~1.73 s/page for ONNX, with ~602 MiB peak VRAM. No
-default changed; private quality validation remains. The existing Docling venv is
-temporary and requires an explicit interpreter setting. See `OCR_TUNING.md`.
+pages were ~0.72 s/page vs ~1.73 s/page for ONNX, with ~602 MiB peak VRAM. The
+shipped default remains `auto`; private quality validation remains. See `OCR_TUNING.md`.
 
 Native checks used existing models/cache in offline mode. No real-vault OCR/vector
 rebuild, model selection or remembered settings changed. Synthetic checks do not

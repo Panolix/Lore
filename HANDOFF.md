@@ -1,163 +1,148 @@
-# Lore handoff — 9 November 2026 (cited source media)
+# Lore handoff — 9 November 2026 (GPU OCR + category-scoped knowledge bases)
 
 ## Read first
 
-1. `docs/PRODUCT.md` — general lesson-knowledge workflow, workstation/quality policy.
+1. `docs/PRODUCT.md` — general lesson-knowledge workflow, organization model and quality policy.
 2. `docs/STATUS.md` — capabilities, verification and remaining limits.
 3. `docs/PLAN_STATUS.md` — the single active backlog.
-4. `docs/MEDIA.md` — media IDs, association evidence, bounds and consumer smoke.
-5. `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/FORMATS.md` — data/consumer/source contracts.
+4. `docs/OCR_TUNING.md` — Docling OCR choices, values, measurements and limits.
+5. `docs/MEDIA.md` — media IDs, association evidence, bounds and consumer smoke.
+6. `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/FORMATS.md` — data/consumer/source contracts.
 
-Older handoffs and evidence are in `docs/history/`. Historical "next", "uncommitted"
-and "not implemented" statements are not current instructions.
+Older handoffs and evidence are in `docs/history/`. Historical “next”, “uncommitted”
+and “not implemented” statements are not current instructions.
 
 ## Current checkpoint
 
 - Branch: `main`, clean and synchronized with `origin/main`.
-- Delivery commit: **`f7cf0f3` Add cited source media access for lesson knowledge**.
-- Previous checkpoint: `a26b9ae` Add native Office and image material imports.
-- Remote CI for `f7cf0f3`: **passed** on Ubuntu and Windows; security audit passed.
-  Run: `https://github.com/Panolix/Lore/actions/runs/42637739016`.
-- User-confirmed scope: Lore is a **general lesson-knowledge library** — explanations,
-  background reading, facts, vocabulary, examples, tables, maps and exercises.
-  Exercises are one content type, not the whole product.
+- Delivery commit: **`344b085` Add GPU OCR, library categories, and scoped agent access**.
+- Previous checkpoint: `f7cf0f3` Add cited source media access for lesson knowledge.
+- User-confirmed scope: a local knowledge-base builder for **English and History
+  separately, by grade**. Materials include PDFs, DOCX, PPTX, single images,
+  worksheets, maps and tables. The teacher wants to upload into a subject/grade
+  place, process into citable high-quality source evidence, then give **only that
+  category** to an external AI agent or export bundle. The agent selects relevant
+  pages/passages for a prompt and cites them; Lore does not plan lessons itself.
 - Workstation: **Ryzen 7 7800X3D (8C/16T), 32 GB RAM, RTX 4090 24 GB**.
-  Quality-first backend/model tuning; use the CPU or GPU where it is appropriate.
+  Quality-first backend/model tuning; use the CPU or GPU where appropriate.
 - Working policy: small coherent tested commits/pushes with matching docs.
   Never force-push or include private/publisher material, vault data, rendered pages,
   model weights or logs.
 
+## Working environment (local machine, not in git)
+
+- Permanent Docling environment:
+  `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`
+  (copied from the temporary bake-off venv and verified with CUDA).
+- `LORE_DOCLING_PYTHON` is saved as a user environment variable to that path.
+  `sidecar/lore_extract/docling_backend.py` also auto-discovers the same stable
+  path, so new shells and the desktop app find Docling without manual setup.
+- The user’s local `vault/lore.toml` is set to `docling_ocr = "rapidocr-torch"`.
+  That file is private/ignored and is **not** part of the commit.
+- Docling 2.149.0, docling-core 2.106.0, PyTorch 2.14.1+cu130, RapidOCR 3.10.0,
+  ONNX Runtime 1.31.1 (CPU-only providers), Tesseract 5.4.0, llama.cpp b12189.
+  Docling/PyTorch/RapidOCR/ONNX/PyMuPDF are current; Tesseract is older than 5.5.4;
+  Rust 1.94.1 is older than stable 1.99.1 but builds the workspace.
+- The selected Qwen3-Embedding 4B is installed. The selected 4B reranker, 27B
+  helper/vision and PaddleOCR-VL model are **not downloaded**. Installed older
+  models include Qwen3.5 9B, Qwen3VL 8B and a 0.6B reranker.
+
 ## What is now implemented
 
-### Source knowledge and media
+### Subject/grade organization and scoped access
 
-- `crates/lore-core/src/media.rs` discovers figures, page previews and tables
-  independently of the text index, including graphic-only materials.
-- Units retain contributing `block_ids` without changing content-addressed text IDs.
-- Native figure `source_ref`, PDF conversion-batch `source_scope`, provenance and
-  `caption_refs` now survive Rust rewrites, writable-cache migration, rescan and
-  portable bundles. Rust previously discarded this evidence.
-- New Docling blocks save full table Markdown/cells once before splitting searchable
-  rows. Older native imports can read cells from `docling.json`. Legacy PDF tables
-  without native refs can remain separate row groups.
-- Consumer payloads for `unit`, `exercise` and `page` expose media descriptors with
-  explicit evidence:
-  - `unit_content` — original table blocks contribute matching passage text.
-  - `caption_reference` — native picture-caption ref matches a contributing block.
-  - `same_position` / `page_context` — positional context only, **not proof** that
-    an asset is required for the task.
-- CLI:
-  - `lore media <book>` lists/paginates assets.
-  - `lore media <book> --position N` filters by source position.
-  - `lore media <book> --id <media_id>` returns original image bytes as base64 or
-    complete table Markdown/cells, with typed citation, dimensions and SHA-256.
-- MCP: `list_media` and `get_media`; `get_figure` now also returns actual content.
-  Image results are a JSON metadata text block plus a native MCP `image` block.
-- Reads use existing caches read-only; missing/excluded/oversized pixels return an
-  explicit error. Paths and symlinks are confined to the material folder.
-- Bounds: images 8 MiB raw / 32 MP / 16,384 px axis / PNG-JPEG validation; metadata
-  and table responses 1 MiB; metadata inputs 64 MiB.
-- Bundles add `source-blocks.jsonl` for media provenance. Corrected imported units
-  remain authoritative and must not be rechunked from that source file.
+- Library has **virtual categories** derived from book metadata:
+  `English → Grade 7`, `History → Grade 7`, etc. No physical path is used as the
+  contract, so rescans/bundles remain portable.
+- Selecting a category filters the material list; **Add material** pre-fills the
+  selected subject/grade, making it feel like uploading into that folder.
+- Export dialog accepts a category (subject + grade), so a bundle contains only
+  that category. A single-book selection still overrides it. The CLI supports
+  `lore export <dir> --subject English --grade 7 --include-images --include-source`.
+- CLI `lore search` now accepts `--subject`, `--grade` and `--material-type` in
+  addition to `--book`/curriculum filters. MCP already accepts subject/grade/type.
+  This lets an external agent stay inside one subject/grade.
+- Category export was verified on a synthetic native vault: two English-7 books,
+  three units and two figures in the bundle; CLI search returned the expected
+  English-7 hits with typed citations.
 
-### Existing capabilities (unchanged)
+### Docling OCR choice
 
-- Native PDF/DOCX/PPTX/single-image ingest through Docling, with PyMuPDF/Tesseract
-  as the PDF-only alternative and preserved per-book extractor choice.
-- Typed citations: PDF page/printed page, Word section, PowerPoint slide, image.
-- Keyword/hybrid retrieval, background workers, optional reranking, curriculum and
-  material filters, reviewable tags/summaries/captions, catalog synthesis, bundles.
-- Read-only JSON CLI and stdio MCP; no remote MCP or cloud dependency.
-- Startup/vault recovery, journaled proposal decisions, bounded preview cache and
-  portable-bundle checksum/rollback protections from the earlier reliability slice.
+- `docling_ocr` values: `auto` (default, Docling’s choice), `rapidocr`,
+  `rapidocr-torch` (CUDA when available), `tesseract`.
+- Settings → Extraction exposes the choice; CLI supports `--ocr-engine` and
+  `--ocr-language`. `meta.json` records requested engine/device and a best-effort
+  `ocr_runtime` marker (`torch-cuda`, `onnxruntime-cpu`, etc.).
+- Warm synthetic dense English/German pages: Torch CUDA ~0.72 s/page vs ONNX CPU
+  ~1.73 s/page (~2.4×), peak VRAM ~602 MiB. Text was identical on one page and had
+  minor substitutions on two; this is not real-material quality proof.
+- Native DOCX/PPTX/PNG imports with Torch/ONNX retained prior counts and recorded
+  `torch-cuda` / `onnxruntime-cpu` correctly.
+- Error paths are explicit: missing Torch/model, invalid engine, missing pixels and
+  oversized media fail visibly instead of silently falling back or pretending a path
+  is image access.
+
+### Source knowledge and media (from previous checkpoint)
+
+- PDF/DOCX/PPTX/single-image ingest through Docling; PyMuPDF/Tesseract PDF
+  alternative; typed citations by page/section/slide/image.
+- Units retain contributing block IDs. Figure native refs, PDF conversion scopes,
+  provenance and caption refs survive review, rescan and bundles.
+- Tables preserve full Markdown/cells before row splitting; `media.rs` exposes
+  figures, page previews and tables independently of text chunks.
+- CLI/MCP can retrieve actual original image bytes and complete table content.
+  Media associations are explicit: `unit_content`, `caption_reference`,
+  `same_position`, `page_context`. Positional context is **not** proof of required
+  task context; a vision-capable agent or reviewed description is needed for maps.
+
+### Supported uploads and honest gaps
+
+- Supported: PDF, DOCX, PPTX, PNG, JPEG, TIFF, BMP.
+- Not supported: legacy `.doc`/`.ppt`, multi-frame/animated images, whole-slide or
+  vector-shape rendering, audio/video/HTML/EPUB.
+- Dense dictionary/table collapse and some PDF table-row splits remain possible.
+- Tables and figures are preserved and retrievable, but **visual interpretation is
+  not generated automatically**. Installed helper/vision models are not the selected
+  catalog quality; captions/summaries remain optional.
+- Embeddings are optional semantic retrieval. Keyword search works without a model.
+  MCP search is keyword-based; CLI/desktop can use hybrid embeddings. Reranking is
+  opt-in and currently known-worse 0.6B; the 4B reranker needs validation before use.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **216 pass, 2 ignored** on Windows
-  (54 app, 11 CLI/MCP, 131 core, 19 extraction, 1 inference).
-- Python sidecar: **35 pass**.
+- `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows
+  (56 app, 13 CLI/MCP, 133 core, 20 extraction, 1 inference).
+- Python sidecar: **40 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.94.1.
-- Independent CLI/stdio-MCP media smoke:
-  - model-free general-knowledge fixture: **2 materials, 3 images, 1 table**.
-  - fresh native Docling DOCX/PPTX/PNG samples: **3 materials, 4 images, 1 table**.
-  - bytes, checksums and typed citations matched source/CLI/MCP; master files
-    remained unchanged.
-- Native format/citation counts remained: DOCX 434 chars/3 sections/2 units/1 figure;
-  PPTX 161 chars/2 slides/1 unit/1 figure; PNG 184 OCR chars/1 image/1 unit/1 figure
-  + preview.
-- Model-free evidence:
-  `%LOCALAPPDATA%/Temp/opencode/lore-media-86815b68b71c407f915ad109e60df14f`.
-- Native evidence:
-  `%LOCALAPPDATA%/Temp/opencode/lore-media-native-4c2d703eaf554698b0593115fbce6400`.
-- Only synthetic files/settings were used. No real-vault OCR, vector rebuild, model
-  selection or remembered application configuration changed.
-
-## Current runtime/hardware facts
-
-Locally probed Docling environment (`%TEMP%\docling-venv\Scripts\python.exe`):
-
-- Docling **2.149.0**, docling-core **2.106.0**
-- PyTorch **2.14.1+cu130**, CUDA available, RTX 4090 detected
-- RapidOCR **3.10.0**
-- ONNX Runtime **1.31.1**; providers are `AzureExecutionProvider` and
-  `CPUExecutionProvider` only — **no CUDAExecutionProvider**. The provider name does
-  not mean Lore uses Azure; RapidOCR recognition is currently CPU-side.
-- `LORE_DOCLING_PYTHON` is not persistently set. The existing venv is temp-only;
-  native tests selected it explicitly for child processes.
-
-Do not change OCR/model defaults solely based on this observation. Measure quality,
-provider placement, latency, throughput and peak memory on fixed inputs first.
+- Docling stable-environment discovery and `lore doctor` verified without setting
+  the env var in the shell; permanent user setting also present.
+- Category export smoke: 2 English-7 books / 3 units / 2 figures.
+- OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
+  counts retained.
+- Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;
+  CLI/MCP bytes, checksums and typed citations matched source files.
 
 ## Next session — start here
 
-1. Read the files above, run `git status` and confirm `f7cf0f3`/clean `main`.
-2. Run the safe verification commands below before changing extraction/retrieval.
-3. Pick the next slice from `PLAN_STATUS.md`; do not wait for the full roadmap.
-
-### Priority 1 — private lesson-knowledge validation
-
-Build a private mixed grade-7 set covering **explanations/background knowledge,
-vocabulary, complete numbered exercises, multi-page continuations, tables, maps/
-diagrams, solutions, paraphrases, wrong-grade/subject negatives and an absent topic**.
-For each request verify: correct material/passage, verbatim source, required context,
-and correct printed/scan/section/slide/image citation. This is lesson-quality
-validation, not another import smoke test. Do not claim diagram interpretation is
-validated until a capable consumer actually inspects the media.
-
-### Priority 2 — visual interpretation contract
-
-Decide between a vision-capable consuming agent, reviewed Lore descriptions, or both.
-The current media layer exposes original images and explicit positional/caption/
-block evidence; it does not prove an image is required or interpret it. Text
-embeddings are not a substitute for map/diagram understanding.
-
-### Priority 3 — quality-first GPU/CPU tuning
-
-Target the measured gap: CUDA PyTorch is available, but RapidOCR's ONNX Runtime has
-no CUDA provider. Compare a compatible GPU ONNX route and other currently supported
-engines/versions on fixed English/German text, tables, maps and photos. Record exact
-versions/provider/device, accuracy, latency, throughput and peak VRAM. Make the
-Docling environment persistent/discoverable as part of the setup. Preserve
-RapidOCR language/model-generation behavior; a backend switch can change those.
-
-### Priority 4 — remaining extraction/media work
-
-- Whole-slide screenshots/vector rendering and richer map/region crops.
-- Exercise/solution and multi-position context validation on realistic materials.
-- Decide whether semantic retrieval should be available consistently to the chosen
-  consumer route (stdio MCP remains keyword-based; CLI/GUI can use embeddings).
-- Keep reranking opt-in until it demonstrably improves the lesson set.
-- Earlier reliability limits remain: some Review writes/Settings rescan are
-  synchronous; imports are not power-loss atomic; interrupted proposals need recovery.
-- Multi-frame TIFF and legacy `.doc`/`.ppt` remain unsupported.
-
-## Real data baseline (unchanged)
-
-`vault/books/english-g-access-5-full` remains the Tesseract version: 252 pages,
-673,603 chars, 460 units, preserved structure and selected Qwen3-Embedding 4B.
-The earlier 16-question scores were not re-measured. Do not reprocess the real book
-merely to smoke-test a change.
+1. Check `git status`; run the safe verification commands below before changing code.
+2. Use `docs/PLAN_STATUS.md`, not old handoffs, for the active backlog.
+3. Validate the user’s real English-7 set: PDFs, worksheets, maps, tables and
+   multi-page exercises. Check correct pages/citations and whether the agent can
+   actually inspect required visuals. Do not reprocess the real 252-page book merely
+   to smoke-test a change.
+4. Decide the visual interpretation contract: vision-capable consumer, reviewed Lore
+   descriptions, or both. Current media delivery is not image understanding.
+5. Validate OCR choices on private material before promoting `rapidocr-torch` to the
+   universal default. On this machine the local vault already opts in.
+6. Decide embedding/reranking promotion from the private lesson set:
+   - embedding 4B is installed and a sensible baseline;
+   - 4B reranker is not downloaded and needs a gold-set comparison;
+   - 27B helper/vision is optional, not needed for core retrieval, and will consume
+     most of the 4090 VRAM.
+7. Remaining gaps: whole-slide/vector rendering, richer map/region crops, private
+   multi-material lesson validation, semantic MCP retrieval, and reliable exercise/
+   solution context. Tesseract 5.5.4/Rust 1.99.1 updates are maintenance, not blockers.
 
 ## Verify safely
 

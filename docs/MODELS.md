@@ -91,10 +91,10 @@ synthetic page, but that is not real-material proof. **No default was changed.**
 Validate private material and the full extraction route before preferring a
 backend.
 
-The current process and user environment have no persistent
-`LORE_DOCLING_PYTHON` setting. Native verification explicitly selects the
-temporary interpreter in its child environment. A persistent, discoverable
-installation remains setup work.
+The permanent Docling environment is now
+`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`. `LORE_DOCLING_PYTHON` is
+saved for the user, and `docling_backend.py` auto-discovers the same stable path.
+The previous temporary `%TEMP%` environment is no longer the runtime source.
 
 Reference checked for this continuation: current Docling `RapidOcrOptions` and
 pipeline documentation via Context7. The installed versions above, not current

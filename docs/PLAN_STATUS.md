@@ -36,10 +36,11 @@ Old phase checklists are archived in `history/` rather than mixed with current w
 - [x] Add opt-in Docling OCR selection (`auto|rapidocr|rapidocr-torch|tesseract`),
       runtime metadata and a synthetic CPU/GPU comparison; default remains `auto`.
       See `docs/OCR_TUNING.md`; Torch CUDA was ~2.4× faster warm on synthetic pages.
+- [x] Install a permanent Docling environment and auto-discover it without requiring
+      a shell variable; the local vault opts into Torch CUDA OCR.
 - [ ] Validate OCR engine/language choices on private clean text, tables, glossaries,
       maps and photos, including the full layout/table route and retrieval quality.
       Verify accuracy, throughput and peak memory before changing any default.
-- [ ] Make the isolated Docling environment persistent/discoverable (currently temp-only).
 
 The current full-book section-label score is a baseline, not proof of this full workflow.
 

@@ -90,8 +90,9 @@ tuning, especially after environment changes.
    German/English. Compare word/character accuracy and retrieval, not only speed.
 2. Test the entire extraction route (layout + OCR + table structure), not just
    OCR crops; model load, batching and VRAM contention matter on the 4090.
-3. Make the Docling environment persistent/discoverable. The current
-   `%TEMP%\docling-venv` is temporary and needs `LORE_DOCLING_PYTHON` explicitly.
+3. The Docling environment was moved to
+   `%LOCALAPPDATA%\Lore\docling-venv` and is auto-discovered by Lore. Keep it out
+   of `%TEMP%`; `LORE_DOCLING_PYTHON` remains an override.
 4. Only then decide whether `auto` should prefer Torch/CUDA, whether ONNX
    `latin` should become the bilingual default, or whether Tesseract remains the
    right alternative for dictionaries.
