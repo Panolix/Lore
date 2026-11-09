@@ -1,4 +1,4 @@
-use std::net::TcpListener;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -79,6 +79,8 @@ pub struct Router {
     child: Child,
     base: String,
     api_key: String,
+    key_file: Option<ApiKeyFile>,
+    preserve_log: bool,
     log_path: PathBuf,
     job: Option<isize>,
 }
@@ -100,16 +102,13 @@ impl Router {
             )));
         }
 
-        let port = free_port()?;
-        let api_key = random_api_key()?;
+        let (key_file, api_key) = ApiKeyFile::create()?;
         let log_path = unique_log_path("router");
         let log = std::fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
 
         let mut command = Command::new(binary);
         command
-            .arg("--api-key")
-            .arg(&api_key)
             .arg("--models-dir")
             .arg(models_dir)
             .arg("--models-preset")
@@ -119,11 +118,14 @@ impl Router {
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--port")
-            .arg(port.to_string())
+            .arg("0")
+            .arg("--log-verbosity")
+            .arg("3")
             .arg("--jinja")
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
+        apply_auth(&mut command, &key_file.path);
 
         #[cfg(target_os = "windows")]
         {
@@ -139,12 +141,15 @@ impl Router {
 
         let mut router = Self {
             child,
-            base: format!("http://127.0.0.1:{port}"),
+            base: String::new(),
             api_key,
+            key_file: Some(key_file),
+            preserve_log: false,
             log_path,
             job,
         };
         router.wait_ready(Duration::from_secs(300))?;
+        router.key_file = None;
         Ok(router)
     }
 
@@ -163,30 +168,40 @@ impl Router {
 
     fn wait_ready(&mut self, timeout: Duration) -> Result<(), InferError> {
         let deadline = Instant::now() + timeout;
-        let address = self
-            .base
-            .trim_start_matches("http://")
-            .parse::<std::net::SocketAddr>()
-            .map_err(|error| InferError::Msg(format!("bad router address: {error}")))?;
 
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {
+                self.preserve_log = true;
                 return Err(InferError::Msg(format!(
                     "llama-server router exited with {status}; log: {}",
                     self.log_path.display()
                 )));
             }
-            if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok() {
+            if self.base.is_empty()
+                && let Some(port) = listening_port(&self.log_path)
+            {
+                self.base = format!("http://127.0.0.1:{port}");
+            }
+            if !self.base.is_empty() && self.health_ok() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250));
         }
 
+        self.preserve_log = true;
         Err(InferError::Msg(format!(
             "llama-server router did not become ready in {}s; log: {}",
             timeout.as_secs(),
             self.log_path.display()
         )))
+    }
+
+    fn health_ok(&self) -> bool {
+        ureq::get(&format!("{}/health", self.base))
+            .set("Authorization", &format!("Bearer {}", self.api_key))
+            .timeout(Duration::from_secs(2))
+            .call()
+            .is_ok()
     }
 
     pub fn embed(
@@ -299,7 +314,9 @@ impl Drop for Router {
         #[cfg(not(target_os = "windows"))]
         let _ = self.job;
 
-        let _ = std::fs::remove_file(&self.log_path);
+        if !self.preserve_log {
+            let _ = std::fs::remove_file(&self.log_path);
+        }
     }
 }
 
@@ -307,6 +324,8 @@ pub struct LlamaServer {
     child: Child,
     base: String,
     api_key: String,
+    key_file: Option<ApiKeyFile>,
+    preserve_log: bool,
     log_path: PathBuf,
     /// Windows job handle. Closing it kills the child, even if Lore is force-killed.
     job: Option<isize>,
@@ -339,22 +358,21 @@ impl LlamaServer {
             )));
         }
 
-        let port = free_port()?;
-        let api_key = random_api_key()?;
+        let (key_file, api_key) = ApiKeyFile::create()?;
         let log_path = unique_log_path("llama");
         let log = std::fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
 
         let mut command = Command::new(binary);
         command
-            .arg("--api-key")
-            .arg(&api_key)
             .arg("-m")
             .arg(model)
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--port")
-            .arg(port.to_string())
+            .arg("0")
+            .arg("--log-verbosity")
+            .arg("3")
             .arg("-c")
             .arg(options.ctx.to_string())
             .arg("-ngl")
@@ -366,6 +384,7 @@ impl LlamaServer {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
+        apply_auth(&mut command, &key_file.path);
 
         if let Some(batch) = options.batch {
             command.arg("-b").arg(batch.to_string());
@@ -430,13 +449,16 @@ impl LlamaServer {
 
         let mut server = Self {
             child,
-            base: format!("http://127.0.0.1:{port}"),
+            base: String::new(),
             api_key,
+            key_file: Some(key_file),
+            preserve_log: false,
             log_path,
             job,
         };
 
         server.wait_ready(timeout)?;
+        server.key_file = None;
         Ok(server)
     }
 
@@ -463,17 +485,25 @@ impl LlamaServer {
 
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {
+                self.preserve_log = true;
                 return Err(InferError::Msg(format!(
                     "llama-server exited with {status}; log: {}",
                     self.log_path.display()
                 )));
             }
 
-            if self
-                .get("/health")
-                .timeout(Duration::from_secs(2))
-                .call()
-                .is_ok()
+            if self.base.is_empty()
+                && let Some(port) = listening_port(&self.log_path)
+            {
+                self.base = format!("http://127.0.0.1:{port}");
+            }
+
+            if !self.base.is_empty()
+                && self
+                    .get("/health")
+                    .timeout(Duration::from_secs(2))
+                    .call()
+                    .is_ok()
             {
                 return Ok(());
             }
@@ -481,6 +511,7 @@ impl LlamaServer {
             std::thread::sleep(Duration::from_millis(500));
         }
 
+        self.preserve_log = true;
         Err(InferError::Msg(format!(
             "llama-server did not become ready in {}s; log: {}",
             timeout.as_secs(),
@@ -623,7 +654,9 @@ impl Drop for LlamaServer {
         #[cfg(not(target_os = "windows"))]
         let _ = self.job;
 
-        let _ = std::fs::remove_file(&self.log_path);
+        if !self.preserve_log {
+            let _ = std::fs::remove_file(&self.log_path);
+        }
     }
 }
 
@@ -642,11 +675,60 @@ fn unique_log_path(kind: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lore-{kind}-{}-{nanos}.log", std::process::id()))
 }
 
-fn free_port() -> std::io::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
+/// The model server reads its key from a user-private temp file, not from the
+/// process command line. The file is removed as soon as startup succeeds, or by
+/// the guard when startup fails.
+struct ApiKeyFile {
+    path: PathBuf,
+}
+
+impl ApiKeyFile {
+    fn create() -> Result<(Self, String), InferError> {
+        let key = random_api_key()?;
+        let path = std::env::temp_dir().join(format!(
+            "lore-api-key-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        writeln!(file, "{key}")?;
+        file.sync_all()?;
+        Ok((Self { path }, key))
+    }
+}
+
+impl Drop for ApiKeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn apply_auth(command: &mut Command, key_file: &Path) {
+    command
+        .arg("--api-key-file")
+        .arg(key_file)
+        .env_remove("LLAMA_API_KEY")
+        .env_remove("LLAMA_ARG_API_KEY_FILE");
+}
+
+/// Read the OS-assigned port from llama-server's startup log. `--port 0` lets
+/// the child bind atomically, avoiding Lore's old bind/read/drop/re-bind race.
+fn listening_port(log_path: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(log_path).ok()?;
+    let marker = "http://127.0.0.1:";
+    let start = text.rfind(marker)? + marker.len();
+    let digits: String = text[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    let port = digits.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
 }
 
 #[cfg(target_os = "windows")]
@@ -800,5 +882,48 @@ mod key_tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn api_key_file_is_removed_after_startup_guard_drops() {
+        let (file, key) = super::ApiKeyFile::create().unwrap();
+        let path = file.path.clone();
+        assert!(path.is_file());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), key);
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn auth_arguments_use_a_key_file_not_the_command_line_key() {
+        let mut command = std::process::Command::new("llama-server");
+        super::apply_auth(&mut command, std::path::Path::new("lore-key.txt"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "--api-key-file"));
+        assert!(!args.iter().any(|arg| arg == "--api-key"));
+    }
+
+    #[test]
+    fn assigned_port_is_read_from_the_startup_log() {
+        let path = super::unique_log_path("port-test");
+        std::fs::write(
+            &path,
+            "load_tensors: done\nsrv  llama_server: listening on http://127.0.0.1:54321\n",
+        )
+        .unwrap();
+        assert_eq!(super::listening_port(&path), Some(54321));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn port_zero_and_missing_log_do_not_produce_a_port() {
+        let path = super::unique_log_path("port-test-zero");
+        std::fs::write(&path, "args: --host 127.0.0.1 --port 0\n").unwrap();
+        assert_eq!(super::listening_port(&path), None);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(super::listening_port(std::path::Path::new("missing")), None);
     }
 }

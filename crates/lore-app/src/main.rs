@@ -7,9 +7,11 @@ mod inspection_worker;
 mod logging;
 #[cfg(test)]
 mod profiling;
+mod review_writes;
 mod search_worker;
 mod startup;
 mod theme;
+mod vault_worker;
 mod views;
 mod widgets;
 
@@ -17,22 +19,125 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     logging::install();
+    let preferred = renderer_from_env();
+    let result = run_with_fallback(preferred, run);
+    if let Err(error) = &result {
+        tracing::error!(%error, "Lore could not start");
+        show_startup_error(error);
+    }
+    result
+}
+
+fn renderer_from_env() -> eframe::Renderer {
+    renderer_from_value(std::env::var("LORE_RENDERER").ok().as_deref())
+}
+
+fn renderer_from_value(value: Option<&str>) -> eframe::Renderer {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("glow") => eframe::Renderer::Glow,
+        Some("wgpu") | None | Some("") => eframe::Renderer::Wgpu,
+        Some(other) => {
+            tracing::warn!(value = other, "unknown LORE_RENDERER; using wgpu");
+            eframe::Renderer::Wgpu
+        }
+    }
+}
+
+fn run(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([1000.0, 640.0])
             .with_title("Lore"),
-        renderer: eframe::Renderer::Wgpu,
+        renderer,
         ..Default::default()
     };
 
-    let result = eframe::run_native(
+    eframe::run_native(
         "Lore",
         options,
         Box::new(|cc| Ok(Box::new(app::LoreApp::new(cc)?))),
-    );
-    if let Err(error) = &result {
-        tracing::error!(%error, "Lore could not start");
+    )
+}
+
+fn run_with_fallback(
+    preferred: eframe::Renderer,
+    mut run: impl FnMut(eframe::Renderer) -> eframe::Result,
+) -> eframe::Result {
+    match run(preferred) {
+        Err(eframe::Error::Wgpu(error)) if preferred == eframe::Renderer::Wgpu => {
+            tracing::warn!(%error, "wgpu renderer unavailable; retrying with glow");
+            run(eframe::Renderer::Glow)
+        }
+        result => result,
     }
-    result
+}
+
+fn show_startup_error(error: &eframe::Error) {
+    let logs = logging::log_dir();
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Lore could not start")
+        .set_description(format!(
+            "{error}\n\nNo renderer could open a window. Check the log folder:\n{}",
+            logs.display()
+        ))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderer_environment_accepts_glow_and_wgpu() {
+        assert_eq!(renderer_from_value(Some("glow")), eframe::Renderer::Glow);
+        assert_eq!(renderer_from_value(Some("WGPU")), eframe::Renderer::Wgpu);
+        assert_eq!(renderer_from_value(None), eframe::Renderer::Wgpu);
+        assert_eq!(renderer_from_value(Some("unknown")), eframe::Renderer::Wgpu);
+    }
+
+    #[test]
+    fn wgpu_failure_retries_once_with_glow() {
+        let mut calls = Vec::new();
+        let result = run_with_fallback(eframe::Renderer::Wgpu, |renderer| {
+            calls.push(renderer);
+            if renderer == eframe::Renderer::Wgpu {
+                Err(eframe::Error::Wgpu(
+                    eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable,
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls, [eframe::Renderer::Wgpu, eframe::Renderer::Glow]);
+    }
+
+    #[test]
+    fn app_creation_error_does_not_retry() {
+        let mut calls = Vec::new();
+        let result = run_with_fallback(eframe::Renderer::Wgpu, |renderer| {
+            calls.push(renderer);
+            Err(eframe::Error::AppCreation(Box::new(std::io::Error::other(
+                "vault failed",
+            ))))
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, [eframe::Renderer::Wgpu]);
+    }
+
+    #[test]
+    fn explicit_glow_preference_does_not_retry_wgpu() {
+        let mut calls = Vec::new();
+        let result = run_with_fallback(eframe::Renderer::Glow, |renderer| {
+            calls.push(renderer);
+            Err(eframe::Error::Wgpu(
+                eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable,
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, [eframe::Renderer::Glow]);
+    }
 }

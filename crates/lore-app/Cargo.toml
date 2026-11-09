@@ -13,7 +13,7 @@ path = "src/main.rs"
 lore-core.workspace = true
 lore-extract.workspace = true
 lore-infer.workspace = true
-eframe = { version = "=0.33.3", features = ["wgpu"] }
+eframe = { version = "=0.33.3", features = ["wgpu", "glow"] }
 egui = "=0.33.3"
 rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

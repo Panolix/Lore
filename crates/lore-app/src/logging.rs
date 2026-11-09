@@ -31,15 +31,19 @@ fn open_log(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     Ok((path, file))
 }
 
-pub(crate) fn install() {
-    let dir = std::env::var_os("LORE_LOG_DIR")
+pub(crate) fn log_dir() -> PathBuf {
+    std::env::var_os("LORE_LOG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .map(|path| path.join("Lore").join("logs"))
                 .unwrap_or_else(|| lore_core::config::app_config_dir().join("logs"))
-        });
+        })
+}
+
+pub(crate) fn install() {
+    let dir = log_dir();
     match open_log(&dir) {
         Ok((path, file)) => {
             let filter = tracing_subscriber::EnvFilter::try_from_default_env()
