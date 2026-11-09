@@ -67,8 +67,18 @@ def find_tesseract() -> str | None:
 
     GUI launches often start with a smaller PATH than a shell, and the Windows
     installer does not always add itself to PATH. Looking in the default
-    locations makes OCR work without manual setup.
+    locations makes OCR work without manual setup. `LORE_TESSERACT` overrides a
+    user-local portable/current build when an older system copy also exists.
     """
+    override = os.environ.get("LORE_TESSERACT")
+    if override:
+        candidate = Path(override).expanduser()
+        if candidate.is_file():
+            os.environ["PATH"] = (
+                f"{candidate.parent}{os.pathsep}" + os.environ.get("PATH", "")
+            )
+            return str(candidate)
+
     found = shutil.which("tesseract")
     if found:
         return found

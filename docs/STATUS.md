@@ -66,11 +66,13 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 ## Verification
 
-Verified locally on Rust **1.94.1**:
+Verified locally on Rust **1.99.1**:
 
 - `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
   133 core, 20 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
-- Python sidecar: **40 pass**.
+- Python sidecar: **41 pass**.
+- Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
+  through `LORE_TESSERACT`; 5.5.4 has no packaged Windows installer.
 - Locked workspace clippy/all targets with `-D warnings`: pass.
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
@@ -93,10 +95,10 @@ the originals; reads preserve master files. See `MEDIA.md` and the current hando
 
 Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.149.0,
 docling-core 2.106.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
-ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. Docling now lives in a
-permanent local environment at `%LOCALAPPDATA%\Lore\docling-venv`; the sidecar
-auto-discovers it and `LORE_DOCLING_PYTHON` is also saved for the user. The local
-vault opts into `rapidocr-torch`, which used CUDA end-to-end on synthetic
+ONNX Runtime 1.31.1 **without CUDAExecutionProvider**, Tesseract 5.5.3. Docling now
+lives in a permanent local environment at `%LOCALAPPDATA%\Lore\docling-venv`; the
+sidecar auto-discovers it and `LORE_DOCLING_PYTHON` is also saved for the user.
+The local vault opts into `rapidocr-torch`, which used CUDA end-to-end on synthetic
 DOCX/PPTX/PNG samples and recorded `ocr_runtime: torch-cuda`. Warm synthetic dense
 pages were ~0.72 s/page vs ~1.73 s/page for ONNX, with ~602 MiB peak VRAM. The
 shipped default remains `auto`; private quality validation remains. See `OCR_TUNING.md`.

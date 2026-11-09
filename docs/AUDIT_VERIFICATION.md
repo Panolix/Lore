@@ -47,6 +47,11 @@ previously lost during Rust rewrites are preserved; contributing block IDs survi
 cache migration and bundle roundtrips. New tests cover path/size bounds, missing
 pixels, old read-only caches, corrected units and general knowledge context.
 Independent CLI/MCP byte-integrity checks are documented in `MEDIA.md`.
+Current continuation: **223 Rust pass, 2 ignored; 41 Python pass** on Rust 1.99.1,
+with locked clippy and both debug builds passing. Tesseract was updated to 5.5.3
+in a user-local install; Docling is permanent/auto-discovered and the local vault
+opts into Torch CUDA OCR. Category browsing/export and scoped CLI search were
+also added without changing the source-media contracts.
 Tests use synthetic/temp material; they do not certify classroom/model quality.
 No real vault OCR or model-selection changes ran. The latest native image check
 uses the existing Docling environment/cache; no new Lore GGUF models were downloaded.

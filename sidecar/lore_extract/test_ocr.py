@@ -1,12 +1,16 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lore_extract.main import (  # noqa: E402
     _ocr_blocks_from_rows,
     classify_ocr_blocks,
+    find_tesseract,
     parse_tesseract_tsv,
     recommended_ocr_dpi,
 )
@@ -28,6 +32,13 @@ def word(block, paragraph, line, left, top, text, conf=95.0, width=40, height=20
 
 
 class OcrLayoutTests(unittest.TestCase):
+    def test_user_local_tesseract_override_wins_over_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "tesseract.exe"
+            binary.write_bytes(b"fixture")
+            with mock.patch.dict(os.environ, {"LORE_TESSERACT": str(binary)}):
+                self.assertEqual(find_tesseract(), str(binary))
+
     def test_two_columns_keep_tesseract_block_order(self):
         # Both lines start at the same y. A global y-sort would interleave them.
         rows = [

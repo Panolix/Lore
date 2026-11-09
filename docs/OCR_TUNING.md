@@ -40,7 +40,8 @@ to an unknown value. CLI values are validated before extraction starts.
 
 Environment: Docling 2.149.0, Docling Core 2.106.0, PyTorch 2.14.1+cu130,
 CUDA available, RTX 4090 24 GB, RapidOCR 3.10.0, ONNX Runtime 1.31.1 without
-`CUDAExecutionProvider`. The synthetic fixture was three dense 1600 × 2200
+`CUDAExecutionProvider`. Tesseract 5.5.3 is the current packaged Windows build
+(5.5.4 is source-only). The synthetic fixture was three dense 1600 × 2200
 pages with alternating English/German text, including umlauts, tables and
 numbered items. Warm timings exclude the first model load.
 

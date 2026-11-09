@@ -158,7 +158,9 @@ Tesseract is the baseline OCR path. Lore asks it for a second TSV pass on OCR
 pages and stores the median word confidence in `meta.json` and `health.json`.
 Pass `--no-ocr-confidence` to the sidecar for a faster import. Tesseract needs
 the language packs you use (`deu` and `eng` for German and English); the sidecar
-falls back to English when German data is missing.
+falls back to English when German data is missing. The Windows packaged build is
+5.5.3 (5.5.4 currently has no packaged Windows installer); `LORE_TESSERACT` can
+point at a user-local/current binary.
 
 ## Downloading and verification
 

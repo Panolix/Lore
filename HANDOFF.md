@@ -40,9 +40,15 @@ and “not implemented” statements are not current instructions.
 - The user’s local `vault/lore.toml` is set to `docling_ocr = "rapidocr-torch"`.
   That file is private/ignored and is **not** part of the commit.
 - Docling 2.149.0, docling-core 2.106.0, PyTorch 2.14.1+cu130, RapidOCR 3.10.0,
-  ONNX Runtime 1.31.1 (CPU-only providers), Tesseract 5.4.0, llama.cpp b12189.
-  Docling/PyTorch/RapidOCR/ONNX/PyMuPDF are current; Tesseract is older than 5.5.4;
-  Rust 1.94.1 is older than stable 1.99.1 but builds the workspace.
+  ONNX Runtime 1.31.1 (CPU-only providers), Tesseract 5.5.3 (user-local Windows
+  build; 5.5.4 has no packaged Windows installer), llama.cpp b12189.
+  Docling/PyTorch/RapidOCR/ONNX/PyMuPDF are current; Rust is now 1.99.1 and CI
+  pins the same. Keep the workspace MSRV at 1.92 unless intentionally raised.
+- PyTorch 2.14.1+cu130 is the newest wheel on the CUDA 13.0 index. PyPI offers
+  2.15.0, but no matching cu130 Windows wheel was available; do not force it.
+  `pip list --outdated` also reports transitive packages (e.g. huggingface_hub,
+  docling-parse) and unrelated packages in the shared venv; do not bulk-upgrade
+  them without a clean Docling environment and a compatibility test.
 - The selected Qwen3-Embedding 4B is installed. The selected 4B reranker, 27B
   helper/vision and PaddleOCR-VL model are **not downloaded**. Installed older
   models include Qwen3.5 9B, Qwen3VL 8B and a 0.6B reranker.
@@ -112,11 +118,13 @@ and “not implemented” statements are not current instructions.
 
 - `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows
   (56 app, 13 CLI/MCP, 133 core, 20 extraction, 1 inference).
-- Python sidecar: **40 pass**.
+- Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
-  `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.94.1.
-- Docling stable-environment discovery and `lore doctor` verified without setting
-  the env var in the shell; permanent user setting also present.
+  `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.
+- Tesseract 5.5.3 is installed in a user-local folder; `LORE_TESSERACT` overrides
+  the older Program Files copy. 5.5.4 has no packaged Windows installer.
+- Docling environment is permanent and auto-discovered; local vault OCR is
+  `rapidocr-torch`.
 - Category export smoke: 2 English-7 books / 3 units / 2 figures.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.

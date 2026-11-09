@@ -67,9 +67,9 @@ more automatic synthesis or model tuning. Distribution/licensing remains open.
 
 | Component | Requirement |
 |---|---|
-| Rust | 1.92+, edition 2024 |
+| Rust | 1.92+ (CI and current local build use 1.99.1), edition 2024 |
 | Python | 3.10+, `python -m pip install -r sidecar/requirements.txt` |
-| OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data |
+| OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data. Windows packaged build 5.5.3; `LORE_TESSERACT` can point at a user-local/current install |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
 | Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
 | Workstation | Ryzen 7 7800X3D, 32 GB RAM, RTX 4090 24 GB; quality-first CPU/GPU placement and model choices |
