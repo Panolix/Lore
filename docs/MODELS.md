@@ -34,10 +34,26 @@ reranker numbers and helper/vision notes are shortlist context, not reproducible
 local validation. The original 4B reranker URL was unavailable (401); it now uses
 a pinned DevQuasar quantization, not an official Qwen GGUF. Installed 0.6B
 reranking reduced local MRR, so it remains opt-in. The selected 27B helper is not
-downloaded; the installed official Qwen3-VL 8B is now a catalogued supported
-fallback and produced a real 2–4 sentence Ludwig XIV portrait description in
-4.6 s on the demo vault. Compare it with the 27B/external vision before promotion;
-one caption is not a quality benchmark.
+downloaded; the installed official Qwen3-VL 8B is a catalogued supported fallback.
+
+### Local vision benchmark (9 November 2026)
+
+Nine real demo-vault images were described with Qwen3-VL 8B (3.6–5.8 s each) and
+checked independently against the originals: a labelled 1648 map, a composite
+Middle Ages slide, a Byzantine ruler drawing, a Hagia Sophia drawing, a framed
+Louis XIV portrait, a text-only Jean Bodin excerpt, a satirical print, a Versailles
+view and an English body-parts worksheet.
+
+The first prompt included page-level `nearby_text`; for the text-only Bodin excerpt
+it wrongly described a Ludwig XIV portrait (1/9 critical). The prompt now omits
+unrelated page text and explicitly handles text-only regions, key labels and framed
+artwork. The rerun fixed the Bodin case and kept the map, cartoon and Versailles
+descriptions useful. Remaining errors: the 8B still calls the standing Louis XIV
+portrait seated (it now places the crown on the frame), the worksheet lists only
+part of its word bank, and the Versailles description calls the place name visible
+although it comes from the book context rather than printed text. Verdict: usable
+for **reviewable drafts**, not for unreviewed indexing. The 27B/external vision
+comparison remains open.
 
 The user's priority is **best quality**, using the RTX 4090 where it helps—not
 CPU-only inference or selecting smaller models just for speed. The semantic-tag

@@ -30,8 +30,10 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   and never replace source captions/cells. Tables use extracted cells instead.
   External/human reviewed text can be supplied without downloading a local helper.
 - Official Qwen3-VL 8B vision fallback is catalogued, pinned to the official GGUF
-  revision/hashes and installed locally. It generated a real Ludwig XIV portrait
-  description in 4.6 s; the broader 27B/external comparison remains open.
+  revision/hashes and installed locally. A nine-image demo benchmark (maps,
+  drawings, a framed portrait, a text-only excerpt, a cartoon, Versailles and a
+  worksheet) found usable descriptions, but the portrait pose/crown is still
+  misread; descriptions remain review-only drafts. The 27B comparison is open.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
@@ -70,7 +72,7 @@ retrieval validation remain required before changing the `auto` default. Torch
 CUDA was ~2.4× faster warm on the synthetic fixture; see `OCR_TUNING.md`.
 
 Native smoke for the new worker/confirmation/recovery paths, full lesson-quality
-validation, and corrected model runtime/vision quality checks remain open.
+validation, and broader vision quality checks remain open.
 Review writes and Settings rescan still contain synchronous work. Imports are
 not power-loss atomic; derived cache/vector rebuild may be needed after rollback.
 Interrupted `applying` proposals need explicit inspection/recovery.
@@ -79,8 +81,8 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.99.1**:
 
-- `cargo test --workspace --locked`: **228 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
-  137 core, 21 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- `cargo test --workspace --locked`: **229 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
+  137 core, 22 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
 - Python sidecar: **41 pass**.
 - Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
   through `LORE_TESSERACT`; 5.5.4 has no packaged Windows installer.

@@ -534,20 +534,21 @@ fn media_description_prompt(book: &Book, asset: &lore_core::media::ImageAssetRef
         .get("caption")
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let nearby = asset
-        .brief
-        .get("nearby_text")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
     format!(
         "Describe this {kind} from a school teaching material for a teacher's searchable \
          knowledge base. Book: {title}. Subject: {subject}. {grade}Source position: {position}. \
          Language code: {language}.\n\
-         Source caption: {caption}\nNearby source text: {nearby}\n\
+         Source caption: {caption}\n\
          Describe only what is visible: the important visual content, labels, symbols, map \
-         regions or values, and what a teacher could use it for. Do not invent facts, do not \
-         write a lesson plan, do not repeat the book title, and write 2-4 sentences in the \
-         language of the material.",
+         regions or values, and what a teacher could use it for. Include key visible words, \
+         numbers and place names that a teacher would search for. If the region contains only \
+         text, do not invent a picture: identify it as a text excerpt and summarize its heading \
+         and main point. If it is a framed artwork, describe the artwork inside the frame and \
+         mention the frame only when it carries meaning. Describe a pose, crown or held object \
+         only when it is clearly visible; do not infer it from the setting. Do not identify a \
+         person, place or event unless it is visibly labelled or named in the source caption. Do \
+         not invent facts, do not write a lesson plan, do not repeat the book title, and write \
+         2-4 sentences in the language of the material.",
         kind = if asset.kind == "page_image" {
             "source page image"
         } else {
@@ -563,7 +564,6 @@ fn media_description_prompt(book: &Book, asset: &lore_core::media::ImageAssetRef
         } else {
             caption
         },
-        nearby = if nearby.is_empty() { "(none)" } else { nearby },
     )
 }
 
@@ -757,5 +757,37 @@ mod tests {
             read_media_descriptions(&description_path(&root)).unwrap()[0].text,
             "A labelled map of Europe in 1648."
         );
+    }
+
+    #[test]
+    fn media_prompt_omits_unrelated_page_text_and_handles_text_excerpts() {
+        let book = Book::new(
+            "history7",
+            "History 7",
+            None,
+            "History",
+            Some(7),
+            "de",
+            "sha",
+        );
+        let asset = lore_core::media::ImageAssetRef {
+            media_id: "page:1".into(),
+            kind: "page_image".into(),
+            position: 1,
+            path: "pages/page-0001.png".into(),
+            available: true,
+            brief: serde_json::json!({
+                "caption": "A source caption",
+                "nearby_text": "Unrelated page text about another picture"
+            }),
+        };
+
+        let prompt = media_description_prompt(&book, &asset);
+
+        assert!(prompt.contains("A source caption"));
+        assert!(prompt.contains("text excerpt"));
+        assert!(prompt.contains("framed artwork"));
+        assert!(!prompt.contains("Unrelated page text"));
+        assert!(!prompt.contains("Nearby source text"));
     }
 }

@@ -84,6 +84,9 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
       drafts are model-labelled and reviewed separately, never replacing source
       captions or table cells. External/human reviewed text is supported. GUI
       media-description review remains open.
+- [x] Benchmark Qwen3-VL 8B on nine real demo images; the prompt no longer uses
+      unrelated page text, text-only crops are handled, and the remaining portrait
+      pose/word-bank errors keep descriptions review-only.
 - [x] Add a conservative no-match gate for hybrid retrieval: when keyword finds
       nothing and the best dense similarity is below 0.35, return no candidates.
       Real demo negatives are now 2/2; keyword remains the default.

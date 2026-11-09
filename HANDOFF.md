@@ -113,8 +113,9 @@ and “not implemented” statements are not current instructions.
   `media_descriptions.json` with model and source hash. Page images/maps require
   `--position`/`--id`; table cells are never replaced. An external vision agent or
   human can submit reviewed text with `media-review --text ... --ai` without a
-  local helper model. The official Qwen3-VL 8B fallback is installed and produced
-  a real portrait description in 4.6 s; GUI media-description review remains open.
+  local helper model. The official Qwen3-VL 8B fallback is installed; a nine-image
+  demo benchmark found usable drafts but still misreads the Louis XIV portrait's
+  pose/crown. GUI media-description review remains open.
 
 ### Supported uploads and honest gaps
 
@@ -131,8 +132,8 @@ and “not implemented” statements are not current instructions.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **228 pass, 2 ignored** on Windows
-  (56 app, 13 CLI/MCP, 137 core, 21 extraction, 1 inference).
+- `cargo test --workspace --locked`: **229 pass, 2 ignored** on Windows
+  (56 app, 13 CLI/MCP, 137 core, 22 extraction, 1 inference).
 - Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.

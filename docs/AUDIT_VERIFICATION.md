@@ -47,15 +47,16 @@ previously lost during Rust rewrites are preserved; contributing block IDs survi
 cache migration and bundle roundtrips. New tests cover path/size bounds, missing
 pixels, old read-only caches, corrected units and general knowledge context.
 Independent CLI/MCP byte-integrity checks are documented in `MEDIA.md`.
-Current continuation: **228 Rust pass, 2 ignored; 41 Python pass** on Rust 1.99.1,
+Current continuation: **229 Rust pass, 2 ignored; 41 Python pass** on Rust 1.99.1,
 with locked clippy and both debug builds passing. Tesseract was updated to 5.5.3
 in a user-local install; Docling is permanent/auto-discovered and the local vault
 opts into Torch CUDA OCR. Category browsing/export, scoped CLI search, media briefs,
 reviewed media descriptions and the conservative hybrid no-match gate were added
-without changing the source-media contracts.
+without changing the source-media contracts. The installed Qwen3-VL 8B was
+benchmarked on nine real demo images; descriptions remain review-only drafts.
 Tests use synthetic/temp material; they do not certify classroom/model quality.
-No real vault OCR or model-selection changes ran. The latest native image check
-uses the existing Docling environment/cache; no new Lore GGUF models were downloaded.
+No real vault OCR ran and no new Lore GGUF models were downloaded; the real vault
+helper/vision selection is Qwen3-VL 8B.
 
 The published CI scan reported zero known vulnerabilities and six unmaintained
 dependencies; its non-blocking job failed publishing a GitHub check under
