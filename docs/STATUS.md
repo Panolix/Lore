@@ -1,7 +1,7 @@
 # Lore status — 9 November 2026
 
 v0.2 local desktop knowledge-base builder. Windows is the tested development
-machine; the GPU profile is an RTX 4090. See `PRODUCT.md` for the teacher/agent
+machine; the workstation is a Ryzen 7 7800X3D / 32 GB RAM / RTX 4090. See `PRODUCT.md` for the teacher/agent
 workflow and `PLAN_STATUS.md` for the single active backlog.
 
 ## Implemented
@@ -13,6 +13,11 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Native Docling DOCX/PPTX/single-image ingestion, original source extensions and
   raster pictures/native table structure. GUI picker/drop, typed source citations,
   source-aware reader labels and legacy read-only cache compatibility.
+- Provenance-linked media context for every passage kind; source block IDs and
+  native figure/caption refs survive cache rebuilds, review and portable bundles.
+- Independent graphic-only media discovery; full table Markdown/cells and actual
+  original-resolution image bytes through CLI JSON and native MCP image blocks.
+  Explicit association types, pagination, bounded responses and missing-media errors.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
@@ -32,9 +37,10 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 
 ## Not yet complete
 
-Office/image import is now implemented. Next is connecting source units to their
-required tables/graphics and returning actual agent-readable media. A local image
-path alone does not guarantee a particular consuming agent can inspect it.
+Office/image import and actual source-media delivery are implemented. Native
+references and positional context connect knowledge units to tables/graphics;
+positional associations are not proof of required task context. The chosen agent's
+visual interpretation and realistic lesson-knowledge selection still need validation.
 Whole-slide previews/vector rendering, legacy Office and multi-frame images are
 not yet supported. Word uses document-order sections, not physical pagination.
 
@@ -52,18 +58,17 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.94.1**:
 
-- `cargo test --workspace --locked`: **205 pass, 2 ignored** (54 app, 9 CLI/MCP,
-  122 core, 19 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
-- Python sidecar: **32 pass**.
+- `cargo test --workspace --locked`: **216 pass, 2 ignored** on Windows (54 app, 11 CLI/MCP,
+  131 core, 19 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- Python sidecar: **35 pass**.
 - Locked workspace clippy/all targets with `-D warnings`: pass.
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **Add native Office and image material imports**; use git
-history for its hash and GitHub Actions for remote CI. The previous checkpoint
-was `6b30f68`; its local reliability verification is preserved in the archived handoff.
-That checkpoint's Windows/Linux and audit CI completed successfully. Remote CI
-for this new delivery checkpoint is separate; inspect its GitHub Actions run.
+Delivery checkpoint: **Add cited source media access for lesson knowledge**; use
+git history for its hash and GitHub Actions for remote CI. The previous checkpoint
+was `a26b9ae`; its native-import verification is preserved in the archived handoff.
+Remote CI for this delivery checkpoint is separate from local verification.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
@@ -71,10 +76,20 @@ raster figure; the PNG retained a preview. CLI re-extract/rescan and a bundle
 roundtrip preserved formats and source citations. Isolated Windows reader checks
 passed for Sections/Slides/Image tabs. See `FORMATS.md` for reproduction/scope.
 
-Image layout was configured for CUDA; RapidOCR recognition reported no CUDA
-execution provider and remains CPU-side. No real-vault OCR/vector rebuild,
-model selection or remembered settings changed. Synthetic checks do not certify
-classroom quality, diagram interpretation or all format variants.
+The independent CLI/stdio-MCP media check passed on a model-free general-knowledge
+fixture (2 materials, 3 image responses, 1 table) and fresh native Docling samples
+(3 materials, 4 image responses, 1 table). Returned bytes/checksums/citations match
+the originals; reads preserve master files. See `MEDIA.md` and the current handoff.
+
+Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.149.0,
+docling-core 2.106.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
+ONNX Runtime 1.31.1 **without CUDAExecutionProvider**. Layout can use the GPU;
+RapidOCR recognition remains CPU-side. The existing Docling venv is temporary
+and requires an explicit interpreter setting. See `MODELS.md` for tuning targets.
+
+Native checks used existing models/cache in offline mode. No real-vault OCR/vector
+rebuild, model selection or remembered settings changed. Synthetic checks do not
+certify classroom quality, diagram interpretation or all format variants.
 
 ## Earlier measurements (unchanged, not re-run here)
 

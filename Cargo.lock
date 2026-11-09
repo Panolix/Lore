@@ -2138,7 +2138,9 @@ dependencies = [
 name = "lore-cli"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
+ "image",
  "lore-core",
  "lore-extract",
  "lore-infer",
@@ -2153,8 +2155,10 @@ dependencies = [
 name = "lore-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "hex",
+ "image",
  "rusqlite",
  "serde",
  "serde_json",

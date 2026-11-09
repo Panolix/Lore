@@ -24,6 +24,9 @@ The PDF path is unchanged and the original real textbook was not re-extracted.
   `page`/`pages` fields represent positions; **use the location kind** for non-PDFs.
 - `meta.json` records `source_format`, `location_kind`, section titles and item refs.
 - `docling.json` retains native table cells, structure, provenance and embedded pixels.
+- New blocks also keep full table Markdown/cells before row splitting, native item
+  refs and provenance. Units retain contributing block IDs; figure/caption refs
+  survive Rust rewrites, cache rebuilds and portable bundles.
 - Available raster pictures are stored in `figures/`, with preview images in `pages/`
   when available. Retaining a picture is not proof an agent understands its content.
 - New consumer JSON contains, for example:
@@ -68,6 +71,9 @@ Image layout used the requested CUDA profile; RapidOCR recognition still warned
 that CUDAExecutionProvider was absent. Broader formats, German/photo quality,
 visual interpretation and full exercise/context validation remain separate work.
 
-Current normal verification: **205 Rust tests pass, 2 ignored; 32 Python tests pass**,
-formatting/clippy and both debug builds pass. Graphic-only/heading-only content may
-still lack a text-search unit; connecting assets to units and agent media access is next.
+Current normal verification: **216 Rust tests pass, 2 ignored; 35 Python tests pass**
+on Windows, formatting/clippy and both debug builds pass. Fresh native imports also
+passed independent CLI/MCP media delivery: 4 image responses and 1 table across
+DOCX/PPTX/PNG, with byte-for-byte source equality and typed citations (`MEDIA.md`).
+Graphic-only/heading-only content may still lack a text-search unit, but its assets
+are available through `list_media` independently of the text index.

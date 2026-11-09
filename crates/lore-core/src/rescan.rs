@@ -196,6 +196,7 @@ mod tests {
             revisions: Vec::new(),
             reviewed: false,
             ai_generated: false,
+            provenance: Default::default(),
         }
     }
 

@@ -62,6 +62,19 @@ def text_of(item, document) -> str:
     return str(getattr(item, "text", "") or "").strip()
 
 
+def source_fields(item) -> dict:
+    """Keep native references and compact cells without duplicating computed grids."""
+    fields = {
+        "source_ref": str(getattr(item, "self_ref", "") or "") or None,
+        "source_provenance": [entry.model_dump(mode="json") for entry in (getattr(item, "prov", None) or []) if hasattr(entry, "model_dump")],
+    }
+    if label_of(item) == "table":
+        data = getattr(item, "data", None)
+        if data is not None and hasattr(data, "model_dump"):
+            fields["table_data"] = data.model_dump(mode="json", exclude={"grid"})
+    return fields
+
+
 def build_converter(args):
     """Create a Docling converter with Lore's device, OCR and table choices."""
     from docling.datamodel.accelerator_options import AcceleratorOptions
@@ -147,6 +160,7 @@ def normalize(document) -> list[dict]:
                 "heading": heading,
                 "level": max(1, min(level, 3)) if heading else 0,
                 "table": label == "table",
+                **source_fields(item),
             }
         )
 
@@ -171,6 +185,13 @@ def convert(args) -> dict:
         if converted and min(page["page"] for page in converted) == 1 and start > 1:
             for page in converted:
                 page["page"] += start - 1
+                for block in page["blocks"]:
+                    for provenance in block.get("source_provenance", []):
+                        if "page_no" in provenance:
+                            provenance["page_no"] += start - 1
+        for page in converted:
+            for block in page["blocks"]:
+                block["source_scope"] = f"docling-pages-{start}-{stop}"
         pages.extend(converted)
 
         # stdout is the sidecar protocol; stderr carries progress and logs and
@@ -234,8 +255,7 @@ def normalize_material(document, source_format: str) -> list[dict]:
             coords = [float(box.l),float(box.t),float(box.r),float(box.b)]
         page["blocks"].append({"text":text,"bbox":coords,"label":label,"heading":heading,
             "level":max(1,min(int(getattr(item,"level",1) or 1),3)) if heading else 0,
-            "table":label=="table","source_ref":ref,
-            "source_provenance":[entry.model_dump(mode="json") for entry in prov if hasattr(entry,"model_dump")]})
+            "table":label=="table",**source_fields(item)})
     if not pages:
         pages[1] = {"page":1,"width":0.0,"height":0.0,"blocks":[],"source_refs":[]}
     return [pages[number] for number in sorted(pages)]
@@ -262,7 +282,8 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],i
             image.save(out/relative,format="PNG")
             captions = picture.caption_text(document) if hasattr(picture,"caption_text") else ""
             figures.append({"figure_id":figure_id,"page":number,"path":relative,"width":image.width,"height":image.height,
-                "caption":captions or None,"ai_generated":False,"reviewed":False,"source_ref":ref})
+                "caption":captions or None,"ai_generated":False,"reviewed":False,**source_fields(picture),
+                "caption_refs":[str(caption.cref) for caption in (getattr(picture,"captions",None) or [])]})
     rendered = 0
     if args.render_pages:
         (out/"pages").mkdir(parents=True,exist_ok=True)

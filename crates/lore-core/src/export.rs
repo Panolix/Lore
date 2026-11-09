@@ -95,6 +95,7 @@ struct UnitRecord {
     exercise_label: Option<String>,
     solution_unit_id: Option<String>,
     pipeline_version: String,
+    block_ids: Vec<String>,
     citation: Citation,
     tags: Vec<String>,
 }
@@ -201,6 +202,12 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("docling.json"),
             options.include_images,
         )?;
+        let blocks = if book_dir.join("blocks.jsonl").is_file() {
+            book_dir.join("blocks.jsonl")
+        } else {
+            book_dir.join("source-blocks.jsonl")
+        };
+        copy_if(&blocks, &out_dir.join("source-blocks.jsonl"), true)?;
 
         let chunks = store.chunks(book.id)?;
         let units_path = out_dir.join("units.jsonl");
@@ -336,6 +343,7 @@ fn unit_record(vault: &Vault, book: &crate::model::Book, chunk: &Chunk) -> UnitR
         exercise_label: chunk.exercise_label.clone(),
         solution_unit_id: chunk.solution_unit_id.clone(),
         pipeline_version: chunk.pipeline_version.clone(),
+        block_ids: chunk.block_ids.clone(),
         citation: Citation {
             scan_pages: if crate::SourceFormat::from_path(Path::new(&book.source_file))
                 .unwrap_or_default()
@@ -924,6 +932,12 @@ fn units_to_chunks(units: &Path, chunks: &Path) -> Result<()> {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            block_ids: value
+                .get("block_ids")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default(),
         };
         if !chunk.chunk_id.is_empty() {
             output.push_str(&serde_json::to_string(&chunk)?);
@@ -1018,6 +1032,7 @@ mod tests {
             exercise_label: Some("1".into()),
             solution_unit_id: None,
             pipeline_version: "test".into(),
+            block_ids: Vec::new(),
         };
         store.replace_chunks(id, &[chunk]).unwrap();
         write_book_file(
@@ -1110,6 +1125,7 @@ mod tests {
             exercise_label: None,
             solution_unit_id: Some("math6-solution".into()),
             pipeline_version: String::new(),
+            block_ids: Vec::new(),
         };
         store.replace_chunks(id, &[chunk]).unwrap();
 
@@ -1129,6 +1145,7 @@ mod tests {
                 revisions: Vec::new(),
                 reviewed: false,
                 ai_generated: true,
+                provenance: Default::default(),
             }],
         )
         .unwrap();
@@ -1259,6 +1276,7 @@ mod tests {
                 revisions: Vec::new(),
                 reviewed: false,
                 ai_generated: true,
+                provenance: Default::default(),
             }],
         )
         .unwrap();

@@ -79,6 +79,7 @@ fn profile_synthetic_scale() {
                     exercise_label: None,
                     solution_unit_id: None,
                     pipeline_version: "synthetic-profile".into(),
+                    block_ids: Vec::new(),
                 }
             })
             .collect::<Vec<_>>();

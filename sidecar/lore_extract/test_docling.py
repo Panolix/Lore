@@ -2,11 +2,12 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lore_extract import docling_backend  # noqa: E402
+from lore_extract import docling_backend, docling_worker  # noqa: E402
 from lore_extract.main import (  # noqa: E402
     compact_table,
     needs_tesseract_fallback,
@@ -97,6 +98,19 @@ class TableLayoutTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
+    def test_pdf_batch_refs_have_scopes_and_shifted_source_provenance(self):
+        converter = mock.Mock()
+        converter.convert.return_value = SimpleNamespace(document=object())
+        args = SimpleNamespace(pdf=Path("source.pdf"),first_page=9,last_page=16,batch_pages=8)
+        normalized = [{"page":1,"blocks":[{"text":"table","source_ref":"#/tables/0","source_provenance":[{"page_no":1}]}]}]
+        with mock.patch.object(docling_worker,"build_converter",return_value=converter),mock.patch.object(docling_worker,"normalize",return_value=normalized):
+            result = docling_worker.convert(args)
+        self.assertEqual(result["pages"][0]["page"],9)
+        block = result["pages"][0]["blocks"][0]
+        self.assertEqual(block["source_ref"],"#/tables/0")
+        self.assertEqual(block["source_scope"],"docling-pages-9-16")
+        self.assertEqual(block["source_provenance"][0]["page_no"],9)
+
     def test_empty_docling_page_needs_tesseract(self):
         self.assertTrue(needs_tesseract_fallback([]))
         self.assertTrue(needs_tesseract_fallback([{"text": "short"}]))

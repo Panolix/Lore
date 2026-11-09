@@ -70,9 +70,13 @@ pub struct Chunk {
     /// Pipeline version that produced this unit.
     #[serde(default)]
     pub pipeline_version: String,
+    /// Original extraction blocks contributing to this unit, in reading order.
+    /// These references do not change the content-addressed text identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
 }
 
-pub const PIPELINE_VERSION: &str = "0.3.0";
+pub const PIPELINE_VERSION: &str = "0.3.1";
 
 /// Page marker written into `book.md` by the sidecar. Keep this in one place so
 /// the preview and the extractor cannot drift apart again.
@@ -203,6 +207,7 @@ struct Builder<'a> {
     section: Option<String>,
     kind: &'static str,
     lines: Vec<String>,
+    block_ids: Vec<String>,
     start_page: Option<u32>,
     end_page: u32,
     start_printed: Option<String>,
@@ -220,6 +225,7 @@ impl<'a> Builder<'a> {
             section: None,
             kind: "explanation",
             lines: Vec::new(),
+            block_ids: Vec::new(),
             start_page: None,
             end_page: 0,
             start_printed: None,
@@ -234,7 +240,8 @@ impl<'a> Builder<'a> {
         self.lines.is_empty()
     }
 
-    fn push(&mut self, text: &str, page: u32, printed_page: Option<&str>, counts_as_body: bool) {
+    fn push(&mut self, block: &Block, page: u32, printed_page: Option<&str>, counts_as_body: bool) {
+        let text = block.text.trim();
         if self.start_page.is_none() {
             self.start_page = Some(page);
             self.start_printed = printed_page.map(str::to_string);
@@ -248,11 +255,15 @@ impl<'a> Builder<'a> {
             self.body_chars += text.chars().count();
         }
         self.lines.push(text.to_string());
+        if let Some(id) = &block.block_id {
+            self.block_ids.push(id.clone());
+        }
     }
 
     fn flush(&mut self, out: &mut Vec<Chunk>, min_chars: usize) {
         if self.body_chars < min_chars || self.start_page.is_none() {
             self.lines.clear();
+            self.block_ids.clear();
             self.chars = 0;
             self.body_chars = 0;
             self.start_page = None;
@@ -315,6 +326,7 @@ impl<'a> Builder<'a> {
             exercise_label,
             solution_unit_id: None,
             pipeline_version: PIPELINE_VERSION.to_string(),
+            block_ids: std::mem::take(&mut self.block_ids),
         });
 
         // Keep chapter/section for continuations, drop the content.
@@ -352,7 +364,7 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                 }
 
                 builder.kind = classify(builder.chapter.as_deref(), builder.section.as_deref());
-                builder.push(text, page.page, page.printed_page.as_deref(), false);
+                builder.push(block, page.page, page.printed_page.as_deref(), false);
                 continue;
             }
 
@@ -361,7 +373,7 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                 builder.flush(&mut out, options.min_chars);
             }
 
-            builder.push(text, page.page, page.printed_page.as_deref(), true);
+            builder.push(block, page.page, page.printed_page.as_deref(), true);
         }
 
         // OCR text has no reliable paragraph flow across a page boundary.

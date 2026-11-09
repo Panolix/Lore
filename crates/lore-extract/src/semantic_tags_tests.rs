@@ -41,6 +41,7 @@ fn fixture() -> Fixture {
             exercise_label: None,
             solution_unit_id: None,
             pipeline_version: String::new(),
+            block_ids: Vec::new(),
         })
         .collect::<Vec<_>>();
     store.replace_chunks(id, &chunks).unwrap();
@@ -483,6 +484,7 @@ fn installed_model_paraphrase_quality_smoke() {
             exercise_label: None,
             solution_unit_id: None,
             pipeline_version: "quality-smoke".into(),
+            block_ids: Vec::new(),
         })
         .chain(
             [
@@ -506,6 +508,7 @@ fn installed_model_paraphrase_quality_smoke() {
                 exercise_label: None,
                 solution_unit_id: None,
                 pipeline_version: "quality-smoke".into(),
+                block_ids: Vec::new(),
             }),
         )
         .collect::<Vec<_>>();

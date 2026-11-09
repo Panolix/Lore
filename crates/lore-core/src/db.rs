@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS figures (
     caption      TEXT,
     ai_draft     TEXT,
     reviewed     INTEGER NOT NULL DEFAULT 0,
-    ai_generated INTEGER NOT NULL DEFAULT 0
+    ai_generated INTEGER NOT NULL DEFAULT 0,
+    provenance   TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -83,7 +84,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     printed_pages    TEXT,
     exercise_label   TEXT,
     solution_unit_id TEXT,
-    pipeline_version TEXT NOT NULL DEFAULT ''
+    pipeline_version TEXT NOT NULL DEFAULT '',
+    block_ids        TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -118,6 +120,17 @@ const BOOK_COLS: &str = "b.id, b.slug, b.title, b.author, b.subject, b.grade, b.
     (SELECT COUNT(*) FROM chunks c WHERE c.book_id = b.id),
     (SELECT COUNT(*) FROM figures f WHERE f.book_id = b.id),
     b.material_type, b.tags";
+
+fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    serde_json::from_str(&text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct StageRow {
@@ -161,6 +174,8 @@ pub struct FigureRow {
     pub reviewed: bool,
     #[serde(default)]
     pub ai_generated: bool,
+    #[serde(flatten)]
+    pub provenance: crate::media::SourceProvenance,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -248,6 +263,8 @@ pub struct Store {
     fts: bool,
     book_extractor: bool,
     book_source_file: bool,
+    chunk_block_ids: bool,
+    figure_provenance: bool,
 }
 
 impl Store {
@@ -262,6 +279,8 @@ impl Store {
             fts: false,
             book_extractor: false,
             book_source_file: false,
+            chunk_block_ids: false,
+            figure_provenance: false,
         };
         store.migrate()?;
         Ok(store)
@@ -273,6 +292,8 @@ impl Store {
             fts: false,
             book_extractor: false,
             book_source_file: false,
+            chunk_block_ids: false,
+            figure_provenance: false,
         };
         store.migrate()?;
         Ok(store)
@@ -298,11 +319,17 @@ impl Store {
         let book_source_file = conn
             .prepare("SELECT source_file FROM books LIMIT 0")
             .is_ok();
+        let chunk_block_ids = conn.prepare("SELECT block_ids FROM chunks LIMIT 0").is_ok();
+        let figure_provenance = conn
+            .prepare("SELECT provenance FROM figures LIMIT 0")
+            .is_ok();
         Ok(Self {
             conn,
             fts,
             book_extractor,
             book_source_file,
+            chunk_block_ids,
+            figure_provenance,
         })
     }
 
@@ -320,6 +347,13 @@ impl Store {
             self.conn
                 .execute("ALTER TABLE figures ADD COLUMN ai_draft TEXT", [])?;
         }
+        if !columns.iter().any(|column| column == "provenance") {
+            self.conn.execute(
+                "ALTER TABLE figures ADD COLUMN provenance TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        self.figure_provenance = true;
 
         // Material type and auto tags were added after the first vaults.
         let book_columns: Vec<String> = {
@@ -365,6 +399,7 @@ impl Store {
             ("exercise_label", "TEXT"),
             ("solution_unit_id", "TEXT"),
             ("pipeline_version", "TEXT NOT NULL DEFAULT ''"),
+            ("block_ids", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
             if !chunk_columns.iter().any(|existing| existing == column) {
                 self.conn.execute(
@@ -373,6 +408,7 @@ impl Store {
                 )?;
             }
         }
+        self.chunk_block_ids = true;
         let embedding_columns: Vec<String> = {
             let mut stmt = self.conn.prepare("PRAGMA table_info(embeddings)")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -802,6 +838,22 @@ impl Store {
 
     // -------------------------------------------------------------- figures
 
+    fn figure_provenance_column(&self) -> &str {
+        if self.figure_provenance {
+            "provenance"
+        } else {
+            "'{}'"
+        }
+    }
+
+    fn chunk_block_ids_column(&self) -> &str {
+        if self.chunk_block_ids {
+            "block_ids"
+        } else {
+            "'[]'"
+        }
+    }
+
     pub fn replace_figures(&self, book_id: i64, figures: &[FigureRow]) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM figures WHERE book_id = ?1", params![book_id])?;
@@ -809,8 +861,8 @@ impl Store {
         for figure in figures {
             tx.execute(
                 r#"INSERT INTO figures
-                   (book_id, figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
+                   (book_id, figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, provenance)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
                 params![
                     book_id,
                     figure.figure_id,
@@ -822,6 +874,7 @@ impl Store {
                     figure.ai_draft,
                     figure.reviewed as i32,
                     figure.ai_generated as i32,
+                    serde_json::to_string(&figure.provenance)?,
                 ],
             )?;
         }
@@ -868,10 +921,10 @@ impl Store {
     }
 
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated
-             FROM figures WHERE book_id = ?1 ORDER BY page, figure_id",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, {}
+             FROM figures WHERE book_id = ?1 ORDER BY page, figure_id", self.figure_provenance_column()
+        ))?;
         let rows = stmt.query_map(params![book_id], |row| {
             Ok(FigureRow {
                 figure_id: row.get(0)?,
@@ -884,6 +937,7 @@ impl Store {
                 revisions: Vec::new(),
                 reviewed: row.get::<_, i64>(7)? != 0,
                 ai_generated: row.get::<_, i64>(8)? != 0,
+                provenance: json_column(row, 9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -920,8 +974,8 @@ impl Store {
             tx.execute(
                 r#"INSERT INTO chunks
                    (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                    printed_pages, exercise_label, solution_unit_id, pipeline_version)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version, block_ids)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
                 params![
                     book_id,
                     chunk.chunk_id,
@@ -936,6 +990,7 @@ impl Store {
                     chunk.exercise_label,
                     chunk.solution_unit_id,
                     chunk.pipeline_version,
+                    serde_json::to_string(&chunk.block_ids)?,
                 ],
             )?;
 
@@ -960,11 +1015,12 @@ impl Store {
     }
 
     pub fn chunks(&self, book_id: i64) -> Result<Vec<Chunk>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                    printed_pages, exercise_label, solution_unit_id, pipeline_version
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
              FROM chunks WHERE book_id = ?1 ORDER BY id",
-        )?;
+            self.chunk_block_ids_column()
+        ))?;
         let rows = stmt.query_map(params![book_id], |row| {
             Ok(Chunk {
                 chunk_id: row.get(0)?,
@@ -979,6 +1035,7 @@ impl Store {
                 exercise_label: row.get(9)?,
                 solution_unit_id: row.get(10)?,
                 pipeline_version: row.get(11)?,
+                block_ids: json_column(row, 12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1223,9 +1280,12 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                        printed_pages, exercise_label, solution_unit_id, pipeline_version
+                &format!(
+                    "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
                  FROM chunks WHERE chunk_id = ?1",
+                    self.chunk_block_ids_column()
+                ),
                 params![chunk_id],
                 |row| {
                     Ok(Chunk {
@@ -1241,6 +1301,7 @@ impl Store {
                         exercise_label: row.get(9)?,
                         solution_unit_id: row.get(10)?,
                         pipeline_version: row.get(11)?,
+                        block_ids: json_column(row, 12)?,
                     })
                 },
             )
@@ -1254,11 +1315,14 @@ impl Store {
         kind: Option<&str>,
     ) -> Result<Option<Chunk>> {
         self.chunk_by_query(
-            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                    printed_pages, exercise_label, solution_unit_id, pipeline_version
+            &format!(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
              FROM chunks
              WHERE book_id = ?1 AND exercise_label = ?2 AND (?3 IS NULL OR kind = ?3)
              ORDER BY id LIMIT 1",
+                self.chunk_block_ids_column()
+            ),
             params![book_id, label, kind],
         )
     }
@@ -1284,6 +1348,7 @@ impl Store {
                     exercise_label: row.get(9)?,
                     solution_unit_id: row.get(10)?,
                     pipeline_version: row.get(11)?,
+                    block_ids: json_column(row, 12)?,
                 })
             })
             .optional()?)
@@ -1304,10 +1369,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                r#"SELECT f.figure_id, f.page, f.path, f.width, f.height, f.caption,
-                          f.ai_draft, f.reviewed, f.ai_generated, b.slug
-                   FROM figures f JOIN books b ON b.id = f.book_id
-                   WHERE f.figure_id = ?1"#,
+                &format!(
+                    r#"SELECT f.figure_id, f.page, f.path, f.width, f.height, f.caption,
+                          f.ai_draft, f.reviewed, f.ai_generated, b.slug, {}
+                    FROM figures f JOIN books b ON b.id = f.book_id
+                    WHERE f.figure_id = ?1"#,
+                    self.figure_provenance_column()
+                ),
                 params![figure_id],
                 |row| {
                     Ok((
@@ -1322,6 +1390,7 @@ impl Store {
                             revisions: Vec::new(),
                             reviewed: row.get::<_, i64>(7)? != 0,
                             ai_generated: row.get::<_, i64>(8)? != 0,
+                            provenance: json_column(row, 10)?,
                         },
                         row.get::<_, String>(9)?,
                     ))
@@ -1662,6 +1731,7 @@ mod tests {
             exercise_label: None,
             solution_unit_id: None,
             pipeline_version: String::new(),
+            block_ids: Vec::new(),
         }
     }
 
@@ -1723,15 +1793,62 @@ mod tests {
             "",
         ))
         .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE chunks DROP COLUMN block_ids; ALTER TABLE figures DROP COLUMN provenance;",
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO books (slug, title, source_sha256, added_at, updated_at) VALUES ('old', 'Old', 'sha', 'then', 'then')",
             [],
         ).unwrap();
+        conn.execute_batch("INSERT INTO chunks (book_id,chunk_id,pages,kind,text,exercise_label) VALUES (1,'old-unit','1','exercise','Original source text','1');
+            INSERT INTO figures (book_id,figure_id,page,path) VALUES (1,'old-figure',1,'figures/image.png');").unwrap();
         drop(conn);
 
         let read_only = Store::open_read_only(&path).unwrap();
         assert!(!read_only.book_extractor);
         assert!(!read_only.book_source_file);
+        assert!(!read_only.chunk_block_ids);
+        assert!(!read_only.figure_provenance);
+        assert!(
+            read_only
+                .chunk("old-unit")
+                .unwrap()
+                .unwrap()
+                .block_ids
+                .is_empty()
+        );
+        assert!(read_only.chunks(1).unwrap()[0].block_ids.is_empty());
+        assert!(
+            read_only
+                .find_unit_by_exercise_label(1, "1", Some("exercise"))
+                .unwrap()
+                .unwrap()
+                .block_ids
+                .is_empty()
+        );
+        assert!(
+            read_only.figures(1).unwrap()[0]
+                .provenance
+                .source_ref
+                .is_none()
+        );
+        assert!(
+            read_only
+                .find_figure("old-figure")
+                .unwrap()
+                .unwrap()
+                .0
+                .provenance
+                .source_ref
+                .is_none()
+        );
+        assert!(
+            read_only
+                .conn
+                .prepare("SELECT block_ids FROM chunks")
+                .is_err()
+        );
         assert_eq!(read_only.list_books().unwrap()[0].source_file, "source.pdf");
         assert_eq!(read_only.list_books().unwrap()[0].extractor, None);
         assert_eq!(read_only.find_by_slug("old").unwrap().unwrap().title, "Old");
@@ -1739,12 +1856,33 @@ mod tests {
 
         let store = Store::open(&path).unwrap();
         let book = store.find_by_slug("old").unwrap().unwrap();
+        let mut unit = store.chunk("old-unit").unwrap().unwrap();
+        unit.block_ids = vec!["source-block".into()];
+        store.replace_chunks(book.id, &[unit]).unwrap();
+        let mut figure = store.find_figure("old-figure").unwrap().unwrap().0;
+        figure.provenance.source_ref = Some("#/pictures/0".into());
+        store.replace_figures(book.id, &[figure]).unwrap();
         assert_eq!(book.extractor, None);
         store
             .set_book_extractor(book.id, Some(Extractor::Docling))
             .unwrap();
         drop(store);
         let read_only = Store::open_read_only(&path).unwrap();
+        assert_eq!(
+            read_only.chunk("old-unit").unwrap().unwrap().block_ids,
+            ["source-block"]
+        );
+        assert_eq!(
+            read_only
+                .find_figure("old-figure")
+                .unwrap()
+                .unwrap()
+                .0
+                .provenance
+                .source_ref
+                .as_deref(),
+            Some("#/pictures/0")
+        );
         assert_eq!(
             read_only.list_books().unwrap()[0].extractor,
             Some(Extractor::Docling)
@@ -1899,6 +2037,7 @@ mod tests {
             revisions: Vec::new(),
             reviewed: false,
             ai_generated: false,
+            provenance: Default::default(),
         }];
 
         assert_eq!(store.replace_figures(id, &figures).unwrap(), 1);
@@ -1942,6 +2081,7 @@ mod tests {
             revisions: Vec::new(),
             reviewed: false,
             ai_generated: false,
+            provenance: Default::default(),
         };
         store.replace_figures(first, &[figure.clone()]).unwrap();
 

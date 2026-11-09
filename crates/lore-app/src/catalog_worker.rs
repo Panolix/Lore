@@ -459,6 +459,7 @@ mod tests {
                     exercise_label: None,
                     solution_unit_id: None,
                     pipeline_version: String::new(),
+                    block_ids: Vec::new(),
                 })
                 .collect::<Vec<_>>();
             store.replace_chunks(id, &chunks).unwrap();

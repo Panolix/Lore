@@ -828,6 +828,7 @@ mod tests {
             revisions: Vec::new(),
             reviewed: false,
             ai_generated: true,
+            provenance: Default::default(),
         };
         let path = vault.book_dir("book").join("figures.json");
         lore_core::write_figures(&path, std::slice::from_ref(&figure)).unwrap();

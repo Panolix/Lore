@@ -142,6 +142,23 @@ enum Command {
         json: bool,
     },
 
+    /// List source media, or retrieve an image/table by its media ID.
+    Media {
+        book: String,
+        /// Retrieve actual image bytes (base64 JSON) or complete table content.
+        #[arg(long, conflicts_with_all = ["position", "offset", "limit"])]
+        id: Option<String>,
+        /// PDF page, Word section, slide or image position (1-based).
+        #[arg(long)]
+        position: Option<u32>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List approved catalog topics.
     Topics {
         /// Read this curriculum's taxonomy instead of the cross-book catalog.
@@ -668,7 +685,7 @@ async fn real_main() -> CliResult {
             no_rerank,
             json,
         } => {
-            let vault = open_vault(&cli.vault)?;
+            let vault = read_vault(&cli.vault);
             let store = Store::open_read_only(vault.db_path())?;
 
             let book_id = match &book {
@@ -789,13 +806,13 @@ async fn real_main() -> CliResult {
         }
 
         Command::Unit { chunk_id, json } => {
-            let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
+            let vault = read_vault(&cli.vault);
+            let store = Store::open_read_only(vault.db_path())?;
             let Some(chunk) = store.chunk(&chunk_id)? else {
                 return Err(format!("no unit '{chunk_id}'").into());
             };
             if json {
-                let payload = lore_core::unit_payload(&store, &chunk_id, 60_000)?
+                let payload = lore_core::unit_payload(&vault, &store, &chunk_id, 60_000)?
                     .ok_or("unit no longer exists")?;
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
@@ -820,10 +837,19 @@ async fn real_main() -> CliResult {
             printed,
             json,
         } => {
-            let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
-            if store.find_by_slug(&book)?.is_none() {
-                return Err(format!("no book with slug '{book}'").into());
+            let vault = read_vault(&cli.vault);
+            let store = Store::open_read_only(vault.db_path())?;
+            let material = store
+                .find_by_slug(&book)?
+                .ok_or_else(|| format!("no book with slug '{book}'"))?;
+            if page == 0 {
+                return Err("source positions start at 1".into());
+            }
+            if printed
+                && lore_core::SourceFormat::from_path(std::path::Path::new(&material.source_file))?
+                    != lore_core::SourceFormat::Pdf
+            {
+                return Err("printed numbering is only available for PDFs".into());
             }
             let scan_page = if printed {
                 lore_core::printed_to_scan(&vault, &book, &page.to_string())
@@ -831,8 +857,8 @@ async fn real_main() -> CliResult {
             } else {
                 page
             };
-            let payload = lore_core::page_payload(&vault, &book, scan_page)
-                .ok_or_else(|| format!("no text for page {scan_page}"))?;
+            let payload = lore_core::page_payload(&vault, &book, scan_page)?
+                .ok_or_else(|| format!("no source position {scan_page}"))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
@@ -859,8 +885,8 @@ async fn real_main() -> CliResult {
         }
 
         Command::Outline { book, json } => {
-            let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
+            let vault = read_vault(&cli.vault);
+            let store = Store::open_read_only(vault.db_path())?;
             let payload = lore_core::outline_payload(&vault, &store, &book)?
                 .ok_or_else(|| format!("no book with slug '{book}'"))?;
             if json {
@@ -901,9 +927,9 @@ async fn real_main() -> CliResult {
         }
 
         Command::Exercise { book, label, json } => {
-            let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
-            let payload = lore_core::exercise_payload(&store, &book, &label)?
+            let vault = read_vault(&cli.vault);
+            let store = Store::open_read_only(vault.db_path())?;
+            let payload = lore_core::exercise_payload(&vault, &store, &book, &label)?
                 .ok_or_else(|| format!("no exercise {label} in {book}"))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
@@ -916,6 +942,48 @@ async fn real_main() -> CliResult {
                         .and_then(|value| value.as_str())
                         .unwrap_or_default()
                 );
+            }
+        }
+
+        Command::Media {
+            book,
+            id,
+            position,
+            offset,
+            limit,
+            json,
+        } => {
+            let vault = read_vault(&cli.vault);
+            let store = Store::open_read_only(vault.db_path())?;
+            let book = store.find_by_slug(&book)?.ok_or("unknown material slug")?;
+            let payload = match id {
+                Some(id) => {
+                    serde_json::to_value(lore_core::media::get_payload(&vault, &book, &id)?)?
+                }
+                None => lore_core::media::list_payload(&vault, &book, position, offset, limit)?,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else if let Some(items) = payload["items"].as_array() {
+                for item in items {
+                    println!(
+                        "{} · {} · {} {} · {}",
+                        item["media_id"].as_str().unwrap_or_default(),
+                        item["kind"].as_str().unwrap_or_default(),
+                        item["source_location"]["kind"].as_str().unwrap_or_default(),
+                        item["position"],
+                        if item["available"] == true {
+                            "available"
+                        } else {
+                            "unavailable"
+                        }
+                    );
+                }
+                if !payload["next_offset"].is_null() {
+                    println!("More media: --offset {}", payload["next_offset"]);
+                }
+            } else {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
             }
         }
 
@@ -1468,7 +1536,7 @@ async fn real_main() -> CliResult {
         }
 
         Command::Serve => {
-            let vault = open_vault(&cli.vault)?;
+            let vault = read_vault(&cli.vault);
             let store = Store::open_read_only(vault.db_path()).map_err(|error| {
                 format!(
                     "cannot open {} read-only: {error}. Run `lore rescan` first.",
@@ -2601,6 +2669,15 @@ fn probability(value: &str) -> Result<f32, String> {
     } else {
         Err("must be a finite number between 0 and 1".into())
     }
+}
+
+fn read_vault(explicit: &Option<PathBuf>) -> Vault {
+    Vault::location(
+        explicit
+            .clone()
+            .or_else(|| AppConfig::load().vault)
+            .unwrap_or_else(default_vault_root),
+    )
 }
 
 fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::Error>> {

@@ -41,6 +41,12 @@ The reliability checkpoint recorded **193 Rust pass, 2 ignored; 26 Python pass**
 After native Office/image import: **205 Rust pass, 2 ignored; 32 Python pass**,
 formatting, locked all-target clippy with warnings denied, and CLI/desktop builds pass
 on Rust 1.94.1. Native synthetic converter/reader and bundle checks are in `FORMATS.md`.
+The source-media continuation records **216 Rust pass, 2 ignored; 35 Python pass**
+on Windows, with locked clippy and both debug builds passing. Native figure refs
+previously lost during Rust rewrites are preserved; contributing block IDs survive
+cache migration and bundle roundtrips. New tests cover path/size bounds, missing
+pixels, old read-only caches, corrected units and general knowledge context.
+Independent CLI/MCP byte-integrity checks are documented in `MEDIA.md`.
 Tests use synthetic/temp material; they do not certify classroom/model quality.
 No real vault OCR or model-selection changes ran. The latest native image check
 uses the existing Docling environment/cache; no new Lore GGUF models were downloaded.

@@ -73,5 +73,41 @@ class MaterialTests(unittest.TestCase):
                 docling_worker.convert_material(args)
             converter.assert_not_called()
 
+    def test_split_native_table_keeps_complete_cells_once_and_all_source_refs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/"source.docx"
+            source.write_bytes(b"synthetic source")
+            out = Path(folder)/"out"
+            args = build_parser().parse_args(["extract","--source",str(source),"--out",str(out),"--no-figures"])
+            markdown = "| Building | Date |\n| --- | --- |\n" + "\n".join(f"| School {index} | {'original text '*8} |" for index in range(80))
+            cells = {"num_rows":81,"num_cols":2,"table_cells":[{"text":"School 0","row_span":1,"col_span":1}]}
+            payload = {"tool":"fake Docling","source_format":"docx","location_kind":"section","figures":[],"rendered":0,
+                "pages":[{"page":1,"width":0,"height":0,"source_refs":["#/tables/0"],"blocks":[
+                    {"text":markdown,"bbox":[0,0,0,0],"table":True,"heading":False,"level":0,"source_ref":"#/tables/0","table_data":cells}]}]}
+            with mock.patch.object(docling_backend,"available",return_value=True),mock.patch.object(docling_backend,"version",return_value="test"),mock.patch.object(docling_backend,"collect",return_value=payload),contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cmd_extract(args),0)
+            blocks = [json.loads(line) for line in (out/"blocks.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertGreater(len(blocks),1)
+            self.assertTrue(all(block["source_ref"] == "#/tables/0" for block in blocks))
+            self.assertEqual([block["table_data"] for block in blocks if block["table_data"] is not None],[cells])
+            self.assertEqual([block["table_markdown"] for block in blocks if block["table_markdown"] is not None],[markdown])
+
+    def test_figure_export_retains_native_caption_and_provenance_links(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = mock.Mock(width=12,height=8)
+            provenance = mock.Mock()
+            provenance.model_dump.return_value = {"page_no":2,"charspan":[0,0]}
+            picture = SimpleNamespace(label="picture",self_ref="#/pictures/0",prov=[provenance],
+                captions=[SimpleNamespace(cref="#/texts/5")],get_image=lambda document:image,
+                caption_text=lambda document:"Original map caption")
+            document = SimpleNamespace(pictures=[picture])
+            args = SimpleNamespace(material_out=Path(folder),include_figures=True,max_figures=10,render_pages=False)
+            figures,_rendered = docling_worker.save_material_media(document,[{"page":2,"source_refs":["#/pictures/0"]}],args)
+            self.assertEqual(figures[0]["page"],2)
+            self.assertEqual(figures[0]["source_ref"],"#/pictures/0")
+            self.assertEqual(figures[0]["caption_refs"],["#/texts/5"])
+            self.assertEqual(figures[0]["source_provenance"],[{"page_no":2,"charspan":[0,0]}])
+            self.assertFalse(figures[0]["ai_generated"])
+
 
 if __name__=="__main__": unittest.main()

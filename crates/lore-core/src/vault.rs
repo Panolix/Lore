@@ -263,6 +263,7 @@ mod tests {
             revisions: Vec::new(),
             reviewed: false,
             ai_generated: true,
+            provenance: Default::default(),
         }];
 
         write_figures(&path, &figures).unwrap();

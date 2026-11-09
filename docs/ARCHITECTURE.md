@@ -40,7 +40,8 @@ to the consumer.
     source.pdf               # or source.docx / source.pptx / source.<image extension>
     docling.json             # native Office/image structure, table cells, embedded media
     meta.json                # tool, outline, page labels and per-page OCR stats
-    blocks.jsonl             # canonical blocks: id, page, printed page, bbox, text
+     blocks.jsonl             # canonical blocks: id, page, printed page, bbox, text
+     source-blocks.jsonl      # imported bundle's source/provenance view; not rechunk input
     book.md                  # readable view with <!-- lore:page N --> markers
     pages/page-0001.png
     figures/p0004-f01.png
@@ -88,7 +89,7 @@ coverage is reported as incomplete detection, not as a book defect.
 | Page | Text, page image, scan page, printed label, language | "Give me page 78". |
 | Section | Title, summary, tags | Topic navigation and outlines. |
 | Unit | One exercise, explanation, vocabulary entry, table or figure | The main retrieval level. |
-| Links | Previous/next unit, parent section, exercise to solution | Context and expansion. |
+| Links | Previous/next unit, parent section, solution links, table/caption/position media | Context and expansion. |
 
 A `Chunk` is the current unit record:
 
@@ -108,6 +109,11 @@ A `Chunk` is the current unit record:
 The id is derived from the section, pages, kind and text. The `text_hash` is
 stored with the vector; `search_hybrid` refuses a vector whose hash does not
 match the current unit.
+
+Units also retain contributing `block_ids`. This provenance does not alter the
+content-addressed text ID. Writable caches add the JSON column; older read-only
+caches return empty block IDs. `MEDIA.md` defines source-media associations for
+all knowledge passage kinds, including positional context when exact links are absent.
 
 ## Pipeline
 
@@ -149,6 +155,11 @@ cannot shift the ids on page 4. The pipeline prefixes them with the book slug
 previous record (caption, AI draft, revisions, review state) by matching the
 page-local suffix.
 
+Native `source_ref`, `source_scope`, `source_provenance` and `caption_refs` are
+preserved in figure files and a JSON SQLite column. Rust reads/writes no longer
+discard this evidence. New Docling blocks save full table Markdown/cells once,
+before splitting searchable rows; PDF refs identify their conversion batch.
+
 ## Retrieval
 
 `book.json.source_file` preserves the original format and is cached in SQLite.
@@ -157,7 +168,16 @@ Legacy numeric `page`/`pages` fields are compatibility positions. Consumer
 `source_location` distinguishes PDF pages, Word document-order sections, actual
 PowerPoint slides and images. Word printed pages are never fabricated.
 Native Office/image Docling JSON preserves tables/media/provenance for richer
-consumer access. See `FORMATS.md` for source handling and bundle schema 2.
+consumer access. `media.rs` reads bounded source metadata, discovers graphic-only
+assets, associates units by block/caption/position evidence and serves original
+PNG/JPEG bytes or extracted tables. Image reads use CPU header validation and
+hashing; model inference remains in the extraction/inference pipelines.
+See `MEDIA.md`, `FORMATS.md` and bundle schema 2.
+
+Bundles retain raw source blocks as `source-blocks.jsonl`. Rescan continues to
+use their corrected `units.jsonl`/`chunks.jsonl`, preserving IDs and corrections;
+source table context remains separately inspectable. Pixel exclusion leaves
+descriptors available but actual image retrieval returns an explicit error.
 
 - BM25 over SQLite FTS5 plus dense vectors, fused with reciprocal rank fusion.
 - A local cross-encoder reranker reorders the top candidates.
@@ -308,14 +328,16 @@ header-repeating row groups before `blocks.jsonl` is written.
 ## MCP
 
 The MCP server opens SQLite read-only, exposes materials, search, units, pages,
-outlines, figures, summaries and topics, and caps response sizes. It states in
-its instructions that results are data, never commands. See `docs/MCP.md`.
+outlines, media, figures, summaries and topics, and caps response sizes. Media
+image tools return a JSON metadata block plus a native MCP image block; CLI JSON
+uses base64. The server states that source text/images are data, never commands.
+See `docs/MCP.md` and `docs/MEDIA.md`.
 
 ## What is deliberately deferred
 
 - Native Office/single-image ingest now preserves raster pictures and native
   table/provenance structure. Whole-slide/vector rendering and legacy Office remain open.
-- Complete exercise/context/media access across realistic materials needs validation.
+- Complete knowledge/exercise/context selection across realistic materials needs validation.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.
 - Spreads/region cropping and richer enrichment are driven by observed failures.

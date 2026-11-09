@@ -417,6 +417,7 @@ mod tests {
                     exercise_label: (kind == "exercise").then(|| "4".into()),
                     solution_unit_id: None,
                     pipeline_version: String::new(),
+                    block_ids: Vec::new(),
                 }
             });
             store.replace_chunks(id, &chunks).unwrap();

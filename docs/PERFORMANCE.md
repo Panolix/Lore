@@ -1,5 +1,11 @@
 # Performance checks — 8 November 2026
 
+9 November source-media continuation: hardware was confirmed as Ryzen 7 7800X3D
+(8 cores/16 threads), 32 GB RAM and RTX 4090. Native source bytes are transferred
+without resizing/recompression; metadata/header/hash work uses the CPU. No new
+model-speed or quality benchmark is claimed. The measured runtime-provider gap
+(CUDA PyTorch, CPU-only ONNX recognition) and next comparison are in `MODELS.md`.
+
 These are local **runtime/scaling smoke tests**, not model-quality comparisons.
 All fixtures are synthetic; no publisher material or real-vault embeddings were
 changed. Windows/RTX 4090, debug Lore build, installed llama.cpp build **12189**

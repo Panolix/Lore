@@ -2,10 +2,12 @@
 
 ## The intended workflow
 
-A teacher has books, worksheets, maps, graphics and tables in PDF, Office and
-image formats. An AI agent planning an English grade 7 lesson asks Lore for
-passive-voice exercises, compares suitable source material, retrieves the chosen
-exercise with its necessary table/image/context, and cites the material and page.
+A teacher has books, worksheets, reference texts, maps, graphics and tables in
+PDF, Office and image formats. Lore is a general knowledge library for lesson
+creation: explanations, background reading, facts, vocabulary, examples and
+exercises all matter. An AI agent finds suitable knowledge, retrieves the original
+passage with its table/image/context, and cites the material and source position.
+An English grade 7 passive-voice exercise is one evaluation case within that scope.
 
 **Lore supplies inspectable source evidence; the agent plans the lesson.** Lore
 is not another autonomous lesson-planning agent or a chat app.
@@ -15,7 +17,7 @@ is not another autonomous lesson-planning agent or a chat app.
 ```
 PDF / DOCX / PPTX / images
     → Docling extraction + preserved source media
-    → source-aware units (exercise / explanation / table / graphic)
+    → source-aware units (explanation / vocabulary / exercise / table / graphic)
     → keyword + optional embedding search with material filters
     → original passage/media and citation through CLI or local MCP
     → consuming AI agent chooses what fits the lesson
@@ -33,7 +35,7 @@ Docling's layout engine with more custom heuristics.
 |---|---|---|
 | Text/table extraction and original media | Preserve what the teacher owns | Required |
 | Book/worksheet title, subject, grade, type | Restrict to the intended material set | Required |
-| Complete exercises and source provenance | Return usable originals and correct citations | Required |
+| Complete knowledge passages/exercises and source provenance | Return usable originals and correct citations | Required |
 | Search and source-unit/page access | Avoid loading ten entire books into every prompt | Required |
 | Embeddings | Find semantically related wording/paraphrases | Useful retrieval capability, not tags or summaries |
 | Curriculum/topic tags | Explicit topic filtering/organization and agent navigation | Useful; manual/imported tags are valid, AI generation need not be mandatory |
@@ -57,10 +59,23 @@ provided by Lore. Local captions are one implementation, not the only one.
 ## How to judge progress
 
 Test actual lesson requests across representative private materials: positive
-questions, paraphrases, mixed subjects/grades, complete numbered exercises,
+questions, paraphrases, background explanations, vocabulary, mixed subjects/grades, complete numbered exercises,
 table/diagram-dependent exercises and absent topics. Check the source and
 printed/scan citations, not exact extractor-specific heading spellings.
 
 Optimize or add enrichment only when a concrete failure in this workflow calls
 for it. Robust startup, safe import and visible extraction errors remain useful
 even in the smallest implementation; they protect the teacher's library.
+
+## Workstation and quality policy
+
+The development machine is a **Ryzen 7 7800X3D (8 cores/16 threads), 32 GB RAM,
+RTX 4090 (24 GB VRAM)**. Choose current supported tools and the appropriate CPU
+or GPU backend per workload. Verify actual execution providers: a CUDA layout
+model does not prove the OCR recognizer is on the GPU.
+
+Quality is the first constraint. Preserve original text/table/image evidence,
+compare realistic German/English lesson-knowledge tasks, and measure latency,
+throughput and peak memory alongside accuracy. Larger/stronger models, precision,
+runtime versions and CPU/GPU placement should be selected from those measurements.
+Hardware acceleration and speed alone do not justify a quality regression.

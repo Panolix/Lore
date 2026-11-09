@@ -15,6 +15,7 @@ pub mod fsutil;
 pub mod health;
 pub mod lookup;
 pub mod machine;
+pub mod media;
 pub mod model;
 pub mod models;
 pub mod rerank;

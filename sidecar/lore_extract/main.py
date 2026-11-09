@@ -1234,7 +1234,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
         for block in (raw or {}).get("blocks", []):
             if block.get("table"):
-                for piece in table_blocks(block["text"]):
+                for piece_index, piece in enumerate(table_blocks(block["text"])):
                     blocks.append(
                         {
                             "text": piece["text"],
@@ -1245,6 +1245,11 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                             "level": 0,
                             "type": "table",
                             "heading_before": piece["heading"],
+                            "source_ref": block.get("source_ref"),
+                            "source_scope": block.get("source_scope"),
+                            "source_provenance": block.get("source_provenance", []),
+                            "table_data": block.get("table_data") if piece_index == 0 else None,
+                            "table_markdown": block["text"] if piece_index == 0 else None,
                         }
                     )
             else:
@@ -1257,6 +1262,9 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                         "heading": False,
                         "level": 0,
                         "type": "paragraph",
+                        "source_ref": block.get("source_ref"),
+                        "source_scope": block.get("source_scope"),
+                        "source_provenance": block.get("source_provenance", []),
                     }
                 )
 
@@ -1418,10 +1426,12 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
         blocks = []
         for block in raw["blocks"]:
             pieces = table_blocks(block["text"]) if block.get("table") else [{"text":block["text"],"heading":None}]
-            for piece in pieces:
+            for piece_index, piece in enumerate(pieces):
                 blocks.append({"text":piece["text"],"bbox":block["bbox"],"size":0.0,"bold":False,
                     "heading":block["heading"],"level":block["level"],"type":"table" if block.get("table") else ("heading" if block["heading"] else "paragraph"),
-                    "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[])})
+                    "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[]),
+                    "table_data":block.get("table_data") if piece_index==0 else None,
+                    "table_markdown":block["text"] if block.get("table") and piece_index==0 else None})
         pages.append({**raw,"blocks":blocks,"printed_page":None,"ocr":payload["source_format"]=="image","classified":True})
     if not pages:
         emit(event="error",message="Docling returned no source positions")
@@ -1551,7 +1561,10 @@ def _finalize(run: ExtractRun) -> int:
                         "confidence": 1.0,
                         "source_location": {"kind":run.location_kind,"position":index},
                         "source_ref": block.get("source_ref"),
+                        "source_scope": block.get("source_scope"),
                         "source_provenance": block.get("source_provenance",[]),
+                        "table_data": block.get("table_data"),
+                        "table_markdown": block.get("table_markdown"),
                     },
                     ensure_ascii=False,
                 )

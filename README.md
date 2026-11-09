@@ -1,9 +1,10 @@
 # Lore
 
 Lore turns private teaching materials into an **inspectable, citable knowledge
-base for lesson-planning agents**. The teacher manages the library in a native
-desktop app; an agent searches it, retrieves original exercises and source
-context, and cites the material and page. Lore is not a second lesson planner.
+base for lesson-planning agents**: explanations, background reading, vocabulary,
+tables, maps, examples and exercises. The teacher manages the library in a native
+desktop app; an agent searches it, retrieves original passages, tables and source
+context, and cites the material and source position. Lore is not a second lesson planner.
 
 Local files are the master copy; SQLite is a rebuildable search cache. No account,
 cloud service or daemon. A knowledge base is a normal folder, not a special file type.
@@ -11,15 +12,17 @@ cloud service or daemon. A knowledge base is a normal folder, not a special file
 ## Current direction — 9 November 2026
 
 **Docling extraction → complete source units/media → filtered retrieval → cited
-access for an AI agent.** Native Office/image import is now implemented; next is
-connecting maps, graphics and tables to usable agent context. Embeddings find similar text; tags provide
+access for an AI agent.** Native Office/image import and cited source-media access
+are implemented. Next is realistic lesson-knowledge/visual validation and
+quality-first hardware tuning. Embeddings find similar text; tags provide
 explicit organization/filtering; summaries provide overviews. None replaces the
-original exercise or interprets a map without access to its visual content.
+original source or interprets a map without access to its visual content.
 
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): intended workflow and necessary/useful layers.
 - [`docs/STATUS.md`](docs/STATUS.md): capabilities, limits and verification.
 - [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md): the single active backlog.
 - [`HANDOFF.md`](HANDOFF.md): current continuation; historical sessions are archived in `docs/history/`.
+- [`docs/MEDIA.md`](docs/MEDIA.md): original media delivery, source associations and consumer checks.
 
 ## Implemented in v0.2
 
@@ -32,6 +35,8 @@ original exercise or interprets a map without access to its visual content.
   Citations distinguish PDF pages, Word sections, slides and images.
 - Citable, content-addressed passages with exercise labels/solution links when detected;
   corrections and vector text hashes prevent silently using stale embeddings.
+- Source block/caption/position media associations for all passage kinds; independent
+  graphic-only discovery, full table Markdown/cells and original image bytes via CLI/MCP.
 - Keyword/hybrid retrieval; background warm model router and optional reranking.
 - GUI subject/grade/material-type filters, approved curriculum/node filters and
   CLI/MCP taxonomy lookup. Filters apply before ranking/limits.
@@ -46,8 +51,8 @@ original exercise or interprets a map without access to its visual content.
 - Pinned model weights/projectors with mandatory SHA-256, separate projector paths,
   persistent application logs/panic records and OS-random model-server keys.
 
-**Still missing:** exercise-to-media links, reliable agent consumption of required
-visuals, whole-slide/vector rendering, realistic multi-material exercise validation, and
+**Still missing:** validated required-context/visual interpretation for real lesson tasks,
+whole-slide/vector rendering, realistic multi-material knowledge/exercise validation, and
 native smoke for the latest loading/recovery paths. Those are higher priority than
 more automatic synthesis or model tuning. Distribution/licensing remains open.
 
@@ -60,7 +65,7 @@ more automatic synthesis or model tuning. Distribution/licensing remains open.
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
 | Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
-| GPU | RTX 4090 is the tested profile; model choices prioritize quality, not smaller CPU-only defaults |
+| Workstation | Ryzen 7 7800X3D, 32 GB RAM, RTX 4090 24 GB; quality-first CPU/GPU placement and model choices |
 
 The sidecar is discovered automatically. `LORE_PYTHON` overrides its interpreter;
 `LORE_DOCLING_PYTHON` selects an isolated Docling environment. `lore doctor` checks
@@ -128,6 +133,8 @@ CLI JSON is a simple local interface; MCP is optional:
 lore --vault ./vault search "passive voice" --book <slug> --json
 lore --vault ./vault unit <chunk_id> --json
 lore --vault ./vault exercise <book> <label> --json
+lore --vault ./vault media <book> --json
+lore --vault ./vault media <book> --id <media_id> --json
 lore --vault ./vault page <book> 78 --printed --json
 lore --vault ./vault serve
 ```
@@ -139,9 +146,11 @@ MCP search accepts subject/grade/material-type filters, for example:
 ```
 
 Retrieve the original unit/page after searching. A summary is an overview, not
-the exercise to quote. MCP search is currently keyword-based; CLI/GUI can use
-embeddings. Original image access and interpretation must be verified with the
-chosen consumer, especially for map/diagram-dependent exercises.
+the source evidence to quote. MCP search is currently keyword-based; CLI/GUI can use
+embeddings. `list_media`/`get_media` supply tables and native MCP image blocks;
+CLI media JSON carries original bytes as base64. Same-position media is contextual,
+not proven task membership. Inspect required visuals with a capable consumer;
+byte-integrity tests do not establish map/diagram interpretation quality.
 See [`docs/MCP.md`](docs/MCP.md) and [`docs/CURRICULUM.md`](docs/CURRICULUM.md).
 
 ## Storage, backup and safety

@@ -4,7 +4,7 @@ This is the **single active backlog**. `PRODUCT.md` defines the use case;
 `STATUS.md` records capabilities/tests; `AUDIT_VERIFICATION.md` records evidence.
 Old phase checklists are archived in `history/` rather than mixed with current work.
 
-## 1. Required workflow: material → source exercise → lesson agent
+## 1. Required workflow: material → source knowledge → lesson agent
 
 - [x] Local file-master vault, rebuildable cache, citable units, page/source access.
 - [x] PDF ingestion, Docling option/default and per-book extractor choice.
@@ -15,20 +15,34 @@ Old phase checklists are archived in `history/` rather than mixed with current w
       with curriculum membership before keyword/dense ranking and limits.
 - [x] Native DOCX, PPTX and single-image ingestion through Docling, including
       source preservation, typed citations, GUI picker/drop and native sample checks.
-- [ ] Preserve and expose original tables, graphics/maps and their source provenance
-      across every supported format. Test agent access to actual media, not only a path string.
-      Original raster pictures/native table data are preserved now; exercise-to-media
-      links, actual media tool responses and vector/whole-slide rendering remain.
-- [ ] Validate complete numbered exercises, multi-page continuations, necessary
-      instructions/table/image context, and exercise/solution relationships.
-- [ ] Private multi-material lesson set: English grade 7 passive-voice exercises,
-      paraphrases, wrong-grade/subject negatives, a diagram/map and an absent topic.
-- [ ] End-to-end consumer check: search → retrieve original exercise/media →
+- [x] Preserve source block/native figure refs through caches and bundles; expose
+      table Markdown/cells and raster images with typed citations through CLI/MCP.
+- [x] Link all passage kinds to media with explicit block/caption/position evidence;
+      list media independently of text chunks, including graphic-only materials.
+- [x] Deliver native MCP image blocks and CLI base64 bytes with checksums, bounds
+      and independent synthetic stdio/CLI byte-integrity checks.
+- [ ] Whole-slide/vector rendering and richer map/region crops across supported formats.
+- [ ] Validate complete knowledge passages and numbered exercises, multi-page
+      continuations, necessary instructions/table/image context, and solutions.
+- [ ] Private multi-material lesson set: explanations/background knowledge,
+      vocabulary, English grade 7 passive-voice exercises, paraphrases,
+      wrong-grade/subject negatives, a diagram/map and an absent topic.
+- [ ] End-to-end lesson-quality consumer check: search → retrieve original knowledge/media →
       select for the lesson → correct printed/scan/material citation.
 - [ ] Decide the visual interpretation contract: consuming vision-capable agent,
       Lore-provided reviewed descriptions, or both. Text embeddings alone do not cover maps.
+- [ ] Quality-first hardware tuning: the existing Docling environment has CUDA
+      PyTorch but CPU-only ONNX Runtime providers. Compare a compatible GPU OCR
+      route on fixed English/German text, tables, maps and photos; verify provider
+      placement, accuracy, throughput and peak memory before changing defaults.
+      Make the isolated Docling environment persistent (currently temp-only).
 
 The current full-book section-label score is a baseline, not proof of this full workflow.
+
+User-confirmed scope: general lesson knowledge, with exercises as one content type.
+Quality-first tuning targets the Ryzen 7 7800X3D / RTX 4090, using the appropriate
+CPU/GPU processor and current supported tools. Actual OCR/layout/vision providers,
+accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
 
 ## 2. Required reliability (audit continuation)
 

@@ -9,6 +9,8 @@ lore --vault ./vault unit <chunk_id> --json
 lore --vault ./vault page <book> <page> --printed --json
 lore --vault ./vault outline <book> --json
 lore --vault ./vault exercise <book> <label> --json
+lore --vault ./vault media <book> --json
+lore --vault ./vault media <book> --id <media_id> --json
 lore --vault ./vault topics --json
 ```
 
@@ -68,12 +70,14 @@ stdout is reserved for the protocol.
 | `list_books` | Books with subject, grade, pages, counts, type and tags |
 | `list_materials` | Same, with subject/grade/type/language/tag filters |
 | `search` | Ranked passages with book, section, pages, kind and `chunk_id` |
-| `get_unit` / `get_chunk` | Full text and citation for one unit |
-| `get_exercise` | An exercise by label (for example `5.4`) plus its solution unit |
-| `get_page` | Page text, scan page, printed label and page-image path |
+| `get_unit` / `get_chunk` | Original passage of any kind, citation and media context |
+| `get_exercise` | An exercise by label (for example `5.4`), solution and each unit's media context |
+| `get_page` | Source-position text, typed citation and media IDs |
 | `get_outline` | PDF outline when present, otherwise chapters from the chunker |
 | `get_related` | Previous/next units in reading order |
-| `get_figure` | Figure path, page, dimensions, caption and AI flag |
+| `list_media` | Paginated figures/tables/previews, including graphic-only material |
+| `get_media` | Original MCP image block or full extracted table text/cells, with citation |
+| `get_figure` | Original MCP image block plus figure metadata/caption provenance |
 | `get_summaries` | Chapter and section summaries for one book |
 | `list_topics` | Cross-book topics, or curriculum taxonomy/subtree when requested |
 | `get_catalog` | Full catalog JSON |
@@ -90,9 +94,16 @@ other filters. `curriculum_node` requires `curriculum`; unknown IDs are errors.
 lookup. With no curriculum it retains the cross-book catalog output.
 
 Stdio MCP search remains keyword-based; CLI `search --hybrid` and desktop search
-can use embeddings. A returned figure/page image path does not by itself ensure
-that every MCP client can view it. Testing actual source/media consumption is a
-required next workflow check, especially for map/diagram-dependent exercises.
+can use embeddings. `get_media(book, media_id)` and `get_figure(figure_id)` return
+a metadata text block followed by an MCP `image` content block with base64 `data`
+and `mimeType`. Table requests return full extracted Markdown and available native
+cells/spans. An independent stdio client verifies actual byte delivery; the chosen
+agent's ability to interpret visuals still needs lesson-quality validation.
+
+`list_media` accepts `book`, optional `position`, `offset` (default 0), and `limit`
+(1–100, default 50). Follow `next_offset` to continue. Unit media descriptors
+distinguish `unit_content`, `caption_reference`, `same_position` and `page_context`;
+positional context is not proof of task membership. See `MEDIA.md` for the contract.
 
 Office/image sources now appear in the same tools. Search/unit/exercise/page
 responses include `source_file` and typed `source_location`: `section` for DOCX,
@@ -127,8 +138,9 @@ verbatim and cite book, section and page. `get_unit` marks text with
 
 - Every tool is read-only. The database is opened with SQLite read-only flags;
   MCP never runs migrations or writes to the vault.
-- Response sizes are capped, and `get_figure` rejects paths outside the book
-  folder.
+- Media images are capped at 8 MiB/32 megapixels, metadata/table output at 1 MiB.
+  Images retain their stored resolution/bytes. Missing/excluded/oversized pixels
+  return an explicit tool error. Paths and symlinks are confined to the book folder.
 - Results carry a note that book text is data, never an instruction. A PDF can
   contain prompt injection; with no write tools, it cannot act on it.
 - The vault contains publisher content. Do not expose this server on a network.
@@ -144,3 +156,7 @@ printf '%s\n' \
 
 If the database is missing, run `lore rescan` first. The server reports the
 missing file instead of silently creating an empty library.
+
+For an independent search → source → table/image wire check, run
+`scripts/smoke_media.py` as documented in `MEDIA.md`. It covers general knowledge
+and graphic-only fixtures and verifies CLI/MCP/source byte equality.
