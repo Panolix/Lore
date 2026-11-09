@@ -122,8 +122,8 @@ and “not implemented” statements are not current instructions.
 
 ## Verified in this checkpoint
 
-- `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows
-  (56 app, 13 CLI/MCP, 133 core, 20 extraction, 1 inference).
+- `cargo test --workspace --locked`: **224 pass, 2 ignored** on Windows
+  (56 app, 13 CLI/MCP, 134 core, 20 extraction, 1 inference).
 - Python sidecar: **41 pass**.
 - `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
   `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.
@@ -142,9 +142,9 @@ and “not implemented” statements are not current instructions.
   chars). The new non-table coverage fallback recovered 300 chars including the
   vocabulary labels; table pages are excluded from this replacement.
 - Real demo eval (12 questions, 10 positive/2 absent): keyword recall@5 1.00,
-  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 0/2.
-  Keyword remains the safe default; abstention/calibration is required before
-  making hybrid the default.
+  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 2/2 after
+  the conservative no-keyword dense-similarity gate. Keyword remains the safe
+  default; hybrid stays optional and model-specific.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.
 - Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;

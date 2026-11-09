@@ -72,8 +72,8 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.99.1**:
 
-- `cargo test --workspace --locked`: **223 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
-  133 core, 20 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- `cargo test --workspace --locked`: **224 pass, 2 ignored** on Windows (56 app, 13 CLI/MCP,
+  134 core, 20 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
 - Python sidecar: **41 pass**.
 - Tesseract **5.5.3** is installed in `%LOCALAPPDATA%\Tesseract-OCR` and selected
   through `LORE_TESSERACT`; 5.5.4 has no packaged Windows installer.
@@ -122,9 +122,10 @@ used; no real-vault OCR/vector rebuild, model selection or remembered settings c
 
 Real demo retrieval evaluation: 12 questions (10 positive, 2 absent-topic
 negatives). **Keyword:** recall@5/10 1.00/1.00, MRR 1.00, negatives 2/2.
-**Hybrid (4B):** recall@5/10 1.00/1.00, MRR 0.95, negatives 0/2 — semantic search
-still returns nearby candidates for absent topics. Keep keyword as the default;
-hybrid remains optional until a calibrated abstention/no-match rule exists.
+**Hybrid (4B):** recall@5/10 1.00/1.00, MRR 0.95, negatives 2/2 after the
+no-keyword dense-similarity gate. The gate is conservative (0.35) and applies
+only when keyword retrieval finds nothing; exact keyword hits are never suppressed.
+Keep keyword as the default; hybrid remains optional and model-specific.
 
 ## Earlier measurements (unchanged, not re-run here)
 

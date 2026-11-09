@@ -80,9 +80,11 @@ accuracy, throughput and memory need separate measurements. See `PRODUCT.md`.
 - [ ] Broader held-out semantic candidate/negative testing. Raw cosine is not confidence.
 - [ ] Validate summary faithfulness and, if needed, caption accuracy on real graphics.
 - [ ] Check the corrected 4B reranker's runtime/template and quality before enabling it.
-- [ ] Add a calibrated no-match/abstention signal before making hybrid retrieval
-      the default; real demo hybrid returned candidates for absent topics while
-      keyword abstained. Keep keyword as default until measured.
+- [x] Add a conservative no-match gate for hybrid retrieval: when keyword finds
+      nothing and the best dense similarity is below 0.35, return no candidates.
+      Real demo negatives are now 2/2; keyword remains the default.
+- [ ] Calibrate/validate the hybrid gate on larger held-out and private material,
+      and expose a user/config threshold if needed.
 - [ ] Make semantic retrieval available consistently to the chosen consumer route.
       CLI supports hybrid; stdio MCP search currently remains keyword-based.
 

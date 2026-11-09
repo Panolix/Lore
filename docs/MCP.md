@@ -99,10 +99,10 @@ other filters. `curriculum_node` requires `curriculum`; unknown IDs are errors.
 lookup. With no curriculum it retains the cross-book catalog output.
 
 Stdio MCP search remains keyword-based; CLI `search --hybrid` and desktop search
-can use embeddings. On the real demo set, keyword was more reliable for absent
-topics; hybrid returned candidate passages even when no topic matched. Keep hybrid
-optional until abstention is calibrated. `get_media(book, media_id)` and
-`get_figure(figure_id)` return
+can use embeddings. Hybrid now carries a conservative no-keyword dense-similarity
+gate (0.35, real demo negatives 2/2); exact keyword hits are never suppressed.
+Keep hybrid optional until a larger private set confirms the threshold.
+`get_media(book, media_id)` and `get_figure(figure_id)` return
 a metadata text block followed by an MCP `image` content block with base64 `data`
 and `mimeType`. Table requests return full extracted Markdown and available native
 cells/spans. An independent stdio client verifies actual byte delivery; the chosen

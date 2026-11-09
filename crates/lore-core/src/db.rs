@@ -9,6 +9,11 @@ use crate::config::Extractor;
 use crate::error::{CoreError, Result};
 use crate::model::{Book, BookStatus, Stage, StageStatus, now};
 
+/// Conservative dense-similarity floor for hybrid queries with no keyword hits.
+/// Real demo material scored relevant paraphrases at 0.53-0.64 and absent topics
+/// at 0.13-0.18; keep this gate narrow so exact keyword hits are never suppressed.
+pub const MIN_HYBRID_DENSE_SIMILARITY: f32 = 0.35;
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -212,6 +217,9 @@ pub struct SearchHit {
     pub text: String,
     pub snippet: String,
     pub score: f64,
+    /// Dense cosine score for hybrid candidates. Keyword-only hits have None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dense_score: Option<f32>,
     pub source_file: String,
     pub source_location: crate::SourceLocation,
 }
@@ -1222,7 +1230,10 @@ impl Store {
         Ok(best
             .into_sorted_vec()
             .into_iter()
-            .map(|candidate| candidate.hit)
+            .map(|mut candidate| {
+                candidate.hit.dense_score = Some(candidate.score);
+                candidate.hit
+            })
             .collect())
     }
 
@@ -1236,6 +1247,7 @@ impl Store {
         query_vector: Option<&[f32]>,
     ) -> Result<Vec<SearchHit>> {
         let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
             keyword.truncate(limit);
             return Ok(keyword);
@@ -1251,6 +1263,15 @@ impl Store {
             keyword.truncate(limit);
             return Ok(keyword);
         }
+        if keyword_empty {
+            let best_dense = semantic
+                .iter()
+                .filter_map(|hit| hit.dense_score)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_dense < MIN_HYBRID_DENSE_SIMILARITY {
+                return Ok(Vec::new());
+            }
+        }
 
         let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
         for (rank, hit) in keyword.into_iter().enumerate() {
@@ -1258,8 +1279,12 @@ impl Store {
             entry.1 += 1.0 / (60.0 + rank as f32);
         }
         for (rank, hit) in semantic.into_iter().enumerate() {
+            let dense = hit.dense_score;
             let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
             entry.1 += 1.0 / (60.0 + rank as f32);
+            if dense.is_some() {
+                entry.0.dense_score = dense;
+            }
         }
 
         let mut hits: Vec<SearchHit> = fused
@@ -1557,6 +1582,7 @@ fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         text,
         snippet,
         score: 0.0,
+        dense_score: None,
         source_file,
         source_location: format.location(
             &row.get::<_, String>(6)?,
@@ -1587,6 +1613,7 @@ fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         text: row.get(10)?,
         snippet: row.get(11)?,
         score: -score,
+        dense_score: None,
         source_file,
         source_location: format.location(
             &row.get::<_, String>(6)?,
@@ -2218,6 +2245,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hybrid_abstains_without_keyword_support_when_dense_score_is_weak() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let passage = chunk("weak", "unrelated semantic passage", "explanation");
+        store
+            .replace_chunks(id, std::slice::from_ref(&passage))
+            .unwrap();
+        store
+            .replace_embeddings(
+                id,
+                "test-model",
+                2,
+                &[(
+                    passage.chunk_id.clone(),
+                    passage.text_hash.clone(),
+                    vec![1.0, 0.0],
+                )],
+            )
+            .unwrap();
+
+        assert!(
+            store
+                .search_hybrid(
+                    "absent",
+                    &SearchFilters::default(),
+                    5,
+                    "test-model",
+                    Some(&[0.0, 1.0]),
+                )
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .search_hybrid(
+                    "absent",
+                    &SearchFilters::default(),
+                    5,
+                    "test-model",
+                    Some(&[1.0, 0.0]),
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     /// Deliberately materialized reference path for checking streaming semantics.
     fn reference_hybrid(
         store: &Store,
@@ -2233,18 +2308,38 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|(_, v)| v.len() == vector.len())
-            .map(|(hit, v)| (cosine(vector, v.iter().copied()), hit))
+            .map(|(mut hit, v)| {
+                let score = cosine(vector, v.iter().copied());
+                hit.dense_score = Some(score);
+                (score, hit)
+            })
             .collect::<Vec<_>>();
         semantic.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
                 .then_with(|| a.1.chunk_id.cmp(&b.1.chunk_id))
         });
         semantic.truncate(candidates);
+        let keyword_empty = keyword.is_empty();
+        if keyword_empty {
+            let best_dense = semantic
+                .iter()
+                .filter_map(|(_, hit)| hit.dense_score)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_dense < MIN_HYBRID_DENSE_SIMILARITY {
+                return Vec::new();
+            }
+        }
         let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
-        for hits in [keyword, semantic.into_iter().map(|(_, hit)| hit).collect()] {
-            for (rank, hit) in hits.into_iter().enumerate() {
-                let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
-                entry.1 += 1.0 / (60.0 + rank as f32);
+        for (rank, hit) in keyword.into_iter().enumerate() {
+            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+            entry.1 += 1.0 / (60.0 + rank as f32);
+        }
+        for (rank, hit) in semantic.into_iter().map(|(_, hit)| hit).enumerate() {
+            let dense = hit.dense_score;
+            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+            entry.1 += 1.0 / (60.0 + rank as f32);
+            if dense.is_some() {
+                entry.0.dense_score = dense;
             }
         }
         let mut hits = fused
@@ -2562,23 +2657,35 @@ mod tests {
                 [],
             )
             .unwrap();
-        for query in [&[1.0, 0.0][..], &[0.0, 0.0][..]] {
-            let hits = store
+        let hits = store
+            .search_hybrid(
+                "nomatch",
+                &SearchFilters::default(),
+                20,
+                "test",
+                Some(&[1.0, 0.0]),
+            )
+            .unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.chunk_id.as_str())
+                .collect::<Vec<_>>(),
+            ["positive", "zero"]
+        );
+        // A zero query has no meaningful dense signal, so the conservative
+        // no-keyword gate abstains even though a zero vector is a valid row.
+        assert!(
+            store
                 .search_hybrid(
                     "nomatch",
                     &SearchFilters::default(),
                     20,
                     "test",
-                    Some(query),
+                    Some(&[0.0, 0.0]),
                 )
-                .unwrap();
-            assert_eq!(
-                hits.iter()
-                    .map(|hit| hit.chunk_id.as_str())
-                    .collect::<Vec<_>>(),
-                ["positive", "zero"]
-            );
-        }
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             store
                 .search_hybrid("nomatch", &SearchFilters::default(), 20, "test", Some(&[]))
