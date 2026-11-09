@@ -26,6 +26,10 @@ The PDF path is unchanged and the original real textbook was not re-extracted.
   It also records the requested `ocr_engine`, `ocr_device` and best-effort
   `ocr_runtime` for the optional Docling OCR choice (`auto`, `rapidocr`,
   `rapidocr-torch`, `tesseract`); see `OCR_TUNING.md`.
+- For PDF pages, Docling is retried with Tesseract when it returns almost no text
+  **or** misses a large share of a usable native text layer. The coverage rule is
+  skipped for table pages so structured cells are not replaced by OCR text; a
+  low-coverage page warning records both character counts.
 - `docling.json` retains native table cells, structure, provenance and embedded pixels.
 - New blocks also keep full table Markdown/cells before row splitting, native item
   refs and provenance. Units retain contributing block IDs; figure/caption refs

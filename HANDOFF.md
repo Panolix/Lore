@@ -132,6 +132,13 @@ and “not implemented” statements are not current instructions.
 - Category export smoke: 2 English-7 books / 3 units / 2 figures.
 - CLI search smoke now returns deterministic media briefs (caption/table preview/
   nearby text) without changing citations; `get_media` remains the full source access.
+- Real ownCloud school demo imported in a temporary vault: 9 materials (English
+  6/8, History 6/7, PDF/DOCX/PPTX/PNG/JPEG), **35 image responses, 10 tables,
+  8 units with context**, 25 embedded chunks in 3.4s, and category exports of
+  2 English-8 books / 5 History-7 books. Source bytes remained unchanged.
+- The English-8 worksheet exposed Docling's missed text box (212 vs 340 native
+  chars). The new non-table coverage fallback recovered 300 chars including the
+  vocabulary labels; table pages are excluded from this replacement.
 - OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
   counts retained.
 - Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;

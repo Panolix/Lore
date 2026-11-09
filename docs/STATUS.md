@@ -10,6 +10,8 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   page/printed citations, rebuildable SQLite FTS/vector cache and CLI/MCP source access.
 - PDF extraction: Docling when available, PyMuPDF/Tesseract alternative and per-book
   choice. Preserved page images, available figure crops, blocks/geometry and table text.
+  Non-table PDF pages with poor Docling coverage versus the native text layer retry
+  with Tesseract; structured table pages are left to Docling.
 - Native Docling DOCX/PPTX/single-image ingestion, original source extensions and
   raster pictures/native table structure. GUI picker/drop, typed source citations,
   source-aware reader labels and legacy read-only cache compatibility.
@@ -105,9 +107,18 @@ DOCX/PPTX/PNG samples and recorded `ocr_runtime: torch-cuda`. Warm synthetic den
 pages were ~0.72 s/page vs ~1.73 s/page for ONNX, with ~602 MiB peak VRAM. The
 shipped default remains `auto`; private quality validation remains. See `OCR_TUNING.md`.
 
-Native checks used existing models/cache in offline mode. No real-vault OCR/vector
-rebuild, model selection or remembered settings changed. Synthetic checks do not
-certify classroom quality, diagram interpretation or all format variants.
+Native checks used existing models/cache in offline mode. A real demo set copied
+from the local ownCloud school folder (9 materials: English 6/8 worksheets,
+History 6/7 worksheets, source PDF, map, image and PowerPoint) exercised the
+pipeline. The independent MCP consumer returned **35 images, 10 tables and 8
+units with context**, with source bytes unchanged. Hybrid embedding produced
+**25 vectors in 3.4s** with Qwen3-Embedding 4B. Category exports contained 2
+English-8 books and 5 History-7 books respectively. One worksheet exposed a
+Docling text-box omission (212 chars versus 340 in the PDF text layer); the new
+non-table coverage fallback used Tesseract and recovered 300 chars including the
+vocabulary labels. This is pipeline/real-material smoke evidence, not a full
+classroom-quality or model-superiority benchmark. Only a temporary demo vault was
+used; no real-vault OCR/vector rebuild, model selection or remembered settings changed.
 
 ## Earlier measurements (unchanged, not re-run here)
 

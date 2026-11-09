@@ -278,14 +278,26 @@ def section_label(cell: str) -> str:
     return re.sub(r"^(\d{1,2}\.\d{1,2})\s*", r"\1 ", cell.strip()).strip()
 
 
-def needs_tesseract_fallback(blocks: list[dict], threshold: int = 40) -> bool:
+def needs_tesseract_fallback(
+    blocks: list[dict], threshold: int = 40, native_chars: int = 0
+) -> bool:
     """True when an extractor returned (almost) no text for a page.
 
     Docling's layout model drops the three dense glossary columns on some
     pages. A page below the same 40-character threshold the health report uses
     is retried with Tesseract instead of being stored empty.
+
+    It also occasionally drops text boxes from a page that has a usable PDF
+    text layer. For non-table pages, compare against the native layer; a large
+    shortfall is retried with Tesseract. Tables are excluded because replacing
+    Docling's structured cells with OCR text would lose their structure.
     """
-    return sum(len(block.get("text", "")) for block in blocks) < threshold
+    chars = sum(len(block.get("text", "")) for block in blocks)
+    if chars < threshold:
+        return True
+    if native_chars < 100 or any(block.get("table") for block in blocks):
+        return False
+    return chars < native_chars * 0.75
 
 
 def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
@@ -1286,13 +1298,17 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
         # Docling sometimes returns nothing for a dense page (its layout model
         # drops the three glossary columns). Never let that page lose its text:
-        # fall back to Tesseract for that page only.
+        # fall back to Tesseract for that page only. A page can also have a
+        # usable PDF text layer while Docling drops a text box; for non-table
+        # pages, compare the native character count and retry when coverage is
+        # poor. Tables keep Docling's structured cells.
+        native_chars = len(page.get_text("text").strip())
         confidence = None
         ocr_dpi = None
         if (
             args.ocr
             and tesseract is not None
-            and needs_tesseract_fallback(blocks)
+            and needs_tesseract_fallback(blocks, native_chars=native_chars)
         ):
             docling_chars = sum(len(block["text"]) for block in blocks)
             ocr_dpi = recommended_ocr_dpi(page, args.ocr_dpi)
@@ -1304,15 +1320,21 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 args.ocr_psm,
                 tessdata,
             )
-            if ocr_blocks:
+            ocr_chars = sum(len(block.get("text", "")) for block in ocr_blocks or [])
+            if ocr_blocks and (docling_chars < 40 or ocr_chars > docling_chars):
                 blocks = ocr_blocks
                 fallback_pages += 1
                 emit(
                     event="warn",
                     page=index,
-                    code="docling_no_text",
+                    code=(
+                        "docling_no_text"
+                        if docling_chars < 40
+                        else "docling_low_text"
+                    ),
                     message=(
-                        f"page {index}: Docling found {docling_chars} characters; "
+                        f"page {index}: Docling found {docling_chars} characters "
+                        f"({native_chars} in the PDF text layer); "
                         "used Tesseract for this page"
                     ),
                 )
@@ -1383,7 +1405,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             page=None,
             code="docling_fallback",
             message=(
-                f"{fallback_pages} page(s) had no Docling text; "
+                f"{fallback_pages} page(s) had missing or insufficient Docling text; "
                 "Tesseract extracted them instead"
             ),
         )

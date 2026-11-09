@@ -146,6 +146,17 @@ class FallbackTests(unittest.TestCase):
         self.assertTrue(
             needs_tesseract_fallback([{"text": ""}, {"text": "14 chars here"}])
         )
+        self.assertTrue(
+            needs_tesseract_fallback([{"text": "x" * 212}], native_chars=340)
+        )
+        self.assertFalse(
+            needs_tesseract_fallback([{"text": "x" * 1390}], native_chars=1693)
+        )
+        self.assertFalse(
+            needs_tesseract_fallback(
+                [{"text": "x" * 200, "table": True}], native_chars=1000
+            )
+        )
 
     def test_real_text_does_not_need_tesseract(self):
         self.assertFalse(
