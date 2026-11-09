@@ -88,10 +88,11 @@ Verified locally on Rust **1.99.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **`c054249` conservative hybrid no-match gate**, plus
-**`e3d7ae0` Docling coverage fallback** and **`c52422d` deterministic media
-briefs**; the broader setup/category checkpoint was `344b085`. Local verification
-is below; remote CI follows the handoff docs commit.
+Delivery checkpoint: **`1a4d589` reviewed media descriptions**, plus
+**`c054249` conservative hybrid no-match gate**, **`e3d7ae0` Docling coverage
+fallback** and **`c52422d` deterministic media briefs**; the broader
+setup/category checkpoint was `344b085`. Local verification is below; remote CI
+follows the handoff docs commit.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a

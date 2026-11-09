@@ -15,7 +15,8 @@ and “not implemented” statements are not current instructions.
 ## Current checkpoint
 
 - Branch: `main`, clean and synchronized with `origin/main`.
-- Delivery commits: **`c054249` Add conservative hybrid no-match gate**,
+- Delivery commits: **`1a4d589` Add reviewed media descriptions**,
+  **`c054249` Add conservative hybrid no-match gate**,
   **`e3d7ae0` Recover low-coverage Docling pages with Tesseract**, and
   **`c52422d` Add deterministic media briefs to search results**.
   The broader setup/language/category checkpoint was `344b085`.
