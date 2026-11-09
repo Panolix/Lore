@@ -734,6 +734,149 @@ impl LoreApp {
         );
     }
 
+    pub(crate) fn start_figure_approve_write(&mut self, book: lore_core::Book, figure_id: String) {
+        self.submit_vault("Approving figure…", move |vault, store, _ctx| {
+            review_writes::approve_figure(vault, store, &book, &figure_id)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "Figure description approved".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_figure_save_write(
+        &mut self,
+        book: lore_core::Book,
+        figure_id: String,
+        text: String,
+    ) {
+        self.submit_vault("Saving figure description…", move |vault, store, _ctx| {
+            review_writes::save_figure_text(vault, store, &book, &figure_id, &text)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "Figure description saved".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_figure_restore_write(&mut self, book: lore_core::Book, figure_id: String) {
+        self.submit_vault("Restoring figure draft…", move |vault, store, _ctx| {
+            review_writes::restore_figure_draft(vault, store, &book, &figure_id)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "AI draft restored".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_figure_revision_write(
+        &mut self,
+        book: lore_core::Book,
+        figure_id: String,
+        index: usize,
+    ) {
+        self.submit_vault("Restoring figure revision…", move |vault, store, _ctx| {
+            review_writes::restore_figure_revision(vault, store, &book, &figure_id, index)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "Revision restored".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_summary_approve_write(&mut self, book: lore_core::Book, id: String) {
+        self.submit_vault("Approving summary…", move |vault, _store, _ctx| {
+            review_writes::review_summary_file(vault, &book, &id, None)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "Summary approved".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: true,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_summary_save_write(
+        &mut self,
+        book: lore_core::Book,
+        id: String,
+        text: String,
+    ) {
+        self.submit_vault("Saving summary…", move |vault, _store, _ctx| {
+            review_writes::review_summary_file(vault, &book, &id, Some(&text))?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "Summary saved".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: true,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_summary_restore_write(&mut self, book: lore_core::Book, id: String) {
+        self.submit_vault("Restoring summary draft…", move |vault, _store, _ctx| {
+            review_writes::restore_summary_file(vault, &book, &id)?;
+            Ok(VaultOutcome {
+                changed: 1,
+                failed: 0,
+                message: "AI draft restored".into(),
+                reload: true,
+                review_dirty: true,
+                catalog_dirty: true,
+                search_dirty: false,
+            })
+        });
+    }
+
+    pub(crate) fn start_summary_revision_write(
+        &mut self,
+        book: lore_core::Book,
+        id: String,
+        index: usize,
+    ) {
+        self.submit_vault(
+            "Restoring summary revision…",
+            move |vault, _store, _ctx| {
+                review_writes::restore_summary_revision(vault, &book, &id, index)?;
+                Ok(VaultOutcome {
+                    changed: 1,
+                    failed: 0,
+                    message: "Revision restored".into(),
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: true,
+                    search_dirty: false,
+                })
+            },
+        );
+    }
+
     fn start_recover_proposal(&mut self, proposal: lore_core::Proposal, retry: bool) {
         self.submit_vault(
             if retry {

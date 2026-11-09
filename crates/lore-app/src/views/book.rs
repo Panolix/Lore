@@ -4,7 +4,7 @@ use egui::{
     Align, Align2, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use lore_core::{Book, FigureRow, Stage, StageStatus, read_summaries};
+use lore_core::{Book, FigureRow, Stage, StageStatus};
 
 use crate::app::{DetailAction, DetailTab, LoreApp};
 use crate::images::ImageCache;
@@ -102,57 +102,22 @@ impl LoreApp {
             self.start_summaries(book.clone(), force);
         }
         if let Some(id) = detail.summary_approve.take() {
-            match self.review_summary(&book, &mut detail, &id, None) {
-                Ok(()) => self.set_toast("Summary approved", false),
-                Err(error) => self.set_toast(error, true),
-            }
+            self.start_summary_approve_write(book.clone(), id);
         }
         if let Some(id) = detail.summary_save.take() {
             let text = detail.summary_draft.trim().to_string();
             if text.is_empty() {
                 self.set_toast("Summary cannot be empty", true);
             } else {
-                match self.review_summary(&book, &mut detail, &id, Some(&text)) {
-                    Ok(()) => {
-                        detail.summary_editing = None;
-                        self.set_toast("Summary saved", false);
-                    }
-                    Err(error) => self.set_toast(error, true),
-                }
+                detail.summary_editing = None;
+                self.start_summary_save_write(book.clone(), id, text);
             }
         }
         if let Some(id) = detail.summary_restore.take() {
-            match self.restore_summary_file(&book, &id) {
-                Ok(()) => {
-                    if let Some(row) = detail.summaries.iter_mut().find(|row| row.id == id)
-                        && let Some(draft) = row.ai_draft.take()
-                    {
-                        row.text = draft;
-                        row.reviewed = false;
-                    }
-                    self.set_toast("AI draft restored", false);
-                }
-                Err(error) => self.set_toast(error, true),
-            }
+            self.start_summary_restore_write(book.clone(), id);
         }
         if let Some((id, index)) = detail.summary_restore_revision.take() {
-            match self.restore_summary_revision(&book, &id, index) {
-                Ok(()) => {
-                    if let Ok(rows) =
-                        read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
-                        && let Some(saved) = rows.iter().find(|row| row.id == id)
-                        && let Some(row) = detail.summaries.iter_mut().find(|row| row.id == id)
-                    {
-                        row.text = saved.text.clone();
-                        row.ai_draft = saved.ai_draft.clone();
-                        row.revisions = saved.revisions.clone();
-                        row.reviewed = saved.reviewed;
-                        row.ai_generated = saved.ai_generated;
-                    }
-                    self.set_toast("Revision restored", false);
-                }
-                Err(error) => self.set_toast(error, true),
-            }
+            self.start_summary_revision_write(book.clone(), id, index);
         }
 
         let saved = metadata_modal(self, ctx, &book, &mut detail);
@@ -311,27 +276,6 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                 badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
             }
         });
-    }
-}
-
-fn sync_figure(detail: &mut crate::app::Detail, app: &LoreApp, book: &Book, figure_id: &str) {
-    let path = app.vault.book_dir(&book.slug).join("figures.json");
-    let Ok(figures) = lore_core::read_figures(&path) else {
-        return;
-    };
-    let Some(saved) = figures.iter().find(|figure| figure.figure_id == figure_id) else {
-        return;
-    };
-    if let Some(row) = detail
-        .figures
-        .iter_mut()
-        .find(|row| row.figure_id == figure_id)
-    {
-        row.caption = saved.caption.clone();
-        row.ai_draft = saved.ai_draft.clone();
-        row.revisions = saved.revisions.clone();
-        row.reviewed = saved.reviewed;
-        row.ai_generated = saved.ai_generated;
     }
 }
 
@@ -1346,61 +1290,22 @@ fn figure_modal(
         detail.figure_draft = figure.caption.clone().unwrap_or_default();
     }
     if approve {
-        match app.approve_figure(book, &figure.figure_id) {
-            Ok(()) => {
-                if let Some(row) = detail
-                    .figures
-                    .iter_mut()
-                    .find(|row| row.figure_id == figure.figure_id)
-                {
-                    row.reviewed = true;
-                }
-                app.set_toast("Figure description approved", false);
-            }
-            Err(error) => app.set_toast(error, true),
-        }
+        app.start_figure_approve_write(book.clone(), figure.figure_id.clone());
     }
     if save {
         let text = detail.figure_draft.trim().to_string();
         if text.is_empty() {
             app.set_toast("Description cannot be empty", true);
         } else {
-            match app.save_figure_text(book, &figure.figure_id, &text) {
-                Ok(()) => {
-                    if let Some(row) = detail
-                        .figures
-                        .iter_mut()
-                        .find(|row| row.figure_id == figure.figure_id)
-                    {
-                        row.ai_draft = figure.ai_draft.clone().or_else(|| figure.caption.clone());
-                        row.caption = Some(text);
-                        row.ai_generated = true;
-                        row.reviewed = true;
-                    }
-                    detail.figure_editing = false;
-                    app.set_toast("Figure description saved", false);
-                }
-                Err(error) => app.set_toast(error, true),
-            }
+            detail.figure_editing = false;
+            app.start_figure_save_write(book.clone(), figure.figure_id.clone(), text);
         }
     }
     if restore {
-        match app.restore_figure_draft(book, &figure.figure_id) {
-            Ok(()) => {
-                sync_figure(detail, app, book, &figure.figure_id);
-                app.set_toast("AI draft restored", false);
-            }
-            Err(error) => app.set_toast(error, true),
-        }
+        app.start_figure_restore_write(book.clone(), figure.figure_id.clone());
     }
     if let Some(index) = restore_revision {
-        match app.restore_figure_revision(book, &figure.figure_id, index) {
-            Ok(()) => {
-                sync_figure(detail, app, book, &figure.figure_id);
-                app.set_toast("Revision restored", false);
-            }
-            Err(error) => app.set_toast(error, true),
-        }
+        app.start_figure_revision_write(book.clone(), figure.figure_id.clone(), index);
     }
 
     if !open {

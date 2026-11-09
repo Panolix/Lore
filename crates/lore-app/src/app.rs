@@ -1860,93 +1860,6 @@ impl LoreApp {
         self.set_toast(format!("Removed “{}”", book.title), false);
     }
 
-    /// Approve an AI figure description without changing its text.
-    pub(crate) fn approve_figure(&mut self, book: &Book, figure_id: &str) -> Result<(), String> {
-        crate::review_writes::approve_figure(&self.vault, &self.store, book, figure_id)
-    }
-
-    /// Replace a figure description with edited text and mark it reviewed.
-    /// The previous AI text is kept as `ai_draft` for comparison and undo.
-    pub(crate) fn save_figure_text(
-        &mut self,
-        book: &Book,
-        figure_id: &str,
-        text: &str,
-    ) -> Result<(), String> {
-        crate::review_writes::save_figure_text(&self.vault, &self.store, book, figure_id, text)
-    }
-
-    /// Undo an edit: restore the AI draft and mark it unreviewed.
-    pub(crate) fn restore_figure_draft(
-        &mut self,
-        book: &Book,
-        figure_id: &str,
-    ) -> Result<(), String> {
-        crate::review_writes::restore_figure_draft(&self.vault, &self.store, book, figure_id)
-    }
-
-    /// Restore a historical figure revision. The current text becomes a
-    /// revision, so nothing is lost.
-    pub(crate) fn restore_figure_revision(
-        &mut self,
-        book: &Book,
-        figure_id: &str,
-        index: usize,
-    ) -> Result<(), String> {
-        crate::review_writes::restore_figure_revision(
-            &self.vault,
-            &self.store,
-            book,
-            figure_id,
-            index,
-        )
-    }
-
-    /// Approve a summary in the vault, or replace its text and approve it.
-    pub(crate) fn review_summary_file(
-        &mut self,
-        book: &Book,
-        id: &str,
-        text: Option<&str>,
-    ) -> Result<(), String> {
-        crate::review_writes::review_summary_file(&self.vault, book, id, text)?;
-        let _ = self.build_catalog_from_vault();
-        Ok(())
-    }
-
-    /// Undo a summary edit and restore the AI draft.
-    pub(crate) fn restore_summary_file(&mut self, book: &Book, id: &str) -> Result<(), String> {
-        crate::review_writes::restore_summary_file(&self.vault, book, id)?;
-        let _ = self.build_catalog_from_vault();
-        Ok(())
-    }
-
-    /// Restore one historical summary revision.
-    pub(crate) fn restore_summary_revision(
-        &mut self,
-        book: &Book,
-        id: &str,
-        index: usize,
-    ) -> Result<(), String> {
-        crate::review_writes::restore_summary_revision(&self.vault, book, id, index)?;
-        let _ = self.build_catalog_from_vault();
-        Ok(())
-    }
-
-    /// Approve a summary, or replace its text and approve it. `text == None`
-    /// keeps the generated text.
-    pub(crate) fn review_summary(
-        &mut self,
-        book: &Book,
-        detail: &mut Detail,
-        id: &str,
-        text: Option<&str>,
-    ) -> Result<(), String> {
-        self.review_summary_file(book, id, text)?;
-        lore_core::apply_review(&mut detail.summaries, id, text);
-        Ok(())
-    }
-
     pub(crate) fn suggest_tags(&mut self, book: &Book) {
         if self.semantic_tag_jobs.values().any(|id| *id == book.id) {
             self.set_toast(
@@ -2274,6 +2187,9 @@ impl LoreApp {
                                 self.review_items = None;
                                 self.suggestion_items = None;
                                 self.request_review();
+                                if let Some(id) = self.selected {
+                                    self.select(id);
+                                }
                             }
                             if outcome.catalog_dirty {
                                 let _ = self.build_catalog_from_vault();
