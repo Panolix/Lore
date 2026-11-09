@@ -10,9 +10,10 @@ use crate::error::{CoreError, Result};
 use crate::model::{Book, BookStatus, Stage, StageStatus, now};
 
 /// Conservative dense-similarity floor for hybrid queries with no keyword hits.
-/// Real demo material scored relevant paraphrases at 0.53-0.64 and absent topics
-/// at 0.13-0.18; keep this gate narrow so exact keyword hits are never suppressed.
-pub const MIN_HYBRID_DENSE_SIMILARITY: f32 = 0.35;
+/// The real English 9 book needed 0.45 to reject all six absent/nonsense queries;
+/// demo relevant paraphrases scored 0.53-0.64. Keep this gate narrow so exact
+/// keyword hits are never suppressed.
+pub const MIN_HYBRID_DENSE_SIMILARITY: f32 = 0.45;
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
