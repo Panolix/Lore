@@ -12,7 +12,7 @@ use crate::runner::{ExtractOptions, Sidecar};
 
 #[derive(Debug, Clone)]
 pub struct IngestRequest {
-    pub pdf: PathBuf,
+    pub source: PathBuf,
     pub title: Option<String>,
     pub subject: String,
     pub grade: Option<u8>,
@@ -37,9 +37,9 @@ pub struct IngestRequest {
 }
 
 impl IngestRequest {
-    pub fn new(pdf: impl Into<PathBuf>) -> Self {
+    pub fn new(source: impl Into<PathBuf>) -> Self {
         Self {
-            pdf: pdf.into(),
+            source: source.into(),
             title: None,
             subject: String::new(),
             grade: None,
@@ -92,7 +92,7 @@ pub enum PipelineEvent {
     },
 }
 
-/// Copy a PDF into the vault, extract it, then chunk and index it. Idempotent by hash.
+/// Copy a supported material into the vault, extract, chunk and index it. Idempotent by hash.
 pub fn ingest(
     vault: &Vault,
     store: &Store,
@@ -100,14 +100,23 @@ pub fn ingest(
     request: &IngestRequest,
     emit: &mut dyn FnMut(PipelineEvent),
 ) -> Result<i64> {
-    if !request.pdf.is_file() {
+    if !request.source.is_file() {
         return Err(CoreError::msg(format!(
-            "PDF not found: {}",
-            request.pdf.display()
+            "Material not found: {}",
+            request.source.display()
         )));
     }
 
-    let sha = sha256_file(&request.pdf)?;
+    let format = lore_core::SourceFormat::from_path(&request.source)?;
+    if format == lore_core::SourceFormat::Docx
+        && (request.first_page.is_some() || request.last_page.is_some())
+    {
+        return Err(CoreError::msg(
+            "Word has no stable physical pages; import the whole document and cite sections",
+        ));
+    }
+    let source_file = lore_core::source_filename(&request.source)?;
+    let sha = sha256_file(&request.source)?;
     let existing = store.find_by_sha(&sha)?;
     // book.json is authoritative, including edits made outside Lore.
     let saved_extractor = match &existing {
@@ -117,10 +126,11 @@ pub fn ingest(
         None => None,
     };
     let vault_config = VaultConfig::load(&vault.config_path());
-    let (book_extractor, extractor) = resolve_extractor(
+    let (book_extractor, extractor) = resolve_material_extractor(
         request.extractor.as_deref(),
         saved_extractor,
         &vault_config.extractor,
+        format,
     )?;
 
     // Completed books are idempotent. Failed or incomplete ones are retried in place
@@ -178,7 +188,7 @@ pub fn ingest(
                 .clone()
                 .filter(|title| !title.trim().is_empty())
         })
-        .unwrap_or_else(|| prettify_stem(&request.pdf));
+        .unwrap_or_else(|| prettify_stem(&request.source));
 
     let slug = existing
         .as_ref()
@@ -229,13 +239,14 @@ pub fn ingest(
     let book_dir = vault.book_dir(&slug);
     std::fs::create_dir_all(&book_dir)?;
 
-    let source = book_dir.join("source.pdf");
-    copy_source_verified(&request.pdf, &source, &sha)?;
+    let source = book_dir.join(&source_file);
+    copy_source_verified(&request.source, &source, &sha)?;
 
     let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
         .with_material_type(material_type.clone())
         .with_tags(tags);
     book.extractor = book_extractor;
+    book.source_file = source_file;
     let book_id = store.upsert_book(&book)?;
     let stored_book = store.get_book(book_id)?.unwrap_or(book.clone());
     write_book_file(&book_dir, &stored_book, env!("CARGO_PKG_VERSION"))?;
@@ -321,8 +332,10 @@ pub fn ingest(
                 needs_ocr = *done_ocr;
                 tool = reported.clone().or(tool);
                 store.set_book_extracted(book_id, pages, chars)?;
-                let message =
-                    format!("{pages} pages · {chars} chars · {needs_ocr} page(s) need OCR");
+                let message = format!(
+                    "{pages} {} · {chars} chars · {needs_ocr} position(s) have little text",
+                    format.position_plural()
+                );
                 store.finish_stage(
                     book_id,
                     Stage::Extract,
@@ -675,7 +688,7 @@ pub fn ingest(
 
     let summary = format!(
         "{} · {} · {}",
-        plural(pages as usize, "page"),
+        plural(pages as usize, format.position_name()),
         plural(chunk_count, "chunk"),
         plural(figure_count, "figure")
     );
@@ -772,22 +785,29 @@ fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [Chunk]) {
     }
 }
 
-/// Copy the source PDF into the vault and verify its hash. A crash in the
-/// middle leaves a `.part` file, never a truncated `source.pdf`.
+/// Verify the copy before replacing the original; interrupted copies have
+/// unique partial names and never delete a previous source first.
 fn copy_source_verified(source: &Path, destination: &Path, expected_sha: &str) -> Result<()> {
     if destination.is_file() {
         match sha256_file(destination) {
             Ok(existing) if existing == expected_sha => return Ok(()),
-            _ => {
-                // A previous attempt was truncated or the upload changed.
-                let _ = std::fs::remove_file(destination);
-            }
+            _ => {}
         }
     }
 
-    let part = destination.with_extension("pdf.part");
-    let _ = std::fs::remove_file(&part);
-    std::fs::copy(source, &part)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let part = destination.with_extension(format!("{}-{nanos}.part", std::process::id()));
+    let mut output = std::fs::File::options()
+        .create_new(true)
+        .write(true)
+        .open(&part)?;
+    let mut input = std::fs::File::open(source)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    drop(output);
     let copied = sha256_file(&part)?;
     if copied != expected_sha {
         let _ = std::fs::remove_file(&part);
@@ -840,6 +860,29 @@ fn fail(
         message: message.clone(),
     });
     Err(CoreError::msg(message))
+}
+
+fn resolve_material_extractor(
+    requested: Option<&str>,
+    saved: Option<Extractor>,
+    vault: &str,
+    format: lore_core::SourceFormat,
+) -> Result<(Option<Extractor>, Extractor)> {
+    if format == lore_core::SourceFormat::Pdf {
+        return resolve_extractor(requested, saved, vault);
+    }
+    let choice = match requested {
+        None => saved,
+        Some("vault") => None,
+        Some(value) => Some(value.parse()?),
+    };
+    if choice == Some(Extractor::Pymupdf) {
+        return Err(CoreError::msg(
+            "DOCX, PPTX and image imports require Docling; PyMuPDF is a PDF-only choice",
+        ));
+    }
+    // A PDF-specific vault preference must not route Office files into PyMuPDF.
+    Ok((choice, Extractor::Docling))
 }
 
 fn resolve_extractor(
@@ -1002,6 +1045,48 @@ fn prettify_stem(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_materials_use_docling_even_with_a_pdf_specific_vault_default() {
+        assert_eq!(
+            resolve_material_extractor(None, None, "pymupdf", lore_core::SourceFormat::Docx)
+                .unwrap(),
+            (None, Extractor::Docling)
+        );
+        assert!(
+            resolve_material_extractor(
+                Some("pymupdf"),
+                None,
+                "auto",
+                lore_core::SourceFormat::Pptx
+            )
+            .is_err()
+        );
+        assert_eq!(
+            resolve_material_extractor(
+                Some("vault"),
+                Some(Extractor::Docling),
+                "pymupdf",
+                lore_core::SourceFormat::Image
+            )
+            .unwrap(),
+            (None, Extractor::Docling)
+        );
+    }
+
+    #[test]
+    fn verified_copy_replaces_only_after_validation_and_never_disguises_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("sheet.docx");
+        let destination = dir.path().join("source.docx");
+        std::fs::write(&source, b"new source").unwrap();
+        std::fs::write(&destination, b"old source").unwrap();
+        assert!(copy_source_verified(&source, &destination, "wrong hash").is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old source");
+        copy_source_verified(&source, &destination, &sha256_file(&source).unwrap()).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new source");
+        assert!(!dir.path().join("source.pdf").exists());
+    }
 
     fn chunk(chapter: &str, text: &str) -> Chunk {
         Chunk {

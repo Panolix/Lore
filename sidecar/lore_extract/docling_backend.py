@@ -84,8 +84,8 @@ def _environment(args) -> dict[str, str]:
 def collect(
     args,
     pdf: Path,
-    first_page: int,
-    last_page: int,
+    first_page: int | None,
+    last_page: int | None,
     on_progress: Callable[[int, int], None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict:
@@ -99,12 +99,8 @@ def collect(
             interpreter(),
             "-m",
             WORKER,
-            "--pdf",
+            "--source",
             str(pdf),
-            "--first-page",
-            str(first_page),
-            "--last-page",
-            str(last_page),
             "--device",
             getattr(args, "device", "auto"),
             "--table-mode",
@@ -118,6 +114,12 @@ def collect(
             "--out",
             str(payload_path),
         ]
+        if first_page is not None: command.extend(["--first-page",str(first_page)])
+        if last_page is not None: command.extend(["--last-page",str(last_page)])
+        if getattr(args,"material_out",None):
+            command.extend(["--material-out",str(args.material_out),"--max-pages",str(args.max_pages),"--max-figures",str(args.max_figures)])
+            if args.page_images: command.append("--render-pages")
+            if args.figures: command.append("--include-figures")
         if not getattr(args, "ocr", True):
             command.append("--no-ocr")
         tesseract = getattr(args, "tesseract", None)

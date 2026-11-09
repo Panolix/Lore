@@ -20,6 +20,7 @@ pub mod models;
 pub mod rerank;
 pub mod rescan;
 pub mod revision;
+pub mod source;
 pub mod structure;
 pub mod summaries;
 pub mod taxonomy;
@@ -64,7 +65,7 @@ pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{BookHealth, HealthIssue, HealthMetrics, check_all, check_book, write_health};
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
-    topics_payload, truncate_chars,
+    topics_payload, truncate_chars, unit_payload,
 };
 pub use machine::{MachineProfile, machine_path};
 pub use model::{Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus};
@@ -73,6 +74,7 @@ pub use models::{
 };
 pub use rescan::{RescanReport, rescan, scope_figures};
 pub use revision::Revision;
+pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{
     ChapterBoundary, STRUCTURE_SCHEMA_VERSION, StructureFile, apply as apply_structure,
     chapter_for_page, read_structure, structure_path, write_structure,

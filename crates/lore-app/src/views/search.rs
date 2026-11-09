@@ -482,9 +482,13 @@ fn hit_row(ui: &mut Ui, hit: &lore_core::SearchHit, selected: bool) -> bool {
                         .color(theme::TEXT),
                 );
                 ui.label(
-                    RichText::new(format!("p.{}", hit.pages))
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
+                    RichText::new(
+                        hit.source_location
+                            .format
+                            .citation_label(&hit.pages, hit.printed_pages.as_deref()),
+                    )
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     badge(ui, &kind_label(&hit.kind), fg, bg);
@@ -556,11 +560,11 @@ fn hit_context(
         });
     });
     ui.label(
-        RichText::new(format!(
-            "scan p.{} · printed p.{}",
-            hit.pages,
-            hit.printed_pages.as_deref().unwrap_or("?")
-        ))
+        RichText::new(
+            hit.source_location
+                .format
+                .citation_label(&hit.pages, hit.printed_pages.as_deref()),
+        )
         .size(theme::FONT_MICRO)
         .color(theme::TEXT_SOFT),
     );
@@ -596,9 +600,12 @@ fn hit_context(
             .join(format!("page-{page:04}.png"));
         if image_path.is_file() {
             egui::CollapsingHeader::new(
-                RichText::new(format!("Page image · scan {page}"))
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_SOFT),
+                RichText::new(format!(
+                    "Source image · {} {page}",
+                    hit.source_location.format.position_name()
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
             )
             .id_salt("hit-page-image")
             .show(ui, |ui| {
@@ -654,6 +661,8 @@ fn hit_context(
     let payload = json!({
         "book": hit.book_title,
         "book_slug": hit.book_slug,
+        "source_file": hit.source_file,
+        "source_location": hit.source_location,
         "chapter": hit.chapter,
         "section": hit.section,
         "pages": hit.pages,

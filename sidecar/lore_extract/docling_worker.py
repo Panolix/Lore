@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 # Labels that carry no useful body text for search or reading.
@@ -36,10 +40,10 @@ HEADING_LABELS = {"section_header", "title"}
 
 def docling_version() -> str:
     try:
-        import docling
-    except ImportError:  # pragma: no cover - exercised only without Docling
+        from importlib.metadata import version
+        return version("docling")
+    except Exception:  # pragma: no cover - exercised only without Docling
         return "unknown"
-    return str(getattr(docling, "__version__", "unknown"))
 
 
 def label_of(item) -> str:
@@ -67,7 +71,7 @@ def build_converter(args):
         TableFormerMode,
         TableStructureOptions,
     )
-    from docling.document_converter import DocumentConverter, PdfFormatOption
+    from docling.document_converter import DocumentConverter, PdfFormatOption, ImageFormatOption
 
     pipeline = PdfPipelineOptions()
     pipeline.accelerator_options = AcceleratorOptions(device=args.device)
@@ -75,6 +79,8 @@ def build_converter(args):
         mode=TableFormerMode(args.table_mode)
     )
     pipeline.do_ocr = args.ocr
+    pipeline.generate_page_images = bool(getattr(args,"render_pages",False))
+    pipeline.generate_picture_images = bool(getattr(args,"include_figures",False))
 
     if args.ocr and args.ocr_engine == "tesseract":
         from docling.datamodel.pipeline_options import TesseractCliOcrOptions
@@ -86,7 +92,8 @@ def build_converter(args):
         )
 
     return DocumentConverter(
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline)}
+        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX, InputFormat.IMAGE],
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline), InputFormat.IMAGE: ImageFormatOption(pipeline_options=pipeline)}
     )
 
 
@@ -147,6 +154,8 @@ def normalize(document) -> list[dict]:
 
 
 def convert(args) -> dict:
+    if args.pdf.suffix.lower() != ".pdf":
+        return convert_material(args)
     converter = build_converter(args)
     pages: list[dict] = []
     first, last = args.first_page, args.last_page
@@ -174,10 +183,142 @@ def convert(args) -> dict:
     }
 
 
+@contextmanager
+def heartbeat():
+    """Keep progress alive, with a hard bound so a hung worker cannot run forever."""
+    stop = threading.Event()
+    deadline = time.monotonic()+1800
+    def report():
+        while not stop.wait(15):
+            if time.monotonic() >= deadline:
+                print("Docling conversion exceeded the 30-minute worker limit",file=sys.stderr,flush=True)
+                os._exit(124)  # This is the owned conversion subprocess, never the GUI.
+            print("lore-progress 0 0",file=sys.stderr,flush=True)
+    thread = threading.Thread(target=report,daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def normalize_material(document, source_format: str) -> list[dict]:
+    """Retain unpaginated Word text; virtual section positions are NOT pages."""
+    pages = {}
+    if source_format != "docx":
+        for number, page in document.pages.items():
+            pages[int(number)] = {"page":int(number),"width":float(page.size.width),"height":float(page.size.height),"blocks":[],"source_refs":[]}
+    current = 1
+    for item, _level in document.iterate_items():
+        label = label_of(item)
+        if label in {"page_header","page_footer","marker","empty_value"}:
+            continue
+        prov = getattr(item,"prov",None) or []
+        text = text_of(item,document)
+        heading = label in HEADING_LABELS
+        if source_format == "docx":
+            if heading and pages.get(current,{}).get("blocks"):
+                current += 1
+            number = current
+        else:
+            number = int(prov[0].page_no) if prov else 1
+        page = pages.setdefault(number,{"page":number,"width":0.0,"height":0.0,"blocks":[],"source_refs":[]})
+        ref = str(getattr(item,"self_ref","") or "")
+        if ref: page["source_refs"].append(ref)
+        if label == "picture" or not text:
+            continue
+        coords = [0.0,0.0,0.0,0.0]
+        if prov and getattr(prov[0],"bbox",None) is not None:
+            box = prov[0].bbox.to_top_left_origin(page["height"])
+            coords = [float(box.l),float(box.t),float(box.r),float(box.b)]
+        page["blocks"].append({"text":text,"bbox":coords,"label":label,"heading":heading,
+            "level":max(1,min(int(getattr(item,"level",1) or 1),3)) if heading else 0,
+            "table":label=="table","source_ref":ref,
+            "source_provenance":[entry.model_dump(mode="json") for entry in prov if hasattr(entry,"model_dump")]})
+    if not pages:
+        pages[1] = {"page":1,"width":0.0,"height":0.0,"blocks":[],"source_refs":[]}
+    return [pages[number] for number in sorted(pages)]
+
+
+def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],int]:
+    out = args.material_out
+    if out is None: return [],0
+    out.mkdir(parents=True,exist_ok=True)
+    figures = []
+    if args.include_figures:
+        (out/"figures").mkdir(parents=True,exist_ok=True)
+        for picture in document.pictures:
+            if len(figures) >= args.max_figures:
+                raise ValueError("material exceeds the configured figure limit")
+            image = picture.get_image(document)
+            if image is None:
+                raise ValueError(f"Docling did not expose image data for {picture.self_ref}; original source is preserved")
+            ref = str(picture.self_ref)
+            number = next((page["page"] for page in pages if ref in page["source_refs"]),1)
+            sequence = sum(figure["page"]==number for figure in figures)+1
+            figure_id = f"p{number:04d}-f{sequence:02d}"
+            relative = f"figures/{figure_id}.png"
+            image.save(out/relative,format="PNG")
+            captions = picture.caption_text(document) if hasattr(picture,"caption_text") else ""
+            figures.append({"figure_id":figure_id,"page":number,"path":relative,"width":image.width,"height":image.height,
+                "caption":captions or None,"ai_generated":False,"reviewed":False,"source_ref":ref})
+    rendered = 0
+    if args.render_pages:
+        (out/"pages").mkdir(parents=True,exist_ok=True)
+        for number,page in document.pages.items():
+            image_ref = getattr(page,"image",None)
+            image = getattr(image_ref,"pil_image",None)
+            if image is not None:
+                image.save(out/"pages"/f"page-{int(number):04d}.png",format="PNG")
+                rendered += 1
+        if args.pdf.suffix.lower() in {".png",".jpg",".jpeg",".tif",".tiff",".bmp"} and not rendered:
+            from PIL import Image
+            with Image.open(args.pdf) as image:
+                if getattr(image,"n_frames",1) != 1: raise ValueError("multi-frame images are not supported; split them into separate files")
+                image.convert("RGB").save(out/"pages"/"page-0001.png",format="PNG")
+            rendered = 1
+    return figures,rendered
+
+
+def convert_material(args) -> dict:
+    suffix = args.pdf.suffix.lower()
+    source_format = {".docx":"docx",".pptx":"pptx"}.get(suffix,"image")
+    if source_format=="image":
+        from PIL import Image
+        with Image.open(args.pdf) as image:
+            if getattr(image,"n_frames",1)!=1: raise ValueError("multi-frame images are not supported; split them into separate files")
+    if source_format == "docx" and (args.first_page is not None or args.last_page is not None):
+        raise ValueError("Word has no stable physical pages; import the whole document and cite sections")
+    converter = build_converter(args)
+    options = {"max_num_pages":args.max_pages}
+    if args.first_page is not None or args.last_page is not None:
+        options["page_range"] = (args.first_page or 1,args.last_page or sys.maxsize)
+    with heartbeat():
+        result = converter.convert(args.pdf,**options)
+    if str(getattr(result.status,"value",result.status)) != "success":
+        raise ValueError(f"Docling did not complete the material conversion: {result.status}")
+    actual = getattr(result.input,"format",None)
+    if getattr(actual,"value",actual) != source_format:
+        raise ValueError("The file content does not match its declared source format; use the correct file extension")
+    pages = normalize_material(result.document,source_format)
+    if len(pages)>args.max_pages: raise ValueError("material exceeds the configured position limit")
+    figures,rendered = save_material_media(result.document,pages,args)
+    if args.material_out is not None:
+        # Preserve Docling's complete structure/table cells/media provenance,
+        # not only the simplified text blocks consumed by the current index.
+        from docling_core.types.doc import ImageRefMode
+        result.document.save_as_json(args.material_out/"docling.json",image_mode=ImageRefMode.EMBEDDED)
+    print(f"lore-progress {len(pages)} {len(pages)}",file=sys.stderr,flush=True)
+    return {"tool":f"docling {docling_version()}","source_format":source_format,
+        "location_kind":{"docx":"section","pptx":"slide","image":"image"}[source_format],
+        "pages":pages,"figures":figures,"rendered":rendered}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="lore_extract.docling_worker")
-    parser.add_argument("--pdf", required=True, type=Path)
-    parser.add_argument("--first-page", type=int, default=1)
+    parser.add_argument("--source", "--pdf", dest="pdf", required=True, type=Path)
+    parser.add_argument("--first-page", type=int, default=None)
     parser.add_argument("--last-page", type=int, default=None)
     parser.add_argument(
         "--device", default="auto", choices=["auto", "cpu", "cuda"]
@@ -201,10 +342,15 @@ def main(argv: list[str] | None = None) -> int:
         help="pages per conversion; smaller batches keep the progress feed alive",
     )
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--material-out",type=Path,default=None)
+    parser.add_argument("--render-pages",action="store_true")
+    parser.add_argument("--include-figures",action="store_true")
+    parser.add_argument("--max-pages",type=int,default=5000)
+    parser.add_argument("--max-figures",type=int,default=5000)
     args = parser.parse_args(argv)
 
     if not args.pdf.is_file():
-        print(f"PDF not found: {args.pdf}", file=sys.stderr)
+        print(f"Material not found: {args.pdf}", file=sys.stderr)
         return 2
 
     payload = convert(args)

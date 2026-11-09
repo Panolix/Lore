@@ -94,6 +94,13 @@ can use embeddings. A returned figure/page image path does not by itself ensure
 that every MCP client can view it. Testing actual source/media consumption is a
 required next workflow check, especially for map/diagram-dependent exercises.
 
+Office/image sources now appear in the same tools. Search/unit/exercise/page
+responses include `source_file` and typed `source_location`: `section` for DOCX,
+`slide` for PPTX, `image` for image files, and `page` for PDF. Legacy `pages` is
+a compatibility position field. Non-PDF unit citations do not assert scan/printed
+pages. `get_page` also returns empty-text image positions when an original preview
+exists. Use `FORMATS.md` rather than treating every numeric position as a PDF page.
+
 `get_page` accepts `book`, `page`, and `numbering`: `scan` (default) is the
 position in the file; `printed` looks up the label printed on the page using
 `meta.json` `page_labels`.

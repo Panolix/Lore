@@ -36,8 +36,9 @@ enum Command {
     /// Create a vault and remember it.
     Init { path: Option<PathBuf> },
 
-    /// Add a PDF to the vault, extract it, chunk and index it.
+    /// Add PDF, DOCX, PPTX or an image to the vault, extract, chunk and index it.
     Add {
+        #[arg(value_name = "FILE")]
         pdf: PathBuf,
         #[arg(long)]
         title: Option<String>,
@@ -62,10 +63,10 @@ enum Command {
         /// Docling device: auto, cpu or cuda.
         #[arg(long, value_name = "DEVICE")]
         device: Option<String>,
-        /// First PDF page to ingest (1-based).
+        /// First PDF page or PowerPoint slide (1-based); unavailable for Word.
         #[arg(long)]
         first_page: Option<u32>,
-        /// Last PDF page to ingest (1-based, inclusive).
+        /// Last PDF page or PowerPoint slide (inclusive); unavailable for Word.
         #[arg(long)]
         last_page: Option<u32>,
         /// Re-extract a finished book in place instead of returning it unchanged.
@@ -190,7 +191,7 @@ enum Command {
         /// Include stored vectors (model id travels with them).
         #[arg(long)]
         include_embeddings: bool,
-        /// Include the source PDF.
+        /// Include original source files (PDF, Office or image).
         #[arg(long)]
         include_source: bool,
         /// Write a harness snippet for opencode or Claude Desktop.
@@ -612,7 +613,9 @@ async fn real_main() -> CliResult {
             println!("  tags    {}", book.tags.join(", "));
             println!("  slug    {}", book.slug);
             println!("  status  {}", book.status);
-            println!("  pages   {}", book.page_count);
+            let format =
+                lore_core::SourceFormat::from_path(std::path::Path::new(&book.source_file))?;
+            println!("  {:<7} {}", format.position_plural(), book.page_count);
             println!("  chunks  {chunks}");
             println!("  figures {figures}");
             println!("  folder  {}", vault.book_dir(&book.slug).display());
@@ -762,10 +765,10 @@ async fn real_main() -> CliResult {
                     .as_deref()
                     .or(hit.chapter.as_deref())
                     .unwrap_or("(untitled section)");
-                let page_label = match &hit.printed_pages {
-                    Some(printed) => format!("p.{printed} (scan {})", hit.pages),
-                    None => format!("p.{}", hit.pages),
-                };
+                let page_label = hit
+                    .source_location
+                    .format
+                    .citation_label(&hit.pages, hit.printed_pages.as_deref());
                 println!(
                     "{:>2}. {:.2}  {} · {} · {}{}",
                     index + 1,
@@ -792,25 +795,8 @@ async fn real_main() -> CliResult {
                 return Err(format!("no unit '{chunk_id}'").into());
             };
             if json {
-                let payload = serde_json::json!({
-                    "chunk_id": chunk.chunk_id,
-                    "chapter": chunk.chapter,
-                    "section": chunk.section,
-                    "pages": chunk.pages,
-                    "printed_pages": chunk.printed_pages,
-                    "kind": chunk.kind,
-                    "exercise_label": chunk.exercise_label,
-                    "solution_unit_id": chunk.solution_unit_id,
-                    "tokens": chunk.tokens,
-                    "text": chunk.text,
-                    "verbatim": true,
-                    "citation": {
-                        "scan_pages": chunk.pages,
-                        "printed_pages": chunk.printed_pages,
-                        "exercise_label": chunk.exercise_label,
-                        "chunk_id": chunk.chunk_id,
-                    }
-                });
+                let payload = lore_core::unit_payload(&store, &chunk_id, 60_000)?
+                    .ok_or("unit no longer exists")?;
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
@@ -851,8 +837,11 @@ async fn real_main() -> CliResult {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "{} · scan {} · printed {}",
+                    "{} · {} {} · printed {}",
                     book,
+                    payload["source_location"]["kind"]
+                        .as_str()
+                        .unwrap_or("position"),
                     scan_page,
                     payload
                         .get("printed_page")
@@ -2714,11 +2703,11 @@ fn report(event: PipelineEvent) {
         PipelineEvent::StageFinished { message, .. } => eprintln!("  {message}"),
         PipelineEvent::Extract { event, .. } => match event {
             ExtractEvent::Start { pages, tool, .. } => {
-                eprintln!("  {pages} pages · {}", tool.unwrap_or_default())
+                eprintln!("  {pages} source positions · {}", tool.unwrap_or_default())
             }
             ExtractEvent::Progress { page, total } => {
                 if page % 25 == 0 || page == total {
-                    eprint!("\r  {page}/{total} pages");
+                    eprint!("\r  {page}/{total} source positions");
                 }
             }
             ExtractEvent::Warn { page, message, .. } => {

@@ -1,0 +1,77 @@
+"""Native-format contracts with fakes; normal CI needs no Docling/GPU/PDFs."""
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from lore_extract import docling_backend, docling_worker
+from lore_extract.main import build_parser, cmd_extract
+
+
+class MaterialTests(unittest.TestCase):
+    def test_word_without_page_provenance_retains_text_and_section_refs(self):
+        items = [SimpleNamespace(label="title",text="Passive voice",self_ref="#/texts/0",prov=[]),
+            SimpleNamespace(label="text",text="Rewrite the sentences in the passive.",self_ref="#/texts/1",prov=[]),
+            SimpleNamespace(label="section_header",text="Solutions",self_ref="#/texts/2",prov=[]),
+            SimpleNamespace(label="text",text="The letter is written by Anna.",self_ref="#/texts/3",prov=[])]
+        document = SimpleNamespace(pages={},iterate_items=lambda:((item,0) for item in items))
+        pages = docling_worker.normalize_material(document,"docx")
+        self.assertEqual([page["page"] for page in pages],[1,2])
+        self.assertEqual(pages[0]["blocks"][1]["text"],items[1].text)
+        self.assertIn("#/texts/3",pages[1]["source_refs"])
+        self.assertEqual(pages[0]["blocks"][0]["level"],1)
+
+    def test_presentation_keeps_empty_slides_and_real_slide_numbers(self):
+        document = SimpleNamespace(pages={2:SimpleNamespace(size=SimpleNamespace(width=960,height=540)),3:SimpleNamespace(size=SimpleNamespace(width=960,height=540))},iterate_items=lambda:iter([]))
+        pages = docling_worker.normalize_material(document,"pptx")
+        self.assertEqual([page["page"] for page in pages],[2,3])
+
+    def test_parser_keeps_legacy_pdf_flag_and_new_source_flag(self):
+        for flag in ["--pdf","--source"]:
+            args = build_parser().parse_args(["extract",flag,"book.pdf","--out","out"])
+            self.assertEqual(args.source,"book.pdf")
+
+    def test_missing_docling_fails_without_using_pymupdf_or_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/"worksheet.docx"
+            source.write_bytes(b"placeholder: must not be parsed")
+            out = Path(folder)/"out"
+            args = build_parser().parse_args(["extract","--source",str(source),"--out",str(out)])
+            with mock.patch.object(docling_backend,"available",return_value=False), mock.patch("lore_extract.main.load_pymupdf") as pdf,contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cmd_extract(args),3)
+                pdf.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_common_writer_preserves_native_locations_and_does_not_use_pdf_tools(self):
+        for suffix,kind in [("docx","section"),("pptx","slide"),("png","image")]:
+            with self.subTest(suffix=suffix),tempfile.TemporaryDirectory() as folder:
+                source = Path(folder)/f"source.{suffix}"
+                source.write_bytes(b"synthetic source")
+                out = Path(folder)/"out"
+                args = build_parser().parse_args(["extract","--source",str(source),"--out",str(out),"--no-figures"])
+                payload = {"tool":"fake Docling","source_format":suffix if suffix!="png" else "image","location_kind":kind,"figures":[],"rendered":0,
+                    "pages":[{"page":1,"width":0.0,"height":0.0,"source_refs":["#/texts/0"],"blocks":[{"text":"Rewrite these original sentences in the passive voice.","bbox":[0,0,0,0],"table":False,"heading":False,"level":0,"source_ref":"#/texts/0"}]}]}
+                with mock.patch.object(docling_backend,"available",return_value=True),mock.patch.object(docling_backend,"version",return_value="test"),mock.patch.object(docling_backend,"collect",return_value=payload),mock.patch("lore_extract.main.load_pymupdf") as pdf,contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cmd_extract(args),0)
+                    pdf.assert_not_called()
+                meta = json.loads((out/"meta.json").read_text(encoding="utf-8"))
+                self.assertEqual(meta["location_kind"],kind)
+                self.assertIsNone(meta["page_labels"][0]["printed_page"])
+                record = json.loads((out/"blocks.jsonl").read_text(encoding="utf-8").strip())
+                self.assertEqual(record["source_ref"],"#/texts/0")
+                self.assertEqual(record["source_location"]["kind"],kind)
+                self.assertEqual(json.loads((out/"figures.json").read_text()),[])
+
+    def test_rejects_word_page_ranges_before_loading_models(self):
+        args = SimpleNamespace(pdf=Path("word.docx"),first_page=1,last_page=2)
+        with mock.patch.object(docling_worker,"build_converter") as converter:
+            with self.assertRaisesRegex(ValueError,"stable physical pages"):
+                docling_worker.convert_material(args)
+            converter.assert_not_called()
+
+
+if __name__=="__main__": unittest.main()

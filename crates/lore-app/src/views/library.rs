@@ -176,7 +176,7 @@ impl LoreApp {
             ui.add_space(theme::SPACE_SM);
             ui.label(
                 RichText::new(
-                    "Drop PDFs anywhere in this window, or add one file. Lore extracts text, \
+                    "Drop PDF, Word, PowerPoint or image files here, or add one file. Lore extracts text, \
                      figures and headings locally — nothing leaves the machine.",
                 )
                 .size(theme::FONT_SMALL)

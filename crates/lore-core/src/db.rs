@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS books (
     material_type TEXT NOT NULL DEFAULT 'book',
     tags          TEXT NOT NULL DEFAULT '[]',
     extractor     TEXT,
+    source_file   TEXT NOT NULL DEFAULT 'source.pdf',
     source_sha256 TEXT NOT NULL,
     page_count    INTEGER NOT NULL DEFAULT 0,
     char_count    INTEGER NOT NULL DEFAULT 0,
@@ -196,6 +197,8 @@ pub struct SearchHit {
     pub text: String,
     pub snippet: String,
     pub score: f64,
+    pub source_file: String,
+    pub source_location: crate::SourceLocation,
 }
 
 /// Worst retained candidate first, so dense search uses O(candidate limit)
@@ -227,7 +230,8 @@ impl Ord for SemanticHit {
 
 const EMBEDDINGS_QUERY: &str = r#"
     SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
-           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector
+           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector,
+           {source_file} AS source_file
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id
         AND (e.text_hash = '' OR e.text_hash = c.text_hash)
@@ -243,6 +247,7 @@ pub struct Store {
     conn: Connection,
     fts: bool,
     book_extractor: bool,
+    book_source_file: bool,
 }
 
 impl Store {
@@ -256,6 +261,7 @@ impl Store {
             conn,
             fts: false,
             book_extractor: false,
+            book_source_file: false,
         };
         store.migrate()?;
         Ok(store)
@@ -266,6 +272,7 @@ impl Store {
             conn: Connection::open_in_memory()?,
             fts: false,
             book_extractor: false,
+            book_source_file: false,
         };
         store.migrate()?;
         Ok(store)
@@ -288,10 +295,14 @@ impl Store {
             .unwrap_or(false);
         // An older cache must stay usable over read-only MCP without migration.
         let book_extractor = conn.prepare("SELECT extractor FROM books LIMIT 0").is_ok();
+        let book_source_file = conn
+            .prepare("SELECT source_file FROM books LIMIT 0")
+            .is_ok();
         Ok(Self {
             conn,
             fts,
             book_extractor,
+            book_source_file,
         })
     }
 
@@ -333,6 +344,13 @@ impl Store {
                 .execute("ALTER TABLE books ADD COLUMN extractor TEXT", [])?;
         }
         self.book_extractor = true;
+        if !book_columns.iter().any(|column| column == "source_file") {
+            self.conn.execute(
+                "ALTER TABLE books ADD COLUMN source_file TEXT NOT NULL DEFAULT 'source.pdf'",
+                [],
+            )?;
+        }
+        self.book_source_file = true;
 
         // Content-addressed unit ids and embedding freshness hashes were added
         // after the first vaults.
@@ -384,6 +402,12 @@ impl Store {
     // ---------------------------------------------------------------- books
 
     pub fn upsert_book(&self, book: &Book) -> Result<i64> {
+        crate::source_path(Path::new("."), &book.source_file)?;
+        let source_file = if book.source_file.is_empty() {
+            "source.pdf"
+        } else {
+            &book.source_file
+        };
         let stamp = now();
         let tags = serde_json::to_string(&book.tags).unwrap_or_else(|_| "[]".to_string());
         let id = self.conn.query_row(
@@ -391,8 +415,8 @@ impl Store {
             INSERT INTO books
                 (slug, title, author, subject, grade, language, source_sha256,
                  page_count, char_count, status, added_at, updated_at,
-                 material_type, tags, extractor)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                  material_type, tags, extractor, source_file)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             ON CONFLICT(slug) DO UPDATE SET
                 title         = excluded.title,
                 author        = excluded.author,
@@ -403,6 +427,7 @@ impl Store {
                 material_type = excluded.material_type,
                 tags          = excluded.tags,
                 extractor     = excluded.extractor,
+                source_file   = excluded.source_file,
                 updated_at    = excluded.updated_at
             RETURNING id
             "#,
@@ -422,6 +447,7 @@ impl Store {
                 book.material_type,
                 tags,
                 book.extractor.map(Extractor::as_str),
+                source_file,
             ],
             |row| row.get::<_, i64>(0),
         )?;
@@ -469,7 +495,18 @@ impl Store {
         } else {
             "NULL"
         };
-        format!("{BOOK_COLS}, {extractor} AS extractor")
+        format!(
+            "{BOOK_COLS}, {extractor} AS extractor, {} AS source_file",
+            self.source_column()
+        )
+    }
+
+    fn source_column(&self) -> &'static str {
+        if self.book_source_file {
+            "b.source_file"
+        } else {
+            "'source.pdf'"
+        }
     }
 
     pub fn set_book_extractor(&self, id: i64, extractor: Option<Extractor>) -> Result<()> {
@@ -1045,7 +1082,8 @@ impl Store {
         model: &str,
         filters: &SearchFilters,
     ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
-        let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
+        let sql = EMBEDDINGS_QUERY.replace("{source_file}", self.source_column());
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(
             params![
@@ -1073,7 +1111,8 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
+        let sql = EMBEDDINGS_QUERY.replace("{source_file}", self.source_column());
+        let mut stmt = self.conn.prepare(&sql)?;
         let mut rows = stmt.query(params![
             model,
             filters.book_id,
@@ -1339,12 +1378,13 @@ impl Store {
             return Ok(Vec::new());
         }
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    snippet(chunks_fts, 5, '«', '»', ' … ', 22) AS snip,
-                   bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score
+                    bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score,
+                    {} AS source_file
             FROM chunks_fts
             JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
             JOIN books b ON b.id = c.book_id
@@ -1355,7 +1395,8 @@ impl Store {
             ORDER BY score
             LIMIT ?4
             "#,
-        )?;
+            self.source_column(),
+        ))?;
 
         let rows = stmt.query_map(
             params![
@@ -1378,12 +1419,13 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let pattern = format!("%{}%", query.to_lowercase());
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    substr(c.text, 1, 220) AS snip,
-                   0.0 AS score
+                    0.0 AS score,
+                    {} AS source_file
             FROM chunks c
             JOIN books b ON b.id = c.book_id
             WHERE lower(c.text) LIKE ?1
@@ -1392,7 +1434,8 @@ impl Store {
               AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
             LIMIT ?4
             "#,
-        )?;
+            self.source_column(),
+        ))?;
 
         let rows = stmt.query_map(
             params![
@@ -1421,6 +1464,8 @@ fn fts_query(query: &str) -> String {
 }
 
 fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    let source_file: String = row.get(12)?;
+    let format = source_format_from_row(&source_file, 12)?;
     let text: String = row.get(10)?;
     let snippet = text.chars().take(220).collect();
     Ok(SearchHit {
@@ -1432,15 +1477,26 @@ fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         section: row.get(5)?,
         pages: row.get(6)?,
         kind: row.get(7)?,
-        printed_pages: row.get(8)?,
+        printed_pages: if format == crate::SourceFormat::Pdf {
+            row.get(8)?
+        } else {
+            None
+        },
         exercise_label: row.get(9)?,
         text,
         snippet,
         score: 0.0,
+        source_file,
+        source_location: format.location(
+            &row.get::<_, String>(6)?,
+            row.get::<_, Option<String>>(8)?.as_deref(),
+        ),
     })
 }
 
 fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    let source_file: String = row.get(13)?;
+    let format = source_format_from_row(&source_file, 13)?;
     let score: f64 = row.get(12)?;
     Ok(SearchHit {
         chunk_id: row.get(0)?,
@@ -1451,11 +1507,30 @@ fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         section: row.get(5)?,
         pages: row.get(6)?,
         kind: row.get(7)?,
-        printed_pages: row.get(8)?,
+        printed_pages: if format == crate::SourceFormat::Pdf {
+            row.get(8)?
+        } else {
+            None
+        },
         exercise_label: row.get(9)?,
         text: row.get(10)?,
         snippet: row.get(11)?,
         score: -score,
+        source_file,
+        source_location: format.location(
+            &row.get::<_, String>(6)?,
+            row.get::<_, Option<String>>(8)?.as_deref(),
+        ),
+    })
+}
+
+fn source_format_from_row(name: &str, index: usize) -> rusqlite::Result<crate::SourceFormat> {
+    crate::SourceFormat::from_path(Path::new(name)).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
     })
 }
 
@@ -1502,6 +1577,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         grade: row.get::<_, Option<i64>>(5)?.map(|g| g as u8),
         language: row.get(6)?,
         source_sha256: row.get(7)?,
+        source_file: row.get(18)?,
         page_count: row.get::<_, i64>(8)? as u32,
         char_count: row.get::<_, i64>(9)? as u64,
         status: row.get::<_, String>(10)?.parse().unwrap_or_default(),
@@ -1528,6 +1604,37 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_file_survives_metadata_edits_and_searches_with_typed_citations() {
+        let store = Store::open_in_memory().unwrap();
+        let mut book = sample();
+        book.source_file = "source.pptx".into();
+        let id = store.upsert_book(&book).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[chunk(
+                    "slide-exercise",
+                    "Rewrite sentences in the passive",
+                    "exercise",
+                )],
+            )
+            .unwrap();
+        store
+            .update_book_meta(id, "Slides", "English", Some(7), "en", "presentation", &[])
+            .unwrap();
+        assert_eq!(
+            store.get_book(id).unwrap().unwrap().source_file,
+            "source.pptx"
+        );
+        let hit = store
+            .search("passive", &SearchFilters::default(), 1)
+            .unwrap()
+            .remove(0);
+        assert_eq!(hit.source_location.kind, "slide");
+        assert!(hit.source_location.printed_pages.is_none());
+    }
 
     fn sample() -> Book {
         Book::new(
@@ -1611,8 +1718,11 @@ mod tests {
                 .as_nanos(),
         ));
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&SCHEMA.replace("    extractor     TEXT,\n", ""))
-            .unwrap();
+        conn.execute_batch(&SCHEMA.replace("    extractor     TEXT,\n", "").replace(
+            "    source_file   TEXT NOT NULL DEFAULT 'source.pdf',\n",
+            "",
+        ))
+        .unwrap();
         conn.execute(
             "INSERT INTO books (slug, title, source_sha256, added_at, updated_at) VALUES ('old', 'Old', 'sha', 'then', 'then')",
             [],
@@ -1621,6 +1731,8 @@ mod tests {
 
         let read_only = Store::open_read_only(&path).unwrap();
         assert!(!read_only.book_extractor);
+        assert!(!read_only.book_source_file);
+        assert_eq!(read_only.list_books().unwrap()[0].source_file, "source.pdf");
         assert_eq!(read_only.list_books().unwrap()[0].extractor, None);
         assert_eq!(read_only.find_by_slug("old").unwrap().unwrap().title, "Old");
         drop(read_only);

@@ -13,9 +13,12 @@ Old phase checklists are archived in `history/` rather than mixed with current w
 - [x] Curriculum/node material filters and taxonomy lookup in GUI/CLI/MCP.
 - [x] GUI subject/grade/type filters for a mixed teaching library, intersected
       with curriculum membership before keyword/dense ranking and limits.
-- [ ] DOCX, PPTX and standalone image ingestion through Docling and Lore's common contract.
+- [x] Native DOCX, PPTX and single-image ingestion through Docling, including
+      source preservation, typed citations, GUI picker/drop and native sample checks.
 - [ ] Preserve and expose original tables, graphics/maps and their source provenance
       across every supported format. Test agent access to actual media, not only a path string.
+      Original raster pictures/native table data are preserved now; exercise-to-media
+      links, actual media tool responses and vector/whole-slide rendering remain.
 - [ ] Validate complete numbered exercises, multi-page continuations, necessary
       instructions/table/image context, and exercise/solution relationships.
 - [ ] Private multi-material lesson set: English grade 7 passive-voice exercises,
@@ -42,6 +45,7 @@ The current full-book section-label score is a baseline, not proof of this full 
 - [x] Persistent diagnostics/panic records, OS-random keys, scale-save de-noising,
       selected-model vector validation and CI audit check permissions.
 - [ ] Native-window smoke for the new loading/confirmation/recovery/image paths.
+      Office/image Sections/Slides/Image reader smoke passed; broader controls remain.
 - [ ] Move remaining Review writes/bulk actions and Settings rescan off-thread.
 - [ ] Stronger interrupted-import/proposal recovery UI and cross-process catalog coordination.
       Current import is not crash-atomic; cache rebuild may be needed after rollback.

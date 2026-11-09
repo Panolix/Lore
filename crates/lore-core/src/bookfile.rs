@@ -111,7 +111,7 @@ impl BookFile {
             tags: book.tags.clone(),
             extractor: book.extractor,
             source_sha256: book.source_sha256.clone(),
-            source_file: "source.pdf".to_string(),
+            source_file: book.source_file.clone(),
             page_count: book.page_count,
             char_count: book.char_count,
             status: book.status.as_str().to_string(),
@@ -142,6 +142,11 @@ impl BookFile {
         };
         book.tags = self.tags.clone();
         book.extractor = self.extractor;
+        book.source_file = if self.source_file.is_empty() {
+            "source.pdf".into()
+        } else {
+            self.source_file.clone()
+        };
         book.page_count = self.page_count;
         book.char_count = self.char_count;
         book.status = self.status.parse().unwrap_or(BookStatus::Extracted);
@@ -163,7 +168,9 @@ pub fn read_book_file(book_dir: &Path) -> Result<Option<BookFile>> {
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(Some(serde_json::from_str(&text)?))
+    let file: BookFile = serde_json::from_str(&text)?;
+    crate::source_path(book_dir, &file.source_file)?;
+    Ok(Some(file))
 }
 
 pub fn write_book_file(book_dir: &Path, book: &Book, pipeline_version: &str) -> Result<()> {
@@ -264,6 +271,21 @@ mod tests {
         assert_eq!(back.to_book().extractor, book.extractor);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn office_source_survives_book_file_roundtrips_and_metadata_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = Book::new("sheet", "Sheet", None, "English", Some(7), "en", "sha");
+        book.source_file = "source.docx".into();
+        write_book_file(dir.path(), &book, "test").unwrap();
+        let mut loaded = read_book_file(dir.path()).unwrap().unwrap().to_book();
+        loaded.title = "Renamed".into();
+        write_book_file(dir.path(), &loaded, "test").unwrap();
+        assert_eq!(
+            read_book_file(dir.path()).unwrap().unwrap().source_file,
+            "source.docx"
+        );
     }
 
     #[test]

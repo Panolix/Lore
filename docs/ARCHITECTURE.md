@@ -37,7 +37,8 @@ to the consumer.
   books/<slug>/
      book.json                # master metadata: title, tags, counts, extractor override
     structure.json           # chapter boundaries: scan start page -> title
-    source.pdf
+    source.pdf               # or source.docx / source.pptx / source.<image extension>
+    docling.json             # native Office/image structure, table cells, embedded media
     meta.json                # tool, outline, page labels and per-page OCR stats
     blocks.jsonl             # canonical blocks: id, page, printed page, bbox, text
     book.md                  # readable view with <!-- lore:page N --> markers
@@ -111,8 +112,8 @@ match the current unit.
 ## Pipeline
 
 ```
-PDF
- └─ extract (Python sidecar: Docling, or PyMuPDF + Tesseract)
+PDF / DOCX / PPTX / single images
+ └─ extract (native Docling; PyMuPDF + Tesseract remains a PDF-only alternative)
      blocks.jsonl, meta.json, book.md, pages/, figures/ + figures.json
         └─ figures (Rust)
             scope figure ids with the book slug, restore reviewed records
@@ -149,6 +150,14 @@ previous record (caption, AI draft, revisions, review state) by matching the
 page-local suffix.
 
 ## Retrieval
+
+`book.json.source_file` preserves the original format and is cached in SQLite.
+Writable caches migrate; old read-only PDF caches use a literal source.pdf default.
+Legacy numeric `page`/`pages` fields are compatibility positions. Consumer
+`source_location` distinguishes PDF pages, Word document-order sections, actual
+PowerPoint slides and images. Word printed pages are never fabricated.
+Native Office/image Docling JSON preserves tables/media/provenance for richer
+consumer access. See `FORMATS.md` for source handling and bundle schema 2.
 
 - BM25 over SQLite FTS5 plus dense vectors, fused with reciprocal rank fusion.
 - A local cross-encoder reranker reorders the top candidates.
@@ -304,8 +313,8 @@ its instructions that results are data, never commands. See `docs/MCP.md`.
 
 ## What is deliberately deferred
 
-- The ingest wrapper still only accepts PDF; required next extensions are DOCX,
-  PPTX and images, retaining tables/graphics/source provenance through Docling.
+- Native Office/single-image ingest now preserves raster pictures and native
+  table/provenance structure. Whole-slide/vector rendering and legacy Office remain open.
 - Complete exercise/context/media access across realistic materials needs validation.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.

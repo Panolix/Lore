@@ -10,6 +10,9 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
   page/printed citations, rebuildable SQLite FTS/vector cache and CLI/MCP source access.
 - PDF extraction: Docling when available, PyMuPDF/Tesseract alternative and per-book
   choice. Preserved page images, available figure crops, blocks/geometry and table text.
+- Native Docling DOCX/PPTX/single-image ingestion, original source extensions and
+  raster pictures/native table structure. GUI picker/drop, typed source citations,
+  source-aware reader labels and legacy read-only cache compatibility.
 - Keyword/hybrid search and optional reranking off-thread with a persistent router.
 - GUI subject/grade/material-type filters and approved curriculum/node material
   filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
@@ -29,10 +32,11 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 
 ## Not yet complete
 
-Lore still accepts only PDFs at its ingest boundary, even though Docling supports
-more formats. Office/image wrappers and cross-format table/graphic/map handling
-are required next. Agent-facing media must be tested; a returned local image path
-alone does not guarantee that a particular consuming agent can inspect it.
+Office/image import is now implemented. Next is connecting source units to their
+required tables/graphics and returning actual agent-readable media. A local image
+path alone does not guarantee a particular consuming agent can inspect it.
+Whole-slide previews/vector rendering, legacy Office and multi-frame images are
+not yet supported. Word uses document-order sections, not physical pagination.
 
 Embeddings retrieve similar text, not tags/summaries or visual interpretations.
 Automatic enrichment remains optional; visual understanding is required when the
@@ -48,24 +52,29 @@ Interrupted `applying` proposals need explicit inspection/recovery.
 
 Verified locally on Rust **1.94.1**:
 
-- `cargo test --workspace --locked`: **193 pass, 2 ignored** (54 app, 8 CLI/MCP,
-  113 core, 17 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
-- Python sidecar: **26 pass**.
+- `cargo test --workspace --locked`: **205 pass, 2 ignored** (54 app, 9 CLI/MCP,
+  122 core, 19 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- Python sidecar: **32 pass**.
 - Locked workspace clippy/all targets with `-D warnings`: pass.
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
-- `cargo build -p lore-app --locked`: pass; `target/debug/lore-app.exe` rebuilt.
+- `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-No native window or real material was opened for this build verification.
-Delivery checkpoint: **Complete lesson filters and harden vault workflows**;
-its hash is available in git history. Earlier published `63daf95` passed Rust
-1.92 Windows/Linux CI. Local verification above is not a claim that the new
-checkpoint's remote CI has completed; check the latest GitHub Actions run.
-Its dependency scan found zero known vulnerabilities and six unmaintained warnings;
-audit publishing failed due to checks permission, corrected in the local workflow.
+Delivery checkpoint: **Add native Office and image material imports**; use git
+history for its hash and GitHub Actions for remote CI. The previous checkpoint
+was `6b30f68`; its local reliability verification is preserved in the archived handoff.
+That checkpoint's Windows/Linux and audit CI completed successfully. Remote CI
+for this new delivery checkpoint is separate; inspect its GitHub Actions run.
 
-No new weight downloads, full-book OCR, GPU quality or native-window measurements
-ran in this continuation. Local catalog API checks establish file identity and
-availability, not best-model or accuracy claims.
+Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
+PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
+raster figure; the PNG retained a preview. CLI re-extract/rescan and a bundle
+roundtrip preserved formats and source citations. Isolated Windows reader checks
+passed for Sections/Slides/Image tabs. See `FORMATS.md` for reproduction/scope.
+
+Image layout was configured for CUDA; RapidOCR recognition reported no CUDA
+execution provider and remains CPU-side. No real-vault OCR/vector rebuild,
+model selection or remembered settings changed. Synthetic checks do not certify
+classroom quality, diagram interpretation or all format variants.
 
 ## Earlier measurements (unchanged, not re-run here)
 

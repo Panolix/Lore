@@ -17,7 +17,7 @@ use crate::error::{CoreError, Result};
 use crate::model::now;
 use crate::vault::{Vault, read_figures, read_summaries, sha256_file};
 
-pub const BUNDLE_SCHEMA_VERSION: u32 = 1;
+pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -101,9 +101,10 @@ struct UnitRecord {
 
 #[derive(Debug, Clone, Serialize)]
 struct Citation {
-    scan_pages: String,
+    scan_pages: Option<String>,
     printed_pages: Option<String>,
     chunk_id: String,
+    source_location: crate::SourceLocation,
 }
 
 pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<ExportReport> {
@@ -184,12 +185,22 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             copy_dir(&book_dir.join("pages"), &out_dir.join("pages"))?;
         }
         if options.include_source {
+            let source = crate::source_path(&book_dir, &book_file.source_file)?;
             copy_if(
-                &book_dir.join("source.pdf"),
-                &out_dir.join("source.pdf"),
+                &source,
+                &out_dir.join(
+                    source
+                        .file_name()
+                        .ok_or_else(|| CoreError::msg("invalid source filename"))?,
+                ),
                 true,
             )?;
         }
+        copy_docling_json(
+            &book_dir.join("docling.json"),
+            &out_dir.join("docling.json"),
+            options.include_images,
+        )?;
 
         let chunks = store.chunks(book.id)?;
         let units_path = out_dir.join("units.jsonl");
@@ -245,7 +256,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
         excluded.push("page images and figure crops".to_string());
     }
     if !options.include_source {
-        excluded.push("source PDF".to_string());
+        excluded.push("original source files".to_string());
     }
     if !options.include_embeddings {
         excluded.push("embeddings".to_string());
@@ -326,12 +337,22 @@ fn unit_record(vault: &Vault, book: &crate::model::Book, chunk: &Chunk) -> UnitR
         solution_unit_id: chunk.solution_unit_id.clone(),
         pipeline_version: chunk.pipeline_version.clone(),
         citation: Citation {
-            scan_pages: chunk.pages.clone(),
+            scan_pages: if crate::SourceFormat::from_path(Path::new(&book.source_file))
+                .unwrap_or_default()
+                == crate::SourceFormat::Pdf
+            {
+                Some(chunk.pages.clone())
+            } else {
+                None
+            },
             printed_pages: chunk
                 .printed_pages
                 .clone()
                 .or_else(|| printed_range(vault, &book.slug, &chunk.pages)),
             chunk_id: chunk.chunk_id.clone(),
+            source_location: crate::SourceFormat::from_path(Path::new(&book.source_file))
+                .unwrap_or_default()
+                .location(&chunk.pages, chunk.printed_pages.as_deref()),
         },
         tags: book.tags.clone(),
     }
@@ -412,6 +433,40 @@ fn copy_if(source: &Path, destination: &Path, condition: bool) -> Result<()> {
     }
     std::fs::copy(source, destination)?;
     Ok(())
+}
+
+fn copy_docling_json(source: &Path, destination: &Path, images: bool) -> Result<()> {
+    if !source.is_file() {
+        return Ok(());
+    }
+    if images {
+        std::fs::copy(source, destination)?;
+        return Ok(());
+    }
+    // Native Docling JSON embeds image bytes by default. Honor the bundle's
+    // image exclusion while retaining text, table cells, refs and provenance.
+    let mut document: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(source)?)?;
+    strip_docling_images(&mut document);
+    crate::fsutil::write_json_atomic(destination, &document)
+}
+
+fn strip_docling_images(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.contains_key("image") {
+                object.insert("image".into(), serde_json::Value::Null);
+            }
+            for child in object.values_mut() {
+                strip_docling_images(child);
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for child in array {
+                strip_docling_images(child);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
@@ -559,7 +614,7 @@ pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Resul
         ))
     })?;
     let manifest: Manifest = serde_json::from_str(&text)?;
-    if manifest.schema_version != BUNDLE_SCHEMA_VERSION
+    if !(1..=BUNDLE_SCHEMA_VERSION).contains(&manifest.schema_version)
         || manifest.bundle_type != "lore-vault-bundle"
     {
         return Err(CoreError::msg(format!(
@@ -822,7 +877,13 @@ fn units_to_chunks(units: &Path, chunks: &Path) -> Result<()> {
                 .map(str::to_string),
             pages: value
                 .get("citation")
-                .and_then(|value| value.get("scan_pages"))
+                .and_then(|citation| {
+                    citation
+                        .get("source_location")
+                        .and_then(|location| location.get("positions"))
+                        .filter(|value| value.is_string())
+                        .or_else(|| citation.get("scan_pages"))
+                })
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string(),
@@ -935,6 +996,80 @@ mod tests {
     use crate::db::FigureRow;
     use crate::model::BookStatus;
     use crate::summaries::SummaryRow;
+
+    #[test]
+    fn office_bundle_keeps_original_format_positions_and_honors_image_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = sample_book();
+        book.source_file = "source.docx".into();
+        let id = store.upsert_book(&book).unwrap();
+        let chunk = Chunk {
+            chunk_id: "word-exercise".into(),
+            chapter: Some("Passive voice".into()),
+            section: Some("Exercise 1".into()),
+            pages: "2".into(),
+            kind: "exercise".into(),
+            tokens: 30,
+            text: "Rewrite the original sentence in the passive voice.".into(),
+            text_hash: crate::content_hash("Rewrite the original sentence in the passive voice."),
+            printed_pages: None,
+            exercise_label: Some("1".into()),
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+        };
+        store.replace_chunks(id, &[chunk]).unwrap();
+        write_book_file(
+            &vault.book_dir("math6"),
+            &store.get_book(id).unwrap().unwrap(),
+            "test",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.book_dir("math6").join("source.docx"),
+            b"original Office bytes",
+        )
+        .unwrap();
+        crate::write_json_atomic(&vault.book_dir("math6").join("docling.json"),&serde_json::json!({"pictures":[{"self_ref":"#/pictures/0","image":{"uri":"data:image/png;base64,AA=="}}],"tables":[{"data":{"cells":["Active","Passive"]}}]})).unwrap();
+        let mut options = ExportOptions::new(dir.path().join("bundle"));
+        options.include_source = true;
+        export(&vault, &store, &options).unwrap();
+        let exported = options.out.join("books/math6");
+        assert!(exported.join("source.docx").is_file());
+        assert!(!exported.join("source.pdf").exists());
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(exported.join("docling.json")).unwrap())
+                .unwrap();
+        assert!(document["pictures"][0]["image"].is_null());
+        assert_eq!(document["tables"][0]["data"]["cells"][1], "Passive");
+        let units: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(exported.join("units.jsonl"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert!(units["citation"]["scan_pages"].is_null());
+        assert_eq!(units["citation"]["source_location"]["kind"], "section");
+        let vault2 = Vault::open(dir.path().join("imported")).unwrap();
+        let store2 = Store::open(vault2.db_path()).unwrap();
+        import(&options.out, &vault2, &store2, false).unwrap();
+        let imported = store2.find_by_slug("math6").unwrap().unwrap();
+        assert_eq!(imported.source_file, "source.docx");
+        assert_eq!(store2.chunks(imported.id).unwrap()[0].pages, "2");
+        assert_eq!(
+            std::fs::read(vault2.book_dir("math6").join("source.docx")).unwrap(),
+            b"original Office bytes"
+        );
+        options.out = dir.path().join("with-images");
+        options.include_images = true;
+        export(&vault, &store, &options).unwrap();
+        assert!(
+            std::fs::read_to_string(options.out.join("books/math6/docling.json"))
+                .unwrap()
+                .contains("data:image/png")
+        );
+    }
 
     fn sample_book() -> crate::model::Book {
         let mut book = crate::model::Book::new(

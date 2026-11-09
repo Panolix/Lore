@@ -119,6 +119,7 @@ pub(crate) enum DetailTab {
 #[derive(Clone)]
 pub(crate) struct Detail {
     pub book_id: i64,
+    pub source_format: lore_core::SourceFormat,
     pub tab: DetailTab,
     pub pages: Vec<(u32, String)>,
     pub page: u32,
@@ -1276,20 +1277,32 @@ impl LoreApp {
             return;
         }
         let book_dir = self.vault.book_dir(&book.slug);
-        let source = book_dir.join("source.pdf");
+        let source = match self.vault.book_source(&book.slug) {
+            Ok(path) => path,
+            Err(error) => {
+                self.set_toast(error.to_string(), true);
+                return;
+            }
+        };
         if !source.is_file() {
-            self.set_toast("The vault copy of this PDF is missing", true);
+            self.set_toast("The vault copy of this material is missing", true);
             return;
         }
         // Preserve a partial ingest range recorded by the original extraction.
-        let pages = std::fs::read_to_string(book_dir.join("meta.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|meta| {
-                let first = meta.get("first_page")?.as_u64()? as u32;
-                let last = meta.get("last_page")?.as_u64()? as u32;
-                Some((first, last))
-            });
+        let pages = if lore_core::SourceFormat::from_path(&source).ok()
+            == Some(lore_core::SourceFormat::Docx)
+        {
+            None
+        } else {
+            std::fs::read_to_string(book_dir.join("meta.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|meta| {
+                    let first = meta.get("first_page")?.as_u64()? as u32;
+                    let last = meta.get("last_page")?.as_u64()? as u32;
+                    Some((first, last))
+                })
+        };
         self.queue_ingest_with(
             source,
             book.subject.clone(),
@@ -1739,7 +1752,7 @@ impl LoreApp {
 
         let Some(path) = rfd::FileDialog::new()
             .set_title("Add material")
-            .add_filter("PDF", &["pdf"])
+            .add_filter("Teaching materials", lore_core::SOURCE_EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -2898,14 +2911,14 @@ impl LoreApp {
         });
 
         for path in dropped {
-            let is_pdf = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(|extension| extension.eq_ignore_ascii_case("pdf"))
-                .unwrap_or(false);
-            if is_pdf {
+            if lore_core::SourceFormat::from_path(&path).is_ok() {
                 self.queue_ingest(path);
                 self.screen = Screen::Jobs;
+            } else {
+                self.set_toast(
+                    "Unsupported material: choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP",
+                    true,
+                );
             }
         }
     }

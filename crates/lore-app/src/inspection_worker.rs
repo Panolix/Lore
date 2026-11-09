@@ -191,6 +191,8 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
     }
     Ok(Detail {
         book_id: id,
+        source_format: lore_core::SourceFormat::from_path(std::path::Path::new(&book.source_file))
+            .map_err(|error| error.to_string())?,
         tab,
         pages,
         page,

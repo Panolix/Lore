@@ -46,7 +46,13 @@ impl LoreApp {
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
-            if widgets::tab(ui, "Pages", detail.tab == DetailTab::Text).clicked() {
+            let reader_label = match detail.source_format {
+                lore_core::SourceFormat::Docx => "Sections",
+                lore_core::SourceFormat::Pptx => "Slides",
+                lore_core::SourceFormat::Image => "Image",
+                lore_core::SourceFormat::Pdf => "Pages",
+            };
+            if widgets::tab(ui, reader_label, detail.tab == DetailTab::Text).clicked() {
                 detail.tab = DetailTab::Text;
             }
             if widgets::tab(
@@ -388,10 +394,21 @@ fn text_tab(
     let page = detail.pages[index].0;
     detail.page = page;
     let text = detail.pages[index].1.clone();
-    let page_count = book.page_count.max(1);
+    let page_count = detail
+        .pages
+        .last()
+        .map(|(position, _)| *position)
+        .unwrap_or(book.page_count)
+        .max(1);
+    let first_position = detail
+        .pages
+        .first()
+        .map(|(position, _)| *position)
+        .unwrap_or(1);
     let printed = detail.printed_pages.get(&page).cloned();
 
     ui.horizontal(|ui| {
+        ui.label(detail.source_format.position_name());
         if widgets::ghost_button(ui, "‹ Prev").clicked() && index > 0 {
             detail.page = detail.pages[index - 1].0;
         }
@@ -399,7 +416,7 @@ fn text_tab(
         if ui
             .add(
                 egui::DragValue::new(&mut value)
-                    .range(1..=page_count as i32)
+                    .range(first_position as i32..=page_count as i32)
                     .speed(1.0),
             )
             .changed()
@@ -422,7 +439,12 @@ fn text_tab(
             );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, "Copy page").clicked() {
+            if widgets::secondary_button(
+                ui,
+                format!("Copy {}", detail.source_format.position_name()),
+            )
+            .clicked()
+            {
                 *copy = Some(text.clone());
             }
         });
@@ -435,7 +457,7 @@ fn text_tab(
         .join(format!("page-{page:04}.png"));
     if image_path.is_file() {
         egui::CollapsingHeader::new(
-            RichText::new("Page image")
+            RichText::new("Source image")
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
         )
@@ -550,9 +572,13 @@ fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) 
             });
         }
         ui.label(
-            RichText::new("Page numbers are scan positions, not the printed page.")
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
+                "Page numbers are scan positions, not the printed page."
+            } else {
+                "Positions refer to source sections, slides or images, not printed PDF pages."
+            })
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_SOFT),
         );
     });
     ui.add_space(8.0);
@@ -848,7 +874,7 @@ fn figures_tab(
             ui.horizontal_wrapped(|ui| {
                 for figure in &detail.figures {
                     let path = base.join(&figure.path);
-                    if figure_card(ui, ctx, images, &path, figure) {
+                    if figure_card(ui, ctx, images, &path, figure, detail.source_format) {
                         open = Some(figure.figure_id.clone());
                     }
                 }
@@ -868,6 +894,7 @@ fn figure_card(
     images: &mut ImageCache,
     path: &Path,
     figure: &FigureRow,
+    format: lore_core::SourceFormat,
 ) -> bool {
     let texture = images.get(ctx, path, 420);
     let slot = Vec2::new(240.0, 128.0);
@@ -924,8 +951,11 @@ fn figure_card(
                 }
                 ui.label(
                     RichText::new(format!(
-                        "p.{} · {}×{}",
-                        figure.page, figure.width, figure.height
+                        "{} {} · {}×{}",
+                        format.position_name(),
+                        figure.page,
+                        figure.width,
+                        figure.height
                     ))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
@@ -1049,7 +1079,11 @@ fn metadata_modal(
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
-                    extractor_selector(ui, &mut detail.extractor);
+                    if detail.source_format == lore_core::SourceFormat::Pdf {
+                        extractor_selector(ui, &mut detail.extractor);
+                    } else {
+                        ui.label("Docling (required for Office/image materials)");
+                    }
                     ui.end_row();
                 });
 

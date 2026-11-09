@@ -41,7 +41,7 @@ impl LoreApp {
 
                     if self.jobs.is_empty() {
                         let body = format!(
-                            "Add a material with {}O or drag a PDF into the window.",
+                            "Add a material with {}O or drag a supported document/image into the window.",
                             crate::app::mod_key()
                         );
                         widgets::empty_state(ui, "No jobs yet", &body);

@@ -215,6 +215,8 @@ pub struct Book {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extractor: Option<crate::config::Extractor>,
     pub source_sha256: String,
+    #[serde(default = "default_source_file")]
+    pub source_file: String,
     pub page_count: u32,
     pub char_count: u64,
     pub status: BookStatus,
@@ -250,6 +252,7 @@ impl Book {
             tags: Vec::new(),
             extractor: None,
             source_sha256: source_sha256.into(),
+            source_file: default_source_file(),
             page_count: 0,
             char_count: 0,
             status: BookStatus::Pending,
@@ -285,13 +288,15 @@ impl Book {
             parts.push(format!("Grade {grade}"));
         }
         if self.page_count > 0 {
+            let format = crate::SourceFormat::from_path(std::path::Path::new(&self.source_file))
+                .unwrap_or_default();
             parts.push(format!(
                 "{} {}",
                 self.page_count,
                 if self.page_count == 1 {
-                    "page"
+                    format.position_name()
                 } else {
-                    "pages"
+                    format.position_plural()
                 }
             ));
         }
@@ -301,4 +306,8 @@ impl Book {
             parts.join("  ·  ")
         }
     }
+}
+
+fn default_source_file() -> String {
+    "source.pdf".into()
 }

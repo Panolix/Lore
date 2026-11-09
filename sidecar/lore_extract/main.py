@@ -23,6 +23,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 try:
     from . import docling_backend
@@ -370,6 +371,9 @@ class ExtractRun:
     ocr_language: str = "deu+eng"
     ocr_language_available: bool = True
     ocr_tessdata: Path | None = None
+    source_format: str = "pdf"
+    location_kind: str = "page"
+    figures_override: list[dict] | None = None
 
 
 def pick_extractor(requested: str) -> str:
@@ -902,7 +906,7 @@ def _ocr_paragraph(
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    pdf = Path(args.pdf).expanduser().resolve()
+    pdf = Path(args.source).expanduser().resolve()
     out = Path(args.out).expanduser().resolve()
 
     # Keep a malformed command from asking Tesseract for a 20,000 dpi page.
@@ -912,8 +916,20 @@ def cmd_extract(args: argparse.Namespace) -> int:
     args.figure_dpi = max(72, min(args.figure_dpi, 600))
 
     if not pdf.is_file():
-        emit(event="error", message=f"PDF not found: {pdf}")
+        emit(event="error", message=f"Material not found: {pdf}")
         return 2
+
+    if pdf.suffix.lower() not in {".pdf",".docx",".pptx",".png",".jpg",".jpeg",".tif",".tiff",".bmp"}:
+        emit(event="error",message="Unsupported material format; choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP")
+        return 2
+    if pdf.suffix.lower() != ".pdf":
+        if args.extractor == "pymupdf":
+            emit(event="error",message="Office and image imports require Docling, not the PDF-only PyMuPDF path")
+            return 3
+        if not docling_backend.available():
+            emit(event="error",message="Office/image imports require Docling. Run scripts/install-docling.ps1 or set LORE_DOCLING_PYTHON to an installed environment.")
+            return 3
+        return _extract_material(args,pdf,out,time.perf_counter())
 
     module = load_pymupdf()
     if module is None:
@@ -931,6 +947,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
         doc = module.open(pdf)
     except Exception as exc:  # noqa: BLE001
         emit(event="error", message=f"cannot open PDF: {exc}")
+        return 4
+    if not doc.is_pdf:
+        doc.close()
+        emit(event="error",message="The file is not a PDF; use the correct source extension instead of renaming an image or Office file")
         return 4
 
     extractor = pick_extractor(args.extractor)
@@ -1378,6 +1398,42 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     )
 
 
+def _extract_material(args, source: Path, out: Path, started: float) -> int:
+    """Use native Docling Office/image backends, never a renamed/fake PDF."""
+    out.mkdir(parents=True,exist_ok=True)
+    args.material_out = out
+    if args.ocr_engine == "tesseract":
+        tesseract = find_tesseract()
+        if tesseract is None:
+            emit(event="error",message="Tesseract OCR was requested but Tesseract is unavailable")
+            return 3
+        args.tesseract = tesseract
+        tessdata,_available = pick_tessdata(tesseract,args.ocr_language)
+        args.tessdata = str(tessdata) if tessdata else None
+    emit(event="start",pages=0,backend="docling",tool=f"docling {docling_backend.version() or 'unknown'}")
+    payload = docling_backend.collect(args,source,args.first_page,args.last_page,
+        on_progress=lambda done,total: emit(event="progress",page=done,total=total),log=log)
+    pages = []
+    for raw in payload["pages"]:
+        blocks = []
+        for block in raw["blocks"]:
+            pieces = table_blocks(block["text"]) if block.get("table") else [{"text":block["text"],"heading":None}]
+            for piece in pieces:
+                blocks.append({"text":piece["text"],"bbox":block["bbox"],"size":0.0,"bold":False,
+                    "heading":block["heading"],"level":block["level"],"type":"table" if block.get("table") else ("heading" if block["heading"] else "paragraph"),
+                    "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[])})
+        pages.append({**raw,"blocks":blocks,"printed_page":None,"ocr":payload["source_format"]=="image","classified":True})
+    if not pages:
+        emit(event="error",message="Docling returned no source positions")
+        return 4
+    return _finalize(ExtractRun(args=args,pdf=source,out=out,doc=SimpleNamespace(page_count=len(pages),metadata={}),started=started,
+        version=docling_backend.version() or "unknown",extractor="docling",tool=payload["tool"],ocr_tool=payload["tool"],text_tool=payload["tool"],
+        first_page=pages[0]["page"],last_page=pages[-1]["page"],pages=pages,rendered=payload["rendered"],
+        ocr_pages=len(pages) if payload["source_format"]=="image" else 0,
+        ocr_backend="docling" if payload["source_format"]=="image" else None,
+        source_format=payload["source_format"],location_kind=payload["location_kind"],figures_override=payload["figures"]))
+
+
 def _finalize(run: ExtractRun) -> int:
     """Write book.md, blocks.jsonl, figures and meta.json for any extractor."""
     args = run.args
@@ -1391,7 +1447,7 @@ def _finalize(run: ExtractRun) -> int:
     source_pages = doc.page_count
     figure_dir = out / "figures"
     body_size = statistics.median(run.sizes) if run.sizes else 10.0
-    margins = repeated_margins(pages, pages_total)
+    margins = repeated_margins(pages, pages_total) if run.source_format == "pdf" else set()
 
     # If several pages expose a printed number, the offset between the scan
     # position and the printed number is usually constant. Use the median to
@@ -1472,7 +1528,7 @@ def _finalize(run: ExtractRun) -> int:
                 event="warn",
                 page=index,
                 code="no_text",
-                message=f"only {page_chars} characters on page {index}",
+                message=f"only {page_chars} characters on {run.location_kind} {index}",
             )
 
         for order, block in enumerate(kept, start=1):
@@ -1493,6 +1549,9 @@ def _finalize(run: ExtractRun) -> int:
                         "tier": tier,
                         "tool": tool,
                         "confidence": 1.0,
+                        "source_location": {"kind":run.location_kind,"position":index},
+                        "source_ref": block.get("source_ref"),
+                        "source_provenance": block.get("source_provenance",[]),
                     },
                     ensure_ascii=False,
                 )
@@ -1511,6 +1570,9 @@ def _finalize(run: ExtractRun) -> int:
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),
+                "location_kind":run.location_kind,
+                "source_refs":page.get("source_refs",[]),
+                "section_title":next((block["text"] for block in kept if block["heading"]),None),
             }
         )
 
@@ -1536,7 +1598,10 @@ def _finalize(run: ExtractRun) -> int:
     (out / "blocks.jsonl").write_text("\n".join(block_rows) + "\n", encoding="utf-8")
 
     figures = 0
-    if args.figures:
+    if run.figures_override is not None:
+        (out/"figures.json").write_text(json.dumps(run.figures_override,indent=2,ensure_ascii=False),encoding="utf-8")
+        figures = len(run.figures_override)
+    elif args.figures:
         figures = extract_figures(doc, figure_dir, out, args)
 
     duration_ms = int((time.perf_counter() - run.started) * 1000)
@@ -1554,6 +1619,9 @@ def _finalize(run: ExtractRun) -> int:
         "figures": figures,
         "body_size": round(float(body_size), 1),
         "source": pdf.name,
+        "source_format":run.source_format,
+        "location_kind":run.location_kind,
+        "position_note":"Word sections follow extraction/document order, not physical printed pages" if run.source_format=="docx" else None,
         "source_sha256": sha256_file(pdf),
         "extractor": run.extractor,
         "tool": run.tool,
@@ -1694,7 +1762,7 @@ def build_parser() -> argparse.ArgumentParser:
     probe.set_defaults(func=cmd_probe)
 
     extract = sub.add_parser("extract", help="extract a PDF into a book folder")
-    extract.add_argument("--pdf", required=True)
+    extract.add_argument("--source", "--pdf", dest="source", required=True)
     extract.add_argument("--out", required=True)
     extract.add_argument("--title", default=None, help="display title for book.md and meta.json")
     extract.add_argument("--first-page", type=int, default=None)

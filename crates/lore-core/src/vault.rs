@@ -61,8 +61,15 @@ impl Vault {
         self.books_dir().join(slug)
     }
 
-    pub fn book_source(&self, slug: &str) -> PathBuf {
-        self.book_dir(slug).join("source.pdf")
+    pub fn book_source(&self, slug: &str) -> Result<PathBuf> {
+        let dir = self.book_dir(slug);
+        let file = crate::read_book_file(&dir)?;
+        crate::source_path(
+            &dir,
+            file.as_ref()
+                .map(|file| file.source_file.as_str())
+                .unwrap_or("source.pdf"),
+        )
     }
 
     pub fn book_markdown(&self, slug: &str) -> PathBuf {

@@ -78,6 +78,8 @@ mod tests {
             text: format!("text of {id}"),
             snippet: format!("snippet of {id}"),
             score: 0.0,
+            source_file: "source.pdf".into(),
+            source_location: crate::SourceFormat::Pdf.location("1", None),
         }
     }
 

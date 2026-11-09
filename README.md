@@ -11,8 +11,8 @@ cloud service or daemon. A knowledge base is a normal folder, not a special file
 ## Current direction — 9 November 2026
 
 **Docling extraction → complete source units/media → filtered retrieval → cited
-access for an AI agent.** Required next coverage includes Office/image materials,
-maps, graphics and tables—not just PDFs. Embeddings find similar text; tags provide
+access for an AI agent.** Native Office/image import is now implemented; next is
+connecting maps, graphics and tables to usable agent context. Embeddings find similar text; tags provide
 explicit organization/filtering; summaries provide overviews. None replaces the
 original exercise or interprets a map without access to its visual content.
 
@@ -27,6 +27,9 @@ original exercise or interprets a map without access to its visual content.
 - PDF extraction with Docling when installed, PyMuPDF/Tesseract alternative and
   saved per-book extractor choice. Text, page images, available figure crops,
   block geometry, table text, printed labels and editable chapter structure.
+- Native DOCX, PPTX and single PNG/JPEG/TIFF/BMP import through Docling. Original
+  formats, table cells, raster pictures and native provenance survive rescans/bundles.
+  Citations distinguish PDF pages, Word sections, slides and images.
 - Citable, content-addressed passages with exercise labels/solution links when detected;
   corrections and vector text hashes prevent silently using stale embeddings.
 - Keyword/hybrid retrieval; background warm model router and optional reranking.
@@ -43,8 +46,8 @@ original exercise or interprets a map without access to its visual content.
 - Pinned model weights/projectors with mandatory SHA-256, separate projector paths,
   persistent application logs/panic records and OS-random model-server keys.
 
-**Still missing:** Office/standalone image ingest wrappers, reliable agent consumption
-of required visuals, realistic multi-material complete-exercise validation, and
+**Still missing:** exercise-to-media links, reliable agent consumption of required
+visuals, whole-slide/vector rendering, realistic multi-material exercise validation, and
 native smoke for the latest loading/recovery paths. Those are higher priority than
 more automatic synthesis or model tuning. Distribution/licensing remains open.
 
@@ -55,7 +58,7 @@ more automatic synthesis or model tuning. Distribution/licensing remains open.
 | Rust | 1.92+, edition 2024 |
 | Python | 3.10+, `python -m pip install -r sidecar/requirements.txt` |
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data |
-| Docling | Optional install: `scripts/install-docling.ps1 -Persist` |
+| Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
 | Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
 | GPU | RTX 4090 is the tested profile; model choices prioritize quality, not smaller CPU-only defaults |
 
@@ -94,6 +97,11 @@ opt-in. The corrected 4B source is pinned but its runtime/template/quality needs
 
 The app remembers its vault in platform config. Missing/failed remembered locations
 are preserved, with recovery controls, rather than replaced by an empty fallback.
+
+DOCX, PPTX and image files can use the same Add/drop workflow. They always use
+Docling; choosing PyMuPDF for them is refused. Word sections are document order,
+not invented printed pages. See [`docs/FORMATS.md`](docs/FORMATS.md) for the exact
+source/citation contract, limits and synthetic test reproduction.
 
 ### Extraction choice
 
@@ -147,6 +155,9 @@ chunks, readable Markdown, sources/images, and optional reviews/summaries/tags.
 corrupt it. Sync the master files and rescan on another machine.
 
 `lore export`/`import` use complete file checksums and staged replacement.
+Exports use bundle schema 2 for typed source positions; current imports still
+accept legacy schema-1 PDF bundles. Image exclusion also removes embedded pixels
+from native Docling JSON, while retaining text/table/provenance structure.
 Handled failures restore original master folders; imports are not power-loss
 atomic, and the derived cache/vectors may need rebuilding after rollback.
 Checksums detect corruption, not authenticity. Interrupted `applying` proposals

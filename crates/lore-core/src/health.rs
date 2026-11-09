@@ -87,6 +87,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         return Err(crate::CoreError::msg(format!("no book with slug '{slug}'")));
     };
     let book_dir = vault.book_dir(slug);
+    let format = crate::SourceFormat::from_path(std::path::Path::new(&book.source_file))?;
     let book_file = read_book_file(&book_dir)?
         .unwrap_or_else(|| crate::bookfile::BookFile::from_book(&book, env!("CARGO_PKG_VERSION")));
 
@@ -131,7 +132,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .iter()
         .filter(|label| label.height > 0.0 && label.width > label.height * 1.25)
         .collect();
-    if !landscape.is_empty() {
+    if format == crate::SourceFormat::Pdf && !landscape.is_empty() {
         issues.push(HealthIssue {
             code: "possible_spreads".to_string(),
             severity: "low".to_string(),
@@ -153,10 +154,10 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
 
     if !needs_ocr.is_empty() {
         issues.push(HealthIssue {
-            code: "needs_ocr".to_string(),
-            severity: "high".to_string(),
+            code: if format==crate::SourceFormat::Pdf {"needs_ocr"} else {"source_text_sparse"}.to_string(),
+            severity: if format==crate::SourceFormat::Pdf {"high"} else {"low"}.to_string(),
             message: format!(
-                "{} page(s) have too little text; some may be photo or blank pages",
+                "{} source position(s) have little text; these may be graphics, photos or blank content",
                 needs_ocr.len()
             ),
             count: needs_ocr.len(),
@@ -165,10 +166,9 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
                 .map(|label| label.page.to_string())
                 .collect(),
             units: Vec::new(),
-            fix: Some(
-                "Check the scan and OCR language; photo and blank pages are expected to have no text. Page images are still available."
-                    .into(),
-            ),
+            fix: Some(if format==crate::SourceFormat::Pdf {
+                "Check the scan and OCR language; photo and blank pages are expected to have no text."
+            } else { "Inspect the original source and its embedded graphics; sparse text may be intentional." }.into()),
         });
     }
 
@@ -213,7 +213,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         printed_numbers.len() as f32 / labels.len() as f32
     };
     let printed_gaps = numeric_gaps(printed_numbers.iter().map(|(_, number)| *number).collect());
-    if !labels.is_empty() && printed_coverage < 0.8 {
+    if format == crate::SourceFormat::Pdf && !labels.is_empty() && printed_coverage < 0.8 {
         issues.push(HealthIssue {
             code: "printed_pages_incomplete".to_string(),
             severity: "low".to_string(),
@@ -226,7 +226,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             units: Vec::new(),
             fix: Some("Set a page-number offset or improve the margin OCR.".into()),
         });
-    } else if !printed_gaps.is_empty() {
+    } else if format == crate::SourceFormat::Pdf && !printed_gaps.is_empty() {
         issues.push(HealthIssue {
             code: "printed_page_gaps".to_string(),
             severity: "medium".to_string(),
@@ -602,6 +602,30 @@ fn uncaptioned_count(figures: &[crate::db::FigureRow]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slides_are_not_reported_as_pdf_spreads_or_missing_printed_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = crate::Book::new("slides", "Slides", None, "English", Some(7), "en", "sha");
+        book.source_file = "source.pptx".into();
+        store.upsert_book(&book).unwrap();
+        crate::write_book_file(&vault.book_dir("slides"), &book, "test").unwrap();
+        crate::write_json_atomic(
+            &vault.book_dir("slides").join("meta.json"),
+            &serde_json::json!({"page_labels":[{"page":1,"chars":200,"width":960,"height":540}]}),
+        )
+        .unwrap();
+        let report = check_book(&vault, &store, "slides").unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.code != "possible_spreads"
+                    && issue.code != "printed_pages_incomplete")
+        );
+    }
 
     #[test]
     fn numeric_gaps_are_bounded() {

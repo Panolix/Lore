@@ -37,10 +37,13 @@ missing projector were corrected. Unmeasured model-superiority notes were remove
 ## Verification and scope
 
 Run the commands in root `HANDOFF.md`. Results are summarized in `STATUS.md`.
-Current local result: **193 Rust pass, 2 ignored; 26 Python pass**, formatting,
-locked all-target clippy with warnings denied, and desktop build pass on Rust 1.94.1.
+The reliability checkpoint recorded **193 Rust pass, 2 ignored; 26 Python pass**.
+After native Office/image import: **205 Rust pass, 2 ignored; 32 Python pass**,
+formatting, locked all-target clippy with warnings denied, and CLI/desktop builds pass
+on Rust 1.94.1. Native synthetic converter/reader and bundle checks are in `FORMATS.md`.
 Tests use synthetic/temp material; they do not certify classroom/model quality.
-No real vault OCR, weight downloads or model-selection changes ran in this session.
+No real vault OCR or model-selection changes ran. The latest native image check
+uses the existing Docling environment/cache; no new Lore GGUF models were downloaded.
 
 The published CI scan reported zero known vulnerabilities and six unmaintained
 dependencies; its non-blocking job failed publishing a GitHub check under

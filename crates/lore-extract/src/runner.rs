@@ -198,7 +198,7 @@ impl Sidecar {
 
     pub fn spawn_extract(
         &self,
-        pdf: &Path,
+        source: &Path,
         out: &Path,
         opts: &ExtractOptions,
     ) -> Result<ExtractProcess, SidecarError> {
@@ -211,8 +211,8 @@ impl Sidecar {
             .arg("-m")
             .arg("lore_extract")
             .arg("extract")
-            .arg("--pdf")
-            .arg(pdf)
+            .arg("--source")
+            .arg(source)
             .arg("--out")
             .arg(out)
             .arg("--dpi")
