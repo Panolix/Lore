@@ -39,6 +39,10 @@ pub struct SearchArgs {
     pub language: Option<String>,
     /// Optional tag filter.
     pub tag: Option<String>,
+    /// Optional stable curriculum ID; only approved memberships are searched.
+    pub curriculum: Option<String>,
+    /// Optional node ID (including descendants); requires curriculum.
+    pub curriculum_node: Option<String>,
     /// Maximum number of passages, 1-50. Defaults to 8.
     pub limit: Option<usize>,
 }
@@ -93,6 +97,14 @@ pub struct FigureArgs {
 pub struct SummariesArgs {
     /// Book slug from `list_books`.
     pub book: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TopicsArgs {
+    /// When set, return curriculum nodes instead of the cross-book catalog.
+    pub curriculum: Option<String>,
+    /// Optional subtree node ID; requires curriculum.
+    pub node: Option<String>,
 }
 
 fn store_error(error: impl std::fmt::Display) -> ErrorData {
@@ -194,6 +206,12 @@ impl LoreServer {
         if args.query.trim().is_empty() {
             return Err(ErrorData::invalid_params("query must not be empty", None));
         }
+        if args.curriculum_node.is_some() && args.curriculum.is_none() {
+            return Err(ErrorData::invalid_params(
+                "curriculum_node requires curriculum",
+                None,
+            ));
+        }
 
         let store = self
             .store
@@ -216,7 +234,7 @@ impl LoreServer {
             || args.material_type.is_some()
             || args.language.is_some()
             || args.tag.is_some();
-        let allowed: Option<std::collections::HashSet<i64>> = if has_meta_filter {
+        let mut allowed: Option<std::collections::HashSet<i64>> = if has_meta_filter {
             Some(
                 store
                     .list_books()
@@ -245,22 +263,39 @@ impl LoreServer {
         } else {
             None
         };
+        if let Some(curriculum_id) = args.curriculum {
+            let curriculum_books = lore_core::taxonomy::approved_book_ids(
+                &self.vault,
+                &store,
+                &lore_core::taxonomy::CurriculumSelection {
+                    curriculum_id,
+                    node_id: args.curriculum_node,
+                },
+            )
+            .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
+            let curriculum_books: std::collections::HashSet<i64> =
+                curriculum_books.into_iter().collect();
+            allowed = Some(match allowed {
+                Some(metadata_books) => metadata_books
+                    .intersection(&curriculum_books)
+                    .copied()
+                    .collect(),
+                None => curriculum_books,
+            });
+        }
 
         let limit = args.limit.unwrap_or(8).clamp(1, 50);
-        let mut hits = store
+        let hits = store
             .search(
                 &args.query,
                 &SearchFilters {
                     book_id,
                     kind: args.kind.clone(),
+                    book_ids: allowed.map(|ids| ids.into_iter().collect()),
                 },
-                if allowed.is_some() { limit * 4 } else { limit },
+                limit,
             )
             .map_err(store_error)?;
-        if let Some(allowed) = &allowed {
-            hits.retain(|hit| allowed.contains(&hit.book_id));
-            hits.truncate(limit);
-        }
 
         let payload = json!({
             "query": args.query,
@@ -446,7 +481,16 @@ impl LoreServer {
     }
 
     #[tool(description = "List the approved topics in the cross-book catalog with their counts.")]
-    fn list_topics(&self) -> Result<String, ErrorData> {
+    fn list_topics(&self, Parameters(args): Parameters<TopicsArgs>) -> Result<String, ErrorData> {
+        if args.node.is_some() && args.curriculum.is_none() {
+            return Err(ErrorData::invalid_params("node requires curriculum", None));
+        }
+        if let Some(id) = args.curriculum {
+            let payload =
+                lore_core::taxonomy::topics_payload(&self.vault, &id, args.node.as_deref())
+                    .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
+            return serde_json::to_string_pretty(&payload).map_err(store_error);
+        }
         let path = self.vault.root().join("catalog").join("catalog.json");
         let Some(catalog) = lore_core::read_catalog(&path).map_err(store_error)? else {
             return Ok(not_found("no catalog yet; run `lore catalog`"));
@@ -737,6 +781,155 @@ pub async fn serve(vault: Vault, store: Store) -> Result<(), Box<dyn std::error:
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, LoreServer) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        for (slug, subject) in [("other", "mathematics"), ("allowed", "English")] {
+            let id = store
+                .upsert_book(&lore_core::Book::new(
+                    slug,
+                    slug,
+                    None,
+                    subject,
+                    Some(9),
+                    "en",
+                    "test",
+                ))
+                .unwrap();
+            store
+                .replace_chunks(
+                    id,
+                    &[lore_core::Chunk {
+                        chunk_id: format!("{slug}-passage"),
+                        chapter: None,
+                        section: None,
+                        pages: "1".into(),
+                        kind: "exercise".into(),
+                        tokens: 10,
+                        text: "classroom evidence".into(),
+                        text_hash: lore_core::content_hash("classroom evidence"),
+                        printed_pages: Some("3".into()),
+                        exercise_label: None,
+                        solution_unit_id: None,
+                        pipeline_version: "test".into(),
+                    }],
+                )
+                .unwrap();
+            std::fs::create_dir_all(vault.book_dir(slug)).unwrap();
+        }
+        let curriculum: lore_core::Curriculum = serde_json::from_value(json!({"id":"course", "subject":"English", "school_type":"school", "grade":9, "version":"test", "nodes":[{"id":"ROOT", "label":"Language", "children":[{"id":"LEAF", "label":"Grammar"}]}]})).unwrap();
+        lore_core::save_curriculum(&vault.root().join("curriculum/course.yaml"), &curriculum)
+            .unwrap();
+        (
+            dir,
+            LoreServer {
+                vault,
+                store: Arc::new(Mutex::new(store)),
+            },
+        )
+    }
+
+    #[test]
+    fn curriculum_search_uses_only_approved_membership_and_keeps_citations() {
+        let (_dir, server) = fixture();
+        let args = || {
+            Parameters(serde_json::from_value::<SearchArgs>(json!({"query":"classroom", "curriculum":"course", "curriculum_node":"ROOT", "limit":1})).unwrap())
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&server.search(args()).unwrap()).unwrap()["count"],
+            0
+        );
+        lore_core::curriculum::save_tags(
+            &server.vault,
+            "allowed",
+            &lore_core::TagFile {
+                schema_version: 1,
+                curriculum_id: "course".into(),
+                suggestions: vec![lore_core::TagSuggestion {
+                    node_id: "LEAF".into(),
+                    status: "approved".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before =
+            std::fs::read(lore_core::curriculum::tags_path(&server.vault, "allowed")).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&server.search(args()).unwrap()).unwrap();
+        assert_eq!(payload["count"], 1);
+        assert_eq!(payload["results"][0]["book_slug"], "allowed");
+        assert_eq!(payload["results"][0]["printed_pages"], "3");
+        assert_eq!(
+            std::fs::read(lore_core::curriculum::tags_path(&server.vault, "allowed")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn topic_lookup_is_additive_and_orphan_nodes_are_rejected() {
+        let (_dir, server) = fixture();
+        let payload: serde_json::Value = serde_json::from_str(
+            &server
+                .list_topics(Parameters(TopicsArgs {
+                    curriculum: Some("course".into()),
+                    node: None,
+                }))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["source"], "curriculum");
+        assert_eq!(payload["count"], 2);
+        let old: serde_json::Value = serde_json::from_str(
+            &server
+                .list_topics(Parameters(TopicsArgs {
+                    curriculum: None,
+                    node: None,
+                }))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(old.get("error").is_some());
+        assert!(
+            server
+                .list_topics(Parameters(TopicsArgs {
+                    curriculum: None,
+                    node: Some("ROOT".into())
+                }))
+                .is_err()
+        );
+        assert!(
+            server
+                .search(Parameters(
+                    serde_json::from_value(json!({"query":"classroom", "curriculum_node":"ROOT"}))
+                        .unwrap()
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn metadata_filters_are_applied_before_the_result_limit() {
+        let (_dir, server) = fixture();
+        let payload: serde_json::Value = serde_json::from_str(
+            &server
+                .search(Parameters(
+                    serde_json::from_value(
+                        json!({"query":"classroom", "subject":"English", "limit":1}),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["count"], 1);
+        assert_eq!(payload["results"][0]["book_slug"], "allowed");
+    }
+
     #[test]
     fn mcp_version_matches_the_crate() {
         assert_eq!(super::MCP_VERSION, env!("CARGO_PKG_VERSION"));

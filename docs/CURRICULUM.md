@@ -118,4 +118,9 @@ They are local material, not part of the source repository.
   are not enabled without quality evidence. The installed 0.6B reranker previously
   worsened retrieval, which is not a reason to switch it on for tags blindly.
 - Map and figure tag suggestions from legends and captions are later work.
-- A curriculum node filter in Search is later work.
+- Search now offers curriculum/node filters in the GUI. CLI search accepts
+  `--curriculum <id> --curriculum-node <node>`; MCP accepts the same optional
+  IDs. Descendants are included; only explicitly approved stable-ID membership
+  qualifies. This selects whole materials, not proof every passage covers the node.
+- CLI `topics --curriculum <id> --node <node> --json` and MCP `list_topics`
+  can return a taxonomy/subtree; omitted curriculum retains catalog behavior.

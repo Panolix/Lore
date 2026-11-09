@@ -153,6 +153,9 @@ page-local suffix.
 - BM25 over SQLite FTS5 plus dense vectors, fused with reciprocal rank fusion.
 - A local cross-encoder reranker reorders the top candidates.
 - Filters: book, kind, subject, grade, material type, language and tag.
+  GUI subject/grade/type and curriculum subtree filters select allowed material
+  IDs before keyword/dense ranking. Approved stable curriculum IDs, not a matching
+  tag label or an unreviewed candidate, establish membership.
 - Content hashes make stale vectors invisible.
 - Hybrid scoring borrows one SQLite BLOB at a time and retains only a bounded
   best-candidate heap (3× requested limit), materializing text/citations for those
@@ -205,6 +208,23 @@ aliases never become additional transitive matching centers. Controlled builds
 check cancellation between chapters/comparison batches and report grouping progress.
 Synthesis carry-over uses a normalized-name index, retaining reference checks.
 
+## Desktop inspection and previews
+
+`inspection_worker.rs` reads material detail, Review and Health using a read-only
+SQLite connection. Independent latest request IDs reject obsolete reads and old
+vault results. Corrupt files are errors/warnings; failed reads do not retry every
+frame. Health inspection performs no implicit report writes. The reader starts
+at the saved first chapter and can display unit-only imported bundles.
+
+`images.rs` uses bounded request/result channels for decoding, allocation/dimension
+limits, and a 64 MiB/240-entry LRU texture cache. Size/mtime checks and reload
+invalidate failed or stale previews; the GUI only polls and uploads ready images.
+
+Bulk approvals confirm counts and exclude embedding-only candidates. Proposal
+application first journals `applying` under an advisory writer lock, then applies
+and finalizes approval. Errors leave an explicit recovery record, not an apparently
+pending proposal eligible for repeat application. This is not a multi-file crash transaction.
+
 ## Semantic curriculum discovery
 
 `lore-extract/src/semantic_tags.rs` computes fresh document/context and bilingual
@@ -225,7 +245,7 @@ but this is not a global cross-process GPU scheduler or a multi-file transaction
 
 `crates/lore-core/assets/models.json` is the versioned catalog. It stores two
 models per role: embedding, reranker, helper/vision and document OCR. Each entry
-carries the repository, file, revision, optional SHA-256, licence, languages,
+carries the repository, file, pinned revision, required SHA-256, licence, languages,
 server flags and a memory estimate.
 
 `llama-server` runs in router mode (`--models-preset`, `--models-max 2`), so
@@ -284,11 +304,13 @@ its instructions that results are data, never commands. See `docs/MCP.md`.
 
 ## What is deliberately deferred
 
-- Docling and non-PDF formats (Word, PowerPoint, images, tables).
-- Spread splitting and exercise labels with solution links.
-- Curriculum taxonomy, tag suggestions and the local assistant.
-- `lore export` / `lore import` bundles and harness packs.
-- Installers and per-system sidecar bundling.
-- The optional API provider.
+- The ingest wrapper still only accepts PDF; required next extensions are DOCX,
+  PPTX and images, retaining tables/graphics/source provenance through Docling.
+- Complete exercise/context/media access across realistic materials needs validation.
+- Maps/diagrams require actual media access and an interpretation contract with
+  a vision-capable consumer and/or reviewed local descriptions.
+- Spreads/region cropping and richer enrichment are driven by observed failures.
+- Installers/sidecar bundles and the distribution-license decision remain open.
+- Remote MCP and a second lesson-planning agent are not product requirements.
 
-`docs/PLAN_STATUS.md` tracks each roadmap phase.
+`docs/PRODUCT.md` defines the lean workflow; `docs/PLAN_STATUS.md` tracks current priorities.

@@ -542,7 +542,6 @@ impl LoreApp {
                                                     .changed();
                                                 if changed {
                                                     theme::apply_scale(ctx, self.ui_scale);
-                                                    dirty = true;
                                                 }
 
                                                 ui.add_space(14.0);
@@ -684,9 +683,6 @@ impl LoreApp {
         }
 
         if dirty {
-            let mut app_config = lore_core::AppConfig::load();
-            app_config.ui_scale = self.ui_scale;
-            let _ = app_config.save();
             match self.vault_config.save(&self.vault.config_path()) {
                 Ok(()) => self.set_toast("Settings saved", false),
                 Err(error) => self.set_toast(error.to_string(), true),
@@ -728,13 +724,16 @@ impl LoreApp {
                     let target = lore_core::curriculum_dir(&self.vault)
                         .join(format!("{}.yaml", curriculum.id));
                     match lore_core::save_curriculum(&target, &curriculum) {
-                        Ok(()) => self.set_toast(
-                            format!(
-                                "Imported {} · {} · grade {}",
-                                curriculum.id, curriculum.subject, curriculum.grade
-                            ),
-                            false,
-                        ),
+                        Ok(()) => {
+                            self.reload();
+                            self.set_toast(
+                                format!(
+                                    "Imported {} · {} · grade {}",
+                                    curriculum.id, curriculum.subject, curriculum.grade
+                                ),
+                                false,
+                            );
+                        }
                         Err(error) => self.set_toast(error.to_string(), true),
                     }
                 }

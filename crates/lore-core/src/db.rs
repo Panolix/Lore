@@ -166,6 +166,18 @@ pub struct FigureRow {
 pub struct SearchFilters {
     pub book_id: Option<i64>,
     pub kind: Option<String>,
+    /// None is unrestricted; Some(empty) matches no books. Applied before top-k.
+    pub book_ids: Option<Vec<i64>>,
+}
+
+impl SearchFilters {
+    fn book_ids_json(&self) -> Result<Option<String>> {
+        self.book_ids
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(Into::into)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -223,6 +235,7 @@ const EMBEDDINGS_QUERY: &str = r#"
     WHERE e.model = ?1
       AND (?2 IS NULL OR e.book_id = ?2)
       AND (?3 IS NULL OR c.kind = ?3)
+      AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
 "#;
 
 /// SQLite-backed state. Everything here is a rebuildable cache.
@@ -1013,6 +1026,20 @@ impl Store {
         )? as usize)
     }
 
+    /// Current vectors in the selected model space, never vectors from another
+    /// model or units whose text changed after embedding.
+    pub fn model_embedding_count(&self, model: &str) -> Result<usize> {
+        self.scoped_model_embedding_count(model, &SearchFilters::default())
+    }
+
+    pub fn scoped_model_embedding_count(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+    ) -> Result<usize> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM embeddings e JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id WHERE e.model = ?1 AND e.text_hash = c.text_hash AND (?2 IS NULL OR e.book_id = ?2) AND (?3 IS NULL OR c.kind = ?3) AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))", params![model, filters.book_id, filters.kind, filters.book_ids_json()?], |row| row.get::<_, i64>(0))? as usize)
+    }
+
     pub fn embeddings_for_model(
         &self,
         model: &str,
@@ -1020,10 +1047,18 @@ impl Store {
     ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
         let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
 
-        let rows = stmt.query_map(params![model, filters.book_id, filters.kind], |row| {
-            let blob: Vec<u8> = row.get(11)?;
-            Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
-        })?;
+        let rows = stmt.query_map(
+            params![
+                model,
+                filters.book_id,
+                filters.kind,
+                filters.book_ids_json()?
+            ],
+            |row| {
+                let blob: Vec<u8> = row.get(11)?;
+                Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
+            },
+        )?;
 
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -1039,7 +1074,12 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(EMBEDDINGS_QUERY)?;
-        let mut rows = stmt.query(params![model, filters.book_id, filters.kind])?;
+        let mut rows = stmt.query(params![
+            model,
+            filters.book_id,
+            filters.kind,
+            filters.book_ids_json()?
+        ])?;
         let mut best: BinaryHeap<SemanticHit> = BinaryHeap::new();
         while let Some(row) = rows.next()? {
             // Borrow SQLite's current row. No owned BLOB or decoded Vec<f32>.
@@ -1311,13 +1351,20 @@ impl Store {
             WHERE chunks_fts MATCH ?1
               AND (?2 IS NULL OR c.book_id = ?2)
               AND (?3 IS NULL OR c.kind = ?3)
+              AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
             ORDER BY score
             LIMIT ?4
             "#,
         )?;
 
         let rows = stmt.query_map(
-            params![match_query, filters.book_id, filters.kind, limit as i64],
+            params![
+                match_query,
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
             search_hit_from_row,
         )?;
 
@@ -1342,12 +1389,19 @@ impl Store {
             WHERE lower(c.text) LIKE ?1
               AND (?2 IS NULL OR c.book_id = ?2)
               AND (?3 IS NULL OR c.kind = ?3)
+              AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
             LIMIT ?4
             "#,
         )?;
 
         let rows = stmt.query_map(
-            params![pattern, filters.book_id, filters.kind, limit as i64],
+            params![
+                pattern,
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
             search_hit_from_row,
         )?;
 
@@ -2012,14 +2066,25 @@ mod tests {
             SearchFilters {
                 book_id: Some(ids[0]),
                 kind: None,
+                ..Default::default()
             },
             SearchFilters {
                 book_id: None,
                 kind: Some("exercise".into()),
+                ..Default::default()
             },
             SearchFilters {
                 book_id: Some(ids[1]),
                 kind: Some("explanation".into()),
+                ..Default::default()
+            },
+            SearchFilters {
+                book_ids: Some(vec![ids[0], ids[1]]),
+                ..Default::default()
+            },
+            SearchFilters {
+                book_ids: Some(vec![]),
+                ..Default::default()
             },
         ];
         for filters in filters {
@@ -2069,6 +2134,83 @@ mod tests {
                     .map(|hit| hit.chunk_id.as_str())
                     .collect::<Vec<_>>(),
                 ["unit-000", "unit-001", "unit-002", "unit-003", "unit-004"]
+            );
+        }
+    }
+
+    #[test]
+    fn multi_material_scope_applies_before_top_k_and_intersects_other_filters() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut ids = Vec::new();
+        for (i, (subject, kind)) in [
+            ("mathematics", "exercise"),
+            ("English", "vocabulary"),
+            ("geography", "table"),
+            ("history", "explanation"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut book = sample();
+            book.slug = format!("material-{i}");
+            book.subject = subject.into();
+            let id = store.upsert_book(&book).unwrap();
+            let passage = chunk(&format!("passage-{i}"), "lesson evidence", kind);
+            store
+                .replace_chunks(id, std::slice::from_ref(&passage))
+                .unwrap();
+            store
+                .replace_embeddings(
+                    id,
+                    "scope-test",
+                    2,
+                    &[(
+                        passage.chunk_id,
+                        passage.text_hash,
+                        if i == 3 {
+                            vec![0.0, 1.0]
+                        } else {
+                            vec![1.0, 0.0]
+                        },
+                    )],
+                )
+                .unwrap();
+            ids.push(id);
+        }
+        for fts in [true, false] {
+            store.fts = fts;
+            let mut filters = SearchFilters {
+                book_ids: Some(vec![ids[3]]),
+                ..Default::default()
+            };
+            for hybrid in [false, true] {
+                let hits = if hybrid {
+                    store.search_hybrid("lesson", &filters, 1, "scope-test", Some(&[1.0, 0.0]))
+                } else {
+                    store.search("lesson", &filters, 1)
+                }
+                .unwrap();
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].book_id, ids[3]);
+                assert_eq!(hits[0].chunk_id, "passage-3");
+            }
+            filters.kind = Some("exercise".into());
+            assert!(
+                store
+                    .search_hybrid("lesson", &filters, 1, "scope-test", Some(&[1.0, 0.0]))
+                    .unwrap()
+                    .is_empty()
+            );
+            filters.kind = None;
+            filters.book_id = Some(ids[0]);
+            assert!(store.search("lesson", &filters, 1).unwrap().is_empty());
+            filters.book_id = None;
+            filters.book_ids = Some(Vec::new());
+            assert!(
+                store
+                    .search_hybrid("lesson", &filters, 1, "scope-test", Some(&[1.0, 0.0]))
+                    .unwrap()
+                    .is_empty()
             );
         }
     }

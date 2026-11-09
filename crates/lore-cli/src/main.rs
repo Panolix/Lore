@@ -86,6 +86,12 @@ enum Command {
         /// Restrict to one book (slug).
         #[arg(long)]
         book: Option<String>,
+        /// Restrict to books with approved tags from this curriculum ID.
+        #[arg(long)]
+        curriculum: Option<String>,
+        /// Curriculum node ID, including descendants; requires --curriculum.
+        #[arg(long, requires = "curriculum")]
+        curriculum_node: Option<String>,
         /// explanation | exercise | solution | summary | vocabulary | assessment | table
         #[arg(long)]
         kind: Option<String>,
@@ -137,6 +143,12 @@ enum Command {
 
     /// List approved catalog topics.
     Topics {
+        /// Read this curriculum's taxonomy instead of the cross-book catalog.
+        #[arg(long)]
+        curriculum: Option<String>,
+        /// Return just this node and its descendants.
+        #[arg(long, requires = "curriculum")]
+        node: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -314,8 +326,11 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// Exit with code 2 if recall@5 is below this value.
-        #[arg(long)]
+        #[arg(long, value_parser = probability)]
         min_recall: Option<f32>,
+        /// Exit with code 2 if negative-case accuracy is below this value.
+        #[arg(long, value_parser = probability)]
+        min_negative_accuracy: Option<f32>,
         /// Use the selected embedding model for hybrid retrieval.
         #[arg(long)]
         hybrid: bool,
@@ -642,6 +657,8 @@ async fn real_main() -> CliResult {
         Command::Search {
             query,
             book,
+            curriculum,
+            curriculum_node,
             kind,
             limit,
             hybrid,
@@ -649,7 +666,7 @@ async fn real_main() -> CliResult {
             json,
         } => {
             let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
+            let store = Store::open_read_only(vault.db_path())?;
 
             let book_id = match &book {
                 Some(slug) => Some(
@@ -661,7 +678,23 @@ async fn real_main() -> CliResult {
                 None => None,
             };
 
-            let filters = SearchFilters { book_id, kind };
+            let book_ids = curriculum
+                .map(|curriculum_id| {
+                    lore_core::taxonomy::approved_book_ids(
+                        &vault,
+                        &store,
+                        &lore_core::taxonomy::CurriculumSelection {
+                            curriculum_id,
+                            node_id: curriculum_node,
+                        },
+                    )
+                })
+                .transpose()?;
+            let filters = SearchFilters {
+                book_id,
+                kind,
+                book_ids,
+            };
             let config = VaultConfig::load(&vault.config_path());
             let want_rerank = !no_rerank;
             let candidates = if want_rerank {
@@ -897,8 +930,28 @@ async fn real_main() -> CliResult {
             }
         }
 
-        Command::Topics { json } => {
+        Command::Topics {
+            json,
+            curriculum,
+            node,
+        } => {
             let vault = open_vault(&cli.vault)?;
+            if let Some(id) = curriculum {
+                let payload = lore_core::taxonomy::topics_payload(&vault, &id, node.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    for topic in payload["topics"].as_array().unwrap() {
+                        println!(
+                            "{}{}  {}",
+                            "  ".repeat(topic["depth"].as_u64().unwrap() as usize),
+                            topic["id"].as_str().unwrap(),
+                            topic["label"].as_str().unwrap()
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let payload =
                 lore_core::topics_payload(&vault)?.ok_or("no catalog yet; run `lore catalog`")?;
             if json {
@@ -1245,11 +1298,12 @@ async fn real_main() -> CliResult {
             file,
             json,
             min_recall,
+            min_negative_accuracy,
             hybrid,
             no_rerank,
         } => {
             let vault = open_vault(&cli.vault)?;
-            let store = Store::open(vault.db_path())?;
+            let store = Store::open_read_only(vault.db_path())?;
             let path = file.unwrap_or_else(|| vault.root().join("eval").join("questions.jsonl"));
 
             if !path.is_file() {
@@ -1269,6 +1323,14 @@ async fn real_main() -> CliResult {
 
             let text = std::fs::read_to_string(&path)?;
             let questions = lore_core::eval::parse_questions(&text)?;
+            if min_negative_accuracy.is_some() && !questions.iter().any(|q| q.expect_none) {
+                return Err(
+                    "--min-negative-accuracy requires negative questions (expect_none)".into(),
+                );
+            }
+            if min_recall.is_some() && questions.iter().all(|q| q.expect_none) {
+                return Err("--min-recall requires positive questions".into());
+            }
             let config = VaultConfig::load(&vault.config_path());
 
             let embedding = if hybrid {
@@ -1325,7 +1387,9 @@ async fn real_main() -> CliResult {
                         None => store.search(query, filters, candidates)?,
                     };
 
-                    if let Some(server) = &reranker {
+                    if !hits.is_empty()
+                        && let Some(server) = &reranker
+                    {
                         let documents: Vec<String> =
                             hits.iter().map(lore_core::rerank::document).collect();
                         let scores = server
@@ -1349,13 +1413,27 @@ async fn real_main() -> CliResult {
                     report.recall_at_10,
                     report.mrr
                 );
+                if let Some(accuracy) = report.negative_accuracy {
+                    println!(
+                        "Negatives · {}/{} returned no candidates · accuracy {:.2}",
+                        report.negative_correct, report.negative_total, accuracy
+                    );
+                }
                 println!();
 
                 for (index, result) in report.results.iter().enumerate() {
-                    let status = match result.rank {
-                        Some(1) => "1st".to_string(),
-                        Some(rank) => format!("#{rank}"),
-                        None => "MISS".to_string(),
+                    let status = if result.expect_none {
+                        if result.passed {
+                            "NONE".to_string()
+                        } else {
+                            "FALSE+".to_string()
+                        }
+                    } else {
+                        match result.rank {
+                            Some(1) => "1st".to_string(),
+                            Some(rank) => format!("#{rank}"),
+                            None => "MISS".to_string(),
+                        }
                     };
                     let detail = result
                         .error
@@ -1372,13 +1450,30 @@ async fn real_main() -> CliResult {
                 }
             }
 
-            if let Some(minimum) = min_recall
-                && report.recall_at_5 < minimum
-            {
+            let recall_failed = min_recall.is_some_and(|minimum| report.recall_at_5 < minimum);
+            let negatives_failed = min_negative_accuracy.is_some_and(|minimum| {
+                report
+                    .negative_accuracy
+                    .is_none_or(|accuracy| accuracy < minimum)
+            });
+            // Exit gates must not bypass cleanup of our own model processes.
+            drop(reranker);
+            drop(embedding);
+            if recall_failed {
                 eprintln!(
                     "recall@5 {:.2} is below the required {:.2}",
-                    report.recall_at_5, minimum
+                    report.recall_at_5,
+                    min_recall.unwrap()
                 );
+            }
+            if negatives_failed {
+                eprintln!(
+                    "negative accuracy {:?} is below the required {:.2}",
+                    report.negative_accuracy,
+                    min_negative_accuracy.unwrap()
+                );
+            }
+            if recall_failed || negatives_failed {
                 std::process::exit(2);
             }
         }
@@ -1850,8 +1945,7 @@ async fn real_main() -> CliResult {
                         .iter()
                         .find(|proposal| proposal.id == id)
                         .ok_or_else(|| format!("no proposal '{id}'"))?;
-                    let message = lore_core::apply_proposal(&vault, &store, proposal)?;
-                    lore_core::mark_proposal(&vault, &id, "approved")?;
+                    let message = lore_core::assist::approve(&vault, &store, &proposal.id)?;
                     println!("{message}");
                 }
                 ProposalsCommand::Reject { id } => {
@@ -2511,6 +2605,15 @@ fn server_options(
     options
 }
 
+fn probability(value: &str) -> Result<f32, String> {
+    let number = value.parse::<f32>().map_err(|error| error.to_string())?;
+    if number.is_finite() && (0.0..=1.0).contains(&number) {
+        Ok(number)
+    } else {
+        Err("must be a finite number between 0 and 1".into())
+    }
+}
+
 fn open_vault(explicit: &Option<PathBuf>) -> Result<Vault, Box<dyn std::error::Error>> {
     if let Some(path) = explicit {
         return Ok(Vault::open(path)?);
@@ -2631,6 +2734,52 @@ fn report(event: PipelineEvent) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn curriculum_flags_are_optional_and_node_flags_need_a_curriculum() {
+        use clap::Parser;
+        assert!(super::Cli::try_parse_from(["lore", "search", "query"]).is_ok());
+        assert!(
+            super::Cli::try_parse_from(["lore", "search", "query", "--curriculum-node", "N1"])
+                .is_err()
+        );
+        assert!(
+            super::Cli::try_parse_from([
+                "lore",
+                "search",
+                "query",
+                "--curriculum",
+                "course",
+                "--curriculum-node",
+                "N1"
+            ])
+            .is_ok()
+        );
+        assert!(super::Cli::try_parse_from(["lore", "topics", "--node", "N1"]).is_err());
+        assert!(
+            super::Cli::try_parse_from([
+                "lore",
+                "topics",
+                "--curriculum",
+                "course",
+                "--node",
+                "N1",
+                "--json"
+            ])
+            .is_ok()
+        );
+    }
+    #[test]
+    fn evaluation_gates_validate_probabilities_and_parse_negative_threshold() {
+        use clap::Parser;
+        let cli =
+            super::Cli::try_parse_from(["lore", "eval", "--min-negative-accuracy", "0.9"]).unwrap();
+        assert!(
+            matches!(cli.command, super::Command::Eval { min_negative_accuracy: Some(value), .. } if value == 0.9)
+        );
+        for value in ["NaN", "inf", "1.1", "-0.1"] {
+            assert!(super::probability(value).is_err());
+        }
+    }
     use super::*;
 
     #[test]

@@ -18,6 +18,9 @@ use crate::catalog_worker::{
     CatalogEvent, CatalogOperation, CatalogState, CatalogWorker, SynthesisRequest,
 };
 use crate::images::ImageCache;
+use crate::inspection_worker::{
+    InspectionWorker, Output as InspectionOutput, Task as InspectionTask,
+};
 use crate::search_worker::{SearchEvent, SearchInput, SearchOutput, SearchRequest, SearchWorker};
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -100,6 +103,11 @@ pub(crate) struct SuggestionItem {
     pub source: String,
 }
 
+pub(crate) enum ReviewConfirmation {
+    Content(Vec<ReviewItem>),
+    Suggestions(Vec<SuggestionItem>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailTab {
     Text,
@@ -145,6 +153,10 @@ pub(crate) struct SearchState {
     pub query: String,
     pub kind: Option<String>,
     pub book_id: Option<i64>,
+    pub subject: Option<String>,
+    pub grade: Option<u8>,
+    pub material_type: Option<String>,
+    pub curriculum: Option<lore_core::taxonomy::CurriculumSelection>,
     pub hits: Vec<SearchHit>,
     pub selected: Option<usize>,
     pub elapsed_ms: f32,
@@ -160,6 +172,10 @@ impl Default for SearchState {
             query: String::new(),
             kind: None,
             book_id: None,
+            subject: None,
+            grade: None,
+            material_type: None,
+            curriculum: None,
             hits: Vec::new(),
             selected: None,
             elapsed_ms: 0.0,
@@ -180,6 +196,10 @@ impl SearchState {
             query: self.query.clone(),
             kind: self.kind.clone(),
             book_id: self.book_id,
+            subject: self.subject.clone(),
+            grade: self.grade,
+            material_type: self.material_type.clone(),
+            curriculum: self.curriculum.clone(),
             hybrid: self.hybrid,
             rerank: self.rerank,
         }
@@ -294,7 +314,14 @@ impl ModelDownload {
     }
 
     pub fn state(&self) -> DownloadState {
-        self.state.lock().unwrap().clone()
+        self.state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_else(|_| {
+                DownloadState::Failed(
+                    "Download worker state was poisoned; retry the download".into(),
+                )
+            })
     }
 }
 
@@ -430,6 +457,7 @@ pub struct LoreApp {
     pub(crate) vault_config: VaultConfig,
     pub(crate) machine: MachineProfile,
     pub(crate) ui_scale: f32,
+    saved_ui_scale: f32,
     pub(crate) show_sidebar: bool,
     pub(crate) tools_open: bool,
     pub(crate) fatal_error: Option<String>,
@@ -438,8 +466,12 @@ pub struct LoreApp {
 
     pub(crate) books: Vec<Book>,
     pub(crate) stats: lore_core::Stats,
+    pub(crate) search_embedding_count: usize,
     pub(crate) selected: Option<i64>,
     pub(crate) detail: Option<Detail>,
+    pub(crate) detail_pending: Option<u64>,
+    pub(crate) detail_error: Option<String>,
+    inspection_worker: InspectionWorker,
     pub(crate) screen: Screen,
     pub(crate) catalog: Option<lore_core::Catalog>,
     pub(crate) semantic_tag_draft: Option<SemanticTagDraft>,
@@ -449,11 +481,16 @@ pub struct LoreApp {
     pub(crate) review_items: Option<Vec<ReviewItem>>,
     pub(crate) review_mode: ReviewMode,
     pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
+    pub(crate) review_pending: Option<u64>,
+    pub(crate) review_errors: Vec<String>,
+    pub(crate) review_confirmation: Option<ReviewConfirmation>,
     /// Suggestions default to heading matches; text-only matches are noisier.
     pub(crate) suggestion_all: bool,
     /// Optional book slug filter for the global suggestions queue.
     pub(crate) suggestion_book: Option<String>,
     pub(crate) health_reports: Option<Vec<lore_core::BookHealth>>,
+    pub(crate) health_pending: Option<u64>,
+    pub(crate) health_error: Option<String>,
     pub(crate) review_editing: Option<String>,
     pub(crate) review_draft: String,
     pub(crate) sort_by: SortBy,
@@ -470,6 +507,7 @@ pub struct LoreApp {
     pub(crate) select_after_download: HashSet<String>,
     /// The worker keeps one interactive router warm without blocking egui.
     search_worker: SearchWorker,
+    pub(crate) search_taxonomies: Vec<lore_core::Curriculum>,
     deleting_models: HashSet<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
@@ -498,57 +536,38 @@ pub struct LoreApp {
 }
 
 impl LoreApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> lore_core::Result<Self> {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
 
         let mut config = AppConfig::load();
-        // A remembered vault that no longer exists (moved folder, unplugged drive)
-        // must not be silently recreated as an empty vault.
-        let mut notice = None;
-        let mut fatal_error = None;
-        let root = match config.vault.clone() {
-            Some(path) if path.exists() => path,
-            Some(path) => {
-                notice = Some(format!("Vault not found: {}", path.display()));
-                default_vault_root()
-            }
-            None => default_vault_root(),
-        };
-        let vault = match Vault::open(&root) {
-            Ok(vault) => vault,
-            Err(error) => {
-                fatal_error = Some(format!(
-                    "Could not open the vault at {}: {error}",
-                    root.display()
-                ));
-                // Keep the process alive so the error screen can explain what
-                // happened. Do not fall back to a silent in-memory library.
-                let fallback = std::env::temp_dir().join("lore-unusable-vault");
-                Vault::open(&fallback).expect("the temporary vault directory")
-            }
-        };
-        config.remember_vault(vault.root());
+        let crate::startup::Startup {
+            vault,
+            store,
+            error: fatal_error,
+        } = crate::startup::open(&mut config, default_vault_root())?;
         config.ui_scale = config.ui_scale.clamp(0.8, 2.0);
-        let _ = config.save();
-
-        let store = match Store::open(vault.db_path()) {
-            Ok(store) => store,
-            Err(error) => {
-                fatal_error = Some(format!(
-                    "Could not open the database at {}: {error}. The vault files are untouched; fix the path and restart.",
-                    vault.db_path().display()
-                ));
-                Store::open_in_memory().expect("in-memory store for the error screen")
+        let mut notice = None;
+        if fatal_error.is_none() {
+            if let Err(error) = config.save() {
+                notice = Some(format!("Could not remember vault settings: {error}"));
             }
-        };
-        let _ = store.recover_interrupted_jobs();
+            let _ = store.recover_interrupted_jobs();
+        }
 
-        let mut vault_config = VaultConfig::load(&vault.config_path());
+        let mut vault_config = if fatal_error.is_none() {
+            VaultConfig::load(&vault.config_path())
+        } else {
+            VaultConfig::default()
+        };
         let fresh_vault = !vault.config_path().exists();
         theme::apply_scale(&cc.egui_ctx, config.ui_scale);
 
-        let machine = MachineProfile::load_or_create(&lore_core::machine_path(vault.root()));
+        let machine = if fatal_error.is_none() {
+            MachineProfile::load_or_create(&lore_core::machine_path(vault.root()))
+        } else {
+            MachineProfile::default()
+        };
         let models_dir = lore_core::models::default_models_dir();
 
         // A new vault starts from the catalog's picks for the fixed machine
@@ -571,7 +590,7 @@ impl LoreApp {
                 }
             }
         }
-        if repaired {
+        if repaired && fatal_error.is_none() {
             let _ = vault_config.save(&vault.config_path());
         }
 
@@ -585,6 +604,7 @@ impl LoreApp {
             vault_config,
             machine,
             ui_scale: config.ui_scale,
+            saved_ui_scale: config.ui_scale,
             show_sidebar: true,
             tools_open: false,
             fatal_error,
@@ -592,8 +612,12 @@ impl LoreApp {
             sidecar_probe,
             books: Vec::new(),
             stats: lore_core::Stats::default(),
+            search_embedding_count: 0,
             selected: None,
             detail: None,
+            detail_pending: None,
+            detail_error: None,
+            inspection_worker: InspectionWorker::new(cc.egui_ctx.clone()),
             screen: Screen::Library,
             catalog: None,
             semantic_tag_draft: None,
@@ -603,9 +627,14 @@ impl LoreApp {
             review_items: None,
             review_mode: ReviewMode::Content,
             suggestion_items: None,
+            review_pending: None,
+            review_errors: Vec::new(),
+            review_confirmation: None,
             suggestion_all: false,
             suggestion_book: None,
             health_reports: None,
+            health_pending: None,
+            health_error: None,
             review_editing: None,
             review_draft: String::new(),
             sort_by: SortBy::Recent,
@@ -619,6 +648,7 @@ impl LoreApp {
             downloads: HashMap::new(),
             select_after_download: HashSet::new(),
             search_worker: SearchWorker::new(cc.egui_ctx.clone()),
+            search_taxonomies: Vec::new(),
             deleting_models: HashSet::new(),
             confirm_delete: None,
             confirm_model_delete: None,
@@ -644,15 +674,13 @@ impl LoreApp {
             tx,
             rx,
         };
-        app.reload();
-        app.search.hybrid = app
-            .store
-            .stats()
-            .map(|stats| stats.embeddings > 0)
-            .unwrap_or(false);
+        if app.fatal_error.is_none() {
+            app.reload();
+        }
+        app.search.hybrid = app.search_embedding_count > 0;
 
         if let Some(message) = notice {
-            app.set_toast(format!("{message} — opened the default vault"), true);
+            app.set_toast(message, true);
         } else if repaired && !fresh_vault {
             app.set_toast(
                 "Missing model replaced with the best one installed for this machine",
@@ -737,13 +765,36 @@ impl LoreApp {
             }
         }
 
-        app
+        Ok(app)
     }
 
     pub(crate) fn reload(&mut self) {
+        self.images.clear();
+        self.inspection_worker.reset();
+        let reload_detail = self.detail_pending.is_some();
+        self.detail_pending = None;
+        self.review_pending = None;
+        self.health_pending = None;
+        self.review_items = None;
+        self.suggestion_items = None;
+        self.health_reports = None;
+        self.review_errors.clear();
+        self.review_confirmation = None;
+        self.health_error = None;
         // Metadata/rechunk/ingest changes invalidate citations already in flight.
         self.invalidate_search();
+        match lore_core::taxonomy::load_taxonomies(&self.vault) {
+            Ok(curricula) => self.search_taxonomies = curricula,
+            Err(error) => {
+                self.search_taxonomies.clear();
+                self.set_toast(format!("Curriculum filters unavailable: {error}"), true);
+            }
+        }
         self.stats = self.store.stats().unwrap_or_default();
+        self.search_embedding_count = self
+            .store
+            .model_embedding_count(&self.vault_config.embedding_model)
+            .unwrap_or(0);
         match self.store.list_books() {
             Ok(books) => {
                 self.books = books;
@@ -761,142 +812,135 @@ impl LoreApp {
         {
             self.set_toast(error, true);
         }
+        if reload_detail && let Some(id) = self.selected {
+            self.select(id);
+        }
     }
 
     pub(crate) fn select(&mut self, id: i64) {
-        let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
+        if !self.books.iter().any(|book| book.id == id) {
             return;
-        };
-
-        let path = self.vault.book_markdown(&book.slug);
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let pages = parse_book_pages(&text);
-        let printed_pages = read_printed_pages(&self.vault.book_dir(&book.slug));
-        // Start at the first unit, not at the cover and table of contents. A
-        // scanned textbook's first pages are mostly ISBNs and dotted leaders.
-        let chunks = self.store.chunks(id).unwrap_or_default();
-        let unit_page = |require_section: bool| {
-            chunks
-                .iter()
-                .filter(|chunk| {
-                    chunk
-                        .chapter
-                        .as_deref()
-                        .is_some_and(|chapter| chapter.starts_with("Unit"))
-                        && (!require_section
-                            || chunk
-                                .section
-                                .as_deref()
-                                .is_some_and(|section| !section.trim().is_empty()))
-                })
-                .filter_map(|chunk| {
-                    chunk
-                        .pages
-                        .split('-')
-                        .next()
-                        .and_then(|page| page.trim().parse::<u32>().ok())
-                })
-                .min()
-        };
-        let numbered_section_page = chunks
-            .iter()
-            .filter(|chunk| {
-                chunk
-                    .chapter
-                    .as_deref()
-                    .is_some_and(|chapter| chapter.starts_with("Unit"))
-                    && chunk
-                        .section
-                        .as_deref()
-                        .and_then(|section| section.trim().chars().next())
-                        .is_some_and(|first| first.is_ascii_digit())
-            })
-            .filter_map(|chunk| {
-                chunk
-                    .pages
-                    .split('-')
-                    .next()
-                    .and_then(|page| page.trim().parse::<u32>().ok())
-            })
-            .min();
-        let first_content_page = numbered_section_page
-            .or_else(|| unit_page(true))
-            .or_else(|| unit_page(false))
-            .unwrap_or(1);
-
-        let stages = self.store.stages(id).unwrap_or_default();
-        let figures = {
-            let mut figures = self.store.figures(id).unwrap_or_default();
-            let stored = read_figures(&self.vault.book_dir(&book.slug).join("figures.json"))
-                .unwrap_or_default();
-            for figure in &mut figures {
-                if let Some(saved) = stored
-                    .iter()
-                    .find(|saved| saved.figure_id == figure.figure_id)
-                {
-                    figure.caption = saved.caption.clone();
-                    figure.ai_draft = saved.ai_draft.clone();
-                    figure.revisions = saved.revisions.clone();
-                    figure.reviewed = saved.reviewed;
-                    figure.ai_generated = saved.ai_generated;
-                }
-            }
-            figures
-        };
-        let summaries =
-            lore_core::read_summaries(&self.vault.book_dir(&book.slug).join("summaries.json"))
-                .unwrap_or_default();
-        let structure =
-            lore_core::read_structure(&lore_core::structure_path(&self.vault.book_dir(&book.slug)))
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-
-        self.selected = Some(id);
+        }
         let tab = self
             .detail
             .as_ref()
-            .map(|d| d.tab)
+            .filter(|detail| detail.book_id == id)
+            .map(|detail| detail.tab)
             .unwrap_or(DetailTab::Text);
-        self.detail = Some(Detail {
-            book_id: id,
-            tab,
-            pages,
-            page: first_content_page,
-            printed_pages,
-            structure,
-            structure_save: false,
-            stages,
-            figures,
-            summaries,
-            request_caption: None,
-            request_summaries: None,
-            figure_editing: false,
-            figure_draft: String::new(),
-            summary_editing: None,
-            summary_draft: String::new(),
-            summary_approve: None,
-            summary_save: None,
-            summary_restore: None,
-            summary_restore_revision: None,
-            title: book.title.clone(),
-            subject: book.subject.clone(),
-            grade: book
-                .grade
-                .map(|grade| grade.to_string())
-                .unwrap_or_default(),
-            language: book.language.clone(),
-            material_type: book.material_type.clone(),
-            tags: book.tags.clone(),
-            extractor: book.extractor,
-            open_figure: None,
-            editing: false,
-        });
+        self.selected = Some(id);
+        self.detail = None;
+        self.detail_error = None;
+        match self
+            .inspection_worker
+            .submit(self.vault.clone(), InspectionTask::Detail(id, tab))
+        {
+            Ok(request) => self.detail_pending = Some(request),
+            Err(error) => {
+                self.detail_pending = None;
+                self.detail_error = Some(error);
+            }
+        }
+    }
+
+    pub(crate) fn request_review(&mut self) {
+        if self.review_pending.is_some() {
+            return;
+        }
+        self.review_errors.clear();
+        match self
+            .inspection_worker
+            .submit(self.vault.clone(), InspectionTask::Review)
+        {
+            Ok(id) => self.review_pending = Some(id),
+            Err(error) => {
+                self.review_items = Some(Vec::new());
+                self.suggestion_items = Some(Vec::new());
+                self.review_errors.push(error);
+            }
+        }
+    }
+
+    pub(crate) fn request_health(&mut self) {
+        if self.health_pending.is_some() {
+            return;
+        }
+        self.health_error = None;
+        match self
+            .inspection_worker
+            .submit(self.vault.clone(), InspectionTask::Health)
+        {
+            Ok(id) => self.health_pending = Some(id),
+            Err(error) => {
+                self.health_reports = Some(Vec::new());
+                self.health_error = Some(error);
+            }
+        }
+    }
+
+    fn poll_inspection(&mut self) {
+        while let Some(event) = self.inspection_worker.poll() {
+            let pending = match event.slot {
+                0 => &mut self.detail_pending,
+                1 => &mut self.review_pending,
+                _ => &mut self.health_pending,
+            };
+            if *pending != Some(event.id) {
+                continue;
+            }
+            *pending = None;
+            match event.result {
+                Ok(InspectionOutput::Detail(detail)) if self.selected == Some(detail.book_id) => {
+                    self.detail = Some(*detail);
+                    #[cfg(debug_assertions)]
+                    {
+                        if let Some(detail) = &mut self.detail {
+                            if let Ok(tab) = std::env::var("LORE_DEBUG_TAB") {
+                                detail.tab = match tab.as_str() {
+                                    "figures" => DetailTab::Figures,
+                                    "summaries" => DetailTab::Summaries,
+                                    "structure" => DetailTab::Structure,
+                                    _ => DetailTab::Text,
+                                };
+                            }
+                            if std::env::var("LORE_DEBUG_FIGURE").is_ok() {
+                                detail.open_figure = detail
+                                    .figures
+                                    .first()
+                                    .map(|figure| figure.figure_id.clone());
+                            }
+                        }
+                    }
+                }
+                Ok(InspectionOutput::Review(output)) => {
+                    self.review_items = Some(output.items);
+                    self.suggestion_items = Some(output.suggestions);
+                    self.review_errors = output.errors;
+                }
+                Ok(InspectionOutput::Health(reports)) => self.health_reports = Some(reports),
+                Err(error) => match event.slot {
+                    0 => self.detail_error = Some(error),
+                    1 => {
+                        self.review_items = Some(Vec::new());
+                        self.suggestion_items = Some(Vec::new());
+                        self.review_errors = vec![error];
+                    }
+                    _ => {
+                        self.health_reports = Some(Vec::new());
+                        self.health_error = Some(error);
+                    }
+                },
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn set_toast(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        if error {
+            tracing::warn!(message = %text, "User-visible operation failed");
+        }
         self.toast = Some(Toast {
-            text: text.into(),
+            text,
             error,
             expires_at: f64::MAX,
         });
@@ -910,6 +954,7 @@ impl LoreApp {
         let input = self.search.input();
         let request = SearchRequest {
             input: input.clone(),
+            vault: self.vault.clone(),
             db: self.vault.db_path(),
             models_dir: self.models_dir.clone(),
             embedding_model: self.vault_config.embedding_model.clone(),
@@ -1727,6 +1772,10 @@ impl LoreApp {
                 Ok(store) => {
                     self.reset_model_servers();
                     self.search.book_id = None;
+                    self.search.subject = None;
+                    self.search.grade = None;
+                    self.search.material_type = None;
+                    self.search.curriculum = None;
                     self.catalog_worker.reset();
                     self.catalog_work = CatalogState::default();
                     self.catalog = None;
@@ -1734,6 +1783,8 @@ impl LoreApp {
                     self.vault = vault;
                     self.store = store;
                     self.vault_config = VaultConfig::load(&self.vault.config_path());
+                    self.fatal_error = None;
+                    self.images = ImageCache::default();
                     self.selected = None;
                     self.detail = None;
                     self.reload();
@@ -2234,6 +2285,10 @@ impl LoreApp {
     fn reset_model_servers(&mut self) {
         self.search_worker.reset();
         self.search.clear_results();
+        self.search_embedding_count = self
+            .store
+            .model_embedding_count(&self.vault_config.embedding_model)
+            .unwrap_or(0);
     }
 
     /// Run figure captioning for one book in the background.
@@ -2645,7 +2700,9 @@ impl LoreApp {
                     Err(error) => DownloadState::Failed(error.to_string()),
                 }
             };
-            *download.state.lock().unwrap() = state;
+            if let Ok(mut current) = download.state.lock() {
+                *current = state;
+            }
         });
     }
 
@@ -2685,6 +2742,7 @@ impl LoreApp {
                 }
                 Some(DownloadState::Failed(error)) => {
                     self.downloads.remove(&id);
+                    self.select_after_download.remove(&id);
                     self.set_toast(error, true);
                 }
                 _ => {}
@@ -3543,6 +3601,8 @@ impl eframe::App for LoreApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(message) = &self.fatal_error {
             let message = message.clone();
+            let root = self.vault.root().to_path_buf();
+            let mut recover = None;
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
@@ -3557,12 +3617,20 @@ impl eframe::App for LoreApp {
                         .size(theme::FONT_SMALL)
                         .color(theme::TEXT_MUTED),
                     );
+                    ui.add_space(12.0);
+                    if widgets::secondary_button(ui, "Retry this vault").clicked() && root.is_dir() { recover = Some(root.clone()); }
+                    if widgets::primary_button(ui, "Choose another vault…").clicked() { recover = rfd::FileDialog::new().set_title("Choose an existing vault folder").pick_folder(); }
                 });
             });
+            if let Some(root) = recover {
+                self.switch_vault(root);
+            }
             return;
         }
 
         self.poll_search();
+        self.poll_inspection();
+        self.images.poll(ctx);
         self.poll_events(ctx);
         self.poll_catalog();
         self.reap_downloads();
@@ -3572,6 +3640,16 @@ impl eframe::App for LoreApp {
         self.sidebar(ctx);
         self.status_bar(ctx);
         self.dispatch(ctx);
+        // Save scale once after pointer release (or a keyboard edit), not on
+        // every drag frame. Other machine settings are left intact.
+        if self.saved_ui_scale != self.ui_scale && !ctx.input(|input| input.pointer.any_down()) {
+            let mut config = AppConfig::load();
+            config.ui_scale = self.ui_scale;
+            self.saved_ui_scale = self.ui_scale;
+            if let Err(error) = config.save() {
+                self.set_toast(format!("Could not save interface scale: {error}"), true);
+            }
+        }
         self.upload_dialog(ctx);
         self.export_dialog(ctx);
         self.confirm_dialog(ctx);
@@ -3580,6 +3658,9 @@ impl eframe::App for LoreApp {
         self.draw_toast(ctx);
 
         if self.search.pending.is_some()
+            || self.detail_pending.is_some()
+            || self.review_pending.is_some()
+            || self.health_pending.is_some()
             || self.catalog_work.pending.is_some()
             || !self.deleting_models.is_empty()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
@@ -3632,7 +3713,7 @@ pub(crate) fn mod_key() -> &'static str {
     }
 }
 
-fn parse_book_pages(text: &str) -> Vec<(u32, String)> {
+pub(crate) fn parse_book_pages(text: &str) -> Vec<(u32, String)> {
     let mut pages = Vec::new();
     let mut current: Option<(u32, String)> = None;
     for line in text.lines() {
@@ -3656,13 +3737,13 @@ fn parse_book_pages(text: &str) -> Vec<(u32, String)> {
     pages
 }
 
-fn read_printed_pages(book_dir: &Path) -> HashMap<u32, String> {
-    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
-        return HashMap::new();
-    };
-    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return HashMap::new();
-    };
+pub(crate) fn read_printed_pages(book_dir: &Path) -> lore_core::Result<HashMap<u32, String>> {
+    let path = book_dir.join("meta.json");
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let text = std::fs::read_to_string(path)?;
+    let meta = serde_json::from_str::<serde_json::Value>(&text)?;
     let mut printed = HashMap::new();
     if let Some(labels) = meta.get("page_labels").and_then(|value| value.as_array()) {
         for label in labels {
@@ -3675,7 +3756,7 @@ fn read_printed_pages(book_dir: &Path) -> HashMap<u32, String> {
             printed.insert(page as u32, number.to_string());
         }
     }
-    printed
+    Ok(printed)
 }
 
 pub(crate) fn plural(count: usize, singular: &str) -> String {
@@ -3780,12 +3861,21 @@ mod search_tests {
 
     #[test]
     fn changed_query_filters_and_modes_reject_even_matching_request_id() {
-        let changes: [fn(&mut SearchState); 5] = [
+        let changes: [fn(&mut SearchState); 9] = [
             |s| s.query.clear(),
             |s| s.book_id = Some(99),
+            |s| s.subject = Some("English".into()),
+            |s| s.grade = Some(7),
+            |s| s.material_type = Some("worksheet".into()),
             |s| s.kind = Some("exercise".into()),
             |s| s.hybrid = true,
             |s| s.rerank = true,
+            |s| {
+                s.curriculum = Some(lore_core::taxonomy::CurriculumSelection {
+                    curriculum_id: "course".into(),
+                    node_id: Some("node".into()),
+                })
+            },
         ];
         for change in changes {
             let mut state = pending();

@@ -90,11 +90,11 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
     let book_file = read_book_file(&book_dir)?
         .unwrap_or_else(|| crate::bookfile::BookFile::from_book(&book, env!("CARGO_PKG_VERSION")));
 
-    let labels = read_page_labels(&book_dir).unwrap_or_default();
+    let labels = read_page_labels(&book_dir)?;
     let ocr_language_missing = read_ocr_language_missing(&book_dir);
     let chunks = store.chunks(book.id)?;
-    let figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
-    let summaries = read_summaries(&book_dir.join("summaries.json")).unwrap_or_default();
+    let figures = read_figures(&book_dir.join("figures.json"))?;
+    let summaries = read_summaries(&book_dir.join("summaries.json"))?;
 
     let ocr_pages = labels.iter().filter(|label| label.ocr).count();
     let low: Vec<&PageLabel> = labels
@@ -472,10 +472,17 @@ pub fn write_health(vault: &Vault, health: &BookHealth) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn read_page_labels(book_dir: &std::path::Path) -> Option<Vec<PageLabel>> {
-    let text = std::fs::read_to_string(book_dir.join("meta.json")).ok()?;
-    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
-    serde_json::from_value(meta.get("page_labels")?.clone()).ok()
+fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
+    let path = book_dir.join("meta.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(path)?;
+    let meta: serde_json::Value = serde_json::from_str(&text)?;
+    match meta.get("page_labels") {
+        Some(labels) => Ok(serde_json::from_value(labels.clone())?),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// Older extraction outputs have no field, so only an explicit `false` counts.

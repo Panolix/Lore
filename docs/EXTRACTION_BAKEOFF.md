@@ -76,9 +76,8 @@ Second full run with the fallback:
 | Glossary (pages 203–252) | 213,297 chars | 215,495 chars |
 
 The glossary is recovered to within 1% of the Tesseract text, and no content
-page is empty. Docling produces more, smaller units because tables are split into
-header-repeating row groups; whether that helps retrieval is still open (the
-full-book eval has not been re-run with a Docling extraction).
+page is empty. This was an intermediate extraction snapshot. The later retrieval
+comparison is below; a realistic page/passage-based lesson set remains necessary.
 
 ## Retrieval check
 
@@ -101,7 +100,12 @@ Recovering table sections and normalising the numbering recovered most of the
 gap (0.50 → 0.88), but the two remaining misses are still label mismatches,
 not missing text.
 
-## Recommendation after the retrieval check
+## Historical recommendation after the retrieval check
+
+Current policy (9 November): retain the user's Docling preference. The older
+section-label questions are not a complete measure of exercise/lesson quality.
+Evaluation now supports explicit scan/printed pages and ranges; re-measure with
+backend-independent expectations before changing defaults.
 
 - Keep **PyMuPDF + Tesseract as the default** for this kind of book: it is the
   only extraction that scores 1.00 / 0.95 on the real questions, and it is about
@@ -138,19 +142,20 @@ The book contract is unchanged: both extractors write `book.md`,
 `blocks.jsonl`, `meta.json`, page images and figures, so the chunker, search,
 citations and health report do not care which one ran.
 
-**Status of this decision:** measured retrieval later favoured Tesseract
-(1.00 vs 0.88 recall@5 on the real questions; see the retrieval check above). The
-default has not been flipped yet — that is the open decision for the next
-session.
+**Current status (9 November):** the user reaffirmed the Docling-first material
+builder direction. Retain `auto` and per-book overrides. The earlier Tesseract
+score advantage on section-label questions remains recorded, but changing the
+default requires representative page/passage-based lesson evidence, not merely
+matching an extractor's heading spelling.
 
 ## Known trade-off
 
 On the dictionary page Docling labels the three columns as a table and
 TableFormer flattens the entries into cells — and on many of those pages it
-returns no text at all (see the full-book result above). Both cases are now
-covered by the per-page Tesseract fallback, so a word list is still extracted as
-Tesseract's one-entry-per-line text. Docling still wins on normal pages, where
-the fallback never triggers.
+returns no text at all (see the full-book result above). No-text pages are covered
+by the per-page Tesseract fallback. Pages that return some text but flatten a
+dense dictionary may still need routing/layout work; the fallback does not solve
+every partial-text collapse.
 
 ## Install
 

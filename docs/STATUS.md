@@ -1,192 +1,82 @@
-# Lore status
+# Lore status — 9 November 2026
 
-Snapshot: v0.2, November 2026. Windows is the tested machine. The fixed profile
-is an RTX 4090 with a 21 GB VRAM budget.
+v0.2 local desktop knowledge-base builder. Windows is the tested development
+machine; the GPU profile is an RTX 4090. See `PRODUCT.md` for the teacher/agent
+workflow and `PLAN_STATUS.md` for the single active backlog.
 
-## Works
+## Implemented
 
-- Vault as plain files, with `vault.json` and per-book `book.json` as the master
-  copy. `structure.json` records chapter boundaries and is editable in the
-  book's Structure tab; `lore rescan` rebuilds the database.
-- PDF extraction through PyMuPDF: blocks with geometry, page images, figure
-  crops, repeated margin removal with a warning, font-size headings, PDF page
-  labels and outline, OCR fallback at an adaptive 150–300 dpi.
-- Optional Docling extraction (`--extractor docling`) adds real reading order,
-  heading labels and table rows, and is the default (`auto`) when Docling is
-  installed. Pages Docling cannot read (the dense dictionary pages) are retried
-  with Tesseract per page, so no page is stored empty. The PyMuPDF + Tesseract
-  path remains available; both write the same book contract. See
-  `docs/EXTRACTION_BAKEOFF.md`.
-- Saved per-book extractor overrides in `book.json` and **Edit details**.
-  Re-extraction uses the book's choice before the vault default; rescans and
-  export/import preserve it. **Use vault default** clears the override.
-- OCR reads Tesseract TSV as UTF-8 and preserves Tesseract's block/paragraph
-  order, so German umlauts, ß, curly quotes and two-column grammar tables stay
-  readable. Tesseract's own paragraph groups become blocks instead of a global
-  y-sort that interleaved columns. Lines that still span both columns are split
-  at the gutter, and adjacent table paragraphs are emitted left column first.
-  TSV is parsed without CSV quote rules, so a quotation mark in one word cannot
-  swallow the following rows.
-- A Tesseract run that succeeds with no words (a photo or blank page) produces
-  no OCR text. It no longer falls back to PyMuPDF OCR, which turned full-page
-  photos into lines of random characters; the page image is kept.
-- Content-addressed units, corrections overlay with conflict reports, and a
-  text hash beside every vector.
-- Whole-word exercise/solution/vocabulary/assessment classification; numbered
-  bodies are exercises even when the heading is generic.
-- Keyword search, embeddings, hybrid retrieval and cross-encoder reranking.
-  Qwen3-Embedding 4B is downloaded and selected: 460 vectors in 16.7 seconds,
-  2560 dimensions, hybrid MRR 0.94 on the full-book set. The installed 0.6B
-  reranker did not improve that set, so rerank is opt-in by default.
-- GUI search/model loading and reranking run on a dedicated worker with a warm
-  router, a read-only SQLite connection per request, busy feedback and repaint
-  notifications. Query/filter/mode edits, vault/model changes and library reloads
-  invalidate old hits and errors. Model reset/deletion is serialized after any
-  active search, and keyword fallback remains available when models fail.
-- One llama.cpp router with per-model presets, two-model memory limit, context
-  and KV settings, prefixes, MTP and reasoning control.
-- Native actual-model smoke verifies Qwen3-Embedding 4B plus the installed 0.6B
-  reranker: warm-up, navigation during loading, repeated router/child reuse and
-  process cleanup. Isolated synthetic material only; no new quality comparison.
-- Dense hybrid scoring streams borrowed SQLite vectors into bounded top-k hits.
-  The 10,000-vector debug fixture improved ~4× with far lower test-process peak
-  memory; weights/candidate budget unchanged. ID ties and fallback limits are
-  deterministic/bounded. See `docs/PERFORMANCE.md` for measurements and limits.
-- Search query edits through native accessibility `SetValue` now work, including
-  clearing/single-line normalization and stale-result invalidation.
-- Catalog clustering caches titles and uses exact frequency bounds/banded edit
-  distance, preserving legacy groups/citations. The 1,000-topic debug build is now
-  ~206 ms (from 15.6 s), rebuild ~215 ms; progress/cancellation works during grouping.
-- GPU semantic curriculum candidates use fresh context/passage vectors plus
-  bilingual concept queries, with model provenance and cited passages in Review.
-  Human decisions remain authoritative; no automatic approval or index replacement.
-  Native menu/CLI and a five-reference GPU smoke pass; wider quality testing remains.
-- Background catalog load/build/merge/undo and topic synthesis, serialized on
-  one desktop worker. Review/reload requests coalesce behind the active writer.
-  Busy feedback and cached catalog/override UI state replace per-frame file reads.
-  Unchanged overviews retain AI provenance; changed references drop stale synthesis.
-- Native Windows UI Automation smoke passed on a synthetic two-book vault:
-  catalog Build → Merge → Undo (3 → 2 → 3 topics) and background keyword search.
-  Shared buttons/navigation/tabs/book cards report enabled state independently
-  from selection; headless regression tests cover these accessibility controls.
-- Data-file model catalog with two models per role, pinned revisions (where
-  known), optional SHA-256 verification and resumable downloads.
-- Review queues for captions and summaries; AI text is labelled, editable and
-  preserved across regeneration.
-- Compact Library with one collapsible sidebar (Ctrl+B): Library, Search and
-  Review stay visible, secondary tools sit in a collapsible Tools group, and a
-  narrow icon rail gives the content the full width. Re-extract from the book
-  menu.
-- Book detail starts on a page reader at the first unit: previous/next page,
-  scan and printed page numbers, the page image and the OCR text. The page
-  image opens at full size in the system viewer.
-- Search citations show scan and printed page on separate lines; the page image
-  can be opened at full size in the system viewer.
-- Re-extraction keeps the book's existing language and tags; `lore add --force`
-  no longer relabels an English textbook with the vault's German default.
-- Suggestions default to heading matches, hide text-only matches behind an
-  "All matches" tab, filter by book, and can approve or reject the visible set
-  in bulk.
-- Read-only MCP with materials, search, units, pages, outlines, figures,
-  summaries and topics.
+- Local file-master vault, content-addressed units, corrections, chapter structure,
+  page/printed citations, rebuildable SQLite FTS/vector cache and CLI/MCP source access.
+- PDF extraction: Docling when available, PyMuPDF/Tesseract alternative and per-book
+  choice. Preserved page images, available figure crops, blocks/geometry and table text.
+- Keyword/hybrid search and optional reranking off-thread with a persistent router.
+- GUI subject/grade/material-type filters and approved curriculum/node material
+  filters in GUI/CLI/MCP; CLI/MCP taxonomy lookup.
+  Subtrees include descendants; unreviewed candidates are not material membership.
+- Reviewable tags/semantic candidates, metadata proposals, captions and summaries;
+  compact page reader, background catalog and merge/undo.
+- Background material, Review and Health inspection with corrupt-file warnings;
+  saved structure determines reader opening, including non-English chapters.
+- Preserved failed/missing startup locations and recovery controls; local logs/panic hook.
+- Bulk approval confirmation with embedding-only exclusions; journaled proposal
+  approval prevents a failed final decision write from allowing blind reapplication.
+- Bounded off-thread image previews, 64 MiB texture LRU and file/reload invalidation.
+- Pinned catalog weights/projectors, corrected sources/filenames, isolated projectors.
+- Portable bundles with complete checksums, nested files, curriculum definitions,
+  solution links, staged replacement and handled-failure master-folder rollback.
+- Evaluation supports negative cases, scan/printed page modes, ranges and validated gates.
 
-## Thin or missing
+## Not yet complete
 
-- Only PDFs are ingested. Word, PowerPoint and image files still need a backend
-  wrapper. Docling is now the default extractor when installed
-  (`docs/EXTRACTION_BAKEOFF.md`): better table structure and reading order, about
-  twice the wall time of Tesseract on a 4090. Dense dictionary pages, which
-  Docling drops entirely, fall back to Tesseract per page. PaddleOCR-VL is still
-  untested.
-- German OCR needs the `deu` pack. The sidecar falls back to English with a
-  warning if it is missing; run `scripts/fetch-tessdata.ps1` once.
-- Spread splitting is not finished. The health report flags landscape pages
-  that may be spreads. Printed-page citations and exercise labels are stored
-  when the PDF labels or OCR margins provide them; a per-book offset fills gaps
-  when several pages agree.
-- Curriculum import, lexical and model-based similarity suggestions exist;
-  validated model re-ranking and curriculum-node search filters remain open.
-- The local assistant writes metadata proposals and the app's Review screen
-  approves or rejects them. Tag suggestions and curriculum import also work in
-  the GUI; the CLI remains available for automation.
-- Export/import bundles exist; installers and per-system sidecar bundles do not.
-- Some file inspection and per-frame model stats still run on the UI thread;
-  search/model loading and catalog work are off-thread. Cancellation is between
-  blocking operations: a replacement search or model
-  reset/deletion waits for the current model request to finish or time out.
-- Native keyword/catalog and actual embedding/reranker warm-up checks pass, plus
-  synthetic 100-book UI/scaling probes. This is not a quality evaluation or proof
-  of native inference speed on large real vaults. Helper/vision/synthesis is still
-  unverified: no complete catalogued helper/projector set was installed.
-  Headless extractor tests cover the selector, not the full metadata dialog.
-- The 1,000-topic build bottleneck is reduced to ~206 ms without changing groups.
-  Dense scans remain linear, and catalog rendering still lays out all cards.
-- Quality is the priority: use the 4090 for model work where it improves results,
-  not CPU-only/smaller defaults for speed. Current models are baselines, not proven
-  global best choices. Ranked semantic candidates need review; raw cosine cutoffs
-  are not confidence probabilities. Larger/precision-model and negative-case
-  comparisons are still needed before changing defaults.
-- Catalog serialization is per desktop instance, not a cross-process CLI lock.
-  Generated files are individually atomic, not one multi-file transaction.
-- `models.json` uses `revision: "main"` and no SHA-256 for the default entries
-  until a trusted download is verified with `lore models verify` and pinned.
-- The Qwen3-Reranker 4B GGUF download currently returns HTTP 401. The 0.6B
-  fallback is installed but scored lower than hybrid order on the full book
-  (MRR 0.90 vs 0.94), so the app starts with rerank off.
-- `lore caption` and `lore summarize` keep working through the router, but the
-  background ingest thread still starts a single-model server for automatic
-  embedding.
-- The fixture evaluation set is still synthetic. The real-book set now has 16
-  questions across all four units and the grammar file.
+Lore still accepts only PDFs at its ingest boundary, even though Docling supports
+more formats. Office/image wrappers and cross-format table/graphic/map handling
+are required next. Agent-facing media must be tested; a returned local image path
+alone does not guarantee that a particular consuming agent can inspect it.
 
-## Real-book check (8 November 2026)
+Embeddings retrieve similar text, not tags/summaries or visual interpretations.
+Automatic enrichment remains optional; visual understanding is required when the
+lesson task depends on a map/diagram, with its provider/interface still to be chosen.
 
-A 24-page sample of a scanned English textbook (Cornelsen, grade 9) was ingested
-with Tesseract OCR at 300 dpi:
+Native smoke for the new worker/confirmation/recovery paths, full lesson-quality
+validation, and corrected model runtime/vision quality checks remain open.
+Review writes and Settings rescan still contain synchronous work. Imports are
+not power-loss atomic; derived cache/vector rebuild may be needed after rollback.
+Interrupted `applying` proposals need explicit inspection/recovery.
 
-- 24 pages, 41,770 characters, 41 units, no full-page false figures
-- printed-page offset detected as −2 and applied to 22 pages
-- health report: 1 page with too little text, 1 low-confidence OCR page, 1 tiny unit
-- 10 real gold questions: keyword recall@5 1.00, recall@10 1.00, MRR 1.00
-- OCR text is usable for search but still noisy on image-heavy pages; this is the
-  baseline before Docling/PaddleOCR-VL.
+## Verification
 
-The complete 252-page book was then ingested in one run, then re-OCR'd after
-the German pack and layout fixes:
+Verified locally on Rust **1.94.1**:
 
-- 252 pages, 673,603 characters, 460 units
-- 250 of 252 pages have a printed page number; no landscape/spread pages
-- OCR `deu+eng` at an adaptive 150 dpi (the scan's native image is 72 dpi at the
-  PDF page size), 13 minutes on one Tesseract core
-- health: 4 pages with too little text (cover, blank, and two full-page photo
-  pages 10/11), 4 low-confidence pages, 8 tiny units and 0 oversized units
-- no mojibake, no replacement characters and no raw TSV rows; German umlauts,
-  ß, curly quotes and the pound sign survive. Dictionary forms such as
-  `Verkäufer/in` are indexed as `Verkäuferin`, so the obvious search works.
-- 16 questions across all four units and the grammar file: keyword recall@5
-  1.00, recall@10 1.00, MRR 0.95; hybrid recall@5 1.00, recall@10 1.00, MRR 0.94;
-  hybrid + 0.6B rerank recall@5 0.94, recall@10 1.00, MRR 0.90
-- 25 book-level curriculum tag candidates; the app shows the 12 heading matches
-  by default and hides text-only matches behind "All matches"
-- Qwen3-Embedding 4B embedded 460 units in 16.7 seconds (2560 dimensions);
-  hybrid retrieval reaches MRR 0.94. The 4B reranker download is unavailable
-  (401), and the 0.6B fallback is worse than hybrid order, so rerank is opt-in.
-- no figure crops: this scan is one full-page image per page, which is kept as
-  the page image and deliberately not duplicated as a figure.
-- unit boundaries for this book are recorded in `structure.json` (Unit 1
-  Australia, Unit 2 Relationships, Unit 3 Big dreams, Unit 4 Connecting in
-  English, Skills File, Grammar File, Vocabulary, Dictionary), so citations do
-  not inherit the "Unit 4" entry from the contents page and a forced re-extract
-  keeps them. Automatic unit-opener detection is still future work.
+- `cargo test --workspace --locked`: **193 pass, 2 ignored** (54 app, 8 CLI/MCP,
+  113 core, 17 extraction, 1 inference). Ignored GPU/scaling probes were not run here.
+- Python sidecar: **26 pass**.
+- Locked workspace clippy/all targets with `-D warnings`: pass.
+- Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
+- `cargo build -p lore-app --locked`: pass; `target/debug/lore-app.exe` rebuilt.
 
-## Verify it yourself
+No native window or real material was opened for this build verification.
+Delivery checkpoint: **Complete lesson filters and harden vault workflows**;
+its hash is available in git history. Earlier published `63daf95` passed Rust
+1.92 Windows/Linux CI. Local verification above is not a claim that the new
+checkpoint's remote CI has completed; check the latest GitHub Actions run.
+Its dependency scan found zero known vulnerabilities and six unmaintained warnings;
+audit publishing failed due to checks permission, corrected in the local workflow.
 
-1. Put one real grade 7 book in a vault.
-2. `lore add` it, then `lore rescan`.
-3. Check `book.json`, `chunks.jsonl` and `figures.json`.
-4. Run `lore models pull --recommended`, `lore embed`, `lore eval --hybrid`.
-5. Connect opencode or Claude Desktop and ask 20 real questions.
+No new weight downloads, full-book OCR, GPU quality or native-window measurements
+ran in this continuation. Local catalog API checks establish file identity and
+availability, not best-model or accuracy claims.
 
-If most answers cite the right page and section, the architecture is holding.
-If not, the failures point at extraction, classification or retrieval, in that
-order.
+## Earlier measurements (unchanged, not re-run here)
+
+- Full English textbook: 252 pages, 673,603 characters, 460 units, 250 printed
+  labels; Tesseract remains the actual vault extraction.
+- 16-question baseline: keyword r@5/MRR 1.00/0.95; Qwen3-Embedding 4B hybrid
+  1.00/0.94; 0.6B rerank 0.94/0.90. Reranking remains opt-in.
+- Docling layout/table extraction is useful, but extractor-specific heading
+  differences reduced that earlier label-based score. Docling remains the default
+  by user preference; page/passage-based lesson validation is the next fair check.
+- Native router reuse and synthetic catalog/scaling probes passed previously.
+
+Detailed evidence is kept in `EXTRACTION_BAKEOFF.md`, `PERFORMANCE.md` and
+`history/2026-11-08-handoff.md`; current priorities are not duplicated there.

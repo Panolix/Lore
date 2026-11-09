@@ -22,6 +22,7 @@ pub mod rescan;
 pub mod revision;
 pub mod structure;
 pub mod summaries;
+pub mod taxonomy;
 pub mod vault;
 
 pub use assist::{

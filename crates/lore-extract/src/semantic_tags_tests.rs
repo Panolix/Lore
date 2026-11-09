@@ -359,6 +359,37 @@ fn parent_topics_do_not_compete_with_specific_leaf_concepts() {
 }
 
 #[test]
+fn zero_floor_can_propose_absent_topics_but_never_approves_them() {
+    let f = fixture();
+    let file = suggest_semantic_tags(
+        &Fake::default(),
+        &SemanticTagRequest {
+            vault: &f.vault,
+            store: &f.store,
+            book: &f.book,
+            curriculum: &f.curriculum,
+            curriculum_path: &f.path,
+            model_id: "test-embedding",
+            minimum_similarity: 0.0,
+        },
+        &mut |_, _| {},
+    )
+    .unwrap();
+    let absent = file.suggestions.iter().find(|s| s.node_id == "N3").unwrap();
+    assert_eq!(absent.semantic_score, Some(0.0));
+    assert_eq!(absent.status, "suggested");
+    assert!(
+        f.store
+            .get_book(f.book.id)
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+    assert_eq!(f.store.embedding_count(f.book.id).unwrap(), 0);
+}
+
+#[test]
 #[ignore = "local GPU/model quality smoke; requires an installed embedding model, no downloads"]
 fn installed_model_paraphrase_quality_smoke() {
     let mut f = fixture();
@@ -393,6 +424,48 @@ fn installed_model_paraphrase_quality_smoke() {
             "Cell division",
             "A parent cell duplicates its genetic material and separates into two daughter cells with identical chromosomes.",
         ),
+        (
+            "POLL",
+            "Bestäubung",
+            "Pollination",
+            "A bee carries grains from the male part of one flower to the sticky receptive surface of another, allowing fertilization.",
+        ),
+        (
+            "SEED",
+            "Keimung",
+            "Seed germination",
+            "When a dry embryo receives moisture, warmth and oxygen, its coat opens and the first shoot begins to grow.",
+        ),
+        (
+            "ROOT",
+            "Wasseraufnahme der Wurzeln",
+            "Root water uptake",
+            "Fine hairs below the soil draw moisture through their membranes, then tubes transport it upwards into the stem.",
+        ),
+        (
+            "IMMUNE",
+            "Immunabwehr",
+            "Immune defence",
+            "White blood cells recognize invading pathogens and specific antibodies attach to the invaders so they can be destroyed.",
+        ),
+        (
+            "ENZYME",
+            "Enzyme",
+            "Biological catalysts",
+            "A protein's active site fits a particular substrate and lowers the energy barrier for a reaction without being used up.",
+        ),
+        (
+            "NEURON",
+            "Nervenleitung",
+            "Nerve impulses",
+            "An electrical signal travels along an axon, then chemical messengers cross the gap to the next nerve cell.",
+        ),
+        (
+            "HEREDITY",
+            "Vererbung",
+            "Inheritance",
+            "Offspring receive one version of a gene from each parent; a dominant allele can mask a recessive one.",
+        ),
     ];
     let chunks = cases
         .iter()
@@ -411,6 +484,30 @@ fn installed_model_paraphrase_quality_smoke() {
             solution_unit_id: None,
             pipeline_version: "quality-smoke".into(),
         })
+        .chain(
+            [
+                "The timetable lists which room our class meets in after lunch.",
+                "A mobile phone has a damaged screen and its battery must be charged.",
+                "Mix flour and butter, bake the cake, then allow it to cool before serving.",
+                "A bus ticket costs three euros and is valid until the next stop.",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Chunk {
+                chunk_id: format!("distractor-{i}"),
+                chapter: Some(format!("Notice {i}")),
+                section: None,
+                pages: (cases.len() + i + 1).to_string(),
+                kind: "explanation".into(),
+                tokens: 30,
+                text: text.into(),
+                text_hash: lore_core::content_hash(text),
+                printed_pages: None,
+                exercise_label: None,
+                solution_unit_id: None,
+                pipeline_version: "quality-smoke".into(),
+            }),
+        )
         .collect::<Vec<_>>();
     f.store.replace_chunks(f.book.id, &chunks).unwrap();
     f.curriculum.nodes = cases
@@ -423,6 +520,20 @@ fn installed_model_paraphrase_quality_smoke() {
             children: Vec::new(),
         })
         .collect();
+    let absent_topics = [
+        ("VOLCANO", "Vulkanismus", "Volcanic eruptions"),
+        ("PLATE", "Plattentektonik", "Tectonic plates"),
+        ("SPACE", "Planetenbahnen", "Planetary orbits"),
+    ];
+    f.curriculum
+        .nodes
+        .extend(absent_topics.iter().map(|(id, de, en)| CurriculumNode {
+            id: (*id).into(),
+            label: (*de).into(),
+            label_en: Some((*en).into()),
+            aliases: Vec::new(),
+            children: Vec::new(),
+        }));
     lore_core::save_curriculum(&f.path, &f.curriculum).unwrap();
     let rule_count = lore_core::curriculum::rule_suggestions(&f.store, &f.curriculum, &f.book.slug)
         .unwrap()
@@ -475,12 +586,22 @@ fn installed_model_paraphrase_quality_smoke() {
         })
         .collect::<Vec<_>>();
     let correct = results.iter().filter(|r| r["correct"] == true).count();
+    let negative_results = absent_topics
+        .iter()
+        .map(|(node, _, _)| {
+            let suggestion = file.suggestions.iter().find(|s| s.node_id == *node);
+            serde_json::json!({"node": node, "proposed": suggestion.is_some(),
+            "similarity": suggestion.and_then(|s| s.semantic_score),
+            "best_unit": suggestion.and_then(|s| s.evidence.first()).map(|e| &e.unit_id)})
+        })
+        .collect::<Vec<_>>();
     println!(
         "{}",
         serde_json::json!({"model": id, "gpu_layers_requested": spec.server.ngl,
         "rule_candidates": rule_count, "reference_topics": cases.len(), "correct_top_evidence": correct,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0, "results": results,
-        "scope": "five synthetic paraphrases only, not a certified model comparison; zero floor inspects candidate ranking"})
+        "negative_topics": negative_results, "distractor_passages": 4,
+        "scope": "12 synthetic paraphrases, 4 distractors and 3 absent topics; report negatives without tuning a threshold or claiming classroom precision"})
     );
     assert!(
         f.store

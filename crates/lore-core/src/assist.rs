@@ -64,6 +64,11 @@ pub fn read_proposals(vault: &Vault) -> Result<Vec<Proposal>> {
 }
 
 pub fn write_proposals(vault: &Vault, proposals: &[Proposal]) -> Result<()> {
+    let _lock = proposal_lock(vault)?;
+    write_unlocked(vault, proposals)
+}
+
+fn write_unlocked(vault: &Vault, proposals: &[Proposal]) -> Result<()> {
     let mut output = String::new();
     for proposal in proposals {
         output.push_str(&serde_json::to_string(proposal)?);
@@ -73,20 +78,87 @@ pub fn write_proposals(vault: &Vault, proposals: &[Proposal]) -> Result<()> {
 }
 
 pub fn append_proposal(vault: &Vault, proposal: &Proposal) -> Result<()> {
+    let _lock = proposal_lock(vault)?;
     let mut proposals = read_proposals(vault)?;
     proposals.push(proposal.clone());
-    write_proposals(vault, &proposals)
+    write_unlocked(vault, &proposals)
 }
 
 pub fn mark(vault: &Vault, id: &str, status: &str) -> Result<bool> {
+    let _lock = proposal_lock(vault)?;
+    if !matches!(status, "approved" | "rejected") {
+        return Err(crate::CoreError::msg("unsupported proposal decision"));
+    }
     let mut proposals = read_proposals(vault)?;
     let Some(proposal) = proposals.iter_mut().find(|proposal| proposal.id == id) else {
         return Ok(false);
     };
+    if proposal.status == "applying" {
+        return Err(crate::CoreError::msg(
+            "proposal has an incomplete application; inspect it before deciding",
+        ));
+    }
     proposal.status = status.to_string();
     proposal.decided_at = Some(now());
-    write_proposals(vault, &proposals)?;
+    write_unlocked(vault, &proposals)?;
     Ok(true)
+}
+
+fn proposal_lock(vault: &Vault) -> Result<std::fs::File> {
+    let path = vault.cache_dir().join("proposals.lock");
+    std::fs::create_dir_all(vault.cache_dir())?;
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.try_lock().map_err(|error| {
+        crate::CoreError::msg(format!("another proposal writer is active: {error}"))
+    })?;
+    Ok(file)
+}
+
+/// Journal before applying, so a failure/crash cannot leave an applied proposal
+/// looking pending and eligible for a second application. Incomplete records
+/// remain `applying` for explicit recovery; no automatic retry is safe.
+pub fn approve(vault: &Vault, store: &Store, id: &str) -> Result<String> {
+    approve_inner(vault, store, id, write_unlocked)
+}
+
+fn approve_inner(
+    vault: &Vault,
+    store: &Store,
+    id: &str,
+    finalize: impl FnOnce(&Vault, &[Proposal]) -> Result<()>,
+) -> Result<String> {
+    let _lock = proposal_lock(vault)?;
+    let mut proposals = read_proposals(vault)?;
+    let index = proposals
+        .iter()
+        .position(|proposal| proposal.id == id)
+        .ok_or_else(|| crate::CoreError::msg("proposal not found"))?;
+    if proposals[index].status != "pending" {
+        return Err(crate::CoreError::msg(format!(
+            "proposal is {}, not pending",
+            proposals[index].status
+        )));
+    }
+    proposals[index].status = "applying".into();
+    write_unlocked(vault, &proposals)?;
+    let message = apply(vault, store, &proposals[index]).map_err(|error| {
+        crate::CoreError::msg(format!(
+            "proposal application needs recovery (record kept as applying): {error}"
+        ))
+    })?;
+    proposals[index].status = "approved".into();
+    proposals[index].decided_at = Some(now());
+    finalize(vault, &proposals).map_err(|error| {
+        crate::CoreError::msg(format!(
+            "proposal was applied but its decision could not be finalized; do not reapply: {error}"
+        ))
+    })?;
+    Ok(message)
 }
 
 pub fn new_metadata_proposal(
@@ -241,6 +313,46 @@ pub fn metadata_prompt(book: &crate::model::Book, sample: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_finalization_never_leaves_an_applied_proposal_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = crate::Book::new("book", "Original", None, "", None, "en", "test");
+        store.upsert_book(&book).unwrap();
+        let proposal =
+            new_metadata_proposal("book", None, serde_json::json!({"title":"Approved"}), None);
+        append_proposal(&vault, &proposal).unwrap();
+        let result = approve_inner(&vault, &store, &proposal.id, |_, _| {
+            Err(crate::CoreError::msg("simulated final write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(read_proposals(&vault).unwrap()[0].status, "applying");
+        assert_eq!(
+            store.find_by_slug("book").unwrap().unwrap().title,
+            "Approved"
+        );
+        assert!(approve(&vault, &store, &proposal.id).is_err());
+    }
+
+    #[test]
+    fn approved_proposal_cannot_be_applied_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        store
+            .upsert_book(&crate::Book::new(
+                "book", "Original", None, "", None, "en", "test",
+            ))
+            .unwrap();
+        let proposal =
+            new_metadata_proposal("book", None, serde_json::json!({"title":"Approved"}), None);
+        append_proposal(&vault, &proposal).unwrap();
+        approve(&vault, &store, &proposal.id).unwrap();
+        assert_eq!(read_proposals(&vault).unwrap()[0].status, "approved");
+        assert!(approve(&vault, &store, &proposal.id).is_err());
+    }
 
     #[test]
     fn parses_fenced_json_reply() {

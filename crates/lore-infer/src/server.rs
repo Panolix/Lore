@@ -101,7 +101,7 @@ impl Router {
         }
 
         let port = free_port()?;
-        let api_key = random_api_key();
+        let api_key = random_api_key()?;
         let log_path = unique_log_path("router");
         let log = std::fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
@@ -340,7 +340,7 @@ impl LlamaServer {
         }
 
         let port = free_port()?;
-        let api_key = random_api_key();
+        let api_key = random_api_key()?;
         let log_path = unique_log_path("llama");
         let log = std::fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
@@ -627,12 +627,11 @@ impl Drop for LlamaServer {
     }
 }
 
-fn random_api_key() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    format!("{:016x}{:016x}", nanos as u64, std::process::id() as u64)
+fn random_api_key() -> Result<String, InferError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| InferError::Msg(format!("OS randomness unavailable: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn unique_log_path(kind: &str) -> PathBuf {
@@ -790,4 +789,16 @@ pub fn default_llama_server() -> Option<PathBuf> {
     // untrusted folder must not execute that folder's binaries. Development
     // builds still find `tools/llama` through the executable's parents.
     None
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn keys_have_256_bits_of_os_randomness() {
+        let first = super::random_api_key().unwrap();
+        let second = super::random_api_key().unwrap();
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+    }
 }

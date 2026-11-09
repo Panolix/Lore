@@ -8,15 +8,10 @@ impl LoreApp {
     pub(crate) fn health_view(&mut self, ctx: &egui::Context) {
         let mut recheck = false;
 
-        if self.health_reports.is_none()
-            && let Ok(reports) = lore_core::check_all(&self.vault, &self.store)
-        {
-            for report in &reports {
-                let _ = lore_core::write_health(&self.vault, report);
-            }
-            self.health_reports = Some(reports);
+        if self.health_reports.is_none() {
+            self.request_health();
         }
-        let reports = self.health_reports.clone().unwrap_or_default();
+        let reports = self.health_reports.take().unwrap_or_default();
 
         egui::CentralPanel::default()
             .frame(
@@ -49,6 +44,9 @@ impl LoreApp {
                 });
 
                 ui.add_space(14.0);
+
+                if let Some(error) = &self.health_error { ui.colored_label(theme::RED, format!("Health check failed: {error}")); return; }
+                if self.health_pending.is_some() { ui.spinner(); ui.label("Checking materials…"); return; }
 
                 if reports.is_empty() {
                     widgets::empty_state(
@@ -150,6 +148,9 @@ impl LoreApp {
                 });
             });
 
+        if self.health_pending.is_none() {
+            self.health_reports = Some(reports);
+        }
         if recheck {
             self.health_reports = None;
         }

@@ -178,7 +178,7 @@ impl ModelSpec {
     pub fn mmproj_path(&self, models_dir: &Path) -> Option<PathBuf> {
         self.mmproj
             .as_ref()
-            .map(|projector| models_dir.join(&projector.file))
+            .map(|projector| models_dir.join(format!("{}--{}", self.id, projector.file)))
     }
 
     pub fn installed(&self, models_dir: &Path) -> bool {
@@ -505,6 +505,7 @@ pub fn download_model(
     models_dir: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf> {
+    validate_download_spec(spec)?;
     download_model_with_cancel(spec, models_dir, progress, &AtomicBool::new(false))
 }
 
@@ -517,6 +518,7 @@ pub fn download_model_with_cancel(
     progress: &mut dyn FnMut(u64, u64),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
+    validate_download_spec(spec)?;
     let path = spec.path(models_dir);
     download_file(
         &spec.download_url(),
@@ -533,7 +535,9 @@ pub fn download_model_with_cancel(
             .expect("mmproj URL exists when mmproj exists");
         download_file(
             &url,
-            &models_dir.join(&mmproj.file),
+            &spec
+                .mmproj_path(models_dir)
+                .ok_or_else(|| CoreError::msg("missing projector path"))?,
             mmproj.size_mb,
             mmproj.sha256.as_deref(),
             progress,
@@ -542,6 +546,29 @@ pub fn download_model_with_cancel(
     }
 
     Ok(path)
+}
+
+fn validate_download_spec(spec: &ModelSpec) -> Result<()> {
+    let pinned =
+        spec.revision.len() == 40 && spec.revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let hash_ok = |hash: Option<&str>| {
+        hash.is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    if !pinned
+        || !hash_ok(spec.sha256.as_deref())
+        || spec
+            .mmproj
+            .as_ref()
+            .is_some_and(|projector| !hash_ok(projector.sha256.as_deref()))
+    {
+        return Err(CoreError::msg(format!(
+            "{} requires a commit revision and SHA-256 for every download",
+            spec.id
+        )));
+    }
+    Ok(())
 }
 
 /// `foo.gguf` → `foo.gguf.part`.
@@ -583,9 +610,22 @@ fn download_file(
     if start > 0 {
         request = request.set("Range", &format!("bytes={start}-"));
     }
-    let response = request
-        .call()
-        .map_err(|error| CoreError::msg(format!("download failed: {error}")))?;
+    let response = match request.call() {
+        Err(ureq::Error::Status(416, response)) if start > 0 => {
+            let total = response
+                .header("Content-Range")
+                .and_then(content_range_total);
+            if total == Some(start) && verify_hash(&part, expected_sha256)? {
+                fs::rename(&part, destination)?;
+                progress(start, start);
+                return Ok(());
+            }
+            return Err(CoreError::msg(
+                "partial download is not a verified complete file; remove the partial file and retry",
+            ));
+        }
+        result => result.map_err(|error| CoreError::msg(format!("download failed: {error}")))?,
+    };
 
     let (total, append) = if response.status() == 206 {
         let total = response
@@ -663,10 +703,10 @@ fn download_file(
     Ok(())
 }
 
-/// `true` when no expected hash is recorded, or when it matches.
+/// Missing verification metadata is an error, never permission to trust a file.
 fn verify_hash(path: &Path, expected: Option<&str>) -> Result<bool> {
     let Some(expected) = expected.filter(|value| !value.trim().is_empty()) else {
-        return Ok(true);
+        return Err(CoreError::msg("download requires a SHA-256"));
     };
     let actual = crate::vault::sha256_file(path)?;
     Ok(actual.eq_ignore_ascii_case(expected))
@@ -771,8 +811,43 @@ mod tests {
 
     #[test]
     fn download_urls_are_pinned_to_the_catalog_revision() {
-        let spec = by_id("qwen3-embedding-4b-q4").unwrap();
-        assert!(spec.download_url().contains(&spec.revision));
-        assert!(spec.download_url().ends_with(&spec.file));
+        for spec in catalog() {
+            validate_download_spec(spec).unwrap();
+            assert!(spec.download_url().contains(&spec.revision));
+            assert!(spec.download_url().ends_with(&spec.file));
+        }
+    }
+
+    #[test]
+    fn missing_hashes_and_moving_revisions_are_refused_before_download() {
+        let mut spec = by_id("qwen3-embedding-4b-q4").unwrap().clone();
+        spec.revision = "main".into();
+        assert!(validate_download_spec(&spec).is_err());
+        spec = by_id("qwen3-embedding-4b-q4").unwrap().clone();
+        spec.sha256 = None;
+        assert!(validate_download_spec(&spec).is_err());
+    }
+
+    #[test]
+    fn projectors_cannot_collide_or_delete_another_models_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = by_id("qwen3.8-27b-ud-q4-xl").unwrap();
+        let second = by_id("gemma-4-26b-a4b-ud-q4-xl").unwrap();
+        assert_ne!(
+            first.mmproj_path(dir.path()),
+            second.mmproj_path(dir.path())
+        );
+        std::fs::write(first.mmproj_path(dir.path()).unwrap(), b"first").unwrap();
+        std::fs::write(second.mmproj_path(dir.path()).unwrap(), b"second").unwrap();
+        std::fs::write(dir.path().join("mmproj-F16.gguf"), b"legacy unknown owner").unwrap();
+        first.remove(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read(second.mmproj_path(dir.path()).unwrap()).unwrap(),
+            b"second"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("mmproj-F16.gguf")).unwrap(),
+            b"legacy unknown owner"
+        );
     }
 }

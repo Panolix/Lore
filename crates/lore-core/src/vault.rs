@@ -15,11 +15,16 @@ pub struct Vault {
 }
 
 impl Vault {
-    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+    /// Describe a location without creating folders or touching master files.
+    /// Used by read-only workers and the startup error screen.
+    pub fn location(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        // Absolute from the start: the sidecar runs with its own working directory.
         let root = std::path::absolute(&root).unwrap_or(root);
-        let vault = Self { root };
+        Self { root }
+    }
+
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let vault = Self::location(root);
         vault.ensure_layout()?;
         crate::bookfile::ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
         Ok(vault)

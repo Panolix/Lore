@@ -5,7 +5,7 @@
 //! and optionally page images, vectors and the source PDF. Import copies a
 //! bundle back into a vault and rebuilds the cache with `rescan`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -164,7 +164,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             true,
         )?;
 
-        let mut figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+        let mut figures = read_figures(&book_dir.join("figures.json"))?;
         if options.exclude_ai {
             for figure in &mut figures {
                 if figure.ai_generated {
@@ -230,7 +230,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
 
     let curriculum = vault.root().join("curriculum");
     if curriculum.is_dir() {
-        copy_dir(&curriculum, &options.out.join("curriculum"))?;
+        copy_curriculum(
+            &curriculum,
+            &options.out.join("curriculum"),
+            options.include_source,
+        )?;
     }
 
     let mut excluded = Vec::new();
@@ -380,6 +384,7 @@ fn export_embeddings(
             &SearchFilters {
                 book_id: Some(book_id),
                 kind: None,
+                ..Default::default()
             },
         )?;
         for (hit, vector) in embeddings {
@@ -417,8 +422,38 @@ fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(CoreError::msg(format!(
+                "bundle copy refuses symbolic links: {}",
+                path.display()
+            )));
+        }
+        if kind.is_dir() {
+            copy_dir(&path, &destination.join(entry.file_name()))?;
+        } else if kind.is_file() {
             std::fs::copy(&path, destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_curriculum(source: &Path, destination: &Path, include_source: bool) -> Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        if !include_source && entry.file_name() == "source" {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(CoreError::msg("curriculum copy refuses symbolic links"));
+        }
+        let target = destination.join(entry.file_name());
+        if kind.is_dir() {
+            copy_curriculum(&entry.path(), &target, include_source)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
@@ -431,7 +466,14 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>> {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.is_dir() {
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err(CoreError::msg(format!(
+                    "bundle refuses symbolic links: {}",
+                    path.display()
+                )));
+            }
+            if kind.is_dir() {
                 stack.push(path);
             } else if path.is_file() {
                 files.push(path);
@@ -517,16 +559,55 @@ pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Resul
         ))
     })?;
     let manifest: Manifest = serde_json::from_str(&text)?;
-    if manifest.schema_version > BUNDLE_SCHEMA_VERSION {
+    if manifest.schema_version != BUNDLE_SCHEMA_VERSION
+        || manifest.bundle_type != "lore-vault-bundle"
+    {
         return Err(CoreError::msg(format!(
-            "bundle schema {} is newer than this Lore build ({BUNDLE_SCHEMA_VERSION})",
+            "unsupported bundle schema/type: {} (expected schema {BUNDLE_SCHEMA_VERSION}, lore-vault-bundle)",
             manifest.schema_version
         )));
     }
     verify_hashes(bundle)?;
 
+    // Copy and parse every book in a private staging tree before replacing any
+    // master folder. Backups remain until cache rebuild succeeds.
+    let staging = crate::fsutil::temp_path(&vault.cache_dir().join("import"));
+    std::fs::create_dir_all(&staging)?;
+    let result = import_staged(bundle, vault, store, force, &staging);
+    // Only this operation's uniquely generated staging tree is removed.
+    let backups_remain = std::fs::read_dir(&staging)
+        .map(|entries| {
+            entries.filter_map(std::result::Result::ok).any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("backup-"))
+            })
+        })
+        .unwrap_or(true);
+    if let Err(error) = &result
+        && (staging.join("rollback-failed").exists() || backups_remain)
+    {
+        return Err(CoreError::msg(format!(
+            "{}; recovery files kept at {}",
+            error,
+            staging.display()
+        )));
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn import_staged(
+    bundle: &Path,
+    vault: &Vault,
+    store: &Store,
+    force: bool,
+    staging: &Path,
+) -> Result<ImportReport> {
     let mut report = ImportReport::default();
     let mut embedding_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut replacements = Vec::new();
     let books_dir = bundle.join("books");
     for entry in std::fs::read_dir(&books_dir)? {
         let entry = entry?;
@@ -545,27 +626,30 @@ pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Resul
                 destination.display()
             )));
         }
-        if destination.exists() {
-            std::fs::remove_dir_all(&destination)?;
-        }
-        std::fs::create_dir_all(&destination)?;
-        for item in std::fs::read_dir(&source)? {
-            let item = item?;
-            let path = item.path();
-            let target = destination.join(item.file_name());
-            if path.is_dir() {
-                copy_dir(&path, &target)?;
-            } else if path.is_file() {
-                std::fs::copy(&path, &target)?;
-            }
+        let staged = staging.join("books").join(&slug);
+        copy_dir(&source, &staged)?;
+        let metadata = read_book_file(&staged)?
+            .ok_or_else(|| CoreError::msg(format!("missing book.json for {slug}")))?;
+        if metadata.schema_version != crate::bookfile::SCHEMA_VERSION {
+            return Err(CoreError::msg("unsupported book schema in bundle"));
         }
 
         // The bundle keeps units in a consumer-friendly form. Lore's own rescan
         // needs chunks.jsonl when there is no blocks.jsonl, so rebuild it.
-        let chunks_path = destination.join("chunks.jsonl");
-        if !chunks_path.is_file() && !destination.join("blocks.jsonl").is_file() {
+        let chunks_path = staged.join("chunks.jsonl");
+        if !chunks_path.is_file() && !staged.join("blocks.jsonl").is_file() {
             units_to_chunks(&source.join("units.jsonl"), &chunks_path)?;
         }
+        if chunks_path.is_file() {
+            crate::chunk::read_chunks(&chunks_path)?;
+        }
+        if staged.join("blocks.jsonl").is_file() {
+            crate::chunk::read_blocks(&staged.join("blocks.jsonl"))?;
+        }
+        read_figures(&staged.join("figures.json"))?;
+        read_summaries(&staged.join("summaries.json"))?;
+        crate::structure::read_structure(&crate::structure::structure_path(&staged))?;
+        replacements.push((staged, destination));
 
         // A bundle's vectors are an optimisation, not the master copy.
         let embeddings_path = source.join("embeddings.jsonl");
@@ -579,27 +663,111 @@ pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Resul
             .unwrap_or(0);
     }
 
-    // Rebuild chunks first, then attach vectors to the new content ids.
-    crate::rescan::rescan(vault, store)?;
-    for (slug, path) in embedding_files {
-        import_embeddings(store, &path, &slug)?;
+    if replacements.is_empty() {
+        return Err(CoreError::msg("bundle contains no books"));
+    }
+    let curriculum = bundle.join("curriculum");
+    if curriculum.is_dir() {
+        let staged = staging.join("curriculum");
+        let destination = vault.root().join("curriculum");
+        copy_dir(&destination, &staged)?;
+        std::fs::create_dir_all(&staged)?;
+        for file in walk_files(&curriculum)? {
+            let target = staged.join(
+                file.strip_prefix(&curriculum)
+                    .map_err(|error| CoreError::msg(error.to_string()))?,
+            );
+            if target.is_file() && sha256_file(&target)? != sha256_file(&file)? {
+                return Err(CoreError::msg(format!(
+                    "curriculum conflict: {} (existing definition preserved)",
+                    target.display()
+                )));
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&file, target)?;
+        }
+        crate::taxonomy::load_taxonomies(&Vault::location(staging))?;
+        replacements.push((staged, destination));
+    }
+
+    let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let commit = (|| -> Result<()> {
+        for (index, (staged, destination)) in replacements.iter().enumerate() {
+            let backup = if destination.exists() {
+                let backup = staging.join(format!("backup-{index}"));
+                std::fs::rename(destination, &backup)?;
+                Some(backup)
+            } else {
+                None
+            };
+            installed.push((destination.clone(), backup));
+            std::fs::rename(staged, destination)?;
+        }
+        crate::rescan::rescan(vault, store)?;
+        for (slug, path) in embedding_files {
+            import_embeddings(store, &path, &slug)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = commit {
+        let mut rollback_errors = Vec::new();
+        for (destination, backup) in installed.into_iter().rev() {
+            let restored = (|| -> std::io::Result<()> {
+                if destination.exists() {
+                    std::fs::remove_dir_all(&destination)?;
+                }
+                if let Some(backup) = backup {
+                    std::fs::rename(backup, destination)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = restored {
+                rollback_errors.push(error.to_string());
+            }
+        }
+        if !rollback_errors.is_empty() {
+            let _ = std::fs::write(staging.join("rollback-failed"), rollback_errors.join("\n"));
+        }
+        // Do not run a normal rescan here: it would rewrite the restored master
+        // bytes. Cache changes may need rebuilding after a post-swap failure.
+        return Err(CoreError::msg(format!(
+            "import failed; master folders rolled back: {error}; rollback errors: {rollback_errors:?}. Rebuild the derived cache with lore rescan if needed."
+        )));
     }
     Ok(report)
 }
 
 fn verify_hashes(bundle: &Path) -> Result<()> {
+    let files = walk_files(bundle)?; // Refuse links before hashing/reading their targets.
     let path = bundle.join("manifest.sha256");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(());
-    };
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        CoreError::msg(format!("bundle requires readable manifest.sha256: {error}"))
+    })?;
+    let mut checked = HashSet::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
         let Some((expected, relative)) = line.split_once("  ") else {
-            continue;
+            return Err(CoreError::msg("malformed bundle checksum entry"));
         };
+        if expected.len() != 64
+            || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || relative.contains('\\')
+            || !Path::new(relative)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            || relative.is_empty()
+            || relative == "manifest.sha256"
+            || !checked.insert(relative.to_string())
+        {
+            return Err(CoreError::msg(
+                "invalid, unsafe or duplicate bundle checksum entry",
+            ));
+        }
         let file = bundle.join(relative);
         if !file.is_file() {
             return Err(CoreError::msg(format!(
@@ -611,6 +779,18 @@ fn verify_hashes(bundle: &Path) -> Result<()> {
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(CoreError::msg(format!(
                 "bundle hash mismatch for {relative}: expected {expected}, got {actual}"
+            )));
+        }
+    }
+    for file in files {
+        let relative = file
+            .strip_prefix(bundle)
+            .map_err(|error| CoreError::msg(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative != "manifest.sha256" && !checked.contains(&relative) {
+            return Err(CoreError::msg(format!(
+                "bundle file is not checksummed: {relative}"
             )));
         }
     }
@@ -674,7 +854,10 @@ fn units_to_chunks(units: &Path, chunks: &Path) -> Result<()> {
                 .get("exercise_label")
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
-            solution_unit_id: None,
+            solution_unit_id: value
+                .get("solution_unit_id")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
             pipeline_version: value
                 .get("pipeline_version")
                 .and_then(|value| value.as_str())
@@ -696,6 +879,9 @@ fn import_embeddings(store: &Store, path: &Path, slug: &str) -> Result<()> {
     let text = std::fs::read_to_string(path)?;
     let mut by_model: HashMap<String, Vec<(String, String, Vec<f32>)>> = HashMap::new();
     for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let value: serde_json::Value = serde_json::from_str(line.trim())?;
         let Some(chunk_id) = value.get("chunk_id").and_then(|value| value.as_str()) else {
             continue;
@@ -706,11 +892,19 @@ fn import_embeddings(store: &Store, path: &Path, slug: &str) -> Result<()> {
         let Some(vector) = value.get("vector").and_then(|value| value.as_array()) else {
             continue;
         };
-        let vector: Vec<f32> = vector
+        let vector = vector
             .iter()
-            .filter_map(|value| value.as_f64())
-            .map(|value| value as f32)
-            .collect();
+            .map(|value| {
+                value
+                    .as_f64()
+                    .map(|value| value as f32)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| CoreError::msg("invalid embedding component"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if vector.is_empty() {
+            return Err(CoreError::msg("empty bundle embedding"));
+        }
         let text_hash = store
             .chunk(chunk_id)?
             .map(|chunk| chunk.text_hash)
@@ -779,7 +973,7 @@ mod tests {
             text_hash: crate::chunk::content_hash("Ein Bruch beschreibt einen Teil eines Ganzen."),
             printed_pages: None,
             exercise_label: None,
-            solution_unit_id: None,
+            solution_unit_id: Some("math6-solution".into()),
             pipeline_version: String::new(),
         };
         store.replace_chunks(id, &[chunk]).unwrap();
@@ -833,14 +1027,29 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::create_dir_all(book_dir.join("pages/nested")).unwrap();
+        std::fs::write(book_dir.join("pages/nested/page.png"), b"nested image").unwrap();
+        let curriculum: crate::Curriculum = serde_json::from_value(serde_json::json!({"id":"math", "subject":"Mathematik", "school_type":"school", "grade":6, "version":"test", "nodes":[{"id":"FRACTIONS", "label":"Brüche"}]})).unwrap();
+        crate::save_curriculum(&vault.root().join("curriculum/math.yaml"), &curriculum).unwrap();
+        std::fs::create_dir_all(vault.root().join("curriculum/source")).unwrap();
+        std::fs::write(
+            vault.root().join("curriculum/source/private.pdf"),
+            b"private source",
+        )
+        .unwrap();
+
         let out = base.join("bundle");
-        let report = export(&vault, &store, &ExportOptions::new(&out)).unwrap();
+        let mut options = ExportOptions::new(&out);
+        options.include_images = true;
+        let report = export(&vault, &store, &options).unwrap();
         assert_eq!(report.books, 1);
         assert_eq!(report.units, 1);
         assert!(out.join("manifest.json").is_file());
         assert!(out.join("manifest.sha256").is_file());
         assert!(out.join("books/math6/units.jsonl").is_file());
         assert!(out.join("books/math6/structure.json").is_file());
+        assert!(out.join("books/math6/pages/nested/page.png").is_file());
+        assert!(!out.join("curriculum/source").exists());
         assert!(
             std::fs::read_to_string(out.join("books/math6/units.jsonl"))
                 .unwrap()
@@ -862,6 +1071,20 @@ mod tests {
             book.extractor
         );
         assert_eq!(store2.chunk_count(book.id).unwrap(), 1);
+        assert_eq!(
+            store2.chunks(book.id).unwrap()[0]
+                .solution_unit_id
+                .as_deref(),
+            Some("math6-solution")
+        );
+        assert_eq!(
+            std::fs::read(vault2.book_dir("math6").join("pages/nested/page.png")).unwrap(),
+            b"nested image"
+        );
+        assert_eq!(
+            crate::taxonomy::topics_payload(&vault2, "math", None).unwrap()["count"],
+            1
+        );
         let structure = crate::structure::read_structure(&crate::structure::structure_path(
             &vault2.book_dir("math6"),
         ))
@@ -915,5 +1138,94 @@ mod tests {
         assert!(!base.join("bundle/books/math6/summaries.json").is_file());
 
         std::fs::remove_dir_all(base).ok();
+    }
+
+    fn rehash(bundle: &Path) {
+        let hashes = walk_files(bundle)
+            .unwrap()
+            .into_iter()
+            .filter(|path| path.file_name().unwrap() != "manifest.sha256")
+            .map(|path| {
+                format!(
+                    "{}  {}",
+                    sha256_file(&path).unwrap(),
+                    path.strip_prefix(bundle)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(bundle.join("manifest.sha256"), hashes + "\n").unwrap();
+    }
+
+    #[test]
+    fn checksum_metadata_is_required_complete_and_path_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data"), b"test").unwrap();
+        assert!(verify_hashes(dir.path()).is_err());
+        for line in [
+            "malformed".into(),
+            format!("{}  ../outside", "0".repeat(64)),
+            String::new(),
+        ] {
+            std::fs::write(dir.path().join("manifest.sha256"), line).unwrap();
+            assert!(verify_hashes(dir.path()).is_err());
+        }
+        rehash(dir.path());
+        assert!(verify_hashes(dir.path()).is_ok());
+        std::fs::write(dir.path().join("unchecked"), b"new").unwrap();
+        assert!(verify_hashes(dir.path()).is_err());
+    }
+
+    #[test]
+    fn forced_import_preflight_failure_preserves_existing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = sample_book();
+        let id = store.upsert_book(&book).unwrap();
+        write_book_file(
+            &vault.book_dir(&book.slug),
+            &store.get_book(id).unwrap().unwrap(),
+            "test",
+        )
+        .unwrap();
+        let bundle = dir.path().join("bundle");
+        export(&vault, &store, &ExportOptions::new(&bundle)).unwrap();
+        std::fs::write(vault.book_dir("math6").join("keep.txt"), b"original").unwrap();
+        std::fs::write(bundle.join("books/math6/units.jsonl"), b"broken JSON").unwrap();
+        rehash(&bundle);
+        assert!(import(&bundle, &vault, &store, true).is_err());
+        assert_eq!(
+            std::fs::read(vault.book_dir("math6").join("keep.txt")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn post_swap_failure_restores_original_master_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = sample_book();
+        let id = store.upsert_book(&book).unwrap();
+        write_book_file(
+            &vault.book_dir(&book.slug),
+            &store.get_book(id).unwrap().unwrap(),
+            "test",
+        )
+        .unwrap();
+        let original = std::fs::read(vault.book_dir("math6").join("book.json")).unwrap();
+        let bundle = dir.path().join("bundle");
+        export(&vault, &store, &ExportOptions::new(&bundle)).unwrap();
+        std::fs::write(bundle.join("books/math6/embeddings.jsonl"), b"invalid JSON").unwrap();
+        rehash(&bundle);
+        assert!(import(&bundle, &vault, &store, true).is_err());
+        assert_eq!(
+            std::fs::read(vault.book_dir("math6").join("book.json")).unwrap(),
+            original
+        );
     }
 }

@@ -1,0 +1,462 @@
+//! Read-only material/review/health inspection. Never performs filesystem work
+//! while drawing a frame; stale results and panics become explicit UI state.
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, Receiver, Sender},
+};
+
+use crate::app::{Detail, DetailTab, ReviewItem, ReviewKind, SuggestionItem, SuggestionKind};
+use lore_core::{BookHealth, Store, Vault};
+
+pub(crate) enum Task {
+    Detail(i64, DetailTab),
+    Review,
+    Health,
+}
+impl Task {
+    fn slot(&self) -> usize {
+        match self {
+            Self::Detail(..) => 0,
+            Self::Review => 1,
+            Self::Health => 2,
+        }
+    }
+}
+pub(crate) struct ReviewOutput {
+    pub items: Vec<ReviewItem>,
+    pub suggestions: Vec<SuggestionItem>,
+    pub errors: Vec<String>,
+}
+pub(crate) enum Output {
+    Detail(Box<Detail>),
+    Review(ReviewOutput),
+    Health(Vec<BookHealth>),
+}
+pub(crate) struct Event {
+    pub id: u64,
+    pub slot: usize,
+    pub result: Result<Output, String>,
+}
+struct Request {
+    id: u64,
+    vault: Vault,
+    task: Task,
+}
+
+pub(crate) struct InspectionWorker {
+    tx: Sender<Request>,
+    rx: Receiver<Event>,
+    latest: Arc<[AtomicU64; 3]>,
+    next_id: u64,
+}
+impl InspectionWorker {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, requests) = mpsc::channel::<Request>();
+        let (events, rx) = mpsc::channel();
+        let latest = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
+        let active = Arc::clone(&latest);
+        std::thread::spawn(move || {
+            while let Ok(request) = requests.recv() {
+                let slot = request.task.slot();
+                let current = || active[slot].load(Ordering::Acquire) == request.id;
+                if !current() {
+                    continue;
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    execute(&request.vault, request.task)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(
+                        "Inspection failed unexpectedly. Retry or inspect the application log."
+                            .into(),
+                    )
+                });
+                if current() {
+                    if events
+                        .send(Event {
+                            id: request.id,
+                            slot,
+                            result,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self {
+            tx,
+            rx,
+            latest,
+            next_id: 1,
+        }
+    }
+    pub fn submit(&mut self, vault: Vault, task: Task) -> Result<u64, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.latest[task.slot()].store(id, Ordering::Release);
+        self.tx
+            .send(Request { id, vault, task })
+            .map_err(|_| "Inspection worker stopped. Restart Lore.".to_string())?;
+        Ok(id)
+    }
+    pub fn reset(&self) {
+        for latest in self.latest.iter() {
+            latest.store(0, Ordering::Release);
+        }
+    }
+    pub fn poll(&self) -> Option<Event> {
+        self.rx.try_recv().ok()
+    }
+}
+impl Drop for InspectionWorker {
+    fn drop(&mut self) {
+        self.reset();
+    }
+}
+
+fn execute(vault: &Vault, task: Task) -> Result<Output, String> {
+    let store = Store::open_read_only(vault.db_path()).map_err(|error| error.to_string())?;
+    match task {
+        Task::Detail(id, tab) => {
+            load_detail(vault, &store, id, tab).map(|detail| Output::Detail(Box::new(detail)))
+        }
+        Task::Review => load_review(vault, &store).map(Output::Review),
+        // A view is inspection, not an implicit health.json writer. Ingest and
+        // the explicit CLI health command continue to persist reports.
+        Task::Health => lore_core::check_all(vault, &store)
+            .map(Output::Health)
+            .map_err(|error| error.to_string()),
+    }
+}
+
+fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<Detail, String> {
+    let book = store
+        .get_book(id)
+        .map_err(|error| error.to_string())?
+        .ok_or("material no longer exists")?;
+    let base = vault.book_dir(&book.slug);
+    if !base.is_dir() {
+        return Err(format!(
+            "Material folder is unavailable: {}",
+            base.display()
+        ));
+    }
+    let chunks = store.chunks(id).map_err(|error| error.to_string())?;
+    let path = vault.book_markdown(&book.slug);
+    let pages = if path.is_file() {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let pages = crate::app::parse_book_pages(&text);
+        if !text.trim().is_empty() && pages.is_empty() {
+            return Err("book.md has no valid page markers".into());
+        }
+        pages
+    } else {
+        // Consumer bundles may only contain citable units. Keep them readable
+        // without manufacturing a book.md or pretending to have the source PDF.
+        let mut pages = std::collections::BTreeMap::<u32, String>::new();
+        for chunk in &chunks {
+            if let Some(page) = chunk
+                .pages
+                .split('-')
+                .next()
+                .and_then(|page| page.parse::<u32>().ok())
+            {
+                let body = pages.entry(page).or_default();
+                body.push_str(&chunk.text);
+                body.push_str("\n\n");
+            }
+        }
+        pages.into_iter().collect()
+    };
+    let printed_pages = crate::app::read_printed_pages(&base).map_err(|error| error.to_string())?;
+    let structure = lore_core::read_structure(&lore_core::structure_path(&base))
+        .map_err(|error| format!("structure.json: {error}"))?
+        .unwrap_or_default();
+    let page = first_content_page(&structure, &chunks, &pages);
+    let mut figures = store.figures(id).map_err(|error| error.to_string())?;
+    let saved = lore_core::read_figures(&base.join("figures.json"))
+        .map_err(|error| format!("figures.json: {error}"))?;
+    for figure in &mut figures {
+        if let Some(saved) = saved
+            .iter()
+            .find(|saved| saved.figure_id == figure.figure_id)
+        {
+            *figure = saved.clone();
+        }
+    }
+    Ok(Detail {
+        book_id: id,
+        tab,
+        pages,
+        page,
+        printed_pages,
+        structure,
+        structure_save: false,
+        stages: store.stages(id).map_err(|error| error.to_string())?,
+        figures,
+        summaries: lore_core::read_summaries(&base.join("summaries.json"))
+            .map_err(|error| format!("summaries.json: {error}"))?,
+        request_caption: None,
+        request_summaries: None,
+        figure_editing: false,
+        figure_draft: String::new(),
+        summary_editing: None,
+        summary_draft: String::new(),
+        summary_approve: None,
+        summary_save: None,
+        summary_restore: None,
+        summary_restore_revision: None,
+        title: book.title,
+        subject: book.subject,
+        grade: book
+            .grade
+            .map(|grade| grade.to_string())
+            .unwrap_or_default(),
+        language: book.language,
+        material_type: book.material_type,
+        tags: book.tags,
+        extractor: book.extractor,
+        open_figure: None,
+        editing: false,
+    })
+}
+
+fn first_content_page(
+    structure: &lore_core::StructureFile,
+    chunks: &[lore_core::Chunk],
+    pages: &[(u32, String)],
+) -> u32 {
+    structure
+        .chapters
+        .first()
+        .map(|chapter| chapter.start_page)
+        .or_else(|| {
+            chunks
+                .iter()
+                .filter(|chunk| chunk.chapter.is_some() && chunk.section.is_some())
+                .filter_map(|chunk| chunk.pages.split('-').next()?.parse::<u32>().ok())
+                .min()
+        })
+        .or_else(|| pages.first().map(|(page, _)| *page))
+        .unwrap_or(1)
+}
+
+fn load_review(vault: &Vault, store: &Store) -> Result<ReviewOutput, String> {
+    let mut output = ReviewOutput {
+        items: Vec::new(),
+        suggestions: Vec::new(),
+        errors: Vec::new(),
+    };
+    match lore_core::read_proposals(vault) {
+        Ok(proposals) => {
+            for proposal in proposals {
+                if proposal.status == "applying" {
+                    output.errors.push(format!("Proposal {} has an incomplete application; inspect proposals.jsonl before recovery.", proposal.id));
+                }
+                if proposal.status != "pending" {
+                    continue;
+                }
+                output.suggestions.push(SuggestionItem {
+                    kind: SuggestionKind::Proposal,
+                    book_slug: proposal.target.clone(),
+                    headline: format!("{} · {}", proposal.task, proposal.target),
+                    detail: proposal.after.to_string(),
+                    unit_id: String::new(),
+                    node_id: String::new(),
+                    proposal_id: proposal.id,
+                    source: String::new(),
+                });
+            }
+        }
+        Err(error) => output.errors.push(format!("proposals.jsonl: {error}")),
+    }
+    for book in store.list_books().map_err(|error| error.to_string())? {
+        let base = vault.book_dir(&book.slug);
+        if !base.is_dir() {
+            output
+                .errors
+                .push(format!("{}: material folder unavailable", book.title));
+            continue;
+        }
+        match lore_core::read_figures(&base.join("figures.json")) {
+            Ok(figures) => {
+                for figure in figures {
+                    if !figure.ai_generated || figure.reviewed {
+                        continue;
+                    }
+                    let Some(caption) = figure.caption else {
+                        continue;
+                    };
+                    output.items.push(ReviewItem {
+                        kind: ReviewKind::Figure,
+                        key: format!("figure:{}:{}", book.slug, figure.figure_id),
+                        book_id: book.id,
+                        book_title: book.title.clone(),
+                        ref_id: figure.figure_id.clone(),
+                        title: format!("Figure {}", figure.figure_id),
+                        badge: "figure".into(),
+                        pages: figure.page.to_string(),
+                        order: figure.page,
+                        text: caption,
+                        draft: figure.ai_draft,
+                        image: Some(base.join(figure.path)),
+                    });
+                }
+            }
+            Err(error) => output
+                .errors
+                .push(format!("{} / figures.json: {error}", book.title)),
+        }
+        match lore_core::read_summaries(&base.join("summaries.json")) {
+            Ok(summaries) => {
+                for row in summaries {
+                    if !row.ai_generated || row.reviewed || row.text.trim().is_empty() {
+                        continue;
+                    }
+                    output.items.push(ReviewItem {
+                        kind: ReviewKind::Summary,
+                        key: format!("summary:{}:{}", book.slug, row.id),
+                        book_id: book.id,
+                        book_title: book.title.clone(),
+                        ref_id: row.id,
+                        title: row.title,
+                        badge: row.level,
+                        order: row
+                            .pages
+                            .split('-')
+                            .next()
+                            .and_then(|page| page.parse().ok())
+                            .unwrap_or(0),
+                        pages: row.pages,
+                        text: row.text,
+                        draft: row.ai_draft,
+                        image: None,
+                    });
+                }
+            }
+            Err(error) => output
+                .errors
+                .push(format!("{} / summaries.json: {error}", book.title)),
+        }
+        match lore_core::curriculum::read_tags(vault, &book.slug) {
+            Ok(file) => {
+                for suggestion in file
+                    .suggestions
+                    .into_iter()
+                    .filter(|suggestion| suggestion.status == "suggested")
+                {
+                    let source = match suggestion.source.as_str() {
+                        "rule" => "heading match",
+                        "rule+embedding" => "heading + model evidence",
+                        "embedding" => "model similarity candidate — review required",
+                        _ => "inferred from text",
+                    };
+                    let mut detail = format!(
+                        "{} section(s) · {} unit(s) · score {:.2} · {source} · node {} · {}",
+                        suggestion.section_count.max(1),
+                        suggestion.unit_count.max(1),
+                        suggestion.score,
+                        suggestion.node_id,
+                        suggestion.section_key.replace('\u{1f}', " / ")
+                    );
+                    if let Some(score) = suggestion.semantic_score {
+                        detail.push_str(&format!(
+                            "\nModel: {} · cosine {:.3} (not a probability)",
+                            suggestion.model.as_deref().unwrap_or("unknown"),
+                            score
+                        ));
+                    }
+                    if let Some(evidence) = suggestion.evidence.first() {
+                        detail.push_str(&format!(
+                            "\nCandidate passage: scan p.{} · {}",
+                            evidence.pages, evidence.excerpt
+                        ));
+                    }
+                    output.suggestions.push(SuggestionItem {
+                        kind: SuggestionKind::Tag,
+                        book_slug: book.slug.clone(),
+                        headline: format!("{} · {}", suggestion.label, book.title),
+                        detail,
+                        unit_id: suggestion.unit_id,
+                        node_id: suggestion.node_id,
+                        proposal_id: String::new(),
+                        source: suggestion.source,
+                    });
+                }
+            }
+            Err(error) => output
+                .errors
+                .push(format!("{} / curriculum_tags.json: {error}", book.title)),
+        }
+    }
+    output.items.sort_by(|a, b| {
+        a.book_title
+            .to_lowercase()
+            .cmp(&b.book_title.to_lowercase())
+            .then(a.order.cmp(&b.order))
+            .then(a.title.cmp(&b.title))
+    });
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, Vault, Store, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = lore_core::Book::new("buch", "Buch", None, "Geschichte", Some(7), "de", "test");
+        let id = store.upsert_book(&book).unwrap();
+        std::fs::create_dir_all(vault.book_dir("buch")).unwrap();
+        (dir, vault, store, id)
+    }
+    #[test]
+    fn corrupt_review_files_are_reported_and_preserved() {
+        let (_dir, vault, store, _) = fixture();
+        for file in ["figures.json", "summaries.json", "curriculum_tags.json"] {
+            std::fs::write(vault.book_dir("buch").join(file), b"broken").unwrap();
+        }
+        std::fs::write(lore_core::proposals_path(&vault), b"broken").unwrap();
+        let review = load_review(&vault, &store).unwrap();
+        assert_eq!(review.errors.len(), 4);
+        assert!(review.items.is_empty());
+        assert_eq!(
+            std::fs::read(vault.book_dir("buch").join("summaries.json")).unwrap(),
+            b"broken"
+        );
+    }
+    #[test]
+    fn structure_starts_german_material_at_its_first_chapter() {
+        let structure = lore_core::StructureFile {
+            schema_version: 1,
+            chapters: vec![lore_core::ChapterBoundary {
+                start_page: 7,
+                title: "Der Absolutismus".into(),
+            }],
+        };
+        assert_eq!(
+            first_content_page(&structure, &[], &[(1, "cover".into())]),
+            7
+        );
+    }
+    #[test]
+    fn detail_reports_corruption_instead_of_an_empty_material() {
+        let (_dir, vault, store, id) = fixture();
+        std::fs::write(vault.book_markdown("buch"), b"<!-- lore:page 1 -->\nText").unwrap();
+        std::fs::write(vault.book_dir("buch").join("summaries.json"), b"broken").unwrap();
+        assert!(load_detail(&vault, &store, id, DetailTab::Text).is_err());
+    }
+    #[test]
+    fn health_inspection_does_not_write_reports() {
+        let (_dir, vault, store, _) = fixture();
+        drop(store);
+        assert!(execute(&vault, Task::Health).is_ok());
+        assert!(!vault.book_dir("buch").join("health.json").exists());
+    }
+}

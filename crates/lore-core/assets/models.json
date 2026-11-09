@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026-11-08",
+  "catalog_version": "2026-11-09",
   "models": [
     {
       "id": "qwen3-embedding-4b-q4",
@@ -8,8 +8,8 @@
       "label": "Qwen3-Embedding 4B",
       "repo": "Qwen/Qwen3-Embedding-4B-GGUF",
       "file": "Qwen3-Embedding-4B-Q4_K_M.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "f4602530db1d980e16da9d7d3a70294cf5c190be",
+      "sha256": "2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e920dd70bb0f16b",
       "source": "official",
       "license": "Apache-2.0",
       "languages": ["de", "en"],
@@ -31,7 +31,7 @@
       "reviewed": "2026-11",
       "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": 0.94 },
-      "notes": "Verified on the full-book 16-question set: 460 vectors in 16.7 s at 2560 dimensions, hybrid MRR 0.94 and recall@5 1.00. Best German retrieval in the current comparison; the 4B beats the 8B at a third of the cost. Leave the batch and ubatch at 2048 or higher: an embedding prompt must fit in one ubatch."
+      "notes": "Current locally tested baseline: 460 vectors in 16.7 s at 2560 dimensions, hybrid MRR 0.94 and recall@5 1.00 on 16 questions. This does not prove superiority to 8B or other models. Batch/ubatch must fit the longest embedding prompt. Revision and hash are pinned to repository metadata checked on 2026-11-09."
     },
     {
       "id": "bge-m3-q8",
@@ -39,8 +39,8 @@
       "label": "BGE-M3",
       "repo": "gpustack/bge-m3-GGUF",
       "file": "bge-m3-Q8_0.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "2d48f1737679ad900d5c26c5aad5410e9c70fdca",
+      "sha256": "950f4a8e5e19477a6d3c26d2f162233c20002c601f75e4b002e3239997821167",
       "source": "third-party-quantizer",
       "license": "MIT",
       "languages": ["de", "en", "multilingual"],
@@ -68,11 +68,11 @@
       "id": "qwen3-reranker-4b-q4",
       "role": "reranker",
       "label": "Qwen3-Reranker 4B",
-      "repo": "Qwen/Qwen3-Reranker-4B-GGUF",
-      "file": "Qwen3-Reranker-4B-Q4_K_M.gguf",
-      "revision": "main",
-      "sha256": null,
-      "source": "official",
+      "repo": "DevQuasar/Qwen.Qwen3-Reranker-4B-GGUF",
+      "file": "Qwen.Qwen3-Reranker-4B.Q4_K_M.gguf",
+      "revision": "e2d46479b17905ec69e8a9a654d715138393b013",
+      "sha256": "a100990620d27660e54ecb10c84a2f79f14a8aaf1ef70034de241f81ae90af88",
+      "source": "third-party-quantizer",
       "license": "Apache-2.0",
       "languages": ["de", "en"],
       "size_mb": 2381,
@@ -88,7 +88,7 @@
       "reviewed": "2026-11",
       "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "72.74 against 66.36 for the 0.6B on multilingual reranking. Confirm that the GGUF ships the reranker prompt template."
+      "notes": "4B quality candidate, not locally validated. Replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Download metadata verified; prompt-template compatibility and gold-set quality must be tested before enabling reranking. Reranking remains opt-in."
     },
     {
       "id": "qwen3-reranker-0.6b-q8",
@@ -96,8 +96,8 @@
       "label": "Qwen3-Reranker 0.6B",
       "repo": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
       "file": "qwen3-reranker-0.6b-q8_0.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "a02f48bb4f057028298c21fa033da2b30d7742d5",
+      "sha256": "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48",
       "source": "official",
       "license": "Apache-2.0",
       "languages": ["de", "en"],
@@ -122,16 +122,16 @@
       "label": "Qwen3.8 27B",
       "repo": "unsloth/Qwen3.8-27B-GGUF",
       "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      "sha256": "3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e",
       "source": "third-party-quantizer",
       "license": "Apache-2.0",
       "languages": ["de", "en"],
       "size_mb": 17500,
       "mmproj": {
         "file": "mmproj-F16.gguf",
-        "sha256": null,
-        "size_mb": 1200
+        "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
+        "size_mb": 885
       },
       "server": {
         "ngl": 99,
@@ -148,7 +148,7 @@
       "reviewed": "2026-11",
       "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Reads diagrams correctly where the Gemma models added a node that did not exist. Dense vision-language model; use MTP depth 4 and thinking off for schema jobs."
+      "notes": "Dense vision-language quality candidate. Local helper/vision/synthesis accuracy and JSON-compliance validation remains open. MTP depth 4 is a proposed preset, not a verified optimum."
     },
     {
       "id": "gemma-4-26b-a4b-ud-q4-xl",
@@ -156,16 +156,16 @@
       "label": "Gemma 4 26B A4B",
       "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
       "file": "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+      "sha256": "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c",
       "source": "third-party-quantizer",
       "license": "Gemma Terms of Use",
       "languages": ["de", "en"],
-      "size_mb": 14400,
+      "size_mb": 16223,
       "mmproj": {
         "file": "mmproj-F16.gguf",
-        "sha256": null,
-        "size_mb": 1000
+        "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f",
+        "size_mb": 1138
       },
       "server": {
         "ngl": 99,
@@ -182,23 +182,23 @@
       "reviewed": "2026-11",
       "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Much faster and cheaper per image than Qwen3.8-27B. Use it for bulk captions and keep Qwen for maps and hard diagrams."
+      "notes": "Alternative helper/vision candidate. No local comparison against Qwen is recorded; quality, speed and peak VRAM need measurement before promotion."
     },
     {
       "id": "paddleocr-vl-1.6-q8",
       "role": "ocr",
       "label": "PaddleOCR-VL 1.6",
       "repo": "minimalifestyle/paddleocr-vl-1.6-q8-gguf",
-      "file": "PaddleOCR-VL-1.6-Q8_0.gguf",
-      "revision": "main",
-      "sha256": null,
+      "file": "paddleocr-vl-1.6-q8_0.gguf",
+      "revision": "b52152f1c656896c6b750794baac0b085f67cdd3",
+      "sha256": "2bda93a416339f2d9f06accae505600544a9e72cc159d0cd1af4c0f679866e1c",
       "source": "third-party-quantizer",
       "license": "Apache-2.0",
       "languages": ["de", "en", "multilingual"],
       "size_mb": 500,
       "mmproj": {
-        "file": "mmproj-F16.gguf",
-        "sha256": null,
+        "file": "paddleocr-vl-1.6-mmproj-q8_0.gguf",
+        "sha256": "eb0fe424c6cd159c549e4f97618e606b867446ef4c691de21c8d6d202171bbd5",
         "size_mb": 600
       },
       "server": {
@@ -220,14 +220,19 @@
       "id": "granite-docling-258m-q8",
       "role": "ocr",
       "label": "Granite-Docling 258M",
-      "repo": "ibm-granite/granite-docling-258M-GGUF",
+      "repo": "ggml-org/granite-docling-258M-GGUF",
       "file": "granite-docling-258M-Q8_0.gguf",
-      "revision": "main",
-      "sha256": null,
+      "revision": "684c1800c5fbd614e29b4d1a82177e6c122af1f3",
+      "sha256": "b687245c212b59da938e411e2d4485596cbaeed1ae52706582ac38ed6a970f76",
       "source": "official",
       "license": "Apache-2.0",
       "languages": ["en"],
-      "size_mb": 270,
+      "size_mb": 170,
+      "mmproj": {
+        "file": "mmproj-granite-docling-258M-f16.gguf",
+        "sha256": "3b284a5869bf904427c3dc18d7af91fd4c9778fcddddb8c2256f02142c1fb58d",
+        "size_mb": 182
+      },
       "server": {
         "ngl": 99,
         "ctx": 8192,

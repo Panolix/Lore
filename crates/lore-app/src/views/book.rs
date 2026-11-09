@@ -17,6 +17,19 @@ impl LoreApp {
             return;
         };
         let Some(mut detail) = self.detail.take() else {
+            if widgets::ghost_button(ui, "Back to library").clicked() {
+                self.selected = None;
+            }
+            if self.detail_pending.is_some() {
+                ui.spinner();
+                ui.label("Loading material…");
+            }
+            if let Some(error) = &self.detail_error {
+                ui.colored_label(theme::RED, error);
+                if widgets::secondary_button(ui, "Retry").clicked() {
+                    self.select(book_id);
+                }
+            }
             return;
         };
         if detail.book_id != book_id {

@@ -75,13 +75,24 @@ stdout is reserved for the protocol.
 | `get_related` | Previous/next units in reading order |
 | `get_figure` | Figure path, page, dimensions, caption and AI flag |
 | `get_summaries` | Chapter and section summaries for one book |
-| `list_topics` | Cross-book topics with their sources |
+| `list_topics` | Cross-book topics, or curriculum taxonomy/subtree when requested |
 | `get_catalog` | Full catalog JSON |
 
 `search` accepts `query`, optional `book`, `kind` (`explanation`, `exercise`,
 `solution`, `summary`, `vocabulary`, `assessment`, `table`), `subject`, `grade`,
-`material_type`, `language`, `tag`, and `limit` (1–50). Results include
+`material_type`, `language`, `tag`, `curriculum`, `curriculum_node`, and `limit` (1–50). Results include
 `printed_pages` and `exercise_label` when the book has them.
+
+Curriculum filters select materials with explicitly approved stable-ID membership
+before result limits; selected nodes include descendants. They intersect the
+other filters. `curriculum_node` requires `curriculum`; unknown IDs are errors.
+`list_topics` optionally accepts `curriculum` and `node` for taxonomy/subtree
+lookup. With no curriculum it retains the cross-book catalog output.
+
+Stdio MCP search remains keyword-based; CLI `search --hybrid` and desktop search
+can use embeddings. A returned figure/page image path does not by itself ensure
+that every MCP client can view it. Testing actual source/media consumption is a
+required next workflow check, especially for map/diagram-dependent exercises.
 
 `get_page` accepts `book`, `page`, and `numbering`: `scan` (default) is the
 position in the file; `printed` looks up the label printed on the page using

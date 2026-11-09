@@ -16,7 +16,7 @@ the app and can be replaced without rebuilding. The code understands four roles:
 | `helper_vision` | Assistant tasks, summaries, captions, maps, OCR checks |
 | `ocr` | Scanned and photographed pages during ingest |
 
-Each entry records the repository, file, revision, optional SHA-256, source,
+Each entry records the repository, file, pinned revision, required SHA-256, source,
 licence, languages, dimension, memory estimate, release/review dates, measured
 results and server flags. The shipped picks for the fixed machine profile
 (RTX 4090, 24 GB, 21 GB budget) are:
@@ -31,7 +31,8 @@ results and server flags. The shipped picks for the fixed machine profile
 Qwen3-Embedding 4B is the current baseline: the local full-book check is good (hybrid MRR 0.94), but
 does not prove it is the best 4090 model or that it beats 8B locally. The published
 reranker numbers and helper/vision notes are shortlist context, not reproducible
-local validation. The 4B reranker download was unavailable (401); installed 0.6B
+local validation. The original 4B reranker URL was unavailable (401); it now uses
+a pinned DevQuasar quantization, not an official Qwen GGUF. Installed 0.6B
 reranking reduced local MRR, so it remains opt-in. Neither catalogued helper's
 complete weight/projector set was installed for the latest native check.
 
@@ -132,11 +133,20 @@ lore models remove qwen3-embedding-4b-q4
 lore models dir
 ```
 
-Downloads are resumable and write to a `.part` file. The URL is built from
-`repo/revision/file`, so `main` is a deliberate, temporary choice until a commit
-SHA is pinned. When `sha256` is present, the file is hashed before it replaces
-the destination. `models verify` prints the hash of an installed file so it can
-be pasted into the catalog.
+Downloads are resumable and write to a `.part` file. Every shipped weight and
+projector now has a commit SHA and SHA-256 from repository metadata checked on
+9 November. Missing pins/hashes are refused before downloads; existing files
+are verified rather than assumed trusted. `models verify` can compare a local file.
+
+The inaccessible reranker source and mismatched Paddle/Granite filenames were
+corrected; Granite Q8 now uses the ggml-org conversion and includes its projector.
+This verifies identity/availability, not template compatibility or model quality.
+No new weights were downloaded and real model selections were not changed.
+
+Projectors have local names `<model-id>--<remote-filename>` while URLs retain the
+repository filename. Ambiguous old `mmproj-F16.gguf` files are not auto-assigned,
+deleted or treated as the projector for multiple unrelated models. Obtain the
+verified model-specific projector before using a legacy vision installation.
 
 ## Fetching llama.cpp
 

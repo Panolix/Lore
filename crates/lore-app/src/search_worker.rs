@@ -16,12 +16,17 @@ pub(crate) struct SearchInput {
     pub query: String,
     pub kind: Option<String>,
     pub book_id: Option<i64>,
+    pub subject: Option<String>,
+    pub grade: Option<u8>,
+    pub material_type: Option<String>,
+    pub curriculum: Option<lore_core::taxonomy::CurriculumSelection>,
     pub hybrid: bool,
     pub rerank: bool,
 }
 
 pub(crate) struct SearchRequest {
     pub input: SearchInput,
+    pub vault: lore_core::Vault,
     pub db: PathBuf,
     pub models_dir: PathBuf,
     pub embedding_model: String,
@@ -50,7 +55,7 @@ enum Command {
     Search {
         id: u64,
         generation: u64,
-        request: SearchRequest,
+        request: Box<SearchRequest>,
     },
     Reset {
         generation: u64,
@@ -145,7 +150,7 @@ impl SearchWorker {
             .send(Command::Search {
                 id,
                 generation: self.generation,
-                request,
+                request: Box::new(request),
             })
             .map_err(|_| "Search worker stopped. Restart Lore.".to_string())?;
         Ok(id)
@@ -279,25 +284,74 @@ fn execute_search(
 ) -> Result<SearchOutput, String> {
     let started = Instant::now();
     let store = Store::open_read_only(&request.db).map_err(|e| e.to_string())?;
-    let filters = SearchFilters {
+    let mut filters = SearchFilters {
         book_id: request.input.book_id,
         kind: request.input.kind.clone(),
+        book_ids: request
+            .input
+            .curriculum
+            .as_ref()
+            .map(|selection| {
+                lore_core::taxonomy::approved_book_ids(&request.vault, &store, selection)
+            })
+            .transpose()
+            .map_err(|error| error.to_string())?,
     };
+    if request.input.subject.is_some()
+        || request.input.grade.is_some()
+        || request.input.material_type.is_some()
+    {
+        let ids = store
+            .list_books()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|book| {
+                request
+                    .input
+                    .subject
+                    .as_ref()
+                    .is_none_or(|subject| book.subject.eq_ignore_ascii_case(subject))
+                    && request
+                        .input
+                        .grade
+                        .is_none_or(|grade| book.grade == Some(grade))
+                    && request
+                        .input
+                        .material_type
+                        .as_ref()
+                        .is_none_or(|kind| book.material_type.eq_ignore_ascii_case(kind))
+                    && filters
+                        .book_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&book.id))
+            })
+            .map(|book| book.id)
+            .collect();
+        filters.book_ids = Some(ids);
+    }
     let limit = if request.input.rerank {
         lore_core::rerank::CANDIDATES
     } else {
         SEARCH_LIMIT
     };
     let mut warnings = Vec::new();
+    if filters.book_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(SearchOutput { hits: Vec::new(), elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
+            warnings: vec!["No materials match the selected filters and approved curriculum membership. Check material details or Review suggestions.".into()] });
+    }
     let mut embedding = None;
     if request.input.hybrid {
-        if store.stats().map_err(|e| e.to_string())?.embeddings > 0 {
+        if store
+            .scoped_model_embedding_count(&request.embedding_model, &filters)
+            .map_err(|e| e.to_string())?
+            > 0
+        {
             match backend.embedding(request) {
                 Ok(vector) => embedding = Some(vector),
                 Err(error) => warnings.push(format!("Semantic search skipped: {error}")),
             }
         } else {
-            warnings.push("No search index yet. Add an embedding model in Models.".into());
+            warnings.push("No current vectors for the selected embedding model. Generate embeddings for your materials; keyword results are shown.".into());
         }
     }
     if !current() {
@@ -379,6 +433,7 @@ mod tests {
         drop(store);
         let request = SearchRequest {
             db,
+            vault: lore_core::Vault::open(dir.path()).unwrap(),
             models_dir: dir.path().join("models"),
             input: SearchInput {
                 query: "Brüche".into(),
@@ -492,6 +547,19 @@ mod tests {
             .unwrap()
             .id
             .clone();
+        let store = Store::open(&request.db).unwrap();
+        for book in store.list_books().unwrap() {
+            let vectors = store
+                .chunks(book.id)
+                .unwrap()
+                .into_iter()
+                .map(|chunk| (chunk.chunk_id, chunk.text_hash, vec![1.0, 0.0]))
+                .collect::<Vec<_>>();
+            store
+                .replace_embeddings(book.id, &request.embedding_model, 2, &vectors)
+                .unwrap();
+        }
+        drop(store);
         let mut backend = ModelBackend::default();
         let output = execute_search(&request, &mut backend, &|| true).unwrap();
         assert_eq!(output.hits.len(), 4);
@@ -506,6 +574,52 @@ mod tests {
         request.db = request.db.with_file_name("missing.sqlite");
         assert!(execute_search(&request, &mut FakeBackend::new(false), &|| true).is_err());
         assert!(!request.db.exists());
+    }
+
+    #[test]
+    fn lesson_material_filters_apply_to_keyword_and_hybrid_before_top_k() {
+        let (_dir, mut request, id) = fixture(true);
+        let store = Store::open(&request.db).unwrap();
+        store
+            .update_book_meta(
+                id,
+                "English worksheet",
+                "English",
+                Some(7),
+                "en",
+                "worksheet",
+                &[],
+            )
+            .unwrap();
+        drop(store);
+        request.input.subject = Some("english".into());
+        request.input.grade = Some(7);
+        request.input.material_type = Some("worksheet".into());
+        for hybrid in [false, true] {
+            request.input.hybrid = hybrid;
+            let output = execute_search(&request, &mut FakeBackend::new(false), &|| true).unwrap();
+            assert_eq!(output.hits.len(), 2);
+            assert!(output.hits.iter().all(|hit| hit.book_id == id));
+        }
+        request.input.grade = Some(8);
+        assert!(
+            execute_search(&request, &mut FakeBackend::new(false), &|| true)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn other_models_vectors_do_not_silently_enable_semantic_search() {
+        let (_dir, mut request, _) = fixture(true);
+        request.input.hybrid = true;
+        request.embedding_model = "different-model".into();
+        let mut backend = FakeBackend::new(false);
+        let output = execute_search(&request, &mut backend, &|| true).unwrap();
+        assert_eq!(output.hits.len(), 4);
+        assert!(output.warnings[0].contains("selected embedding model"));
+        assert!(backend.calls.lock().unwrap().is_empty());
     }
 
     type BlockedWorker = (
