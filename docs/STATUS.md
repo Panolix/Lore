@@ -48,9 +48,10 @@ workflow and `PLAN_STATUS.md` for the single active backlog.
 - Preserved failed/missing startup locations and recovery controls; local logs/panic hook.
 - Bulk approval confirmation with embedding-only exclusions; journaled proposal
   approval prevents a failed final decision write from allowing blind reapplication.
-- One FIFO background vault-write worker for Review approvals/edits, bulk review,
-  Settings rescan and keyword-index rebuild; stale events are rejected and the UI
-  stays responsive. Rescan preserves unchanged embeddings and reports partial work.
+- One FIFO background vault-write worker for Review approvals/edits, book-detail
+  figure/summary actions, Settings rescan and keyword-index rebuild; stale events
+  are rejected and the UI stays responsive. Rescan preserves unchanged embeddings
+  and reports partial work.
 - Interrupted proposal recovery card with Retry/Dismiss in the desktop Review screen
   and `lore proposals recover`; interrupted import journal with `lore import-recover`
   and startup diagnostics. Catalog/override writers use a cross-process lock.
@@ -106,11 +107,12 @@ Verified locally on Rust **1.99.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **`1a4d589` reviewed media descriptions**, plus
-**`c054249` conservative hybrid no-match gate**, **`e3d7ae0` Docling coverage
-fallback** and **`c52422d` deterministic media briefs**; the broader
-setup/category checkpoint was `344b085`. Local verification is below; remote CI
-follows the handoff docs commit.
+Delivery checkpoint: **`8333a35` book-detail worker**, **`ca570ff` reliability and
+OCR/hybrid validation**, **`94d5a63` embedding preservation**, **`75e8844`
+off-thread vault writes/recovery**, **`6299ab1` Qwen3-VL 8B default/blocking audit**
+and **`9186c7b` model-server hardening**, plus the earlier media checkpoints
+**`1a4d589`**, **`c054249`**, **`e3d7ae0`** and **`c52422d`**. Local verification is
+below; remote CI follows the handoff docs commit.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
