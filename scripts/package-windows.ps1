@@ -17,11 +17,13 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
+    $workspaceVersion = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
+        Select-Object -First 1).Matches[0].Groups[1].Value
+    if (-not $workspaceVersion) { throw "could not read workspace version from Cargo.toml" }
     if (-not $Version) {
-        $line = Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
-            Select-Object -First 1
-        if (-not $line) { throw "could not read workspace version from Cargo.toml" }
-        $Version = $line.Matches[0].Groups[1].Value
+        $Version = $workspaceVersion
+    } elseif ($Version -ne $workspaceVersion) {
+        throw "Version '$Version' does not match Cargo.toml '$workspaceVersion'; bump the workspace version first."
     }
 
     if (-not $SkipBuild) {
