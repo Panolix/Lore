@@ -1,4 +1,4 @@
-# Lore handoff — 9 November 2026 (GPU OCR + category-scoped knowledge bases)
+# Lore handoff — 10 November 2026 (private v1.0 release)
 
 ## Read first
 

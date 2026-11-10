@@ -1,4 +1,4 @@
-# Audit verification — 9 November 2026
+# Audit verification — 10 November 2026
 
 The supplied Sonnet audit reviewed GitHub `63daf95` statically and did not see
 the local taxonomy/evaluation continuation. Earlier B-numbered audit history is

@@ -2,10 +2,10 @@
 # installer: Python, llama.cpp, models and Tesseract remain user-installed.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 0.3.0-rc1
+#   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 1.0.0
 #
-# The output is intentionally marked as a private release candidate until the
-# PyMuPDF/AGPL distribution decision in docs/LICENSING.md is resolved.
+# The output is a private build for the repository owner. PyMuPDF/AGPL is accepted
+# for private use; do not redistribute this folder. See docs/LICENSING.md.
 
 param(
     [string]$Version = "",
@@ -74,23 +74,23 @@ Private data
   generated media and .lore caches must not be redistributed.
 
 Licensing
-  This portable folder is a private release candidate. PyMuPDF is AGPL/commercial;
-  do not redistribute this folder until docs\LICENSING.md is resolved. See
+  This portable folder is a private build for the owner. PyMuPDF is AGPL/commercial;
+  do not redistribute this folder. See docs\LICENSING.md and
   docs\THIRD_PARTY_NOTICES.md.
 "@
     Set-Content -Path (Join-Path $stage "RUN.txt") -Value $run -Encoding utf8
 
     $candidate = @"
-PRIVATE RELEASE CANDIDATE - DO NOT REDISTRIBUTE YET
+PRIVATE BUILD - NOT FOR REDISTRIBUTION
 
-This folder was built from the Lore source tree for local evaluation.
-The PyMuPDF/MuPDF AGPL/commercial decision is still open; see docs\LICENSING.md
-and docs\THIRD_PARTY_NOTICES.md before publishing a binary or installer.
+This folder was built from the Lore source tree for the owner's private use.
+PyMuPDF/MuPDF AGPL obligations are accepted for this private build only; see
+docs\LICENSING.md and docs\THIRD_PARTY_NOTICES.md before sharing any binary.
 
 Version: $Version
 Built:   $(Get-Date -Format o)
 "@
-    Set-Content -Path (Join-Path $stage "RELEASE-CANDIDATE.txt") -Value $candidate -Encoding utf8
+    Set-Content -Path (Join-Path $stage "PRIVATE-BUILD.txt") -Value $candidate -Encoding utf8
 
     $zip = Join-Path $OutDir "Lore-$Version-windows-x64.zip"
     if (Test-Path $zip) { Remove-Item -Force $zip }

@@ -1,4 +1,4 @@
-# Current roadmap — 9 November 2026
+# Current roadmap — 10 November 2026
 
 This is the **single active backlog**. `PRODUCT.md` defines the use case;
 `STATUS.md` records capabilities/tests; `AUDIT_VERIFICATION.md` records evidence.

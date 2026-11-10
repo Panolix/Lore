@@ -1,6 +1,6 @@
-# Lore status — 9 November 2026
+# Lore status — 10 November 2026
 
-v0.2 local desktop knowledge-base builder. Windows is the tested development
+v1.0 private local desktop knowledge-base builder. Windows is the tested development
 machine; the workstation is a Ryzen 7 7800X3D / 32 GB RAM / RTX 4090. See `PRODUCT.md` for the teacher/agent
 workflow and `PLAN_STATUS.md` for the single active backlog.
 

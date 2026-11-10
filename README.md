@@ -9,7 +9,7 @@ context, and cites the material and source position. Lore is not a second lesson
 Local files are the master copy; SQLite is a rebuildable search cache. No account,
 cloud service or daemon. A knowledge base is a normal folder, not a special file type.
 
-## Current direction — 9 November 2026
+## Current direction — 10 November 2026
 
 **Docling extraction → complete source units/media → filtered retrieval → cited
 access for an AI agent.** Native Office/image import and cited source-media access
@@ -28,7 +28,7 @@ original source or interprets a map without access to its visual content.
 - [`docs/RELEASE.md`](docs/RELEASE.md): private release-candidate packaging and public-release checklist.
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
 
-## Implemented in v0.2
+## Implemented in v1.0
 
 - Native Rust desktop app with compact sidebar, Library, page reader, Search and Review.
 - PDF extraction with Docling when installed, PyMuPDF/Tesseract alternative and
