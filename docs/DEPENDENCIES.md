@@ -1,9 +1,9 @@
 # Dependency and distribution audit
 
-Audited **9 November 2026** against the RustSec advisory database. The locked
+Audited **10 November 2026** against the RustSec advisory database. The locked
 workspace had **zero vulnerabilities** and six unmaintained-crate warnings, all
-transitive. CI's audit job is blocking for vulnerabilities; `audit-check` reports
-unmaintained advisories as warnings.
+transitive. CI's audit job runs the `cargo audit` CLI and blocks on vulnerabilities;
+unmaintained advisories are warnings.
 
 ## Rust advisories
 

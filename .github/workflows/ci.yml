@@ -78,19 +78,20 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
-  # Dependency audit. Blocks on vulnerabilities; unmaintained advisories are
-  # reported as warnings by audit-check v2 and do not fail the check.
+  # Dependency audit. The CLI exits non-zero on vulnerabilities; unmaintained
+  # advisories are warnings. This avoids the audit-check reporter's tag-ref
+  # check-run failure while keeping the gate blocking.
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+      - run: cargo audit
 
   # macOS bills at 10x on private repos, so it only runs for tags and manual
   # dispatches. It cannot live in the matrix above: `matrix` is not available
