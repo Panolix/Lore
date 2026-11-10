@@ -15,14 +15,15 @@ and “not implemented” statements are not current instructions.
 ## Current checkpoint
 
 - Branch: `main`, clean and synchronized with `origin/main`.
-- Delivery commits: **`a0e792c` packaging/licensing docs**, **`a1336b7` MCP hybrid
-  and 0.45 gate**, **`baac04b` media Review queue**, **`8333a35` book-detail
-  worker**, **`ca570ff` reliability/OCR/hybrid validation**, **`94d5a63` embedding
-  preservation/recovery inputs**, **`75e8844` off-thread vault writes/recovery**,
-  **`6299ab1` 8B default/audit** and **`9186c7b` model-server hardening**. Earlier
-  media work: **`1a4d589` reviewed media descriptions**, **`c054249` hybrid no-match
-  gate**, **`e3d7ae0` Docling coverage fallback** and **`c52422d` deterministic
-  media briefs**; the broader setup/category checkpoint was `344b085`.
+- Delivery commits: **`ff13a64` Lore 1.0.0 private build**, **`a0e792c`
+  packaging/licensing docs**, **`a1336b7` MCP hybrid and 0.45 gate**, **`baac04b`
+  media Review queue**, **`8333a35` book-detail worker**, **`ca570ff`
+  reliability/OCR/hybrid validation**, **`94d5a63` embedding preservation/recovery
+  inputs**, **`75e8844` off-thread vault writes/recovery**, **`6299ab1` 8B
+  default/audit** and **`9186c7b` model-server hardening**. Earlier media work:
+  **`1a4d589` reviewed media descriptions**, **`c054249` hybrid no-match gate**,
+  **`e3d7ae0` Docling coverage fallback** and **`c52422d` deterministic media
+  briefs**; the broader setup/category checkpoint was `344b085`.
 - Previous checkpoint: `f7cf0f3` Add cited source media access for lesson knowledge.
 - User-confirmed scope: a local knowledge-base builder for **English and History
   separately, by grade**. Materials include PDFs, DOCX, PPTX, single images,

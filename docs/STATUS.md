@@ -116,13 +116,14 @@ Verified locally on Rust **1.99.1**:
 - Workspace formatting and `git diff --check`: pass (only line-ending normalization notices).
 - `cargo build -p lore-cli -p lore-app --locked`: pass; both debug binaries rebuilt.
 
-Delivery checkpoint: **`a0e792c` packaging/licensing**, **`a1336b7` MCP hybrid and
-0.45 gate**, **`baac04b` media Review queue**, **`8333a35` book-detail worker**,
-**`ca570ff` reliability/OCR/hybrid validation**, **`94d5a63` embedding
-preservation**, **`75e8844` off-thread vault writes/recovery**, **`6299ab1`
-Qwen3-VL 8B default/blocking audit** and **`9186c7b` model-server hardening**,
-plus earlier media checkpoints **`1a4d589`**, **`c054249`**, **`e3d7ae0`** and
-**`c52422d`**. Local verification is below; remote CI follows the handoff docs commit.
+Delivery checkpoint: **`ff13a64` Lore 1.0.0 private build**, **`a0e792c`
+packaging/licensing**, **`a1336b7` MCP hybrid and 0.45 gate**, **`baac04b` media
+Review queue**, **`8333a35` book-detail worker**, **`ca570ff`
+reliability/OCR/hybrid validation**, **`94d5a63` embedding preservation**,
+**`75e8844` off-thread vault writes/recovery**, **`6299ab1` Qwen3-VL 8B
+default/blocking audit** and **`9186c7b` model-server hardening**, plus earlier
+media checkpoints **`1a4d589`**, **`c054249`**, **`e3d7ae0`** and **`c52422d`**.
+Local verification is below; remote CI follows the handoff docs commit.
 
 Native Docling 2.149.0 synthetic checks passed: DOCX 434 chars/3 sections/2 units,
 PPTX 161 chars/2 slides/1 unit, PNG 184 OCR chars/1 image/1 unit. Each retained a
