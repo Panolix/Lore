@@ -196,6 +196,7 @@ mod tests {
             bold: false,
             heading: false,
             level: 0,
+            is_table: false,
         }
     }
 

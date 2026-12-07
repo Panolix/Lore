@@ -59,7 +59,8 @@ pub use curriculum::{
     save_curriculum, suggest as suggest_tags, suggest_for_book,
 };
 pub use db::{
-    FigureRow, MIN_HYBRID_DENSE_SIMILARITY, SearchFilters, SearchHit, StageRow, Stats, Store,
+    ChapterOutline, FigureRow, MIN_HYBRID_DENSE_SIMILARITY, MediaHit, SearchFilters, SearchHit,
+    StageRow, Stats, Store,
 };
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};

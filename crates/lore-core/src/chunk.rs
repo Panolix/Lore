@@ -43,6 +43,8 @@ pub struct Block {
     pub heading: bool,
     #[serde(default)]
     pub level: u8,
+    #[serde(default)]
+    pub is_table: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +174,7 @@ pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
             bold: record.bold,
             heading: record.heading || record.kind == "heading",
             level: record.level,
+            is_table: record.kind == "table",
         });
     }
 
@@ -214,6 +217,7 @@ struct Builder<'a> {
     end_printed: Option<String>,
     chars: usize,
     body_chars: usize,
+    table_chars: usize,
     seen_ids: HashSet<String>,
 }
 
@@ -232,6 +236,7 @@ impl<'a> Builder<'a> {
             end_printed: None,
             chars: 0,
             body_chars: 0,
+            table_chars: 0,
             seen_ids: HashSet::new(),
         }
     }
@@ -250,9 +255,13 @@ impl<'a> Builder<'a> {
         if printed_page.is_some() {
             self.end_printed = printed_page.map(str::to_string);
         }
-        self.chars += text.chars().count();
+        let len = text.chars().count();
+        self.chars += len;
         if counts_as_body {
-            self.body_chars += text.chars().count();
+            self.body_chars += len;
+            if block.is_table {
+                self.table_chars += len;
+            }
         }
         self.lines.push(text.to_string());
         if let Some(id) = &block.block_id {
@@ -266,6 +275,7 @@ impl<'a> Builder<'a> {
             self.block_ids.clear();
             self.chars = 0;
             self.body_chars = 0;
+            self.table_chars = 0;
             self.start_page = None;
             self.start_printed = None;
             self.end_printed = None;
@@ -306,6 +316,11 @@ impl<'a> Builder<'a> {
 
         let kind = if self.kind == "explanation" && looks_like_exercise(&text) {
             "exercise"
+        } else if self.kind == "explanation"
+            && self.table_chars > 0
+            && self.table_chars == self.body_chars
+        {
+            "table"
         } else {
             self.kind
         };
@@ -333,6 +348,7 @@ impl<'a> Builder<'a> {
         self.lines.clear();
         self.chars = 0;
         self.body_chars = 0;
+        self.table_chars = 0;
         self.start_page = None;
         self.start_printed = None;
         self.end_printed = None;
@@ -368,7 +384,12 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                 continue;
             }
 
-            if builder.chars + text.chars().count() > options.target_chars && builder.body_chars > 0
+            let explicit_exercise_start = !block.is_table
+                && builder.body_chars >= options.min_chars
+                && starts_explicit_exercise(text);
+            if explicit_exercise_start
+                || (builder.chars + text.chars().count() > options.target_chars
+                    && builder.body_chars > 0)
             {
                 builder.flush(&mut out, options.min_chars);
             }
@@ -388,15 +409,32 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     out
 }
 
-/// Pull an exercise label from the first lines of a unit.
+/// Pull an exercise label from a unit: prefer an explicit keyword-prefixed
+/// label anywhere in the unit, falling back to a leading numbered line in the
+/// opening lines.
 fn extract_exercise_label(text: &str) -> Option<String> {
+    if let Some(label) = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find_map(explicit_label_from_line)
+    {
+        return Some(label);
+    }
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .take(5)
         .find_map(label_from_line)
 }
 
-fn label_from_line(line: &str) -> Option<String> {
+fn starts_explicit_exercise(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| explicit_label_from_line(line).is_some())
+}
+
+fn explicit_label_from_line(line: &str) -> Option<String> {
     let line = line.trim();
     let lower = line.to_lowercase();
     for prefix in ["aufgabe", "task", "exercise", "übung", "uebung"] {
@@ -412,6 +450,14 @@ fn label_from_line(line: &str) -> Option<String> {
             }
         }
     }
+    None
+}
+
+fn label_from_line(line: &str) -> Option<String> {
+    if let Some(label) = explicit_label_from_line(line) {
+        return Some(label);
+    }
+    let line = line.trim();
 
     let label: String = line
         .chars()
@@ -435,24 +481,41 @@ fn label_from_line(line: &str) -> Option<String> {
     }
 }
 
-/// Link solution units to an exercise with the same label in the same book.
+/// Link solution units to a matching exercise in the same chapter first,
+/// falling back to a unique book-wide exercise label (for answer-key sections).
 fn attach_solution_links(chunks: &mut [Chunk]) {
-    let exercises: std::collections::HashMap<String, String> = chunks
-        .iter()
-        .filter(|chunk| chunk.kind == "exercise")
-        .filter_map(|chunk| {
-            chunk
-                .exercise_label
-                .as_ref()
-                .map(|label| (label.clone(), chunk.chunk_id.clone()))
-        })
-        .collect();
+    let mut by_chapter: std::collections::HashMap<(Option<String>, String), String> =
+        std::collections::HashMap::new();
+    let mut book_wide: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+
+    for chunk in chunks.iter().filter(|chunk| chunk.kind == "exercise") {
+        let Some(label) = &chunk.exercise_label else {
+            continue;
+        };
+        by_chapter
+            .entry((chunk.chapter.clone(), label.clone()))
+            .or_insert_with(|| chunk.chunk_id.clone());
+        match book_wide.get_mut(label) {
+            None => {
+                book_wide.insert(label.clone(), Some(chunk.chunk_id.clone()));
+            }
+            Some(slot) => {
+                // Ambiguous across chapters unless dotted (e.g. `5.4`), which
+                // stays linked to the first match only when unique.
+                *slot = None;
+            }
+        }
+    }
 
     for chunk in chunks {
         if chunk.kind == "solution"
             && let Some(label) = &chunk.exercise_label
         {
-            chunk.solution_unit_id = exercises.get(label).cloned();
+            chunk.solution_unit_id = by_chapter
+                .get(&(chunk.chapter.clone(), label.clone()))
+                .cloned()
+                .or_else(|| book_wide.get(label).and_then(|value| value.clone()));
         }
     }
 }
@@ -580,9 +643,19 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     }
 }
 
-/// A block of numbered or lettered items is an exercise even when the heading
-/// is generic. English workbooks use `a)`, `b)`, `c)` as often as `1.`, `2.`.
+/// A block starting with an explicit exercise label (`Aufgabe 1`, `Exercise 2`)
+/// or containing numbered/lettered task items is an exercise, while dated
+/// historical chronologies (`1. 1789...`, `2. 1791...`) stay explanations.
 fn looks_like_exercise(text: &str) -> bool {
+    if text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(5)
+        .any(|line| explicit_label_from_line(line).is_some())
+    {
+        return true;
+    }
     let mut markers = 0usize;
     for line in text.lines() {
         let line = line.trim_start();
@@ -606,7 +679,67 @@ fn looks_like_exercise(text: &str) -> bool {
             markers += 1;
         }
     }
-    markers >= 2
+    if markers < 2 {
+        return false;
+    }
+    if text.contains('?') {
+        return true;
+    }
+    let words = tokens(text);
+    has_any_token(
+        &words,
+        &[
+            "aufgabe",
+            "aufgaben",
+            "exercise",
+            "exercises",
+            "task",
+            "tasks",
+            "übung",
+            "übungen",
+            "uebung",
+            "uebungen",
+            "explain",
+            "compare",
+            "complete",
+            "describe",
+            "discuss",
+            "write",
+            "rewrite",
+            "answer",
+            "match",
+            "fill",
+            "choose",
+            "translate",
+            "calculate",
+            "solve",
+            "find",
+            "name",
+            "summarize",
+            "analyse",
+            "analyze",
+            "erkläre",
+            "erklare",
+            "vergleiche",
+            "nenne",
+            "beschreibe",
+            "beantworte",
+            "ergänze",
+            "erganze",
+            "berechne",
+            "löse",
+            "lose",
+            "fasse",
+            "untersuche",
+            "ordne",
+            "bestimme",
+            "begründe",
+            "begrunde",
+            "addiere",
+            "kürze",
+            "kurze",
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -621,6 +754,7 @@ mod tests {
             bold: true,
             heading: true,
             level,
+            is_table: false,
         }
     }
 
@@ -632,6 +766,19 @@ mod tests {
             bold: false,
             heading: false,
             level: 0,
+            is_table: false,
+        }
+    }
+
+    fn table_block(text: &str) -> Block {
+        Block {
+            block_id: None,
+            text: text.to_string(),
+            size: 10.0,
+            bold: false,
+            heading: false,
+            level: 0,
+            is_table: true,
         }
     }
 
@@ -814,5 +961,89 @@ mod tests {
         )];
         let chunks = chunk_book("math", &pages, &ChunkOptions::default());
         assert_eq!(chunks[0].kind, "exercise");
+    }
+
+    #[test]
+    fn numbered_history_chronology_is_not_misclassified_as_exercise() {
+        let pages = vec![page(
+            12,
+            vec![
+                heading("Französische Revolution", 1),
+                body("1. 1789 Sturm auf die Bastille.\n2. 1791 Verfassung.\n3. 1793 Hinrichtung."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "explanation");
+    }
+
+    #[test]
+    fn multi_exercise_blocks_split_and_solutions_scope_by_chapter() {
+        let pages = vec![
+            page(
+                1,
+                vec![
+                    heading("Chapter 1", 1),
+                    body("Exercise 1\nComplete the sentences with the passive."),
+                    body("Exercise 2\nRewrite the newspaper report in the passive."),
+                ],
+            ),
+            page(
+                2,
+                vec![
+                    heading("Chapter 2", 1),
+                    body("Exercise 1\nCompare the two maps from 1848."),
+                ],
+            ),
+            page(
+                3,
+                vec![
+                    heading("Solutions", 2),
+                    body("Exercise 1\nMap A shows Prussia before unification."),
+                ],
+            ),
+        ];
+        let chunks = chunk_book("eng", &pages, &ChunkOptions::default());
+        let ch1_ex1 = chunks
+            .iter()
+            .find(|c| {
+                c.chapter.as_deref() == Some("Chapter 1")
+                    && c.exercise_label.as_deref() == Some("1")
+            })
+            .unwrap();
+        let ch1_ex2 = chunks
+            .iter()
+            .find(|c| {
+                c.chapter.as_deref() == Some("Chapter 1")
+                    && c.exercise_label.as_deref() == Some("2")
+            })
+            .unwrap();
+        let ch2_ex1 = chunks
+            .iter()
+            .find(|c| {
+                c.chapter.as_deref() == Some("Chapter 2")
+                    && c.exercise_label.as_deref() == Some("1")
+            })
+            .unwrap();
+        let sol = chunks.iter().find(|c| c.kind == "solution").unwrap();
+        assert_ne!(ch1_ex1.chunk_id, ch1_ex2.chunk_id);
+        assert_eq!(
+            sol.solution_unit_id.as_deref(),
+            Some(ch2_ex1.chunk_id.as_str())
+        );
+    }
+
+    #[test]
+    fn pure_table_blocks_classify_as_table_without_heading_keyword() {
+        let pages = vec![page(
+            4,
+            vec![
+                heading("Population 1800-1900", 1),
+                table_block(
+                    "| City | 1800 | 1900 |\n| --- | --- | --- |\n| Berlin | 172000 | 1888000 |",
+                ),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "table");
     }
 }

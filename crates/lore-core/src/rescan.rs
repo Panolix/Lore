@@ -129,6 +129,11 @@ pub fn rescan_with_control(
                 crate::vault::write_figures(&figures_path, &figures)?;
             }
         }
+        let descriptions =
+            crate::read_media_descriptions(&crate::description_path(&book_dir)).unwrap_or_default();
+        if !descriptions.is_empty() {
+            store.sync_media_fts(book_id, &descriptions)?;
+        }
 
         let chunks = chunks_from_files(&book_dir, &slug)?;
         if !chunks.is_empty() {

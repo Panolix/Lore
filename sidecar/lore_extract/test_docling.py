@@ -140,6 +140,51 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(block["source_scope"],"docling-pages-9-16")
         self.assertEqual(block["source_provenance"][0]["page_no"],9)
 
+    def test_pdf_batch_shifts_pages_when_batch_starts_with_blank_page(self):
+        converter = mock.Mock()
+        converter.convert.return_value = SimpleNamespace(
+            document=SimpleNamespace(pages={1: object(), 2: object()})
+        )
+        args = SimpleNamespace(
+            pdf=Path("source.pdf"), first_page=9, last_page=16, batch_pages=8
+        )
+        normalized = [
+            {
+                "page": 2,
+                "blocks": [
+                    {
+                        "text": "after blank page",
+                        "source_ref": "#/texts/0",
+                        "source_provenance": [{"page_no": 2}],
+                    }
+                ],
+            }
+        ]
+        with mock.patch.object(
+            docling_worker, "build_converter", return_value=converter
+        ), mock.patch.object(docling_worker, "normalize", return_value=normalized):
+            result = docling_worker.convert(args)
+        self.assertEqual(result["pages"][0]["page"], 10)
+        self.assertEqual(
+            result["pages"][0]["blocks"][0]["source_provenance"][0]["page_no"], 10
+        )
+
+    def test_pdf_without_page_range_converts_without_type_error(self):
+        converter = mock.Mock()
+        converter.convert.return_value = SimpleNamespace(
+            document=SimpleNamespace(pages={1: object()})
+        )
+        args = SimpleNamespace(
+            pdf=Path("source.pdf"), first_page=None, last_page=None, batch_pages=8
+        )
+        normalized = [{"page": 1, "blocks": [{"text": "hello"}]}]
+        with mock.patch.object(
+            docling_worker, "build_converter", return_value=converter
+        ), mock.patch.object(docling_worker, "normalize", return_value=normalized):
+            result = docling_worker.convert(args)
+        converter.convert.assert_called_once_with(Path("source.pdf"))
+        self.assertEqual(result["pages"][0]["page"], 1)
+
     def test_empty_docling_page_needs_tesseract(self):
         self.assertTrue(needs_tesseract_fallback([]))
         self.assertTrue(needs_tesseract_fallback([{"text": "short"}]))
@@ -198,6 +243,24 @@ class ExtractorSelectionTests(unittest.TestCase):
         ):
             self.assertEqual(docling_backend.external_python(), sys.executable)
             self.assertEqual(docling_backend.interpreter(), sys.executable)
+
+    def test_invalid_configured_docling_python_disables_available_and_fails_collect(self):
+        with mock.patch.dict(
+            os.environ, {"LORE_DOCLING_PYTHON": "C:/does/not/exist/python.exe"}
+        ), mock.patch("importlib.util.find_spec", return_value=object()):
+            self.assertFalse(docling_backend.available())
+            with self.assertRaisesRegex(RuntimeError, "LORE_DOCLING_PYTHON"):
+                docling_backend.collect(SimpleNamespace(), Path("book.pdf"), 1, 1)
+
+    def test_libreoffice_pptx_render_returns_zero_when_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(docling_worker, "_find_soffice", return_value=None):
+                self.assertEqual(
+                    docling_worker._render_pptx_with_libreoffice(
+                        Path("slides.pptx"), Path(folder), 10
+                    ),
+                    0,
+                )
 
 
 if __name__ == "__main__":

@@ -154,11 +154,18 @@ pub fn unit_payload(
     let format = crate::SourceFormat::from_path(std::path::Path::new(&book.source_file))?;
     let location = format.location(&chunk.pages, chunk.printed_pages.as_deref());
     let media = crate::media::unit_context(vault, &book, &chunk)?;
+    let (prev_chunk_id, next_chunk_id) = store.section_neighbors(
+        book_id,
+        &chunk.chunk_id,
+        chunk.chapter.as_deref(),
+        chunk.section.as_deref(),
+    )?;
     Ok(Some(
         json!({"chunk_id":chunk.chunk_id,"book":book.title,"book_slug":book.slug,"source_file":book.source_file,
         "source_location":location,"chapter":chunk.chapter,"section":chunk.section,"pages":chunk.pages,
         "printed_pages":location.printed_pages,"kind":chunk.kind,"exercise_label":chunk.exercise_label,
-        "solution_unit_id":chunk.solution_unit_id,"tokens":chunk.tokens,"text":truncate_chars(&chunk.text,max_chars),"verbatim":true,
+        "solution_unit_id":chunk.solution_unit_id,"prev_chunk_id":prev_chunk_id,"next_chunk_id":next_chunk_id,
+        "tokens":chunk.tokens,"text":truncate_chars(&chunk.text,max_chars),"verbatim":true,
         "text_truncated":chunk.text.chars().count()>max_chars,"block_ids":chunk.block_ids,"media":media,
         "citation":{"scan_pages":if format==crate::SourceFormat::Pdf {Some(&chunk.pages)} else {None},"printed_pages":location.printed_pages,
             "source_location":location,"exercise_label":chunk.exercise_label,"chunk_id":chunk.chunk_id},
@@ -194,19 +201,13 @@ pub fn outline_payload(
     }
 
     if outline.is_empty() {
-        let chunks = store.chunks(book.id)?;
-        let mut seen = std::collections::HashSet::new();
-        for chunk in chunks {
-            if let Some(chapter) = chunk.chapter
-                && seen.insert(chapter.clone())
-            {
-                outline.push(json!({
-                    "level": 1,
-                    "title": chapter,
-                    "pages": chunk.pages,
-                    "printed_pages": chunk.printed_pages,
-                }));
-            }
+        for entry in store.distinct_chapters(book.id)? {
+            outline.push(json!({
+                "level": 1,
+                "title": entry.chapter,
+                "pages": entry.pages,
+                "printed_pages": entry.printed_pages,
+            }));
         }
     }
 

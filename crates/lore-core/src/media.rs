@@ -92,7 +92,7 @@ struct Asset {
     table_complete: bool,
 }
 
-struct Catalog {
+pub struct Catalog {
     root: PathBuf,
     assets: Vec<Asset>,
     blocks: Vec<SourceBlock>,
@@ -169,7 +169,7 @@ fn optional_bytes(root: &Path, relative: &str) -> Result<Option<Vec<u8>>> {
 }
 
 impl Catalog {
-    fn load(vault: &Vault, book: &Book) -> Result<Self> {
+    pub fn load(vault: &Vault, book: &Book) -> Result<Self> {
         let root = book_root(vault, &book.slug)?;
         let mut assets = Vec::new();
         let mut labels = HashMap::new();
@@ -419,6 +419,32 @@ impl Catalog {
         Ok(value)
     }
 
+    /// Compact deterministic context for search results and routing using an
+    /// already-loaded catalog.
+    pub fn unit_briefs(&self, book: &Book, chunk: &Chunk) -> Result<Value> {
+        let (selected, count) = self.context_assets(chunk)?;
+        let items = selected
+            .iter()
+            .take(BRIEF_LIMIT)
+            .map(|(asset, relation)| {
+                let descriptor = self.descriptor(book, asset)?;
+                Ok(json!({
+                    "media_id": descriptor["media_id"],
+                    "kind": descriptor["kind"],
+                    "relation": relation,
+                    "source_location": descriptor["source_location"],
+                    "available": descriptor["available"],
+                    "caption": descriptor["brief"]["caption"],
+                    "brief": descriptor["brief"],
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        bounded_text(
+            json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
+            "note":"Deterministic source briefs for routing. Use get_media for original pixels/full table. ai_description is null unless a reviewed description exists."}),
+        )
+    }
+
     fn context_assets<'a>(
         &'a self,
         chunk: &Chunk,
@@ -558,28 +584,71 @@ pub fn unit_context(vault: &Vault, book: &Book, chunk: &Chunk) -> Result<Value> 
 /// Compact deterministic context for search results and routing. It contains
 /// captions, table previews/shapes and nearby text, never an AI interpretation.
 pub fn unit_briefs(vault: &Vault, book: &Book, chunk: &Chunk) -> Result<Value> {
-    let catalog = Catalog::load(vault, book)?;
-    let (selected, count) = catalog.context_assets(chunk)?;
-    let items = selected
-        .iter()
-        .take(BRIEF_LIMIT)
-        .map(|(asset, relation)| {
-            let descriptor = catalog.descriptor(book, asset)?;
-            Ok(json!({
-                "media_id": descriptor["media_id"],
-                "kind": descriptor["kind"],
-                "relation": relation,
-                "source_location": descriptor["source_location"],
-                "available": descriptor["available"],
-                "caption": descriptor["brief"]["caption"],
-                "brief": descriptor["brief"],
-            }))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    bounded_text(
-        json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
-        "note":"Deterministic source briefs for routing. Use get_media for original pixels/full table. ai_description is null unless a reviewed description exists."}),
-    )
+    Catalog::load(vault, book)?.unit_briefs(book, chunk)
+}
+
+struct CachedBook {
+    book: Book,
+    catalog: std::result::Result<Catalog, String>,
+}
+
+/// Per-search cache of loaded books and media catalogs so repeated hits from
+/// the same material avoid reloading `Catalog` files from disk.
+#[derive(Default)]
+pub struct UnitBriefCache {
+    books: HashMap<i64, Option<CachedBook>>,
+}
+
+impl UnitBriefCache {
+    pub fn attach(
+        &mut self,
+        vault: &Vault,
+        store: &crate::Store,
+        book_id: i64,
+        chunk_id: &str,
+        target: &mut Value,
+    ) -> Result<()> {
+        let entry = match self.books.entry(book_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let loaded = match store.get_book(book_id)? {
+                    Some(book) => {
+                        let catalog = Catalog::load(vault, &book).map_err(|e| e.to_string());
+                        Some(CachedBook { book, catalog })
+                    }
+                    None => None,
+                };
+                entry.insert(loaded)
+            }
+        };
+        let Some(cached) = entry else {
+            return Ok(());
+        };
+        let Some(chunk) = store.chunk(chunk_id)? else {
+            return Ok(());
+        };
+        if let Ok((prev, next)) = store.section_neighbors(
+            book_id,
+            chunk_id,
+            chunk.chapter.as_deref(),
+            chunk.section.as_deref(),
+        ) {
+            if let Some(prev_id) = prev {
+                target["prev_chunk_id"] = json!(prev_id);
+            }
+            if let Some(next_id) = next {
+                target["next_chunk_id"] = json!(next_id);
+            }
+        }
+        match &cached.catalog {
+            Ok(catalog) => match catalog.unit_briefs(&cached.book, &chunk) {
+                Ok(media) => target["media"] = media,
+                Err(error) => target["media_error"] = json!(error.to_string()),
+            },
+            Err(error) => target["media_error"] = json!(error),
+        }
+        Ok(())
+    }
 }
 
 fn position_range(pages: &str) -> Result<(u32, u32)> {

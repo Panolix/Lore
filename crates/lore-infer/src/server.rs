@@ -161,6 +161,10 @@ impl Router {
         &self.log_path
     }
 
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     fn post(&self, path: &str) -> ureq::Request {
         ureq::post(&format!("{}{}", self.base, path))
             .set("Authorization", &format!("Bearer {}", self.api_key))
@@ -480,6 +484,10 @@ impl LlamaServer {
         &self.log_path
     }
 
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     fn wait_ready(&mut self, timeout: Duration) -> Result<(), InferError> {
         let deadline = Instant::now() + timeout;
 
@@ -609,7 +617,8 @@ impl LlamaServer {
                     ]
                 }],
                 "max_tokens": max_tokens,
-                "temperature": 0.1
+                "temperature": 0.1,
+                "chat_template_kwargs": { "enable_thinking": false }
             }))
             .map_err(|error| InferError::Msg(format!("caption request failed: {error}")))?
             .into_json()?;
@@ -693,10 +702,14 @@ impl ApiKeyFile {
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0)
         ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
         writeln!(file, "{key}")?;
         file.sync_all()?;
         Ok((Self { path }, key))
@@ -784,8 +797,23 @@ fn parse_embeddings(
         )));
     }
 
-    let mut vectors = Vec::with_capacity(data.len());
-    for item in data {
+    let mut vectors: Vec<Option<Vec<f32>>> = vec![None; expected];
+    for (pos, item) in data.iter().enumerate() {
+        let index = match item.get("index").and_then(|value| value.as_u64()) {
+            Some(idx) => usize::try_from(idx)
+                .map_err(|_| InferError::Msg("embedding index out of range".into()))?,
+            None => pos,
+        };
+        let slot = vectors.get_mut(index).ok_or_else(|| {
+            InferError::Msg(format!(
+                "embedding index {index} out of range (expected < {expected})"
+            ))
+        })?;
+        if slot.is_some() {
+            return Err(InferError::Msg(format!(
+                "duplicate embedding index {index}"
+            )));
+        }
         let values = item["embedding"]
             .as_array()
             .ok_or_else(|| InferError::Msg("embedding item is not an array".into()))?;
@@ -799,9 +827,15 @@ fn parse_embeddings(
         if vector.is_empty() {
             return Err(InferError::Msg("embedding vector is empty".into()));
         }
-        vectors.push(vector);
+        *slot = Some(vector);
     }
-    Ok(vectors)
+    vectors
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item.ok_or_else(|| InferError::Msg(format!("missing embedding at index {index}")))
+        })
+        .collect()
 }
 
 fn parse_rerank(response: &serde_json::Value, expected: usize) -> Result<Vec<f32>, InferError> {
@@ -925,5 +959,32 @@ mod key_tests {
         assert_eq!(super::listening_port(&path), None);
         std::fs::remove_file(&path).ok();
         assert_eq!(super::listening_port(std::path::Path::new("missing")), None);
+    }
+
+    #[test]
+    fn parse_embeddings_orders_results_by_index_and_rejects_bad_indices() {
+        let reordered = serde_json::json!({
+            "data": [
+                { "index": 1, "embedding": [3.0, 4.0] },
+                { "index": 0, "embedding": [1.0, 2.0] }
+            ]
+        });
+        assert_eq!(
+            super::parse_embeddings(&reordered, 2).unwrap(),
+            vec![vec![1.0, 2.0], vec![3.0, 4.0]]
+        );
+
+        let duplicate = serde_json::json!({
+            "data": [
+                { "index": 0, "embedding": [1.0, 2.0] },
+                { "index": 0, "embedding": [3.0, 4.0] }
+            ]
+        });
+        assert!(super::parse_embeddings(&duplicate, 2).is_err());
+
+        let out_of_range = serde_json::json!({
+            "data": [{ "index": 2, "embedding": [1.0, 2.0] }]
+        });
+        assert!(super::parse_embeddings(&out_of_range, 1).is_err());
     }
 }

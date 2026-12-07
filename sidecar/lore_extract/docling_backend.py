@@ -46,11 +46,18 @@ def default_python_candidates() -> list[Path]:
     return [(Path(data) if data else Path.home() / ".local" / "share") / "lore" / "docling-venv" / "bin" / "python"]
 
 
+def invalid_configured_python() -> str | None:
+    """Return the configured LORE_DOCLING_PYTHON path when it does not exist."""
+    value = os.environ.get("LORE_DOCLING_PYTHON")
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    return None if path.is_file() else str(path)
+
+
 def external_python() -> str | None:
     value = os.environ.get("LORE_DOCLING_PYTHON")
     if value:
-        # An explicitly configured but missing interpreter is an error, not a
-        # reason to silently use a different environment.
         path = Path(value).expanduser()
         return str(path) if path.is_file() else None
     for path in default_python_candidates():
@@ -64,6 +71,8 @@ def interpreter() -> str:
 
 
 def available() -> bool:
+    if invalid_configured_python() is not None:
+        return False
     if external_python():
         return True
     from importlib.util import find_spec
@@ -114,6 +123,11 @@ def collect(
 
     Raises RuntimeError with the worker's stderr tail when conversion fails.
     """
+    missing = invalid_configured_python()
+    if missing is not None:
+        raise RuntimeError(
+            f"Configured LORE_DOCLING_PYTHON interpreter does not exist: {missing}"
+        )
     with tempfile.TemporaryDirectory(prefix="lore-docling-") as folder:
         payload_path = Path(folder) / "blocks.json"
         command = [

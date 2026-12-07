@@ -78,6 +78,68 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
+  # Build the private Windows portable zip + Inno Setup installer and attach
+  # them to a GitHub Release when a `v*` tag is pushed.
+  release:
+    name: Windows Release
+    needs: [build, audit]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          $version = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $version) {
+            throw "Tag '$env:GITHUB_REF_NAME' does not match Cargo.toml version '$version'"
+          }
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build portable zip and Windows installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+          $files = Get-ChildItem dist\Lore-*-windows-x64* | Where-Object { -not $_.PSIsContainer }
+          $files | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          } | Set-Content -Path dist\SHA256SUMS.txt -Encoding utf8
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @(
+            (Get-Item "dist\Lore-*-windows-x64-setup.exe").FullName,
+            (Get-Item "dist\Lore-*-windows-x64.zip").FullName,
+            (Get-Item "dist\SHA256SUMS.txt").FullName
+          )
+          $notes = "Private Windows build $tag. See docs/LICENSING.md and PRIVATE-BUILD.txt inside the archive before sharing."
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Lore $tag" --notes $notes
+          }
+
   # Dependency audit. The CLI exits non-zero on vulnerabilities; unmaintained
   # advisories are warnings. This avoids the audit-check reporter's tag-ref
   # check-run failure while keeping the gate blocking.
@@ -113,3 +175,65 @@ jobs:
 
       - name: Build app
         run: cargo build --release --locked -p lore-app
+
+  # Build the private Windows portable zip + Inno Setup installer and attach
+  # them to a GitHub Release when a `v*` tag is pushed.
+  release:
+    name: Windows Release
+    needs: [build, audit]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          $version = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $version) {
+            throw "Tag '$env:GITHUB_REF_NAME' does not match Cargo.toml version '$version'"
+          }
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build portable zip and Windows installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+          $files = Get-ChildItem dist\Lore-*-windows-x64* | Where-Object { -not $_.PSIsContainer }
+          $files | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          } | Set-Content -Path dist\SHA256SUMS.txt -Encoding utf8
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @(
+            (Get-Item "dist\Lore-*-windows-x64-setup.exe").FullName,
+            (Get-Item "dist\Lore-*-windows-x64.zip").FullName,
+            (Get-Item "dist\SHA256SUMS.txt").FullName
+          )
+          $notes = "Private Windows build $tag. See docs/LICENSING.md and PRIVATE-BUILD.txt inside the archive before sharing."
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Lore $tag" --notes $notes
+          }

@@ -872,19 +872,11 @@ async fn real_main() -> CliResult {
             hits.truncate(limit);
 
             if json {
+                let mut brief_cache = lore_core::media::UnitBriefCache::default();
                 let mut results = Vec::with_capacity(hits.len());
                 for hit in &hits {
                     let mut value = serde_json::to_value(hit)?;
-                    if let (Some(book), Some(chunk)) =
-                        (store.get_book(hit.book_id)?, store.chunk(&hit.chunk_id)?)
-                    {
-                        match lore_core::media::unit_briefs(&vault, &book, &chunk) {
-                            Ok(media) => value["media"] = media,
-                            Err(error) => {
-                                value["media_error"] = serde_json::json!(error.to_string())
-                            }
-                        }
-                    }
+                    brief_cache.attach(&vault, &store, hit.book_id, &hit.chunk_id, &mut value)?;
                     results.push(value);
                 }
                 println!(

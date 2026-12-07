@@ -285,36 +285,64 @@ def normalize(document) -> list[dict]:
     return [pages[key] for key in sorted(pages)]
 
 
+def _shift_relative_pages(result, converted: list[dict], start: int) -> None:
+    """Shift Docling 1-based batch page numbers back to source PDF page numbers."""
+    if not converted or start <= 1:
+        return
+    raw_pages = getattr(result.document, "pages", None)
+    if raw_pages:
+        min_raw_page = min(int(page) for page in raw_pages)
+    else:
+        min_raw_page = min(page["page"] for page in converted)
+    if min_raw_page >= start:
+        return
+    delta = start - 1
+    for page in converted:
+        page["page"] += delta
+        for block in page["blocks"]:
+            for provenance in block.get("source_provenance", []):
+                if "page_no" in provenance:
+                    provenance["page_no"] += delta
+
+
 def convert(args) -> dict:
     if args.pdf.suffix.lower() != ".pdf":
         return convert_material(args)
     converter = build_converter(args)
     pages: list[dict] = []
-    first, last = args.first_page, args.last_page
+    first = 1 if args.first_page is None else args.first_page
+    last = args.last_page
     batch = max(1, args.batch_pages)
 
-    for start in range(first, last + 1, batch):
-        stop = min(last, start + batch - 1)
-        result = converter.convert(args.pdf, page_range=(start, stop))
+    if last is None:
+        options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
+        result = converter.convert(args.pdf, **options)
         converted = normalize(result.document)
-
-        # Docling can report page numbers relative to the page range. Shift
-        # them back to the source PDF so citations match the scan.
-        if converted and min(page["page"] for page in converted) == 1 and start > 1:
-            for page in converted:
-                page["page"] += start - 1
-                for block in page["blocks"]:
-                    for provenance in block.get("source_provenance", []):
-                        if "page_no" in provenance:
-                            provenance["page_no"] += start - 1
+        _shift_relative_pages(result, converted, first)
+        scope = f"docling-pages-{first}-end"
         for page in converted:
             for block in page["blocks"]:
-                block["source_scope"] = f"docling-pages-{start}-{stop}"
+                block["source_scope"] = scope
         pages.extend(converted)
+        done = len(converted)
+        print(f"lore-progress {done} {done}", file=sys.stderr, flush=True)
+    else:
+        for start in range(first, last + 1, batch):
+            stop = min(last, start + batch - 1)
+            result = converter.convert(args.pdf, page_range=(start, stop))
+            converted = normalize(result.document)
 
-        # stdout is the sidecar protocol; stderr carries progress and logs and
-        # keeps the Rust runner's stall watchdog fed.
-        print(f"lore-progress {stop} {last}", file=sys.stderr, flush=True)
+            # Docling can report page numbers relative to the page range. Shift
+            # them back to the source PDF so citations match the scan.
+            _shift_relative_pages(result, converted, start)
+            for page in converted:
+                for block in page["blocks"]:
+                    block["source_scope"] = f"docling-pages-{start}-{stop}"
+            pages.extend(converted)
+
+            # stdout is the sidecar protocol; stderr carries progress and logs and
+            # keeps the Rust runner's stall watchdog fed.
+            print(f"lore-progress {stop} {last}", file=sys.stderr, flush=True)
 
     return {
         "tool": f"docling {docling_version()}",
@@ -382,6 +410,94 @@ def normalize_material(document, source_format: str) -> list[dict]:
     return [pages[number] for number in sorted(pages)]
 
 
+def _find_soffice() -> str | None:
+    import shutil
+
+    explicit = os.environ.get("LORE_SOFFICE")
+    if explicit:
+        path = Path(explicit).expanduser()
+        return str(path) if path.is_file() else None
+    found = shutil.which("soffice")
+    if found:
+        return found
+    if sys.platform == "win32":
+        for candidate in [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "LibreOffice"
+            / "program"
+            / "soffice.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+            / "LibreOffice"
+            / "program"
+            / "soffice.exe",
+        ]:
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int) -> int:
+    """Optionally render PPTX slides via headless LibreOffice when available.
+
+    Only PPTX slides have a 1:1 correspondence with Lore's slide positions;
+    DOCX uses logical sections rather than physical pages.
+    """
+    import subprocess
+    import tempfile
+
+    soffice = _find_soffice()
+    if not soffice:
+        return 0
+    with tempfile.TemporaryDirectory(prefix="lore-soffice-") as tmp:
+        tmp_path = Path(tmp)
+        proc = subprocess.run(
+            [
+                soffice,
+                "--headless",
+                "--norestore",
+                "--nolockcheck",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(tmp_path),
+                str(source),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        pdf_path = tmp_path / f"{source.stem}.pdf"
+        if proc.returncode != 0 or not pdf_path.is_file():
+            print(
+                f"libreoffice slide render skipped (exit {proc.returncode})",
+                file=sys.stderr,
+            )
+            return 0
+        try:
+            import pypdfium2 as pdfium  # type: ignore[import-not-found]
+
+            doc = pdfium.PdfDocument(str(pdf_path))
+            count = min(len(doc), max_pages)
+            for idx in range(count):
+                bitmap = doc[idx].render(scale=2.0)
+                bitmap.to_pil().save(pages_dir / f"page-{idx + 1:04d}.png", format="PNG")
+            return count
+        except Exception:  # noqa: BLE001 - fall back to PyMuPDF if pypdfium2 unavailable
+            try:
+                import fitz  # type: ignore[import-not-found]
+
+                with fitz.open(str(pdf_path)) as doc:
+                    count = min(doc.page_count, max_pages)
+                    for idx in range(count):
+                        pix = doc[idx].get_pixmap(dpi=144)
+                        pix.save(str(pages_dir / f"page-{idx + 1:04d}.png"))
+                    return count
+            except Exception as err:  # noqa: BLE001 - optional preview pass
+                print(f"libreoffice PDF rasterize skipped: {err}", file=sys.stderr)
+                return 0
+
+
 def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],int]:
     out = args.material_out
     if out is None: return [],0
@@ -420,6 +536,8 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],i
                 if getattr(image,"n_frames",1) != 1: raise ValueError("multi-frame images are not supported; split them into separate files")
                 image.convert("RGB").save(out/"pages"/"page-0001.png",format="PNG")
             rendered = 1
+        elif args.pdf.suffix.lower() == ".pptx" and not rendered:
+            rendered = _render_pptx_with_libreoffice(args.pdf, out / "pages", args.max_pages)
     return figures,rendered
 
 

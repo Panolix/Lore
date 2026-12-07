@@ -122,6 +122,32 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
 );
 "#;
 
+const TRIGRAM_FTS_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_trigram_fts USING fts5(
+    chunk_id UNINDEXED,
+    title,
+    subject,
+    chapter,
+    section,
+    text,
+    tokenize = 'trigram'
+);
+"#;
+
+const MEDIA_FTS_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
+    media_id UNINDEXED,
+    book_id UNINDEXED,
+    kind UNINDEXED,
+    position UNINDEXED,
+    title,
+    subject,
+    caption,
+    description,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+"#;
+
 const BOOK_COLS: &str = "b.id, b.slug, b.title, b.author, b.subject, b.grade, b.language, b.source_sha256, b.page_count, b.char_count, b.status, b.added_at, b.updated_at,
     (SELECT COUNT(*) FROM chunks c WHERE c.book_id = b.id),
     (SELECT COUNT(*) FROM figures f WHERE f.book_id = b.id),
@@ -225,37 +251,63 @@ pub struct SearchHit {
     pub source_location: crate::SourceLocation,
 }
 
-/// Worst retained candidate first, so dense search uses O(candidate limit)
-/// memory rather than retaining every vector and passage in the vault.
-struct SemanticHit {
-    score: f32,
-    hit: SearchHit,
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MediaHit {
+    pub media_id: String,
+    pub book_id: i64,
+    pub book_slug: String,
+    pub book_title: String,
+    pub kind: String,
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub snippet: String,
+    pub score: f64,
+    pub source_file: String,
+    pub source_location: crate::SourceLocation,
 }
 
-impl PartialEq for SemanticHit {
+/// Chapter entry derived from indexed chunks when no PDF outline exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChapterOutline {
+    pub chapter: String,
+    pub pages: String,
+    pub printed_pages: Option<String>,
+}
+
+/// Worst retained candidate first, so dense search uses O(candidate limit)
+/// memory rather than retaining every vector and passage in the vault.
+struct ScoredChunk {
+    score: f32,
+    chunk_id: String,
+}
+
+impl PartialEq for ScoredChunk {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
-impl Eq for SemanticHit {}
-impl PartialOrd for SemanticHit {
+impl Eq for ScoredChunk {}
+impl PartialOrd for ScoredChunk {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for SemanticHit {
+impl Ord for ScoredChunk {
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .score
             .total_cmp(&self.score)
-            .then_with(|| self.hit.chunk_id.cmp(&other.hit.chunk_id))
+            .then_with(|| self.chunk_id.cmp(&other.chunk_id))
     }
 }
 
 const EMBEDDINGS_QUERY: &str = r#"
     SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
-           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text, e.vector,
-           {source_file} AS source_file
+           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+           {source_file} AS source_file, e.vector
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id
         AND (e.text_hash = '' OR e.text_hash = c.text_hash)
@@ -266,10 +318,32 @@ const EMBEDDINGS_QUERY: &str = r#"
       AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
 "#;
 
+const EMBEDDINGS_SCAN_QUERY: &str = r#"
+    SELECT e.chunk_id, e.vector
+    FROM embeddings e
+    JOIN chunks c ON c.chunk_id = e.chunk_id
+        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
+    WHERE e.model = ?1
+      AND (?2 IS NULL OR e.book_id = ?2)
+      AND (?3 IS NULL OR c.kind = ?3)
+      AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
+"#;
+
+const SEMANTIC_HITS_BY_IDS_QUERY: &str = r#"
+    SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+           c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+           {source_file} AS source_file
+    FROM chunks c
+    JOIN books b ON b.id = c.book_id
+    WHERE c.chunk_id IN (SELECT value FROM json_each(?1))
+"#;
+
 /// SQLite-backed state. Everything here is a rebuildable cache.
 pub struct Store {
     conn: Connection,
     fts: bool,
+    trigram_fts: bool,
+    media_fts: bool,
     book_extractor: bool,
     book_source_file: bool,
     chunk_block_ids: bool,
@@ -283,9 +357,12 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self {
             conn,
             fts: false,
+            trigram_fts: false,
+            media_fts: false,
             book_extractor: false,
             book_source_file: false,
             chunk_block_ids: false,
@@ -299,6 +376,8 @@ impl Store {
         let mut store = Self {
             conn: Connection::open_in_memory()?,
             fts: false,
+            trigram_fts: false,
+            media_fts: false,
             book_extractor: false,
             book_source_file: false,
             chunk_block_ids: false,
@@ -315,14 +394,19 @@ impl Store {
             path.as_ref(),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let fts = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'",
-                [],
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let has_table = |name: &str| -> bool {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![name],
                 |row| row.get::<_, i64>(0),
             )
             .map(|count| count > 0)
-            .unwrap_or(false);
+            .unwrap_or(false)
+        };
+        let fts = has_table("chunks_fts");
+        let trigram_fts = has_table("chunks_trigram_fts");
+        let media_fts = has_table("media_fts");
         // An older cache must stay usable over read-only MCP without migration.
         let book_extractor = conn.prepare("SELECT extractor FROM books LIMIT 0").is_ok();
         let book_source_file = conn
@@ -335,6 +419,8 @@ impl Store {
         Ok(Self {
             conn,
             fts,
+            trigram_fts,
+            media_fts,
             book_extractor,
             book_source_file,
             chunk_block_ids,
@@ -437,6 +523,47 @@ impl Store {
                 false
             }
         };
+        self.trigram_fts = self.fts && self.conn.execute_batch(TRIGRAM_FTS_SCHEMA).is_ok();
+        self.media_fts = self.fts && self.conn.execute_batch(MEDIA_FTS_SCHEMA).is_ok();
+
+        if self.trigram_fts {
+            let tri_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM chunks_trigram_fts", [], |r| r.get(0))
+                .unwrap_or(0);
+            let chunk_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
+                .unwrap_or(0);
+            if tri_count == 0 && chunk_count > 0 {
+                let _ = self.conn.execute(
+                    r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                       FROM chunks c JOIN books b ON b.id = c.book_id"#,
+                    [],
+                );
+            }
+        }
+        if self.media_fts {
+            let media_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM media_fts", [], |r| r.get(0))
+                .unwrap_or(0);
+            let fig_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM figures", [], |r| r.get(0))
+                .unwrap_or(0);
+            if media_count == 0 && fig_count > 0 {
+                let _ = self.conn.execute(
+                    r#"INSERT INTO media_fts (media_id, book_id, kind, position, title, subject, caption, description)
+                       SELECT f.figure_id, f.book_id, 'figure', f.page, b.title, b.subject, COALESCE(f.caption, ''), ''
+                       FROM figures f JOIN books b ON b.id = f.book_id
+                       WHERE (f.ai_generated = 0 OR f.reviewed = 1)
+                         AND COALESCE(trim(f.caption), '') <> ''"#,
+                    [],
+                );
+            }
+        }
         Ok(())
     }
 
@@ -630,6 +757,22 @@ impl Store {
                 params![id],
             )?;
         }
+        if self.trigram_fts {
+            self.conn.execute(
+                "DELETE FROM chunks_trigram_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            )?;
+            self.conn.execute(
+                r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                   FROM chunks c JOIN books b ON b.id = c.book_id
+                   WHERE c.book_id = ?1"#,
+                params![id],
+            )?;
+        }
+        if self.media_fts {
+            let _ = self.sync_media_fts(id, &[]);
+        }
         Ok(())
     }
 
@@ -658,6 +801,17 @@ impl Store {
                 "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
                 params![id],
             );
+        }
+        if self.trigram_fts {
+            let _ = self.conn.execute(
+                "DELETE FROM chunks_trigram_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            );
+        }
+        if self.media_fts {
+            let _ = self
+                .conn
+                .execute("DELETE FROM media_fts WHERE book_id = ?1", params![id]);
         }
         self.conn
             .execute("DELETE FROM books WHERE id = ?1", params![id])?;
@@ -889,7 +1043,104 @@ impl Store {
         }
 
         tx.commit()?;
+        self.sync_media_fts(book_id, &[])?;
         Ok(figures.len())
+    }
+
+    /// Synchronize `media_fts` for `book_id` with trusted figure captions and
+    /// approved overlay descriptions (`reviewed = true`). Unreviewed AI drafts
+    /// are excluded so search never surfaces unverified captions.
+    pub fn sync_media_fts(
+        &self,
+        book_id: i64,
+        approved_descriptions: &[crate::MediaDescription],
+    ) -> Result<()> {
+        if !self.media_fts {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM media_fts WHERE book_id = ?1", params![book_id])?;
+
+        let Some((title, subject)): Option<(String, String)> = tx
+            .query_row(
+                "SELECT title, subject FROM books WHERE id = ?1",
+                params![book_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        else {
+            tx.commit()?;
+            return Ok(());
+        };
+
+        let mut desc_map: HashMap<&str, &str> = HashMap::new();
+        for desc in approved_descriptions {
+            if desc.reviewed && !desc.text.trim().is_empty() {
+                desc_map.insert(desc.media_id.as_str(), desc.text.trim());
+            }
+        }
+
+        let figures: Vec<(String, u32, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT figure_id, page, COALESCE(caption, '')
+                 FROM figures
+                 WHERE book_id = ?1 AND (ai_generated = 0 OR reviewed = 1)",
+            )?;
+            let rows = stmt.query_map(params![book_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u32,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (figure_id, page, caption) in figures {
+            let caption_trimmed = caption.trim();
+            let description = desc_map.get(figure_id.as_str()).copied().unwrap_or("");
+            if caption_trimmed.is_empty() && description.is_empty() {
+                continue;
+            }
+            seen_ids.insert(figure_id.clone());
+            tx.execute(
+                "INSERT INTO media_fts (media_id, book_id, kind, position, title, subject, caption, description)
+                 VALUES (?1, ?2, 'figure', ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    figure_id,
+                    book_id,
+                    page as i64,
+                    title,
+                    subject,
+                    caption_trimmed,
+                    description,
+                ],
+            )?;
+        }
+
+        for desc in approved_descriptions {
+            if !desc.reviewed || desc.text.trim().is_empty() || seen_ids.contains(&desc.media_id) {
+                continue;
+            }
+            let (kind, position) = parse_media_id_kind_position(&desc.media_id);
+            tx.execute(
+                "INSERT INTO media_fts (media_id, book_id, kind, position, title, subject, caption, description)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7)",
+                params![
+                    desc.media_id,
+                    book_id,
+                    kind,
+                    position as i64,
+                    title,
+                    subject,
+                    desc.text.trim(),
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
     }
 
     /// Store a caption for one figure. `ai_generated` marks text a model wrote.
@@ -899,34 +1150,60 @@ impl Store {
         caption: &str,
         ai_generated: bool,
     ) -> Result<usize> {
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = ?3, reviewed = 0 WHERE figure_id = ?1",
             params![figure_id, caption, ai_generated as i32],
-        )?)
+        )?;
+        self.sync_figure_media_fts(figure_id)?;
+        Ok(updated)
     }
 
     /// Save a human-edited caption and keep the AI draft for comparison/undo.
     pub fn set_figure_edit(&self, figure_id: &str, caption: &str, ai_draft: &str) -> Result<usize> {
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE figures SET caption = ?2, ai_draft = ?3, ai_generated = 1, reviewed = 1 WHERE figure_id = ?1",
             params![figure_id, caption, ai_draft],
-        )?)
+        )?;
+        self.sync_figure_media_fts(figure_id)?;
+        Ok(updated)
     }
 
     /// Undo an edit: restore the AI draft and mark it unreviewed again.
     pub fn restore_figure_draft(&self, figure_id: &str, caption: &str) -> Result<usize> {
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = 1, reviewed = 0 WHERE figure_id = ?1",
             params![figure_id, caption],
-        )?)
+        )?;
+        self.sync_figure_media_fts(figure_id)?;
+        Ok(updated)
     }
 
     /// Approve or unapprove a figure description without changing its text.
     pub fn set_figure_reviewed(&self, figure_id: &str, reviewed: bool) -> Result<usize> {
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE figures SET reviewed = ?2 WHERE figure_id = ?1",
             params![figure_id, reviewed as i32],
-        )?)
+        )?;
+        self.sync_figure_media_fts(figure_id)?;
+        Ok(updated)
+    }
+
+    fn sync_figure_media_fts(&self, figure_id: &str) -> Result<()> {
+        if !self.media_fts {
+            return Ok(());
+        }
+        let book_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT book_id FROM figures WHERE figure_id = ?1",
+                params![figure_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(book_id) = book_id {
+            self.sync_media_fts(book_id, &[])?;
+        }
+        Ok(())
     }
 
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
@@ -968,6 +1245,12 @@ impl Store {
         if self.fts {
             tx.execute(
                 "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![book_id],
+            )?;
+        }
+        if self.trigram_fts {
+            tx.execute(
+                "DELETE FROM chunks_trigram_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
                 params![book_id],
             )?;
         }
@@ -1032,6 +1315,20 @@ impl Store {
                     ],
                 )?;
             }
+            if self.trigram_fts {
+                tx.execute(
+                    r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                       SELECT ?1, b.title, b.subject, ?2, ?3, ?4
+                       FROM books b WHERE b.id = ?5"#,
+                    params![
+                        chunk.chunk_id,
+                        chunk.chapter,
+                        chunk.section,
+                        chunk.text,
+                        book_id,
+                    ],
+                )?;
+            }
         }
 
         tx.commit()?;
@@ -1039,27 +1336,124 @@ impl Store {
     }
 
     pub fn chunks(&self, book_id: i64) -> Result<Vec<Chunk>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                    printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
-             FROM chunks WHERE book_id = ?1 ORDER BY id",
-            self.chunk_block_ids_column()
-        ))?;
+        self.chunks_by_query(
+            &format!(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
+                 FROM chunks WHERE book_id = ?1 ORDER BY id",
+                self.chunk_block_ids_column()
+            ),
+            params![book_id],
+        )
+    }
+
+    /// Return up to `window` preceding and `window` following chunks around
+    /// `chunk_id` in book reading order (`ORDER BY id`), excluding `chunk_id`.
+    /// Returns `None` if `chunk_id` is not in `book_id`.
+    pub fn adjacent_chunks(
+        &self,
+        book_id: i64,
+        chunk_id: &str,
+        window: usize,
+    ) -> Result<Option<Vec<Chunk>>> {
+        let Some(target_id): Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM chunks WHERE book_id = ?1 AND chunk_id = ?2",
+                params![book_id, chunk_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if window == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let cols = self.chunk_block_ids_column();
+        let mut prev = self.chunks_by_query(
+            &format!(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version, {cols}
+                 FROM chunks WHERE book_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
+            ),
+            params![book_id, target_id, window as i64],
+        )?;
+        prev.reverse();
+        let next = self.chunks_by_query(
+            &format!(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version, {cols}
+                 FROM chunks WHERE book_id = ?1 AND id > ?2 ORDER BY id ASC LIMIT ?3"
+            ),
+            params![book_id, target_id, window as i64],
+        )?;
+        prev.extend(next);
+        Ok(Some(prev))
+    }
+
+    /// Return previous and next `chunk_id` within the same `(book_id, chapter, section)`
+    /// so consumers know when a passage or exercise continues across chunks/pages.
+    pub fn section_neighbors(
+        &self,
+        book_id: i64,
+        chunk_id: &str,
+        chapter: Option<&str>,
+        section: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let Some(target_id): Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM chunks WHERE book_id = ?1 AND chunk_id = ?2",
+                params![book_id, chunk_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        else {
+            return Ok((None, None));
+        };
+        let prev = self
+            .conn
+            .query_row(
+                "SELECT chunk_id FROM chunks
+                 WHERE book_id = ?1 AND id < ?2 AND chapter IS ?3 AND section IS ?4
+                 ORDER BY id DESC LIMIT 1",
+                params![book_id, target_id, chapter, section],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let next = self
+            .conn
+            .query_row(
+                "SELECT chunk_id FROM chunks
+                 WHERE book_id = ?1 AND id > ?2 AND chapter IS ?3 AND section IS ?4
+                 ORDER BY id ASC LIMIT 1",
+                params![book_id, target_id, chapter, section],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok((prev, next))
+    }
+
+    /// Return distinct non-null chapter names in first-appearance reading order
+    /// together with the first chunk's page metadata, without reading chunk text.
+    pub fn distinct_chapters(&self, book_id: i64) -> Result<Vec<ChapterOutline>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chapter, pages, printed_pages
+             FROM chunks
+             WHERE id IN (
+                 SELECT MIN(id)
+                 FROM chunks
+                 WHERE book_id = ?1 AND chapter IS NOT NULL
+                 GROUP BY chapter
+             )
+             ORDER BY id",
+        )?;
         let rows = stmt.query_map(params![book_id], |row| {
-            Ok(Chunk {
-                chunk_id: row.get(0)?,
-                chapter: row.get(1)?,
-                section: row.get(2)?,
-                pages: row.get(3)?,
-                kind: row.get(4)?,
-                tokens: row.get::<_, i64>(5)? as u32,
-                text: row.get(6)?,
-                text_hash: row.get(7)?,
-                printed_pages: row.get(8)?,
-                exercise_label: row.get(9)?,
-                solution_unit_id: row.get(10)?,
-                pipeline_version: row.get(11)?,
-                block_ids: json_column(row, 12)?,
+            Ok(ChapterOutline {
+                chapter: row.get(0)?,
+                pages: row.get(1)?,
+                printed_pages: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1174,7 +1568,7 @@ impl Store {
                 filters.book_ids_json()?
             ],
             |row| {
-                let blob: Vec<u8> = row.get(11)?;
+                let blob: Vec<u8> = row.get(12)?;
                 Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
             },
         )?;
@@ -1192,20 +1586,21 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let sql = EMBEDDINGS_QUERY.replace("{source_file}", self.source_column());
-        let mut stmt = self.conn.prepare(&sql)?;
+        // Pass 1: scan only (chunk_id, vector) to avoid reading chunk text/metadata
+        // for rows that do not make the top-K heap.
+        let mut stmt = self.conn.prepare(EMBEDDINGS_SCAN_QUERY)?;
         let mut rows = stmt.query(params![
             model,
             filters.book_id,
             filters.kind,
             filters.book_ids_json()?
         ])?;
-        let mut best: BinaryHeap<SemanticHit> = BinaryHeap::new();
+        let mut best: BinaryHeap<ScoredChunk> = BinaryHeap::new();
         while let Some(row) = rows.next()? {
             // Borrow SQLite's current row. No owned BLOB or decoded Vec<f32>.
-            let blob = row.get_ref(11)?.as_blob().map_err(|error| {
+            let blob = row.get_ref(1)?.as_blob().map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    11,
+                    1,
                     rusqlite::types::Type::Blob,
                     Box::new(error),
                 )
@@ -1226,29 +1621,55 @@ impl Store {
                 match score.total_cmp(&worst.score) {
                     Ordering::Less => continue,
                     Ordering::Equal => {
-                        let id: String = row.get(0)?;
-                        if id >= worst.hit.chunk_id {
+                        let id = row.get_ref(0)?.as_str().map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?;
+                        if id >= worst.chunk_id.as_str() {
                             continue;
                         }
                     }
                     Ordering::Greater => {}
                 }
             }
-            // Materialize text/metadata only when this row enters the top set.
-            best.push(SemanticHit {
+            best.push(ScoredChunk {
                 score,
-                hit: semantic_hit_from_row(row)?,
+                chunk_id: row.get(0)?,
             });
             if best.len() > limit {
                 best.pop();
             }
         }
-        Ok(best
-            .into_sorted_vec()
+        if best.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Pass 2: fetch full text/metadata only for the winning top-K chunk_ids.
+        let ordered = best.into_sorted_vec();
+        let ids: Vec<&str> = ordered
+            .iter()
+            .map(|candidate| candidate.chunk_id.as_str())
+            .collect();
+        let ids_json = serde_json::to_string(&ids)?;
+        let fetch_sql = SEMANTIC_HITS_BY_IDS_QUERY.replace("{source_file}", self.source_column());
+        let mut fetch_stmt = self.conn.prepare(&fetch_sql)?;
+        let fetched = fetch_stmt.query_map(params![ids_json], semantic_hit_from_row)?;
+        let mut hits_by_id = HashMap::with_capacity(ordered.len());
+        for hit in fetched {
+            let hit = hit?;
+            hits_by_id.insert(hit.chunk_id.clone(), hit);
+        }
+
+        Ok(ordered
             .into_iter()
-            .map(|mut candidate| {
-                candidate.hit.dense_score = Some(candidate.score);
-                candidate.hit
+            .filter_map(|candidate| {
+                hits_by_id.remove(&candidate.chunk_id).map(|mut hit| {
+                    hit.dense_score = Some(candidate.score);
+                    hit
+                })
             })
             .collect())
     }
@@ -1398,24 +1819,14 @@ impl Store {
     ) -> Result<Option<Chunk>> {
         Ok(self
             .conn
-            .query_row(sql, parameters, |row| {
-                Ok(Chunk {
-                    chunk_id: row.get(0)?,
-                    chapter: row.get(1)?,
-                    section: row.get(2)?,
-                    pages: row.get(3)?,
-                    kind: row.get(4)?,
-                    tokens: row.get::<_, i64>(5)? as u32,
-                    text: row.get(6)?,
-                    text_hash: row.get(7)?,
-                    printed_pages: row.get(8)?,
-                    exercise_label: row.get(9)?,
-                    solution_unit_id: row.get(10)?,
-                    pipeline_version: row.get(11)?,
-                    block_ids: json_column(row, 12)?,
-                })
-            })
+            .query_row(sql, parameters, chunk_from_row)
             .optional()?)
+    }
+
+    fn chunks_by_query(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<Vec<Chunk>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(parameters, chunk_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn chunk_book_id(&self, chunk_id: &str) -> Result<Option<i64>> {
@@ -1463,7 +1874,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Rebuild the keyword index from the `chunks` table.
+    /// Rebuild the keyword index from the `chunks` table (and trigram/media indexes).
     pub fn rebuild_fts(&self) -> Result<usize> {
         if !self.fts {
             return Ok(0);
@@ -1476,7 +1887,26 @@ impl Store {
                FROM chunks c JOIN books b ON b.id = c.book_id"#,
             [],
         )?;
+        if self.trigram_fts {
+            tx.execute("DELETE FROM chunks_trigram_fts", [])?;
+            tx.execute(
+                r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                   FROM chunks c JOIN books b ON b.id = c.book_id"#,
+                [],
+            )?;
+        }
         tx.commit()?;
+        if self.media_fts {
+            let book_ids: Vec<i64> = {
+                let mut stmt = self.conn.prepare("SELECT id FROM books")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for book_id in book_ids {
+                self.sync_media_fts(book_id, &[])?;
+            }
+        }
         self.stats().map(|stats| stats.chunks)
     }
 
@@ -1500,6 +1930,77 @@ impl Store {
         }
     }
 
+    /// Search figure captions and approved media descriptions via `media_fts`.
+    pub fn search_media(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<MediaHit>> {
+        if !self.media_fts || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let match_query = fts_query(query);
+        if match_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT media_fts.media_id, media_fts.book_id, b.slug, b.title,
+                   media_fts.kind, media_fts.position, media_fts.caption, media_fts.description,
+                   snippet(media_fts, 6, '«', '»', ' … ', 20) AS cap_snip,
+                   snippet(media_fts, 7, '«', '»', ' … ', 20) AS desc_snip,
+                   bm25(media_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.5, 3.0, 3.0) AS score,
+                   {} AS source_file
+            FROM media_fts
+            JOIN books b ON b.id = media_fts.book_id
+            WHERE media_fts MATCH ?1
+              AND (?2 IS NULL OR media_fts.book_id = ?2)
+              AND (?4 IS NULL OR media_fts.book_id IN (SELECT value FROM json_each(?4)))
+            ORDER BY score
+            LIMIT ?3
+            "#,
+            self.source_column(),
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                match_query,
+                filters.book_id,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            |row| {
+                let source_file: String = row.get(11)?;
+                let format = source_format_from_row(&source_file, 11)?;
+                let position = row.get::<_, i64>(5)?.max(0) as u32;
+                let caption: String = row.get(6)?;
+                let description: String = row.get(7)?;
+                let cap_snip: String = row.get(8)?;
+                let desc_snip: String = row.get(9)?;
+                let snippet = if !desc_snip.trim().is_empty() && !description.is_empty() {
+                    desc_snip
+                } else {
+                    cap_snip
+                };
+                Ok(MediaHit {
+                    media_id: row.get(0)?,
+                    book_id: row.get(1)?,
+                    book_slug: row.get(2)?,
+                    book_title: row.get(3)?,
+                    kind: row.get(4)?,
+                    position,
+                    caption: (!caption.is_empty()).then_some(caption),
+                    description: (!description.is_empty()).then_some(description),
+                    snippet,
+                    score: row.get(10)?,
+                    source_file,
+                    source_location: format.location(&position.to_string(), None),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     fn search_fts(
         &self,
         query: &str,
@@ -1511,17 +2012,45 @@ impl Store {
             return Ok(Vec::new());
         }
 
+        let mut hits = self.query_fts_table("chunks_fts", &match_query, filters, limit)?;
+        if self.trigram_fts && hits.len() < limit {
+            let trigram_query = trigram_fts_query(query);
+            if !trigram_query.is_empty() {
+                let seen: std::collections::HashSet<String> =
+                    hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+                let extra =
+                    self.query_fts_table("chunks_trigram_fts", &trigram_query, filters, limit)?;
+                for hit in extra {
+                    if !seen.contains(&hit.chunk_id) {
+                        hits.push(hit);
+                        if hits.len() == limit {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn query_fts_table(
+        &self,
+        table: &str,
+        match_query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
-                   snippet(chunks_fts, 5, '«', '»', ' … ', 22) AS snip,
-                    bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score,
+                   snippet({table}, 5, '«', '»', ' … ', 22) AS snip,
+                    bm25({table}, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score,
                     {} AS source_file
-            FROM chunks_fts
-            JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+            FROM {table}
+            JOIN chunks c ON c.chunk_id = {table}.chunk_id
             JOIN books b ON b.id = c.book_id
-            WHERE chunks_fts MATCH ?1
+            WHERE {table} MATCH ?1
               AND (?2 IS NULL OR c.book_id = ?2)
               AND (?3 IS NULL OR c.kind = ?3)
               AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
@@ -1596,9 +2125,48 @@ fn fts_query(query: &str) -> String {
     terms.join(" OR ")
 }
 
+fn trigram_fts_query(query: &str) -> String {
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| term.chars().count() >= 3)
+        .map(|term| format!("\"{}\"", term.replace('"', "")))
+        .collect();
+
+    terms.join(" OR ")
+}
+
+fn parse_media_id_kind_position(media_id: &str) -> (&'static str, u32) {
+    if let Some(rest) = media_id.strip_prefix("page:") {
+        let pos = rest.parse::<u32>().unwrap_or(0);
+        return ("page_image", pos);
+    }
+    if media_id.starts_with("table:") {
+        return ("table", 0);
+    }
+    ("media", 0)
+}
+
+fn chunk_from_row(row: &Row<'_>) -> rusqlite::Result<Chunk> {
+    Ok(Chunk {
+        chunk_id: row.get(0)?,
+        chapter: row.get(1)?,
+        section: row.get(2)?,
+        pages: row.get(3)?,
+        kind: row.get(4)?,
+        tokens: row.get::<_, i64>(5)? as u32,
+        text: row.get(6)?,
+        text_hash: row.get(7)?,
+        printed_pages: row.get(8)?,
+        exercise_label: row.get(9)?,
+        solution_unit_id: row.get(10)?,
+        pipeline_version: row.get(11)?,
+        block_ids: json_column(row, 12)?,
+    })
+}
+
 fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
-    let source_file: String = row.get(12)?;
-    let format = source_format_from_row(&source_file, 12)?;
+    let source_file: String = row.get(11)?;
+    let format = source_format_from_row(&source_file, 11)?;
     let text: String = row.get(10)?;
     let snippet = text.chars().take(220).collect();
     Ok(SearchHit {
@@ -2811,5 +3379,160 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn adjacent_chunks_and_distinct_chapters_match_full_scan() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let make = |cid: &str, ch: Option<&str>, pg: &str| Chunk {
+            chunk_id: cid.into(),
+            chapter: ch.map(str::to_string),
+            section: None,
+            pages: pg.into(),
+            kind: "explanation".into(),
+            tokens: 5,
+            text: format!("text for {cid}"),
+            text_hash: crate::chunk::content_hash(&format!("text for {cid}")),
+            printed_pages: Some(format!("p{pg}")),
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        let chunks = vec![
+            make("c0", Some("Alpha"), "1"),
+            make("c1", Some("Beta"), "2"),
+            make("c2", Some("Alpha"), "3"),
+            make("c3", None, "4"),
+            make("c4", Some("Gamma"), "5"),
+        ];
+        store.replace_chunks(id, &chunks).unwrap();
+
+        let mid = store.adjacent_chunks(id, "c2", 2).unwrap().unwrap();
+        assert_eq!(
+            mid.iter().map(|c| c.chunk_id.as_str()).collect::<Vec<_>>(),
+            ["c0", "c1", "c3", "c4"]
+        );
+        let head = store.adjacent_chunks(id, "c0", 2).unwrap().unwrap();
+        assert_eq!(
+            head.iter().map(|c| c.chunk_id.as_str()).collect::<Vec<_>>(),
+            ["c1", "c2"]
+        );
+        assert!(store.adjacent_chunks(id, "missing", 2).unwrap().is_none());
+
+        let chapters = store.distinct_chapters(id).unwrap();
+        assert_eq!(
+            chapters,
+            vec![
+                ChapterOutline {
+                    chapter: "Alpha".into(),
+                    pages: "1".into(),
+                    printed_pages: Some("p1".into()),
+                },
+                ChapterOutline {
+                    chapter: "Beta".into(),
+                    pages: "2".into(),
+                    printed_pages: Some("p2".into()),
+                },
+                ChapterOutline {
+                    chapter: "Gamma".into(),
+                    pages: "5".into(),
+                    printed_pages: Some("p5".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn trigram_fallback_finds_german_compounds_and_media_fts_skips_unreviewed_ai() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let mut c1 = chunk("c1", "Passivbildung und Industrierevolution", "explanation");
+        c1.chapter = Some("Ch1".into());
+        c1.section = Some("S1".into());
+        let mut c2 = chunk("c2", "Weiterführende Übungen zur Revolution", "exercise");
+        c2.chapter = Some("Ch1".into());
+        c2.section = Some("S1".into());
+        let mut c3 = chunk("c3", "Anderes Thema", "explanation");
+        c3.chapter = Some("Ch1".into());
+        c3.section = Some("S2".into());
+        store.replace_chunks(id, &[c1, c2, c3]).unwrap();
+
+        let hits = store
+            .search("Passiv", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chunk_id, "c1");
+
+        assert_eq!(
+            store
+                .section_neighbors(id, "c1", Some("Ch1"), Some("S1"))
+                .unwrap(),
+            (None, Some("c2".into()))
+        );
+        assert_eq!(
+            store
+                .section_neighbors(id, "c2", Some("Ch1"), Some("S1"))
+                .unwrap(),
+            (Some("c1".into()), None)
+        );
+
+        store
+            .replace_figures(
+                id,
+                &[
+                    FigureRow {
+                        figure_id: "fig-source".into(),
+                        page: 2,
+                        path: "figures/p0002-f01.png".into(),
+                        caption: Some("Karte des Wiener Kongresses 1815".into()),
+                        ..Default::default()
+                    },
+                    FigureRow {
+                        figure_id: "fig-draft".into(),
+                        page: 3,
+                        path: "figures/p0003-f01.png".into(),
+                        caption: Some("Ungeprüfter Kongress Entwurf".into()),
+                        ai_generated: true,
+                        reviewed: false,
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+        store
+            .sync_media_fts(
+                id,
+                &[
+                    crate::MediaDescription {
+                        media_id: "page:5".into(),
+                        text: "Politische Karikatur zur Revolution 1848".into(),
+                        reviewed: true,
+                        ..Default::default()
+                    },
+                    crate::MediaDescription {
+                        media_id: "page:6".into(),
+                        text: "Ungeprüfte Karikatur".into(),
+                        ai_generated: true,
+                        reviewed: false,
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+
+        let kongress = store
+            .search_media("Kongress", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(kongress.len(), 1);
+        assert_eq!(kongress[0].media_id, "fig-source");
+
+        let karikatur = store
+            .search_media("Karikatur", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(karikatur.len(), 1);
+        assert_eq!(karikatur[0].media_id, "page:5");
+        assert_eq!(karikatur[0].position, 5);
     }
 }

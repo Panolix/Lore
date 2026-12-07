@@ -130,6 +130,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
     let mut report = ExportReport::default();
     let mut tags: Vec<String> = Vec::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut index_entries: Vec<BundleIndexEntry> = Vec::new();
 
     for book in &books {
         let book_dir = vault.book_dir(&book.slug);
@@ -224,6 +225,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
         let chunks = store.chunks(book.id)?;
         let units_path = out_dir.join("units.jsonl");
         let mut units_text = String::new();
+        let mut exercise_labels: Vec<String> = Vec::new();
         for chunk in &chunks {
             let unit = unit_record(vault, book, chunk);
             for tag in &book.tags {
@@ -231,12 +233,35 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
                     tags.push(tag.clone());
                 }
             }
+            if chunk.kind == "exercise"
+                && let Some(label) = &chunk.exercise_label
+                && !exercise_labels.contains(label)
+            {
+                exercise_labels.push(label.clone());
+            }
             units_text.push_str(&serde_json::to_string(&unit)?);
             units_text.push('\n');
         }
         crate::fsutil::write_text_atomic(&units_path, &units_text)?;
         report.units += chunks.len();
         *counts.entry("units".to_string()).or_default() += chunks.len();
+
+        let chapters = store
+            .distinct_chapters(book.id)?
+            .into_iter()
+            .map(|c| format!("{} (p. {})", c.chapter, c.pages))
+            .collect();
+        index_entries.push(BundleIndexEntry {
+            slug: book.slug.clone(),
+            title: book.title.clone(),
+            subject: book.subject.clone(),
+            grade: book.grade,
+            material_type: book.material_type.clone(),
+            units: chunks.len(),
+            figures: figures.len(),
+            chapters,
+            exercise_labels,
+        });
 
         if !options.exclude_ai
             && let Ok(summaries) = read_summaries(&book_dir.join("summaries.json"))
@@ -298,6 +323,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
 
     write_harness_files(options)?;
     write_notice(&options.out)?;
+    write_bundle_index(&options.out, options, &index_entries)?;
 
     // Record hashes last, so the manifest describes the finished bundle.
     let mut hashes = Vec::new();
@@ -566,6 +592,68 @@ fn write_notice(out: &Path) -> Result<()> {
          Do not redistribute it. AI-generated text, where included, is marked\n\
          ai_generated and must be verified before quoting.\n",
     )
+}
+
+struct BundleIndexEntry {
+    slug: String,
+    title: String,
+    subject: String,
+    grade: Option<u8>,
+    material_type: String,
+    units: usize,
+    figures: usize,
+    chapters: Vec<String>,
+    exercise_labels: Vec<String>,
+}
+
+fn write_bundle_index(
+    out: &Path,
+    options: &ExportOptions,
+    entries: &[BundleIndexEntry],
+) -> Result<()> {
+    let mut md = String::from("# Lore Bundle Index\n\n");
+    if let Some(subject) = &options.subject {
+        md.push_str(&format!("- **Subject:** {subject}\n"));
+    }
+    if let Some(grade) = options.grade {
+        md.push_str(&format!("- **Grade:** {grade}\n"));
+    }
+    md.push_str(&format!("- **Materials:** {}\n\n", entries.len()));
+    for entry in entries {
+        let grade = entry
+            .grade
+            .map(|g| format!("Grade {g}"))
+            .unwrap_or_else(|| "All grades".to_string());
+        let subject = if entry.subject.is_empty() {
+            "General"
+        } else {
+            &entry.subject
+        };
+        md.push_str(&format!(
+            "## {} (`{}`)\n\n- **Scope:** {} · {} · {}\n- **Assets:** {} unit(s), {} figure(s)\n- **Files:** [units.jsonl](books/{}/units.jsonl), [figures.json](books/{}/figures.json), [book.json](books/{}/book.json)\n",
+            entry.title,
+            entry.slug,
+            subject,
+            grade,
+            entry.material_type,
+            entry.units,
+            entry.figures,
+            entry.slug,
+            entry.slug,
+            entry.slug
+        ));
+        if !entry.chapters.is_empty() {
+            md.push_str(&format!("- **Chapters:** {}\n", entry.chapters.join("; ")));
+        }
+        if !entry.exercise_labels.is_empty() {
+            md.push_str(&format!(
+                "- **Exercises:** {}\n",
+                entry.exercise_labels.join(", ")
+            ));
+        }
+        md.push('\n');
+    }
+    crate::fsutil::write_text_atomic(&out.join("INDEX.md"), &md)
 }
 
 fn write_harness_files(options: &ExportOptions) -> Result<()> {
@@ -1675,5 +1763,44 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn export_writes_verified_bundle_index_md() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = sample_book();
+        let id = store.upsert_book(&book).unwrap();
+        let mut c = crate::Chunk {
+            chunk_id: "math6-u1".into(),
+            chapter: Some("Fractions".into()),
+            section: None,
+            pages: "3".into(),
+            kind: "exercise".into(),
+            tokens: 10,
+            text: "Exercise 1.2".into(),
+            text_hash: crate::chunk::content_hash("Exercise 1.2"),
+            printed_pages: None,
+            exercise_label: Some("1.2".into()),
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        store.replace_chunks(id, std::slice::from_ref(&c)).unwrap();
+        c.chunk_id.clear();
+        write_book_file(
+            &vault.book_dir(&book.slug),
+            &store.get_book(id).unwrap().unwrap(),
+            "test",
+        )
+        .unwrap();
+        let bundle = dir.path().join("bundle");
+        export(&vault, &store, &ExportOptions::new(&bundle)).unwrap();
+        assert!(verify_hashes(&bundle).is_ok());
+        let index = std::fs::read_to_string(bundle.join("INDEX.md")).unwrap();
+        assert!(index.contains("math6"));
+        assert!(index.contains("Fractions (p. 3)"));
+        assert!(index.contains("1.2"));
     }
 }
