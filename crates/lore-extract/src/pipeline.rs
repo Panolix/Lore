@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lore_core::chunk::{
     Block, Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, write_chunks,
@@ -45,6 +47,8 @@ pub struct IngestRequest {
     pub ocr_language: Option<String>,
     /// Re-extract a finished book in place instead of returning the existing id.
     pub force: bool,
+    /// Set by the desktop app to stop the sidecar and abort the job.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl IngestRequest {
@@ -71,6 +75,7 @@ impl IngestRequest {
             docling_ocr: "auto".to_string(),
             ocr_language: None,
             force: false,
+            cancel: None,
         }
     }
 }
@@ -360,8 +365,21 @@ pub fn ingest(
     let mut pages = 0u32;
     let mut chars = 0u64;
     let mut needs_ocr = 0u32;
+    let cancel = request.cancel.clone();
 
-    while let Some(event) = process.next_event() {
+    if cancelled(&cancel) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
+    }
+
+    while let Some(event) = process.next_event_with_cancel(cancel.as_deref()) {
         emit(PipelineEvent::Extract {
             book_id,
             event: event.clone(),
@@ -422,6 +440,18 @@ pub fn ingest(
         }
     }
 
+    if process.canceled() {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
+    }
+
     if pages == 0 {
         let timed_out = process.timed_out();
         let status = process.wait();
@@ -463,6 +493,17 @@ pub fn ingest(
     }
 
     let _ = process.wait();
+    if cancelled(&cancel) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
+    }
     let _ = store.set_job_progress(job_id, 0.82, Some("figures"));
 
     // Language is detected from the extracted text when the upload form left it
@@ -957,6 +998,12 @@ fn same_figure(slug: &str, previous_id: &str, current_id: &str) -> bool {
             .to_string()
     };
     suffix(previous_id) == suffix(current_id)
+}
+
+fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
+    cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 fn fail(

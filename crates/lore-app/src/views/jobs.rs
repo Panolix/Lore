@@ -6,6 +6,7 @@ use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn jobs_view(&mut self, ctx: &egui::Context) {
+        let mut cancel_run = None;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -80,8 +81,19 @@ impl LoreApp {
                                                         theme::RED,
                                                         theme::tint(theme::RED, 0x24),
                                                     ),
+                                                    JobState::Canceled => (
+                                                        "CANCELED",
+                                                        theme::TEXT_MUTED,
+                                                        theme::tint(theme::TEXT_MUTED, 0x1f),
+                                                    ),
                                                 };
                                                 widgets::pill(ui, label, fg, bg);
+                                                if job.state == JobState::Running
+                                                    && self.cancel_jobs.contains_key(&job.run)
+                                                    && widgets::ghost_button(ui, "Cancel").clicked()
+                                                {
+                                                    cancel_run = Some(job.run);
+                                                }
                                             },
                                         );
                                     });
@@ -91,19 +103,25 @@ impl LoreApp {
                                         JobState::Running => theme::ACCENT,
                                         JobState::Done => theme::GREEN,
                                         JobState::Failed => theme::RED,
+                                        JobState::Canceled => theme::TEXT_MUTED,
                                     };
                                     widgets::progress_bar(ui, job.progress, color);
                                     ui.add_space(theme::SPACE_SM);
 
                                     if job.total > 0 {
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{}/{} pages",
-                                                    job.page, job.total
-                                                ))
-                                                .size(theme::FONT_CAPTION)
-                                                .color(theme::TEXT_SOFT),
+                                        ui.horizontal(|ui| {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{}/{} pages",
+                                                            job.page, job.total
+                                                        ))
+                                                        .size(theme::FONT_CAPTION)
+                                                        .color(theme::TEXT_SOFT),
+                                                    );
+                                                },
                                             );
                                         });
                                     }
@@ -121,6 +139,13 @@ impl LoreApp {
                         });
                 });
             });
+
+        if let Some(run) = cancel_run
+            && let Some(flag) = self.cancel_jobs.get(&run)
+            && !flag.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.set_toast("Canceling…", false);
+        }
     }
 }
 

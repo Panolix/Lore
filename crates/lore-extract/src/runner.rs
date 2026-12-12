@@ -298,6 +298,7 @@ impl Sidecar {
             stderr_tail: tail,
             finished: false,
             timed_out: false,
+            canceled: false,
             _job: job,
         })
     }
@@ -347,16 +348,34 @@ pub struct ExtractProcess {
     stderr_tail: Arc<Mutex<StderrRing>>,
     finished: bool,
     timed_out: bool,
+    canceled: bool,
     _job: Option<lore_infer::JobGuard>,
 }
 
 impl ExtractProcess {
-    /// Next protocol event, skipping blank or non-JSON lines. A sidecar that
-    /// prints nothing for three minutes is killed so the job cannot hang.
+    /// Next protocol event, skipping blank or non-JSON lines. Kept for tests and
+    /// callers that do not need cancellation.
     pub fn next_event(&mut self) -> Option<ExtractEvent> {
+        self.next_event_with_cancel(None)
+    }
+
+    /// Next protocol event, honoring a cancellation flag and the stall watchdog.
+    pub fn next_event_with_cancel(
+        &mut self,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Option<ExtractEvent> {
+        let mut last = std::time::Instant::now();
         loop {
-            match self.rx.recv_timeout(Duration::from_secs(180)) {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                self.canceled = true;
+                self.finished = true;
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return None;
+            }
+            match self.rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(line) => {
+                    last = std::time::Instant::now();
                     if line.trim().is_empty() {
                         continue;
                     }
@@ -365,11 +384,13 @@ impl ExtractProcess {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.timed_out = true;
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    self.finished = true;
-                    return None;
+                    if last.elapsed() >= Duration::from_secs(180) {
+                        self.timed_out = true;
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                        self.finished = true;
+                        return None;
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => return None,
             }
@@ -378,6 +399,10 @@ impl ExtractProcess {
 
     pub fn timed_out(&self) -> bool {
         self.timed_out
+    }
+
+    pub fn canceled(&self) -> bool {
+        self.canceled
     }
 
     pub fn stderr_tail(&self) -> String {

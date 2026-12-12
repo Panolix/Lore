@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -242,6 +242,7 @@ pub(crate) enum JobState {
     Running,
     Done,
     Failed,
+    Canceled,
 }
 
 pub(crate) struct JobView {
@@ -358,6 +359,9 @@ enum UiEvent {
     Failed {
         run: u64,
         message: String,
+    },
+    Canceled {
+        run: u64,
     },
     ModelJob {
         run: u64,
@@ -517,6 +521,7 @@ pub struct LoreApp {
     pub(crate) images: ImageCache,
     pub(crate) models_dir: PathBuf,
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
+    pub(crate) cancel_jobs: HashMap<u64, Arc<AtomicBool>>,
     /// Model ids to activate as soon as their download finishes.
     pub(crate) select_after_download: HashSet<String>,
     /// The worker keeps one interactive router warm without blocking egui.
@@ -551,6 +556,9 @@ pub struct LoreApp {
     pub(crate) upload_title: String,
     pub(crate) upload_pages: String,
     pub(crate) upload_all_pages: bool,
+    pub(crate) upload_review_open: bool,
+    pub(crate) pending_uploads: Vec<PathBuf>,
+    pub(crate) pending_titles: Vec<String>,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -678,6 +686,7 @@ impl LoreApp {
             images: ImageCache::default(),
             models_dir,
             downloads: HashMap::new(),
+            cancel_jobs: HashMap::new(),
             select_after_download: HashSet::new(),
             search_worker: SearchWorker::new(cc.egui_ctx.clone()),
             search_taxonomies: Vec::new(),
@@ -710,6 +719,9 @@ impl LoreApp {
             upload_title: String::new(),
             upload_pages: String::new(),
             upload_all_pages: true,
+            upload_review_open: false,
+            pending_uploads: Vec::new(),
+            pending_titles: Vec::new(),
             focus_search: false,
             toast: None,
             tx,
@@ -1221,6 +1233,7 @@ impl LoreApp {
                     chunks,
                     figures,
                 } => {
+                    self.cancel_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Done;
                         job.progress = 1.0;
@@ -1237,6 +1250,7 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::Ingested { run, book_id } => {
+                    self.cancel_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.title = self
                             .books
@@ -1251,11 +1265,21 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::Failed { run, message } => {
+                    self.cancel_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Failed;
                         job.message = widgets::truncate(&message, 160);
                     }
                     self.set_toast(message, true);
+                    reload = true;
+                }
+                UiEvent::Canceled { run } => {
+                    self.cancel_jobs.remove(&run);
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Canceled;
+                        job.message = "Canceled by user".to_string();
+                    }
+                    self.set_toast("Extraction canceled", false);
                     reload = true;
                 }
                 UiEvent::ModelJob {
@@ -1445,6 +1469,8 @@ impl LoreApp {
         self.invalidate_search();
         let run = self.next_run;
         self.next_run += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_jobs.insert(run, cancel.clone());
 
         let job_title = title
             .clone()
@@ -1486,12 +1512,14 @@ impl LoreApp {
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
         request.force = force;
+        request.cancel = Some(cancel.clone());
 
         let vault = self.vault.clone();
         let sidecar = self.sidecar.clone();
         let tx = self.tx.clone();
         let embedding_model = self.vault_config.embedding_model.clone();
         let models_dir = self.models_dir.clone();
+        let cancel_for_thread = cancel.clone();
 
         std::thread::spawn(move || {
             let _serial = INGEST_SERIAL
@@ -1532,6 +1560,10 @@ impl LoreApp {
 
             match result {
                 Ok(book_id) => {
+                    if cancel_for_thread.load(Ordering::Relaxed) {
+                        let _ = tx.send(UiEvent::Canceled { run });
+                        return;
+                    }
                     let mut note = if lore_infer::default_llama_server().is_none() {
                         "keyword index only · llama-server not found".to_string()
                     } else if models::by_id(&embedding_model)
@@ -1625,10 +1657,14 @@ impl LoreApp {
                     let _ = tx.send(UiEvent::Ingested { run, book_id });
                 }
                 Err(error) => {
-                    let _ = tx.send(UiEvent::Failed {
-                        run,
-                        message: error.to_string(),
-                    });
+                    if cancel_for_thread.load(Ordering::Relaxed) {
+                        let _ = tx.send(UiEvent::Canceled { run });
+                    } else {
+                        let _ = tx.send(UiEvent::Failed {
+                            run,
+                            message: error.to_string(),
+                        });
+                    }
                 }
             }
         });
@@ -1645,10 +1681,14 @@ impl LoreApp {
         self.upload_language.clear();
         self.upload_pages.clear();
         self.upload_all_pages = true;
+        self.upload_review_open = false;
+        self.pending_uploads.clear();
+        self.pending_titles.clear();
     }
 
     /// One-step picker: choose files or a folder first, then optionally override
     /// inferred metadata. The default path needs no form filling.
+    /// First step: choose the files or folder. Nothing is processed yet.
     pub(crate) fn upload_dialog(&mut self, ctx: &egui::Context) {
         if !self.upload_open {
             return;
@@ -1659,185 +1699,50 @@ impl LoreApp {
         let mut choose_files = false;
         let mut choose_folder = false;
 
-        let areas: Vec<(String, Vec<u8>)> = {
-            let mut areas: Vec<(String, Vec<u8>)> = Vec::new();
-            for book in &self.books {
-                let area = (book.subject.clone(), book.effective_grades());
-                if !areas.contains(&area) {
-                    areas.push(area);
-                }
-            }
-            areas.truncate(6);
-            areas
-        };
-
         egui::Window::new("Add material")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_width(520.0);
-                    ui.label(
-                        RichText::new(
-                            "Pick files or a folder. Lore extracts the text, page order, figures and tables. \
-                             Subject, grade and title are inferred from the names when left blank.",
-                        )
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if widgets::primary_button(ui, "Add files…").clicked() {
-                            choose_files = true;
-                        }
-                        if widgets::secondary_button(ui, "Add folder…").clicked() {
-                            choose_folder = true;
-                        }
-                        ui.label(
-                            RichText::new("PDF · DOCX · PPTX · images")
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                    });
-
-                    ui.add_space(12.0);
-                    egui::CollapsingHeader::new(
-                        RichText::new("Subject, grade and title")
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_SOFT),
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(470.0);
+                ui.label(
+                    RichText::new(
+                        "Choose files or a folder. On the next screen you can set subject, \
+                         grade and each title before anything is processed.",
                     )
-                    .id_salt("upload-details")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        if !areas.is_empty() {
-                            ui.label(
-                                RichText::new("Existing areas")
-                                    .size(theme::FONT_MICRO)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                            ui.horizontal_wrapped(|ui| {
-                                for (subject, grades) in &areas {
-                                    let label = if grades.is_empty() {
-                                        subject.clone()
-                                    } else {
-                                        format!("{subject} · {}", lore_core::format_grades_label(grades))
-                                    };
-                                    let grade_text = lore_core::format_grades(grades);
-                                    if ui
-                                        .selectable_label(
-                                            self.upload_subject == *subject
-                                                && self.upload_grade == grade_text,
-                                            label,
-                                        )
-                                        .clicked()
-                                    {
-                                        self.upload_subject = subject.clone();
-                                        self.upload_grade = grade_text;
-                                    }
-                                }
-                            });
-                            ui.add_space(8.0);
-                        }
-
-                        egui::Grid::new("upload-grid")
-                            .num_columns(2)
-                            .spacing([12.0, 9.0])
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Subject")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.upload_subject)
-                                        .hint_text("inferred from the file or folder name")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Grade")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.upload_grade)
-                                        .hint_text("inferred, e.g. 9, 9/10 or 5-7")
-                                        .desired_width(180.0),
-                                );
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Title")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.upload_title)
-                                        .hint_text("defaults to the file name")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Type")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.upload_type)
-                                        .hint_text("book")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Language")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                widgets::language_input(ui, &mut self.upload_language);
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Pages")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.selectable_value(&mut self.upload_all_pages, true, "All pages");
-                                    ui.selectable_value(
-                                        &mut self.upload_all_pages,
-                                        false,
-                                        "Page range",
-                                    );
-                                });
-                                ui.end_row();
-
-                                if !self.upload_all_pages {
-                                    ui.label(
-                                        RichText::new("Range")
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.upload_pages)
-                                            .hint_text("1-24")
-                                            .desired_width(180.0),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                    });
-
-                    ui.add_space(8.0);
-                    widgets::modal_actions(ui, |ui| {
-                        if widgets::secondary_button(ui, "Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, "Add files…").clicked() {
+                        choose_files = true;
+                    }
+                    if widgets::secondary_button(ui, "Add folder…").clicked() {
+                        choose_folder = true;
+                    }
+                    ui.label(
+                        RichText::new("PDF · DOCX · PPTX · images")
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
                 });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Nothing is processed until you press Process on the next screen.",
+                    )
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
+                );
+                ui.add_space(8.0);
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
 
         if cancel || !open {
             self.upload_open = false;
@@ -1846,37 +1751,6 @@ impl LoreApp {
         if !choose_files && !choose_folder {
             return;
         }
-
-        let grades = match lore_core::parse_grades(&self.upload_grade) {
-            Ok(grades) => grades,
-            Err(error) => {
-                self.set_toast(error, true);
-                return;
-            }
-        };
-        let subject = self.upload_subject.trim().to_string();
-        let material_type = if self.upload_type.trim().is_empty() {
-            String::new()
-        } else {
-            self.upload_type.trim().to_lowercase()
-        };
-        let language = lore_core::normalize_language(&self.upload_language);
-        let base_title = if self.upload_title.trim().is_empty() {
-            None
-        } else {
-            Some(self.upload_title.trim().to_string())
-        };
-        let pages = if self.upload_all_pages {
-            None
-        } else {
-            match parse_page_range(&self.upload_pages) {
-                Ok(pages) => pages,
-                Err(message) => {
-                    self.set_toast(message, true);
-                    return;
-                }
-            }
-        };
 
         let paths = if choose_folder {
             let Some(folder) = rfd::FileDialog::new()
@@ -1907,45 +1781,268 @@ impl LoreApp {
         }
 
         self.upload_open = false;
-        let total = paths.len();
-        for (index, path) in paths.into_iter().enumerate() {
-            let parent_name = path
-                .parent()
-                .and_then(|parent| parent.file_name())
-                .and_then(|name| name.to_str());
-            let stem = path.file_stem().and_then(|stem| stem.to_str());
-            let item_subject = if !subject.is_empty() {
-                subject.clone()
-            } else {
-                parent_name
-                    .and_then(lore_core::infer_subject)
-                    .or_else(|| stem.and_then(lore_core::infer_subject))
-                    .unwrap_or_default()
-            };
-            let mut item_grades = grades.clone();
-            if item_grades.is_empty() {
-                item_grades = parent_name
-                    .map(lore_core::infer_grades_from_category)
-                    .unwrap_or_default();
+        self.pending_titles = paths
+            .iter()
+            .map(|path| default_upload_title(path))
+            .collect();
+        self.pending_uploads = paths;
+        self.upload_review_open = true;
+    }
+
+    /// Second step: review metadata and per-file titles, then start processing.
+    pub(crate) fn upload_review_dialog(&mut self, ctx: &egui::Context) {
+        if !self.upload_review_open {
+            return;
+        }
+        if self.pending_uploads.is_empty() {
+            self.upload_review_open = false;
+            return;
+        }
+
+        let mut open = true;
+        let mut cancel = false;
+        let mut process = false;
+
+        let areas: Vec<(String, Vec<u8>)> = {
+            let mut areas: Vec<(String, Vec<u8>)> = Vec::new();
+            for book in &self.books {
+                let area = (book.subject.clone(), book.effective_grades());
+                if !areas.contains(&area) {
+                    areas.push(area);
+                }
             }
-            let item_title = if choose_folder && total > 1 {
-                None
-            } else {
-                numbered_batch_title(base_title.as_deref(), index, total)
-            };
+            areas.truncate(6);
+            areas
+        };
+
+        egui::Window::new("Review and process")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .max_height((ctx.content_rect().height() * 0.85).max(360.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(540.0);
+                ui.label(
+                    RichText::new(
+                        "Set the subject, grade and titles you want. Leave any field blank to \
+                         infer it from the file or folder name.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(8.0);
+
+                if !areas.is_empty() {
+                    ui.label(
+                        RichText::new("Existing areas")
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for (subject, grades) in &areas {
+                            let label = if grades.is_empty() {
+                                subject.clone()
+                            } else {
+                                format!("{subject} · {}", lore_core::format_grades_label(grades))
+                            };
+                            let grade_text = lore_core::format_grades(grades);
+                            if ui
+                                .selectable_label(
+                                    self.upload_subject == *subject
+                                        && self.upload_grade == grade_text,
+                                    label,
+                                )
+                                .clicked()
+                            {
+                                self.upload_subject = subject.clone();
+                                self.upload_grade = grade_text;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+
+                egui::Grid::new("upload-review-grid")
+                    .num_columns(2)
+                    .spacing([12.0, 9.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Subject")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_subject)
+                                .hint_text("inferred from the file or folder name")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Grade")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_grade)
+                                .hint_text("9, 9/10 or 5-7")
+                                .desired_width(180.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Type")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.upload_type)
+                                .hint_text("inferred, or leave blank for book")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Language")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        widgets::language_input(ui, &mut self.upload_language);
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new("Pages")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.upload_all_pages, true, "All pages");
+                            ui.selectable_value(&mut self.upload_all_pages, false, "Page range");
+                        });
+                        ui.end_row();
+
+                        if !self.upload_all_pages {
+                            ui.label(
+                                RichText::new("Range")
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.upload_pages)
+                                    .hint_text("1-24")
+                                    .desired_width(180.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} file(s) · edit a title or leave it as the file name",
+                        self.pending_uploads.len()
+                    ))
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("upload-review-files")
+                    .max_height(180.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (index, path) in self.pending_uploads.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("file");
+                                ui.label(
+                                    RichText::new(widgets::truncate(name, 34))
+                                        .size(theme::FONT_MICRO)
+                                        .color(theme::TEXT_MUTED),
+                                )
+                                .on_hover_text(name);
+                                if let Some(title) = self.pending_titles.get_mut(index) {
+                                    ui.add(
+                                        egui::TextEdit::singleline(title)
+                                            .hint_text("title")
+                                            .desired_width(240.0),
+                                    );
+                                }
+                            });
+                        }
+                    });
+
+                ui.add_space(8.0);
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::primary_button(ui, "Process").clicked() {
+                        process = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel || !open {
+            self.upload_review_open = false;
+            self.pending_uploads.clear();
+            self.pending_titles.clear();
+            return;
+        }
+        if !process {
+            return;
+        }
+
+        let grades = match lore_core::parse_grades(&self.upload_grade) {
+            Ok(grades) => grades,
+            Err(error) => {
+                self.set_toast(error, true);
+                return;
+            }
+        };
+        let subject = self.upload_subject.trim().to_string();
+        let material_type = if self.upload_type.trim().is_empty() {
+            String::new()
+        } else {
+            self.upload_type.trim().to_lowercase()
+        };
+        let language = lore_core::normalize_language(&self.upload_language);
+        let pages = if self.upload_all_pages {
+            None
+        } else {
+            match parse_page_range(&self.upload_pages) {
+                Ok(pages) => pages,
+                Err(message) => {
+                    self.set_toast(message, true);
+                    return;
+                }
+            }
+        };
+
+        let paths = std::mem::take(&mut self.pending_uploads);
+        let titles = std::mem::take(&mut self.pending_titles);
+        self.upload_review_open = false;
+        for (index, path) in paths.into_iter().enumerate() {
+            let title = titles
+                .get(index)
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty());
             self.queue_ingest_with(
                 path,
-                item_subject,
-                item_grades,
+                subject.clone(),
+                grades.clone(),
                 material_type.clone(),
                 language.clone(),
-                item_title,
+                title,
                 pages,
                 false,
             );
         }
     }
-
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
         if !self.deleting_models.is_empty()
             || self.catalog_work.mutation
@@ -4370,6 +4467,7 @@ impl eframe::App for LoreApp {
             }
         }
         self.upload_dialog(ctx);
+        self.upload_review_dialog(ctx);
         self.export_dialog(ctx);
         self.import_confirm_dialog(ctx);
         self.confirm_dialog(ctx);
@@ -4420,6 +4518,16 @@ fn collect_folder_sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(root, 0, &mut out);
     out
+}
+
+fn default_upload_title(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Untitled")
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_page_range(value: &str) -> Result<Option<(u32, u32)>, String> {
@@ -4632,6 +4740,7 @@ fn is_non_empty_dir(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 pub(crate) fn numbered_batch_title(
     base: Option<&str>,
     index: usize,
