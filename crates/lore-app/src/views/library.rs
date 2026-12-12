@@ -152,50 +152,55 @@ impl LoreApp {
         let mut open = None;
         let needle = self.filter.trim().to_lowercase();
 
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Search in this category")
-                    .desired_width(300.0)
-                    .margin(Vec2::new(10.0, 7.0)),
-            );
+        let header_height = 32.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), header_height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add_sized(
+                    [300.0, 28.0],
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Search in this category")
+                        .margin(Vec2::new(10.0, 4.0)),
+                );
 
-            let total = self.books.len();
-            let matching = self
-                .books
-                .iter()
-                .filter(|book| {
-                    book_matches(
-                        book,
-                        &needle,
-                        self.library_subject.as_deref(),
-                        self.library_grade,
-                    )
-                })
-                .count();
+                let total = self.books.len();
+                let matching = self
+                    .books
+                    .iter()
+                    .filter(|book| {
+                        book_matches(
+                            book,
+                            &needle,
+                            self.library_subject.as_deref(),
+                            self.library_grade,
+                        )
+                    })
+                    .count();
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("sort-books")
-                    .selected_text(RichText::new(self.sort_by.label()).size(theme::FONT_SMALL))
-                    .show_ui(ui, |ui| {
-                        for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                            ui.selectable_value(&mut self.sort_by, sort, sort.label());
-                        }
-                    });
-                if !needle.is_empty()
-                    || self.library_subject.is_some()
-                    || self.library_grade.is_some()
-                {
-                    ui.label(
-                        RichText::new(format!("{matching} of {total}"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
-                }
-            });
-        });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("sort-books")
+                        .selected_text(RichText::new(self.sort_by.label()).size(theme::FONT_SMALL))
+                        .show_ui(ui, |ui| {
+                            for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
+                                ui.selectable_value(&mut self.sort_by, sort, sort.label());
+                            }
+                        });
+                    if !needle.is_empty()
+                        || self.library_subject.is_some()
+                        || self.library_grade.is_some()
+                    {
+                        ui.label(
+                            RichText::new(format!("{matching} of {total}"))
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    }
+                });
+            },
+        );
 
-        ui.add_space(theme::SPACE_LG);
+        ui.add_space(theme::SPACE_MD);
 
         let needle = self.filter.trim().to_lowercase();
         let mut visible: Vec<_> = self
