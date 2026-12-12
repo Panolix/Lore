@@ -17,6 +17,10 @@ pub const MIN_HYBRID_DENSE_SIMILARITY: f32 = 0.45;
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -65536;
+PRAGMA mmap_size = 268435456;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS books (
@@ -226,6 +230,19 @@ impl SearchFilters {
             .transpose()
             .map_err(Into::into)
     }
+
+    fn is_empty_book_set(&self) -> bool {
+        self.book_ids.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    fn matches(&self, book_id: i64, kind: &str) -> bool {
+        self.book_id.is_none_or(|id| id == book_id)
+            && self.kind.as_deref().is_none_or(|k| k == kind)
+            && self
+                .book_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&book_id))
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -329,6 +346,179 @@ const EMBEDDINGS_SCAN_QUERY: &str = r#"
       AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
 "#;
 
+const VECTOR_CACHE_QUERY: &str = r#"
+    SELECT e.chunk_id, e.book_id, c.kind, e.vector
+    FROM embeddings e
+    JOIN chunks c ON c.chunk_id = e.chunk_id
+        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
+    WHERE e.model = ?1
+"#;
+
+const MAX_VECTOR_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct CachedVector {
+    chunk_id: String,
+    book_id: i64,
+    kind: String,
+    /// L2-normalized vector, or empty when the source vector had zero norm.
+    unit_vector: Vec<f32>,
+}
+
+/// Reusable in-memory vector cache for repeated semantic/hybrid queries on the
+/// same vault and embedding model. Automatically invalidates on DB writes.
+#[derive(Debug, Default)]
+pub struct VectorCache {
+    db_path: std::path::PathBuf,
+    model: String,
+    dim: usize,
+    signature: VectorSignature,
+    entries: Vec<CachedVector>,
+    populated: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct VectorSignature {
+    emb_count: usize,
+    max_emb_rowid: i64,
+    chunk_count: usize,
+    max_chunk_id: i64,
+    db_stamp: (u64, u128),
+    wal_stamp: (u64, u128),
+}
+
+fn path_stamp(path: &Path) -> (u64, u128) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0);
+    };
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_nanos())
+        .unwrap_or(0);
+    (meta.len(), nanos)
+}
+
+fn wal_path_for(db_path: &Path) -> std::path::PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push("-wal");
+    std::path::PathBuf::from(os)
+}
+
+impl VectorCache {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.model.clear();
+        self.db_path.clear();
+        self.dim = 0;
+        self.signature = VectorSignature::default();
+        self.populated = false;
+    }
+
+    fn search_semantic(
+        &mut self,
+        store: &Store,
+        db_path: &Path,
+        model: &str,
+        filters: &SearchFilters,
+        query: &[f32],
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let signature = store.vector_cache_signature(db_path, model)?;
+        let cache_valid = self.populated
+            && self.db_path == db_path
+            && self.model == model
+            && self.signature == signature;
+        if !cache_valid {
+            self.clear();
+            let estimated_bytes = signature
+                .emb_count
+                .saturating_mul(query.len())
+                .saturating_mul(std::mem::size_of::<f32>());
+            if estimated_bytes > MAX_VECTOR_CACHE_BYTES {
+                return store.search_semantic(model, filters, query, limit);
+            }
+            self.load(store, db_path, model, query.len(), signature)?;
+        }
+        if self.dim != query.len() {
+            return store.search_semantic(model, filters, query, limit);
+        }
+
+        let query_unit = normalize_vector(query);
+        let mut best: BinaryHeap<ScoredChunk> = BinaryHeap::new();
+        for entry in &self.entries {
+            if !filters.matches(entry.book_id, &entry.kind) {
+                continue;
+            }
+            let score = if query_unit.is_empty() || entry.unit_vector.is_empty() {
+                0.0
+            } else {
+                dot_product_8(&query_unit, &entry.unit_vector)
+            };
+            if best.len() == limit
+                && let Some(worst) = best.peek()
+            {
+                match score.total_cmp(&worst.score) {
+                    Ordering::Less => continue,
+                    Ordering::Equal if entry.chunk_id >= worst.chunk_id => continue,
+                    _ => {}
+                }
+            }
+            best.push(ScoredChunk {
+                score,
+                chunk_id: entry.chunk_id.clone(),
+            });
+            if best.len() > limit {
+                best.pop();
+            }
+        }
+        store.materialize_semantic_hits(best)
+    }
+
+    fn load(
+        &mut self,
+        store: &Store,
+        db_path: &Path,
+        model: &str,
+        expected_dim: usize,
+        signature: VectorSignature,
+    ) -> Result<()> {
+        let mut stmt = store.conn.prepare(VECTOR_CACHE_QUERY)?;
+        let mut rows = stmt.query(params![model])?;
+        let mut entries = Vec::with_capacity(signature.emb_count);
+        let expected_bytes = expected_dim.saturating_mul(4);
+        while let Some(row) = rows.next()? {
+            let blob = row.get_ref(3)?.as_blob().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Blob,
+                    Box::new(error),
+                )
+            })?;
+            if blob.len() != expected_bytes {
+                continue;
+            }
+            entries.push(CachedVector {
+                chunk_id: row.get(0)?,
+                book_id: row.get(1)?,
+                kind: row.get(2)?,
+                unit_vector: normalize_blob(blob, expected_dim),
+            });
+        }
+        self.db_path = db_path.to_path_buf();
+        self.model = model.to_string();
+        self.dim = expected_dim;
+        self.signature = signature;
+        self.entries = entries;
+        self.populated = true;
+        Ok(())
+    }
+}
+
 const SEMANTIC_HITS_BY_IDS_QUERY: &str = r#"
     SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
            c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
@@ -395,6 +585,9 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let _ = conn.execute_batch(
+            "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536; PRAGMA mmap_size = 268435456;",
+        );
         let has_table = |name: &str| -> bool {
             conn.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -632,6 +825,37 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], book_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Lightweight book-id lookup for metadata filters without computing chunk/figure counts.
+    pub fn matching_book_ids(
+        &self,
+        subject: Option<&str>,
+        grade: Option<u8>,
+        material_type: Option<&str>,
+    ) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, subject, grade, material_type FROM books")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let (id, row_subject, row_grade, row_type) = row?;
+            if subject.is_none_or(|value| row_subject.eq_ignore_ascii_case(value))
+                && grade.is_none_or(|value| row_grade == Some(i64::from(value)))
+                && material_type.is_none_or(|value| row_type.eq_ignore_ascii_case(value))
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
     }
 
     pub fn get_book(&self, id: i64) -> Result<Option<Book>> {
@@ -1549,7 +1773,37 @@ impl Store {
         model: &str,
         filters: &SearchFilters,
     ) -> Result<usize> {
+        if filters.is_empty_book_set() {
+            return Ok(0);
+        }
         Ok(self.conn.query_row("SELECT COUNT(*) FROM embeddings e JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id WHERE e.model = ?1 AND e.text_hash = c.text_hash AND (?2 IS NULL OR e.book_id = ?2) AND (?3 IS NULL OR c.kind = ?3) AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))", params![model, filters.book_id, filters.kind, filters.book_ids_json()?], |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    fn vector_cache_signature(&self, db_path: &Path, model: &str) -> Result<VectorSignature> {
+        let (emb_count, max_emb_rowid, chunk_count, max_chunk_id) = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM embeddings WHERE model = ?1),
+                (SELECT COALESCE(MAX(rowid), 0) FROM embeddings WHERE model = ?1),
+                (SELECT COUNT(*) FROM chunks),
+                (SELECT COALESCE(MAX(id), 0) FROM chunks)",
+            params![model],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as usize,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)? as usize,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        Ok(VectorSignature {
+            emb_count,
+            max_emb_rowid,
+            chunk_count,
+            max_chunk_id,
+            db_stamp: path_stamp(db_path),
+            wal_stamp: path_stamp(&wal_path_for(db_path)),
+        })
     }
 
     pub fn embeddings_for_model(
@@ -1583,9 +1837,10 @@ impl Store {
         query: &[f32],
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        if limit == 0 {
+        if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
+        let norm_a_sq: f32 = query.iter().map(|v| v * v).sum();
         // Pass 1: scan only (chunk_id, vector) to avoid reading chunk text/metadata
         // for rows that do not make the top-K heap.
         let mut stmt = self.conn.prepare(EMBEDDINGS_SCAN_QUERY)?;
@@ -1608,13 +1863,7 @@ impl Store {
             if blob.len() != query.len().saturating_mul(4) {
                 continue;
             }
-            let score = cosine(
-                query,
-                blob.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|bytes| f32::from_le_bytes(*bytes)),
-            );
+            let score = cosine_blob(query, norm_a_sq, blob);
             if best.len() == limit
                 && let Some(worst) = best.peek()
             {
@@ -1643,6 +1892,10 @@ impl Store {
                 best.pop();
             }
         }
+        self.materialize_semantic_hits(best)
+    }
+
+    fn materialize_semantic_hits(&self, best: BinaryHeap<ScoredChunk>) -> Result<Vec<SearchHit>> {
         if best.is_empty() {
             return Ok(Vec::new());
         }
@@ -1693,6 +1946,45 @@ impl Store {
         )
     }
 
+    /// Hybrid search using a reusable in-memory vector cache when available.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_hybrid_with_cache(
+        &self,
+        db_path: &Path,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+        cache: &mut VectorCache,
+    ) -> Result<Vec<SearchHit>> {
+        if filters.is_empty_book_set() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let keyword_empty = keyword.is_empty();
+        let Some(query_vector) = query_vector else {
+            keyword.truncate(limit);
+            return Ok(keyword);
+        };
+
+        let semantic = cache.search_semantic(
+            self,
+            db_path,
+            model,
+            filters,
+            query_vector,
+            limit.saturating_mul(3).max(limit),
+        )?;
+        fuse_hybrid_results(
+            keyword,
+            keyword_empty,
+            semantic,
+            limit,
+            MIN_HYBRID_DENSE_SIMILARITY,
+        )
+    }
+
     /// Hybrid search with an explicit no-keyword dense floor. The public
     /// `search_hybrid` keeps the conservative release floor.
     pub fn search_hybrid_with_floor(
@@ -1704,6 +1996,9 @@ impl Store {
         query_vector: Option<&[f32]>,
         dense_floor: f32,
     ) -> Result<Vec<SearchHit>> {
+        if filters.is_empty_book_set() || limit == 0 {
+            return Ok(Vec::new());
+        }
         let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
@@ -1717,48 +2012,7 @@ impl Store {
             query_vector,
             limit.saturating_mul(3).max(limit),
         )?;
-        if semantic.is_empty() {
-            keyword.truncate(limit);
-            return Ok(keyword);
-        }
-        if keyword_empty {
-            let best_dense = semantic
-                .iter()
-                .filter_map(|hit| hit.dense_score)
-                .fold(f32::NEG_INFINITY, f32::max);
-            if best_dense < dense_floor {
-                return Ok(Vec::new());
-            }
-        }
-
-        let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
-        for (rank, hit) in keyword.into_iter().enumerate() {
-            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
-            entry.1 += 1.0 / (60.0 + rank as f32);
-        }
-        for (rank, hit) in semantic.into_iter().enumerate() {
-            let dense = hit.dense_score;
-            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
-            entry.1 += 1.0 / (60.0 + rank as f32);
-            if dense.is_some() {
-                entry.0.dense_score = dense;
-            }
-        }
-
-        let mut hits: Vec<SearchHit> = fused
-            .into_values()
-            .map(|(mut hit, score)| {
-                hit.score = score as f64;
-                hit
-            })
-            .collect();
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-        });
-        hits.truncate(limit);
-        Ok(hits)
+        fuse_hybrid_results(keyword, keyword_empty, semantic, limit, dense_floor)
     }
 
     pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
@@ -1937,7 +2191,7 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<MediaHit>> {
-        if !self.media_fts || limit == 0 {
+        if !self.media_fts || limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
         let match_query = fts_query(query);
@@ -2007,6 +2261,9 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
         let match_query = fts_query(query);
         if match_query.is_empty() {
             return Ok(Vec::new());
@@ -2080,6 +2337,9 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
         let pattern = format!("%{}%", query.to_lowercase());
         let mut stmt = self.conn.prepare(&format!(
             r#"
@@ -2252,6 +2512,131 @@ fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+fn fuse_hybrid_results(
+    mut keyword: Vec<SearchHit>,
+    keyword_empty: bool,
+    semantic: Vec<SearchHit>,
+    limit: usize,
+    dense_floor: f32,
+) -> Result<Vec<SearchHit>> {
+    if semantic.is_empty() {
+        keyword.truncate(limit);
+        return Ok(keyword);
+    }
+    if keyword_empty {
+        let best_dense = semantic
+            .iter()
+            .filter_map(|hit| hit.dense_score)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if best_dense < dense_floor {
+            return Ok(Vec::new());
+        }
+    }
+
+    let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
+    for (rank, hit) in keyword.into_iter().enumerate() {
+        let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+        entry.1 += 1.0 / (60.0 + rank as f32);
+    }
+    for (rank, hit) in semantic.into_iter().enumerate() {
+        let dense = hit.dense_score;
+        let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
+        entry.1 += 1.0 / (60.0 + rank as f32);
+        if dense.is_some() {
+            entry.0.dense_score = dense;
+        }
+    }
+
+    let mut hits: Vec<SearchHit> = fused
+        .into_values()
+        .map(|(mut hit, score)| {
+            hit.score = score as f64;
+            hit
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    });
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+fn normalize_vector(vector: &[f32]) -> Vec<f32> {
+    let norm_sq: f32 = vector.iter().map(|v| v * v).sum();
+    if norm_sq == 0.0 {
+        return Vec::new();
+    }
+    let inv_norm = 1.0 / norm_sq.sqrt();
+    vector.iter().map(|v| v * inv_norm).collect()
+}
+
+fn normalize_blob(blob: &[u8], dim: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(dim);
+    let mut norm_sq = 0.0_f32;
+    for bytes in blob.as_chunks::<4>().0 {
+        let value = f32::from_le_bytes(*bytes);
+        norm_sq += value * value;
+        out.push(value);
+    }
+    if norm_sq == 0.0 {
+        return Vec::new();
+    }
+    let inv_norm = 1.0 / norm_sq.sqrt();
+    for value in &mut out {
+        *value *= inv_norm;
+    }
+    out
+}
+
+fn dot_product_8(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0.0_f32; 8];
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    for (left, right) in a_chunks.iter().zip(b_chunks) {
+        for lane in 0..8 {
+            acc[lane] += left[lane] * right[lane];
+        }
+    }
+    let mut dot: f32 = acc.into_iter().sum();
+    for (left, right) in a_rem.iter().zip(b_rem) {
+        dot += left * right;
+    }
+    dot
+}
+
+fn cosine_blob(a: &[f32], norm_a_sq: f32, blob: &[u8]) -> f32 {
+    if norm_a_sq == 0.0 {
+        return 0.0;
+    }
+    let mut dot_acc = [0.0_f32; 8];
+    let mut norm_b_acc = [0.0_f32; 8];
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = blob.as_chunks::<32>();
+    for (left, bytes) in a_chunks.iter().zip(b_chunks) {
+        let (lanes, _) = bytes.as_chunks::<4>();
+        for lane in 0..8 {
+            let right = f32::from_le_bytes(lanes[lane]);
+            dot_acc[lane] += left[lane] * right;
+            norm_b_acc[lane] += right * right;
+        }
+    }
+    let mut dot: f32 = dot_acc.into_iter().sum();
+    let mut norm_b_sq: f32 = norm_b_acc.into_iter().sum();
+    for (left, bytes) in a_rem.iter().zip(b_rem.as_chunks::<4>().0) {
+        let right = f32::from_le_bytes(*bytes);
+        dot += left * right;
+        norm_b_sq += right * right;
+    }
+    if norm_b_sq == 0.0 {
+        0.0
+    } else {
+        dot / (norm_a_sq.sqrt() * norm_b_sq.sqrt())
+    }
+}
+
+#[cfg(test)]
 fn cosine(a: &[f32], b: impl Iterator<Item = f32>) -> f32 {
     let mut dot = 0.0;
     let mut norm_a = 0.0;
@@ -3534,5 +3919,129 @@ mod tests {
         assert_eq!(karikatur.len(), 1);
         assert_eq!(karikatur[0].media_id, "page:5");
         assert_eq!(karikatur[0].position, 5);
+    }
+
+    #[test]
+    fn vector_cache_matches_streaming_search_and_invalidates_on_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.sqlite");
+        let store = Store::open(&db_path).unwrap();
+
+        let mut b1 = sample();
+        b1.slug = "b1".into();
+        let id1 = store.upsert_book(&b1).unwrap();
+        let mut b2 = sample();
+        b2.slug = "b2".into();
+        let id2 = store.upsert_book(&b2).unwrap();
+
+        let c1 = chunk("c1", "Unrelated text alpha", "explanation");
+        let c2 = chunk("c2", "Unrelated text beta", "exercise");
+        let c3 = chunk("c3", "Unrelated text gamma", "explanation");
+        store
+            .replace_chunks(id1, &[c1.clone(), c2.clone()])
+            .unwrap();
+        store
+            .replace_chunks(id2, std::slice::from_ref(&c3))
+            .unwrap();
+
+        // 11 dimensions exercises both the 8-lane SIMD chunk loop and remainder loop.
+        let mut v1 = vec![0.0_f32; 11];
+        v1[0] = 3.0;
+        v1[9] = 4.0;
+        let mut v2 = vec![0.0_f32; 11]; // zero vector must score 0.0
+        v2[1] = 0.0;
+        let mut v3 = vec![0.0_f32; 11];
+        v3[0] = 1.0;
+        v3[10] = 1.0;
+
+        store
+            .replace_embeddings(
+                id1,
+                "m",
+                11,
+                &[
+                    (c1.chunk_id.clone(), c1.text_hash.clone(), v1),
+                    (c2.chunk_id.clone(), c2.text_hash.clone(), v2),
+                ],
+            )
+            .unwrap();
+        store
+            .replace_embeddings(
+                id2,
+                "m",
+                11,
+                &[(c3.chunk_id.clone(), c3.text_hash.clone(), v3)],
+            )
+            .unwrap();
+
+        let mut query = vec![0.0_f32; 11];
+        query[0] = 1.0;
+        query[9] = 1.0;
+
+        let mut cache = VectorCache::default();
+        for filters in [
+            SearchFilters::default(),
+            SearchFilters {
+                book_id: Some(id2),
+                ..Default::default()
+            },
+            SearchFilters {
+                kind: Some("exercise".into()),
+                ..Default::default()
+            },
+            SearchFilters {
+                book_ids: Some(vec![id1]),
+                ..Default::default()
+            },
+            SearchFilters {
+                book_ids: Some(vec![]),
+                ..Default::default()
+            },
+        ] {
+            let reference = store
+                .search_hybrid("nonexistent", &filters, 5, "m", Some(&query))
+                .unwrap();
+            let cached = store
+                .search_hybrid_with_cache(
+                    &db_path,
+                    "nonexistent",
+                    &filters,
+                    5,
+                    "m",
+                    Some(&query),
+                    &mut cache,
+                )
+                .unwrap();
+            assert_eq!(reference.len(), cached.len());
+            for (lhs, rhs) in reference.iter().zip(&cached) {
+                assert_eq!(lhs.chunk_id, rhs.chunk_id);
+                assert!((lhs.score - rhs.score).abs() < 1e-5);
+            }
+        }
+
+        // Write a stronger embedding to id2 and verify cache invalidates automatically.
+        let mut v3_updated = vec![0.0_f32; 11];
+        v3_updated[0] = 10.0;
+        v3_updated[9] = 10.0;
+        store
+            .replace_embeddings(
+                id2,
+                "m",
+                11,
+                &[(c3.chunk_id.clone(), c3.text_hash.clone(), v3_updated)],
+            )
+            .unwrap();
+        let after = store
+            .search_hybrid_with_cache(
+                &db_path,
+                "nonexistent",
+                &SearchFilters::default(),
+                5,
+                "m",
+                Some(&query),
+                &mut cache,
+            )
+            .unwrap();
+        assert_eq!(after[0].chunk_id, "c3");
     }
 }

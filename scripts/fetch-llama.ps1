@@ -42,7 +42,7 @@ $llamaPattern = if ($Backend -eq "cuda") {
 } else {
     "^llama-.*-bin-win-cpu-x64\.zip$"
 }
-$cudartPattern = "^cudart-llama-.*-bin-win-cuda-$([regex]::Escape($cudaDll))-x64\.zip$"
+$cudartPattern = "^cudart-llama-(?:.*-)?bin-win-cuda-$([regex]::Escape($cudaDll))-x64\.zip$"
 
 $names = @($release.assets | ForEach-Object { $_.name })
 $selected = @()

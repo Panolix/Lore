@@ -23,11 +23,11 @@ $ErrorActionPreference = 'Stop'
 
 $python = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $python) {
-    throw 'Python 3.10+ was not found on PATH.'
+    throw 'Python 3.11+ was not found on PATH.'
 }
 $version = & $python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
-if ([version]$version -lt [version]'3.10') {
-    throw "Python $version is too old; Docling needs 3.10 or newer."
+if ([version]$version -lt [version]'3.11') {
+    throw "Python $version is too old; Lore requires Python 3.11 or newer."
 }
 
 if (-not (Test-Path $Target)) {

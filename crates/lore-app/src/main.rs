@@ -44,11 +44,16 @@ fn renderer_from_value(value: Option<&str>) -> eframe::Renderer {
 }
 
 fn run(renderer: eframe::Renderer) -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([1000.0, 640.0])
+        .with_title("Lore");
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([1000.0, 640.0])
-            .with_title("Lore"),
+        viewport,
         renderer,
         ..Default::default()
     };
@@ -58,6 +63,18 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(app::LoreApp::new(cc)?))),
     )
+}
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/lore.png");
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
 }
 
 fn run_with_fallback(
@@ -139,5 +156,13 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(calls, [eframe::Renderer::Glow]);
+    }
+
+    #[test]
+    fn bundled_app_icon_decodes_to_rgba() {
+        let icon = load_app_icon().expect("bundled lore.png should decode");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }

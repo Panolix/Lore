@@ -79,6 +79,7 @@ pub struct Router {
     child: Child,
     base: String,
     api_key: String,
+    agent: ureq::Agent,
     key_file: Option<ApiKeyFile>,
     preserve_log: bool,
     log_path: PathBuf,
@@ -143,6 +144,7 @@ impl Router {
             child,
             base: String::new(),
             api_key,
+            agent: ureq::Agent::new(),
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
@@ -166,7 +168,8 @@ impl Router {
     }
 
     fn post(&self, path: &str) -> ureq::Request {
-        ureq::post(&format!("{}{}", self.base, path))
+        self.agent
+            .post(&format!("{}{}", self.base, path))
             .set("Authorization", &format!("Bearer {}", self.api_key))
     }
 
@@ -201,7 +204,8 @@ impl Router {
     }
 
     fn health_ok(&self) -> bool {
-        ureq::get(&format!("{}/health", self.base))
+        self.agent
+            .get(&format!("{}/health", self.base))
             .set("Authorization", &format!("Bearer {}", self.api_key))
             .timeout(Duration::from_secs(2))
             .call()
@@ -328,6 +332,7 @@ pub struct LlamaServer {
     child: Child,
     base: String,
     api_key: String,
+    agent: ureq::Agent,
     key_file: Option<ApiKeyFile>,
     preserve_log: bool,
     log_path: PathBuf,
@@ -455,6 +460,7 @@ impl LlamaServer {
             child,
             base: String::new(),
             api_key,
+            agent: ureq::Agent::new(),
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
@@ -467,12 +473,14 @@ impl LlamaServer {
     }
 
     fn post(&self, path: &str) -> ureq::Request {
-        ureq::post(&format!("{}{}", self.base, path))
+        self.agent
+            .post(&format!("{}{}", self.base, path))
             .set("Authorization", &format!("Bearer {}", self.api_key))
     }
 
     fn get(&self, path: &str) -> ureq::Request {
-        ureq::get(&format!("{}{}", self.base, path))
+        self.agent
+            .get(&format!("{}{}", self.base, path))
             .set("Authorization", &format!("Bearer {}", self.api_key))
     }
 

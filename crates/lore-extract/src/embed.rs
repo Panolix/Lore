@@ -52,7 +52,7 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
         return Ok(EmbedOutcome { chunks: 0, dim: 0 });
     }
 
-    let batch_size = 8;
+    let batch_size = 32;
     let mut vectors = Vec::with_capacity(chunks.len());
     let total_batches = chunks.len().div_ceil(batch_size);
 

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.2"
+  #define AppVersion "1.1.3"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"
@@ -22,6 +22,8 @@ PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile={#StageDir}\PRIVATE-BUILD.txt
 OutputDir={#OutputDir}
 OutputBaseFilename=Lore-{#AppVersion}-windows-x64-setup
+SetupIconFile=..\crates\lore-app\assets\lore.ico
+UninstallDisplayIcon={app}\lore-app.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

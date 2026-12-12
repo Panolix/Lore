@@ -199,12 +199,14 @@ impl Drop for SearchWorker {
 trait Backend {
     fn embedding(&mut self, request: &SearchRequest) -> Result<(String, Vec<f32>), String>;
     fn rerank(&mut self, request: &SearchRequest, hits: &mut Vec<SearchHit>) -> Result<(), String>;
+    fn vector_cache_mut(&mut self) -> &mut lore_core::VectorCache;
     fn reset(&mut self);
 }
 
 #[derive(Default)]
 struct ModelBackend {
     router: Option<lore_infer::Router>,
+    vectors: lore_core::VectorCache,
 }
 
 impl ModelBackend {
@@ -272,8 +274,13 @@ impl Backend for ModelBackend {
         Ok(())
     }
 
+    fn vector_cache_mut(&mut self) -> &mut lore_core::VectorCache {
+        &mut self.vectors
+    }
+
     fn reset(&mut self) {
         self.router = None;
+        self.vectors.clear();
     }
 }
 
@@ -301,32 +308,20 @@ fn execute_search(
         || request.input.grade.is_some()
         || request.input.material_type.is_some()
     {
-        let ids = store
-            .list_books()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|book| {
-                request
-                    .input
-                    .subject
-                    .as_ref()
-                    .is_none_or(|subject| book.subject.eq_ignore_ascii_case(subject))
-                    && request
-                        .input
-                        .grade
-                        .is_none_or(|grade| book.grade == Some(grade))
-                    && request
-                        .input
-                        .material_type
-                        .as_ref()
-                        .is_none_or(|kind| book.material_type.eq_ignore_ascii_case(kind))
-                    && filters
-                        .book_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.contains(&book.id))
-            })
-            .map(|book| book.id)
-            .collect();
+        let matched = store
+            .matching_book_ids(
+                request.input.subject.as_deref(),
+                request.input.grade,
+                request.input.material_type.as_deref(),
+            )
+            .map_err(|error| error.to_string())?;
+        let ids = match filters.book_ids.take() {
+            Some(existing) => matched
+                .into_iter()
+                .filter(|id| existing.contains(id))
+                .collect(),
+            None => matched,
+        };
         filters.book_ids = Some(ids);
     }
     let limit = if request.input.rerank {
@@ -358,9 +353,15 @@ fn execute_search(
         return Err("Search superseded".into());
     }
     let mut hits = match embedding {
-        Some((model, vector)) => {
-            store.search_hybrid(&request.input.query, &filters, limit, &model, Some(&vector))
-        }
+        Some((model, vector)) => store.search_hybrid_with_cache(
+            &request.db,
+            &request.input.query,
+            &filters,
+            limit,
+            &model,
+            Some(&vector),
+            backend.vector_cache_mut(),
+        ),
         None => store.search(&request.input.query, &filters, limit),
     }
     .map_err(|e| e.to_string())?;
@@ -451,6 +452,7 @@ mod tests {
         gate: Option<Receiver<()>>,
         entered: Option<Sender<()>>,
         fail: bool,
+        vectors: lore_core::VectorCache,
     }
 
     impl FakeBackend {
@@ -460,6 +462,7 @@ mod tests {
                 gate: None,
                 entered: None,
                 fail,
+                vectors: lore_core::VectorCache::default(),
             }
         }
     }
@@ -491,8 +494,12 @@ mod tests {
                 Ok(())
             }
         }
+        fn vector_cache_mut(&mut self) -> &mut lore_core::VectorCache {
+            &mut self.vectors
+        }
         fn reset(&mut self) {
             self.calls.lock().unwrap().push("reset".into());
+            self.vectors.clear();
         }
     }
 

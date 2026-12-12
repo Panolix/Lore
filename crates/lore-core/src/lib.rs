@@ -60,7 +60,7 @@ pub use curriculum::{
 };
 pub use db::{
     ChapterOutline, FigureRow, MIN_HYBRID_DENSE_SIMILARITY, MediaHit, SearchFilters, SearchHit,
-    StageRow, Stats, Store,
+    StageRow, Stats, Store, VectorCache,
 };
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};

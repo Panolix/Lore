@@ -1,0 +1,29 @@
+1 ICON "lore.ico"
+
+1 VERSIONINFO
+FILEVERSION     LORE_VER_MAJOR,LORE_VER_MINOR,LORE_VER_PATCH,0
+PRODUCTVERSION  LORE_VER_MAJOR,LORE_VER_MINOR,LORE_VER_PATCH,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription",  "Lore - Local Knowledge Base for Teaching Materials"
+            VALUE "FileVersion",      LORE_VER_STR
+            VALUE "InternalName",     "lore-app"
+            VALUE "LegalCopyright",   "Dual-licensed under MIT OR Apache-2.0"
+            VALUE "OriginalFilename", "lore-app.exe"
+            VALUE "ProductName",      "Lore"
+            VALUE "ProductVersion",   LORE_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

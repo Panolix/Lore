@@ -657,7 +657,7 @@ impl LoreApp {
                                                 ui.set_width(ui.available_width());
                                                 widgets::section_label(ui, "About Lore");
                                                 kv(ui, "Version", env!("CARGO_PKG_VERSION"));
-                                                kv(ui, "Extraction", "PyMuPDF via Python sidecar");
+                                                kv(ui, "Extraction", "Docling / PyMuPDF via Python sidecar");
                                                 kv(ui, "Store", "SQLite · rebuildable cache");
                                                 kv(ui, "Search", "Keyword + semantic · reranked");
                                                 kv(ui, "GPU", &self.machine.gpu);
