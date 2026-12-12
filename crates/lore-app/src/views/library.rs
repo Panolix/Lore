@@ -233,11 +233,21 @@ impl LoreApp {
         }
 
         ScrollArea::vertical()
-            .id_salt("library-grid")
+            .id_salt((
+                "library-grid",
+                self.library_subject.clone(),
+                self.library_grade,
+                self.sort_by.label(),
+                needle.clone(),
+            ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let gap = theme::SPACE_MD;
-                let columns = if ui.available_width() >= 580.0 { 2 } else { 1 };
+                let columns = if visible.len() > 1 && ui.available_width() >= 580.0 {
+                    2
+                } else {
+                    1
+                };
                 let column_width =
                     (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
 

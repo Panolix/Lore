@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
+use lore_core::chunk::{
+    Block, Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, write_chunks,
+};
 use lore_core::{
     ApplyReport, Book, BookStatus, CoreError, Extractor, Result, Stage, StageStatus, Store, Vault,
     VaultConfig, apply_corrections, load_corrections, read_book_file, read_figures, scope_figures,
@@ -827,6 +829,7 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
                 }
             }
         }
+        apply_rescued_pages(book_dir, &mut blocks);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut blocks, &corrections);
         let mut chunks = chunk_book(slug, &blocks, &ChunkOptions::default());
@@ -835,6 +838,50 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
     }
 
     Ok((Vec::new(), ApplyReport::default()))
+}
+
+fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) {
+    let Ok(rescues) = lore_core::read_rescues(book_dir) else {
+        return;
+    };
+    if rescues.is_empty() {
+        return;
+    }
+    let by_page: HashMap<u32, &lore_core::RescuePage> =
+        rescues.iter().map(|rescue| (rescue.page, rescue)).collect();
+    for page in pages.iter_mut() {
+        if let Some(rescue) = by_page.get(&page.page) {
+            page.blocks = vec![rescue_block(rescue)];
+            page.ocr = true;
+        }
+    }
+    let existing: std::collections::HashSet<u32> = pages.iter().map(|page| page.page).collect();
+    for rescue in &rescues {
+        if existing.contains(&rescue.page) {
+            continue;
+        }
+        pages.push(PageDoc {
+            page: rescue.page,
+            printed_page: None,
+            ocr: true,
+            width: 0.0,
+            height: 0.0,
+            blocks: vec![rescue_block(rescue)],
+        });
+    }
+    pages.sort_by_key(|page| page.page);
+}
+
+fn rescue_block(rescue: &lore_core::RescuePage) -> Block {
+    Block {
+        block_id: Some(format!("rescue-p{:04}", rescue.page)),
+        text: rescue.text.clone(),
+        size: 0.0,
+        bold: false,
+        heading: false,
+        level: 0,
+        is_table: false,
+    }
 }
 
 fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [Chunk]) {
@@ -1199,6 +1246,43 @@ mod tests {
         copy_source_verified(&source, &destination, &sha256_file(&source).unwrap()).unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), b"new source");
         assert!(!dir.path().join("source.pdf").exists());
+    }
+
+    #[test]
+    fn rescued_pages_replace_failed_ocr_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("blocks.jsonl"),
+            r#"{"page":8,"tier":1,"block_id":"b8","text":"Drlrl sar Joqus dr - J dnr","heading":false,"level":0,"size":0.0,"bold":false,"type":"text"}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":8,"ocr_confidence":20.0,"chars":20}]}"#,
+        )
+        .unwrap();
+        lore_core::write_rescues(
+            dir.path(),
+            &[lore_core::RescuePage {
+                page: 8,
+                text: "1. Die Mauer – Ein Symbol der Teilung".into(),
+                model: "fake-vision".into(),
+                ai_generated: true,
+                reviewed: false,
+                created_at: "test".into(),
+            }],
+        )
+        .unwrap();
+
+        let (chunks, _) = chunks_from_disk(dir.path(), "buch").unwrap();
+        assert!(chunks.iter().any(|chunk| chunk.text.contains("Die Mauer")));
+        assert!(chunks.iter().all(|chunk| !chunk.text.contains("Drlrl sar")));
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.block_ids.iter().any(|id| id == "rescue-p0008"))
+        );
     }
 
     fn chunk(chapter: &str, text: &str) -> Chunk {

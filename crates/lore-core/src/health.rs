@@ -532,6 +532,26 @@ pub fn low_confidence_page_numbers(
         .collect())
 }
 
+/// Pages worth sending to a vision model: low OCR confidence, or almost no
+/// text despite being a rendered page. These are the pages that would otherwise
+/// be dropped from the index.
+pub fn rescue_candidate_pages(book_dir: &std::path::Path, threshold: f64) -> Result<Vec<u32>> {
+    let mut pages: Vec<u32> = read_page_labels(book_dir)?
+        .into_iter()
+        .filter(|label| {
+            label.needs_ocr
+                || label.chars < 40
+                || label
+                    .ocr_confidence
+                    .is_some_and(|confidence| confidence < threshold)
+        })
+        .map(|label| label.page)
+        .collect();
+    pages.sort_unstable();
+    pages.dedup();
+    Ok(pages)
+}
+
 fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
     let path = book_dir.join("meta.json");
     if !path.exists() {

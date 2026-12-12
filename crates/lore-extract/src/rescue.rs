@@ -1,0 +1,293 @@
+//! Vision-model text rescue for pages whose OCR failed.
+//!
+//! The model is asked to transcribe only visible text. Output is quality-gated
+//! before it reaches `rescue.json`; chunking then substitutes it for the failed
+//! OCR blocks on the same page.
+
+use lore_core::{
+    Book, CoreError, RescuePage, Result, Store, Vault, read_rescues, upsert_rescue, write_rescues,
+};
+
+use crate::enrich::ModelClient;
+
+#[derive(Debug, Clone, Default)]
+pub struct RescueOutcome {
+    pub candidates: usize,
+    pub written: usize,
+    pub skipped: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn rescue_book<C: ModelClient + ?Sized>(
+    client: &C,
+    vault: &Vault,
+    _store: &Store,
+    book: &Book,
+    model: &str,
+    threshold: f64,
+    force: bool,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<RescueOutcome> {
+    let dir = vault.book_dir(&book.slug);
+    let candidates = lore_core::rescue_candidate_pages(&dir, threshold)?;
+    if candidates.is_empty() {
+        return Ok(RescueOutcome::default());
+    }
+
+    let mut records = read_rescues(&dir)?;
+    let mut outcome = RescueOutcome {
+        candidates: candidates.len(),
+        ..Default::default()
+    };
+
+    for (index, page) in candidates.iter().enumerate() {
+        progress(index, candidates.len(), &format!("rescuing page {page}"));
+        let image_path = dir.join("pages").join(format!("page-{page:04}.png"));
+        if !image_path.is_file() {
+            progress(
+                index,
+                candidates.len(),
+                &format!("page {page}: no page image"),
+            );
+            outcome.skipped += 1;
+            continue;
+        }
+        if !force
+            && records
+                .iter()
+                .any(|record| record.page == *page && !record.text.trim().is_empty())
+        {
+            progress(
+                index,
+                candidates.len(),
+                &format!("page {page}: already rescued"),
+            );
+            outcome.skipped += 1;
+            continue;
+        }
+        let bytes = std::fs::read(&image_path)?;
+        let text = client
+            .describe_image(&bytes, "image/png", &rescue_prompt(book, *page), 900)
+            .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
+        let text = clean_rescue(&text);
+        if !rescue_text_ok(&text) {
+            if std::env::var("LORE_RESCUE_DEBUG").is_ok() {
+                eprintln!("page {page} raw rescue output: {text:?}");
+            }
+            progress(
+                index,
+                candidates.len(),
+                &format!("page {page}: skipped by quality gate"),
+            );
+            outcome.skipped += 1;
+            continue;
+        }
+        upsert_rescue(
+            &mut records,
+            RescuePage {
+                page: *page,
+                text,
+                model: model.to_string(),
+                ai_generated: true,
+                reviewed: false,
+                created_at: lore_core::model::now(),
+            },
+        );
+        write_rescues(&dir, &records)?;
+        outcome.written += 1;
+    }
+    progress(candidates.len(), candidates.len(), "rescue complete");
+    Ok(outcome)
+}
+
+fn rescue_prompt(book: &Book, page: u32) -> String {
+    format!(
+        "You are transcribing a scanned textbook page for a searchable archive.\n\
+         Book: {}\nPage: {page}\n\
+         Transcribe only text that is clearly visible, in natural reading order. \
+         Include headings, subheadings, captions, map and table labels, dates, \
+         exercise numbers and source citations. Do not describe pictures. Do not \
+         guess or complete missing words. If a region is illegible, skip it. \
+         Output plain text only, with no commentary or code fences.",
+        book.title
+    )
+}
+
+fn clean_rescue(text: &str) -> String {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .unwrap_or(text)
+        .trim();
+    let mut out = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank <= 2 {
+                out.push('\n');
+            }
+        } else {
+            blank = 0;
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim().to_string()
+}
+
+fn rescue_text_ok(text: &str) -> bool {
+    let chars = text.chars().count();
+    if !(12..=20_000).contains(&chars) {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    if [
+        "i cannot",
+        "i can't",
+        "i'm sorry",
+        "as an ai",
+        "unable to transcribe",
+        "no readable text",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+    {
+        return false;
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 3 {
+        return false;
+    }
+    let one_letter = words
+        .iter()
+        .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
+        .count();
+    if one_letter * 10 > words.len() * 4 {
+        return false;
+    }
+    let alpha = text.chars().filter(|ch| ch.is_alphabetic()).count();
+    if (alpha as f32) / (chars as f32) < 0.35 {
+        return false;
+    }
+    let mut previous = "";
+    let mut repeats = 0;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if line == previous {
+            repeats += 1;
+            if repeats >= 5 {
+                return false;
+            }
+        } else {
+            repeats = 0;
+            previous = line;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake {
+        text: String,
+    }
+
+    impl ModelClient for Fake {
+        fn describe_image(
+            &self,
+            _image: &[u8],
+            _mime: &str,
+            _prompt: &str,
+            _max_tokens: u32,
+        ) -> Result<String> {
+            Ok(self.text.clone())
+        }
+
+        fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn quality_gate_rejects_refusals_and_repeats() {
+        assert!(!rescue_text_ok(
+            "I cannot transcribe this image because it is unclear."
+        ));
+        assert!(!rescue_text_ok(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+        assert!(!rescue_text_ok(&"same line\n".repeat(8)));
+        assert!(rescue_text_ok(
+            "Die Potsdamer Konferenz\n1945 trafen sich Truman, Churchill und Stalin in Potsdam."
+        ));
+        assert!(rescue_text_ok("3. USA und Europa"));
+        assert!(rescue_text_ok("1. Die Mauer – Ein Symbol der Teilung"));
+    }
+
+    #[test]
+    fn rescue_writes_quality_checked_text_and_skips_on_second_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "buch",
+            "Geschichte 9",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "sha",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        let book = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/page-0008.png"), b"png").unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":8,"ocr_confidence":20.0,"chars":10}]}"#,
+        )
+        .unwrap();
+
+        let fake = Fake {
+            text:
+                "Die Potsdamer Konferenz\n1945 trafen sich Truman, Churchill und Stalin in Potsdam."
+                    .into(),
+        };
+        let mut progress = |_: usize, _: usize, _: &str| {};
+        let outcome = rescue_book(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(outcome.written, 1);
+        let records = read_rescues(&book_dir).unwrap();
+        assert_eq!(records[0].page, 8);
+        assert!(records[0].text.contains("Potsdamer"));
+        assert!(records[0].ai_generated);
+
+        let again = rescue_book(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(again.written, 0);
+        assert_eq!(again.skipped, 1);
+    }
+}

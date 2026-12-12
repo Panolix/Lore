@@ -21,6 +21,7 @@ pub mod model;
 pub mod models;
 pub mod rerank;
 pub mod rescan;
+pub mod rescue;
 pub mod revision;
 pub mod source;
 pub mod structure;
@@ -72,7 +73,7 @@ pub use export::{
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{
     BookHealth, HealthIssue, HealthMetrics, check_all, check_book, low_confidence_page_numbers,
-    write_health,
+    rescue_candidate_pages, write_health,
 };
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
@@ -93,6 +94,7 @@ pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
 pub use rescan::{RescanReport, rescan, rescan_with_control, scope_figures};
+pub use rescue::{RescuePage, read_rescues, rescue_path, upsert_rescue, write_rescues};
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{

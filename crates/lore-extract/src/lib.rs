@@ -4,6 +4,7 @@ pub mod embed;
 pub mod enrich;
 pub mod event;
 pub mod pipeline;
+pub mod rescue;
 pub mod runner;
 pub mod semantic_tags;
 
@@ -14,4 +15,5 @@ pub use enrich::{
 };
 pub use event::ExtractEvent;
 pub use pipeline::{IngestRequest, PipelineEvent, ingest, rechunk};
+pub use rescue::{RescueOutcome, rescue_book};
 pub use runner::{ExtractOptions, ExtractProcess, Probe, Sidecar, SidecarError};

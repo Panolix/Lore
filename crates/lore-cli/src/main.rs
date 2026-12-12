@@ -344,6 +344,19 @@ enum Command {
         force: bool,
     },
 
+    /// Transcribe pages whose OCR failed with the helper vision model.
+    Rescue {
+        /// Only this book slug; defaults to every ready book.
+        #[arg(long)]
+        book: Option<String>,
+        /// Treat pages below this OCR confidence as candidates.
+        #[arg(long, default_value_t = 50.0)]
+        threshold: f64,
+        /// Replace an existing rescue transcription.
+        #[arg(long)]
+        force: bool,
+    },
+
     /// List, approve, reject, or edit reviewed media descriptions.
     MediaReview {
         /// Book slug.
@@ -1950,6 +1963,86 @@ async fn real_main() -> CliResult {
                 started.elapsed().as_secs_f32(),
                 spec.label
             );
+        }
+
+        Command::Rescue {
+            book,
+            threshold,
+            force,
+        } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            let config = VaultConfig::load(&vault.config_path());
+            let spec = models::by_id(&config.helper_model).ok_or_else(|| {
+                format!(
+                    "selected helper model '{}' is not in the catalog. Run: lore models list",
+                    config.helper_model
+                )
+            })?;
+            let models_dir = models::default_models_dir();
+            if !spec.installed(&models_dir) {
+                return Err(format!(
+                    "{} is not downloaded. Run: lore models pull {}",
+                    spec.id, spec.id
+                )
+                .into());
+            }
+            if spec.mmproj_path(&models_dir).is_none() {
+                return Err(format!("{} has no vision projector", spec.id).into());
+            }
+            let books = if let Some(slug) = book {
+                vec![
+                    store
+                        .find_by_slug(&slug)?
+                        .ok_or_else(|| format!("no book with slug '{slug}'"))?,
+                ]
+            } else {
+                store
+                    .list_books()?
+                    .into_iter()
+                    .filter(|book| book.status == lore_core::BookStatus::Ready)
+                    .collect()
+            };
+            if books.is_empty() {
+                println!("No ready materials to rescue.");
+                return Ok(());
+            }
+            let router = start_router()?;
+            let helper = lore_extract::RouterHelper {
+                router: &router,
+                spec,
+            };
+            for book in books {
+                let started = std::time::Instant::now();
+                let outcome = lore_extract::rescue_book(
+                    &helper,
+                    &vault,
+                    &store,
+                    &book,
+                    &spec.id,
+                    threshold,
+                    force,
+                    &mut |done, total, message| {
+                        eprintln!("  {message} ({}/{total})", done + 1);
+                    },
+                )?;
+                println!(
+                    "{}: {} candidate page(s), {} rescued, {} skipped in {:.1}s with {}",
+                    book.title,
+                    outcome.candidates,
+                    outcome.written,
+                    outcome.skipped,
+                    started.elapsed().as_secs_f32(),
+                    spec.label
+                );
+                if outcome.written > 0 {
+                    let chunks = rechunk(&vault, &store, book.id)?;
+                    println!(
+                        "  rechunked {chunks} units; run `lore embed --book {}` to refresh vectors",
+                        book.slug
+                    );
+                }
+            }
         }
 
         Command::MediaReview {
