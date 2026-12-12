@@ -248,7 +248,8 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
                 .collect(),
             units: Vec::new(),
             fix: Some(
-                "Re-OCR at 300 dpi with the right language pack, or correct the blocks.".into(),
+                "Re-OCR at 300 dpi with the right language pack, or correct the blocks. Pages below 50% confidence are excluded from the search index."
+                    .into(),
             ),
         });
     }
@@ -514,6 +515,23 @@ pub fn write_health(vault: &Vault, health: &BookHealth) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Page numbers whose OCR confidence is below `threshold`. The chunker uses
+/// this to keep known-garbage OCR pages out of search and agent output.
+pub fn low_confidence_page_numbers(
+    book_dir: &std::path::Path,
+    threshold: f64,
+) -> Result<HashSet<u32>> {
+    Ok(read_page_labels(book_dir)?
+        .into_iter()
+        .filter(|label| {
+            label
+                .ocr_confidence
+                .is_some_and(|confidence| confidence < threshold)
+        })
+        .map(|label| label.page)
+        .collect())
+}
+
 fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
     let path = book_dir.join("meta.json");
     if !path.exists() {
@@ -705,6 +723,23 @@ mod tests {
                 .iter()
                 .all(|issue| issue.code != "language_missing")
         );
+    }
+
+    #[test]
+    fn low_confidence_page_numbers_are_reported_for_index_filtering() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"ocr_confidence":2.0},
+                {"page":2,"ocr_confidence":88.0},
+                {"page":3},
+                {"page":4,"ocr_confidence":38.5}
+            ]}"#,
+        )
+        .unwrap();
+        let pages = low_confidence_page_numbers(dir.path(), 50.0).unwrap();
+        assert_eq!(pages, HashSet::from([1, 4]));
     }
 
     #[test]

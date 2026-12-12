@@ -818,6 +818,15 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
     let blocks_path = book_dir.join("blocks.jsonl");
     if blocks_path.is_file() {
         let mut blocks = read_blocks(&blocks_path)?;
+        let low_confidence =
+            lore_core::low_confidence_page_numbers(book_dir, 50.0).unwrap_or_default();
+        if !low_confidence.is_empty() {
+            for page in &mut blocks {
+                if low_confidence.contains(&page.page) {
+                    page.blocks.clear();
+                }
+            }
+        }
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut blocks, &corrections);
         let mut chunks = chunk_book(slug, &blocks, &ChunkOptions::default());

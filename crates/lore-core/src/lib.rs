@@ -70,7 +70,10 @@ pub use export::{
     import, recover_import, scan_import_recovery,
 };
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
-pub use health::{BookHealth, HealthIssue, HealthMetrics, check_all, check_book, write_health};
+pub use health::{
+    BookHealth, HealthIssue, HealthMetrics, check_all, check_book, low_confidence_page_numbers,
+    write_health,
+};
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
     topics_payload, truncate_chars, unit_payload,
