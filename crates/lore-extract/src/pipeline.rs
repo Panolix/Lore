@@ -829,10 +829,15 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
                 }
             }
         }
-        apply_rescued_pages(book_dir, &mut blocks);
+        let had_rescue = apply_rescued_pages(book_dir, &mut blocks);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut blocks, &corrections);
-        let mut chunks = chunk_book(slug, &blocks, &ChunkOptions::default());
+        let mut options = ChunkOptions::default();
+        if had_rescue {
+            // Chapter-opener rescues can be a single short title; keep it.
+            options.min_chars = 16;
+        }
+        let mut chunks = chunk_book(slug, &blocks, &options);
         apply_structure_from_dir(book_dir, &mut chunks);
         return Ok((chunks, report));
     }
@@ -840,12 +845,12 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
     Ok((Vec::new(), ApplyReport::default()))
 }
 
-fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) {
+fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
     let Ok(rescues) = lore_core::read_rescues(book_dir) else {
-        return;
+        return false;
     };
     if rescues.is_empty() {
-        return;
+        return false;
     }
     let by_page: HashMap<u32, &lore_core::RescuePage> =
         rescues.iter().map(|rescue| (rescue.page, rescue)).collect();
@@ -870,6 +875,7 @@ fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) {
         });
     }
     pages.sort_by_key(|page| page.page);
+    true
 }
 
 fn rescue_block(rescue: &lore_core::RescuePage) -> Block {
