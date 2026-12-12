@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.3"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"
@@ -48,12 +48,25 @@ Name: "{group}\{cm:UninstallProgram,Lore}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Lore"; Filename: "{app}\lore-app.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:NewUserPath}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
 Filename: "{app}\lore-app.exe"; Description: "{cm:LaunchProgram,Lore}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function NewUserPath(Param: string): string;
+var
+  OrigPath, Target: string;
+begin
+  Target := ExpandConstant('{app}');
+  if (not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath)) or (Trim(OrigPath) = '') then
+    Result := Target
+  else if OrigPath[Length(OrigPath)] = ';' then
+    Result := OrigPath + Target
+  else
+    Result := OrigPath + ';' + Target;
+end;
+
 function NeedsAddPath(Param: string): boolean;
 var
   OrigPath: string;
@@ -85,7 +98,14 @@ begin
           Delete(OrigPath, 1, Length(Target) + 1)
         else
           Delete(OrigPath, P - 1, Length(Target) + 1);
-        RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath);
+        while (Length(OrigPath) > 0) and (OrigPath[1] = ';') do
+          Delete(OrigPath, 1, 1);
+        while (Length(OrigPath) > 0) and (OrigPath[Length(OrigPath)] = ';') do
+          Delete(OrigPath, Length(OrigPath), 1);
+        if Trim(OrigPath) = '' then
+          RegDeleteValue(HKEY_CURRENT_USER, 'Environment', 'Path')
+        else
+          RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath);
       end;
     end;
   end;

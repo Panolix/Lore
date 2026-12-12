@@ -208,6 +208,65 @@ class FallbackTests(unittest.TestCase):
             needs_tesseract_fallback([{"text": "a full paragraph of real text" * 3}])
         )
 
+    def test_garbled_text_layer_triggers_tesseract_fallback(self):
+        self.assertTrue(
+            needs_tesseract_fallback([{"text": ("\ufffd\x01\x02abc" * 20)}])
+        )
+        self.assertFalse(
+            needs_tesseract_fallback([{"text": "Übungen mit Brüchen und Lösungen: 1/2 + 1/4 = 3/4. " * 3}])
+        )
+
+    def test_malformed_lore_progress_line_does_not_abort_collect(self):
+        fake_process = mock.Mock()
+        fake_process.stderr = iter(["lore-progress\n", "lore-progress bad int\n", "normal log\n"])
+        fake_process.poll.return_value = 0
+        fake_process.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as folder:
+            out_json = Path(folder) / "blocks.json"
+            out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
+            with mock.patch("subprocess.Popen", return_value=fake_process), mock.patch(
+                "tempfile.TemporaryDirectory"
+            ) as tmp_dir:
+                tmp_dir.return_value.__enter__.return_value = folder
+                args = SimpleNamespace(device="auto", table_mode="accurate", ocr_engine="auto", ocr_language="eng")
+                payload = docling_backend.collect(args, Path("book.pdf"), None, None, on_progress=lambda d, t: None)
+            self.assertEqual(payload["pages"], [])
+
+    def test_collect_terminates_worker_if_callback_raises(self):
+        fake_process = mock.Mock()
+        fake_process.stderr = iter(["lore-progress 1 2\n"])
+        fake_process.poll.return_value = None
+        fake_process.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch("subprocess.Popen", return_value=fake_process), mock.patch(
+                "tempfile.TemporaryDirectory"
+            ) as tmp_dir:
+                tmp_dir.return_value.__enter__.return_value = folder
+                args = SimpleNamespace(device="auto", table_mode="accurate", ocr_engine="auto", ocr_language="eng")
+
+                def boom(_done, _total):
+                    raise RuntimeError("abort callback")
+
+                with self.assertRaisesRegex(RuntimeError, "abort callback"):
+                    docling_backend.collect(args, Path("book.pdf"), None, None, on_progress=boom)
+        fake_process.terminate.assert_called_once()
+
+    def test_normalize_material_tolerates_broken_bbox(self):
+        class BrokenBbox:
+            def to_top_left_origin(self, _height):
+                raise ZeroDivisionError("zero height")
+
+        item = SimpleNamespace(
+            label="text",
+            text="Resilient paragraph",
+            self_ref="#/texts/0",
+            prov=[SimpleNamespace(page_no=1, bbox=BrokenBbox())],
+        )
+        document = SimpleNamespace(pages={}, iterate_items=lambda: iter([(item, 0)]))
+        pages = docling_worker.normalize_material(document, "docx")
+        self.assertEqual(pages[0]["blocks"][0]["text"], "Resilient paragraph")
+        self.assertEqual(pages[0]["blocks"][0]["bbox"], [0.0, 0.0, 0.0, 0.0])
+
 
 class ExtractorSelectionTests(unittest.TestCase):
     def test_explicit_backends_are_not_rewritten(self):
@@ -261,6 +320,100 @@ class ExtractorSelectionTests(unittest.TestCase):
                     ),
                     0,
                 )
+
+    def test_docling_environment_sets_image_size_budget(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = docling_backend._environment(SimpleNamespace(ocr_engine="auto"))
+        self.assertGreaterEqual(int(env["DOCLINGCORE_MAX_IMAGE_DECODED_SIZE"]), 256 * 1024 * 1024)
+
+    def test_full_page_ocr_prevents_false_positive_tesseract_overwrite(self):
+        self.assertFalse(
+            needs_tesseract_fallback(
+                [{"text": "x" * 212}], native_chars=500, used_full_page_ocr=True
+            )
+        )
+        self.assertTrue(
+            needs_tesseract_fallback(
+                [{"text": "\ufffd\x01\x02abc" * 20}],
+                native_chars=500,
+                used_full_page_ocr=True,
+            )
+        )
+
+    def test_collect_pdf_pictures_shifts_batch_page_numbers(self):
+        class Bbox:
+            l, t, r, b = 10.0, 200.0, 110.0, 50.0
+
+            def to_top_left_origin(self, height):
+                return SimpleNamespace(l=self.l, t=height - self.t, r=self.r, b=height - self.b)
+
+        picture = SimpleNamespace(
+            prov=[
+                SimpleNamespace(
+                    page_no=1,
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 1},
+                )
+            ],
+            self_ref="#/pictures/0",
+            captions=[SimpleNamespace(cref="#/texts/4")],
+            caption_text=lambda _doc: "Die Aufteilung des Deutschen Reiches.",
+        )
+        document = SimpleNamespace(
+            pages={1: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0))},
+            pictures=[picture],
+        )
+        pics = docling_worker._collect_pdf_pictures(document, delta=10)
+        self.assertEqual(len(pics), 1)
+        self.assertEqual(pics[0]["page"], 11)
+        self.assertEqual(pics[0]["bbox"], [10.0, 600.0, 110.0, 750.0])
+        self.assertEqual(pics[0]["caption"], "Die Aufteilung des Deutschen Reiches.")
+        self.assertEqual(pics[0]["source_provenance"][0]["page_no"], 11)
+
+    def test_is_scanned_ocr_pdf_detects_hidden_occulta_layer(self):
+        from lore_extract.main import _is_scanned_ocr_pdf
+
+        class Rect:
+            width = 600.0
+            height = 840.0
+
+        class FakePage:
+            rect = Rect()
+
+            def get_images(self, full=True):
+                return [(1, 0, 2500, 3500)]
+
+            def get_image_rects(self, _xref):
+                return [Rect()]
+
+            def get_fonts(self):
+                return [(1, "ttf", "Type0", "MPDFAA+Occulta", "F2", "Identity-H")]
+
+            def get_text(self, _mode):
+                return "Besatzungspolitik " * 10
+
+        is_scanned, noisy_or_hidden = _is_scanned_ocr_pdf([FakePage()], 1, 1)
+        self.assertTrue(is_scanned)
+        self.assertTrue(noisy_or_hidden)
+
+    def test_docling_heading_validation_preserves_sections_and_skips_toc_and_quotes(self):
+        from lore_extract.main import _is_ocr_noise_block, _is_toc_like_page, _is_valid_docling_heading
+
+        self.assertTrue(_is_toc_like_page([{"text": "Inhaltsverzeichnis\n1. Die Mauer 6"}]))
+        self.assertTrue(_is_toc_like_page([{"text": "Contents\n1. Introduction 3"}]))
+        self.assertFalse(_is_valid_docling_heading("1. Die Mauer", is_toc=True))
+        self.assertTrue(_is_valid_docling_heading("Pläne der Alliierten", is_toc=False))
+        self.assertTrue(_is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False))
+        self.assertFalse(_is_valid_docling_heading("-dn", is_toc=False))
+        self.assertFalse(_is_valid_docling_heading("E \\ A", is_toc=False))
+        self.assertFalse(_is_valid_docling_heading("„Einverstanden, Herr Präsident.\"", is_toc=False))
+        self.assertTrue(_is_ocr_noise_block("N) \\ Ä\\ N | E 5"))
+        self.assertTrue(_is_ocr_noise_block("er nannnnnnnE TILL BEnnERnneT pAnnnRARDeIT"))
+        self.assertTrue(_is_ocr_noise_block("nAnERnERBerF HIAdE;"))
+        self.assertFalse(_is_ocr_noise_block("Use LaTeX and BibTeX for citations."))
+        self.assertFalse(_is_ocr_noise_block("Calculate $x + y = 2$ for $\\frac{1}{2}$."))
+        self.assertEqual(docling_worker._dehyphenate("Abschluss des Pots-\ndamer Abkommens."), "Abschluss des Potsdamer Abkommens.")
+        self.assertEqual(docling_worker._dehyphenate("Landespolitik in Baden-\nWürttemberg."), "Landespolitik in Baden-Württemberg.")
 
 
 if __name__ == "__main__":

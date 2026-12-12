@@ -8,8 +8,11 @@ impl LoreApp {
     pub(crate) fn settings_view(&mut self, ctx: &egui::Context) {
         let mut dirty = false;
         let mut change_vault = false;
+        let mut switch_vault_to: Option<std::path::PathBuf> = None;
         let mut reveal_vault = false;
         let mut reveal_cache = false;
+        let mut export_bundle = false;
+        let mut import_bundle = false;
         let mut reprobe = false;
         let mut rebuild = false;
         let mut rescan = false;
@@ -86,19 +89,89 @@ impl LoreApp {
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
-                                                ui.add_space(14.0);
+                                                ui.add_space(theme::SPACE_MD);
                                                 ui.horizontal(|ui| {
-                                                    if ui.button("Change vault…").clicked() {
+                                                    if widgets::primary_button(ui, "Change vault…").clicked() {
                                                         change_vault = true;
                                                     }
-                                                    if ui.button("Open folder").clicked() {
+                                                    if widgets::secondary_button(ui, "Open folder").clicked() {
                                                         reveal_vault = true;
                                                     }
-                                                    if ui.button("Open cache").clicked() {
+                                                    if widgets::ghost_button(ui, "Open cache").clicked() {
                                                         reveal_cache = true;
                                                     }
                                                 });
                                             });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(ui, "Portable bundles");
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Export a subject, grade, or book into a portable folder, or import an existing Lore bundle into this vault.",
+                                                    )
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(theme::SPACE_MD);
+                                                ui.horizontal(|ui| {
+                                                    if widgets::secondary_button(ui, "Export bundle…").clicked() {
+                                                        export_bundle = true;
+                                                    }
+                                                    if widgets::secondary_button(ui, "Import bundle…").clicked() {
+                                                        import_bundle = true;
+                                                    }
+                                                });
+                                            });
+
+                                            let current_root = self.vault.root();
+                                            let others: Vec<_> = self
+                                                .recent_vaults
+                                                .iter()
+                                                .filter(|path| path.as_path() != current_root && path.is_dir())
+                                                .cloned()
+                                                .collect();
+                                            if !others.is_empty() {
+                                                ui.add_space(10.0);
+                                                widgets::card(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    widgets::section_label(ui, "Recent vaults");
+                                                    for recent in others {
+                                                        ui.horizontal(|ui| {
+                                                            let name = recent
+                                                                .file_name()
+                                                                .and_then(|n| n.to_str())
+                                                                .unwrap_or("vault");
+                                                            ui.vertical(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(name)
+                                                                        .size(theme::FONT_SMALL)
+                                                                        .strong(),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(recent.display().to_string())
+                                                                        .monospace()
+                                                                        .size(theme::FONT_MICRO)
+                                                                        .color(theme::TEXT_SOFT),
+                                                                );
+                                                            });
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(Align::Center),
+                                                                |ui| {
+                                                                    if widgets::ghost_button(ui, "Open")
+                                                                        .clicked()
+                                                                    {
+                                                                        switch_vault_to =
+                                                                            Some(recent.clone());
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                        ui.add_space(theme::SPACE_XS);
+                                                    }
+                                                });
+                                            }
                                         }
 
                                         SettingsSection::Extraction => {
@@ -482,7 +555,11 @@ impl LoreApp {
                                                 let vault_busy = self.vault_write_busy();
                                                 ui.add_enabled_ui(!vault_busy, |ui| {
                                                     ui.horizontal(|ui| {
-                                                        if ui.button("Rebuild keyword index").clicked()
+                                                        if widgets::primary_button(
+                                                            ui,
+                                                            "Rebuild keyword index",
+                                                        )
+                                                        .clicked()
                                                         {
                                                             rebuild = true;
                                                         }
@@ -726,7 +803,7 @@ impl LoreApp {
                                                     );
                                                 }
                                                 ui.add_space(8.0);
-                                                if ui.button("Check again").clicked() {
+                                                if widgets::secondary_button(ui, "Check again").clicked() {
                                                     reprobe = true;
                                                 }
                                             });
@@ -793,12 +870,20 @@ impl LoreApp {
             }
         }
 
-        if change_vault
+        if let Some(root) = switch_vault_to {
+            self.switch_vault(root);
+        } else if change_vault
             && let Some(root) = rfd::FileDialog::new()
                 .set_title("Choose a vault folder")
                 .pick_folder()
         {
             self.switch_vault(root);
+        }
+        if export_bundle {
+            self.open_export_dialog(None, None, None);
+        }
+        if import_bundle {
+            self.pick_and_import_bundle();
         }
         if reveal_vault {
             crate::app::reveal(self.vault.root());

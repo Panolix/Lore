@@ -36,13 +36,13 @@ function Get-Release([string]$tag) {
 $release = Get-Release $Tag
 $Tag = $release.tag_name
 
-$cudaDll = if ($CudaVersion -eq "13") { "13.5" } else { "12.4" }
+$cudaMajor = if ($CudaVersion -eq "13") { "13" } else { "12" }
 $llamaPattern = if ($Backend -eq "cuda") {
-    "^llama-.*-bin-win-cuda-$([regex]::Escape($cudaDll))-x64\.zip$"
+    "^llama-.*-bin-win-cuda-$cudaMajor\.\d+-x64\.zip$"
 } else {
     "^llama-.*-bin-win-cpu-x64\.zip$"
 }
-$cudartPattern = "^cudart-llama-(?:.*-)?bin-win-cuda-$([regex]::Escape($cudaDll))-x64\.zip$"
+$cudartPattern = "^cudart-llama-(?:.*-)?bin-win-cuda-$cudaMajor\.\d+-x64\.zip$"
 
 $names = @($release.assets | ForEach-Object { $_.name })
 $selected = @()
@@ -70,6 +70,9 @@ try {
         $zip = Join-Path $work $asset
         Write-Output "downloading $asset"
         curl.exe -L --retry 3 --fail -o $zip $url
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to download $asset (curl exit $LASTEXITCODE)"
+        }
 
         $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
         Write-Output "  sha256 $actual"

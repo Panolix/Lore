@@ -1556,6 +1556,7 @@ impl Store {
         }
 
         tx.commit()?;
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
         Ok(chunks.len())
     }
 
@@ -1693,6 +1694,30 @@ impl Store {
 
     // ------------------------------------------------------------ embeddings
 
+    pub fn book_embeddings_map(
+        &self,
+        book_id: i64,
+        model: &str,
+    ) -> Result<HashMap<String, (String, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_id, text_hash, vector
+             FROM embeddings
+             WHERE book_id = ?1 AND model = ?2 AND text_hash != ''",
+        )?;
+        let rows = stmt.query_map(params![book_id, model], |row| {
+            let chunk_id: String = row.get(0)?;
+            let text_hash: String = row.get(1)?;
+            let blob: Vec<u8> = row.get(2)?;
+            Ok((chunk_id, (text_hash, blob_to_vector(&blob))))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (chunk_id, pair) = row?;
+            map.insert(chunk_id, pair);
+        }
+        Ok(map)
+    }
+
     pub fn replace_embeddings(
         &self,
         book_id: i64,
@@ -1728,6 +1753,7 @@ impl Store {
         }
 
         tx.commit()?;
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
         Ok(vectors.len())
     }
 

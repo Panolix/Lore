@@ -31,30 +31,11 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Catalog").size(theme::FONT_DISPLAY).strong());
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(
-                                "Every material, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic.",
-                            )
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Open folder").clicked() {
-                            open_folder = true;
-                        }
-                        let label = if self.catalog.is_some() {
-                            "Rebuild catalog"
-                        } else {
-                            "Build catalog"
-                        };
-                        if ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label)).inner.clicked() {
-                            build = true;
-                        }
+                widgets::page_header(
+                    ui,
+                    "Catalog",
+                    Some("Every material, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic."),
+                    |ui| {
                         if self.catalog.is_some()
                             && ui.add_enabled_ui(!busy, |ui| widgets::primary_button(
                                 ui,
@@ -64,10 +45,21 @@ impl LoreApp {
                         {
                             synthesize = true;
                         }
-                    });
-                });
+                        let label = if self.catalog.is_some() {
+                            "Rebuild catalog"
+                        } else {
+                            "Build catalog"
+                        };
+                        if ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label)).inner.clicked() {
+                            build = true;
+                        }
+                        if widgets::ghost_button(ui, "Open folder").clicked() {
+                            open_folder = true;
+                        }
+                    },
+                );
 
-                ui.add_space(14.0);
+                ui.add_space(theme::SPACE_LG);
 
                 catalog_busy(ui, &self.catalog_work);
 
@@ -172,7 +164,11 @@ impl LoreApp {
                                             .size(theme::FONT_CAPTION)
                                             .color(theme::TEXT_MUTED),
                                     );
-                                    if ui.add_enabled(!busy, egui::Button::new("Undo")).clicked() {
+                                    if ui
+                                        .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, "Undo"))
+                                        .inner
+                                        .clicked()
+                                    {
                                         undo_merge = Some(group[0].clone());
                                     }
                                 });
@@ -270,24 +266,19 @@ impl LoreApp {
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
+                widgets::modal_actions(ui, |ui| {
                     if ui
-                        .add_enabled(
+                        .add_enabled_ui(
                             !target.is_empty() && self.catalog_work.pending.is_none(),
-                            egui::Button::new(
-                                RichText::new("Merge")
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::ACCENT),
+                            |ui| widgets::primary_button(ui, "Merge"),
                         )
+                        .inner
                         .clicked()
                     {
                         merge = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
                     }
                 });
             });
@@ -378,7 +369,7 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
 fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enabled: bool) -> bool {
     let mut merge = false;
     widgets::card(ui, |ui| {
-        ui.set_width(ui.available_width().min(1000.0));
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(&topic.name).size(theme::FONT_SMALL).strong());
             ui.label(
@@ -388,7 +379,8 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enable
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Merge…"))
+                    .add_enabled_ui(enabled, |ui| widgets::ghost_button(ui, "Merge…"))
+                    .inner
                     .clicked()
                 {
                     merge = true;

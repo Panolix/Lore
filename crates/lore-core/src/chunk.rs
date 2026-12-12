@@ -263,6 +263,44 @@ impl<'a> Builder<'a> {
                 self.table_chars += len;
             }
         }
+        if let Some(prev) = self.lines.last_mut()
+            && counts_as_body
+            && !block.is_table
+            && prev
+                .strip_suffix('-')
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|ch| ch.is_alphabetic())
+        {
+            if text
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() && ch.is_lowercase())
+            {
+                prev.pop();
+                prev.push_str(text);
+                let len = text.chars().count();
+                self.chars = self.chars.saturating_sub(1) + len;
+                self.body_chars = self.body_chars.saturating_sub(1) + len;
+                if let Some(id) = &block.block_id {
+                    self.block_ids.push(id.clone());
+                }
+                return;
+            }
+            if text
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() && ch.is_uppercase())
+            {
+                prev.push_str(text);
+                let len = text.chars().count();
+                self.chars += len;
+                self.body_chars += len;
+                if let Some(id) = &block.block_id {
+                    self.block_ids.push(id.clone());
+                }
+                return;
+            }
+        }
         self.lines.push(text.to_string());
         if let Some(id) = &block.block_id {
             self.block_ids.push(id.clone());
@@ -417,7 +455,7 @@ fn extract_exercise_label(text: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .find_map(explicit_label_from_line)
+        .find_map(|line| explicit_label_from_line(line).or_else(|| numbered_imperative_label(line)))
     {
         return Some(label);
     }
@@ -431,7 +469,134 @@ fn starts_explicit_exercise(text: &str) -> bool {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .is_some_and(|line| explicit_label_from_line(line).is_some())
+        .is_some_and(|line| {
+            explicit_label_from_line(line).is_some() || numbered_imperative_label(line).is_some()
+        })
+}
+
+const IMPERATIVE_TASK_VERBS: &[&str] = &[
+    // German textbook tasks (both singular "du" and plural "ihr" forms)
+    "analysiere",
+    "analysiert",
+    "arbeite",
+    "arbeitet",
+    "beantworte",
+    "beantwortet",
+    "begründe",
+    "begründet",
+    "begrunde",
+    "begrundet",
+    "berechne",
+    "berechnet",
+    "berichte",
+    "berichtet",
+    "beschreibe",
+    "beschreibt",
+    "bestimme",
+    "bestimmt",
+    "beurteile",
+    "beurteilt",
+    "diskutiere",
+    "diskutiert",
+    "ergänze",
+    "ergänzt",
+    "erganze",
+    "erganzt",
+    "erkläre",
+    "erklärt",
+    "erklare",
+    "erklart",
+    "erkundige",
+    "erkundigt",
+    "ermittle",
+    "ermittelt",
+    "fasse",
+    "fasst",
+    "formuliere",
+    "formuliert",
+    "interpretiere",
+    "interpretiert",
+    "kategorisiere",
+    "kategorisiert",
+    "lies",
+    "lest",
+    "löse",
+    "löst",
+    "lose",
+    "lost",
+    "nenne",
+    "nennt",
+    "notiere",
+    "notiert",
+    "ordne",
+    "ordnet",
+    "recherchiere",
+    "recherchiert",
+    "stelle",
+    "stellt",
+    "überprüfe",
+    "überprüft",
+    "uberprufe",
+    "uberpruft",
+    "untersuche",
+    "untersucht",
+    "vergleiche",
+    "vergleicht",
+    "werte",
+    "wertet",
+    // English textbook tasks
+    "analyse",
+    "analyze",
+    "answer",
+    "calculate",
+    "choose",
+    "compare",
+    "complete",
+    "describe",
+    "discuss",
+    "explain",
+    "fill",
+    "find",
+    "identify",
+    "list",
+    "match",
+    "name",
+    "read",
+    "rewrite",
+    "solve",
+    "summarize",
+    "translate",
+    "write",
+];
+
+/// Matches numbered textbook tasks such as `1 Berichtet über...` or `2. Explain...`
+/// without falsely triggering on dates (`7.Oktober`) or years (`1945`).
+fn numbered_imperative_label(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let digits: String = trimmed
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    let after = &trimmed[digits.len()..];
+    let rest = if let Some(r) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
+        r
+    } else if after.starts_with(char::is_whitespace) {
+        after
+    } else {
+        return None;
+    };
+    let rest = rest.trim_start();
+    let first_word: String = rest
+        .chars()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    IMPERATIVE_TASK_VERBS
+        .contains(&first_word.as_str())
+        .then_some(digits)
 }
 
 fn explicit_label_from_line(line: &str) -> Option<String> {
@@ -588,13 +753,35 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "practice",
             "task",
             "tasks",
+            "questions",
+            "fragen",
+            "wiederholungsfragen",
+            "kontrollfragen",
+            "problems",
+        ],
+    ) || has_phrase(
+        &text,
+        &[
+            "review questions",
+            "practice questions",
+            "study questions",
+            "check your understanding",
         ],
     ) {
         "exercise"
     } else if has_any_token(
         &words,
-        &["summary", "summaries", "zusammenfassung", "review", "recap"],
-    ) {
+        &[
+            "summary",
+            "summaries",
+            "zusammenfassung",
+            "review",
+            "recap",
+            "fazit",
+            "takeaways",
+        ],
+    ) || has_phrase(&text, &["key takeaways"])
+    {
         "summary"
     } else if has_any_token(
         &words,
@@ -604,8 +791,12 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "vokabeln",
             "glossary",
             "glossar",
+            "begriffe",
+            "fachbegriffe",
+            "definitions",
+            "definitionen",
         ],
-    ) || has_phrase(&text, &["key terms", "wichtige begriffe"])
+    ) || has_phrase(&text, &["key terms", "key concepts", "wichtige begriffe"])
     {
         "vocabulary"
     } else if has_any_token(
@@ -615,6 +806,8 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "tests",
             "exam",
             "exams",
+            "quiz",
+            "quizzes",
             "klausur",
             "klausuren",
             "assessment",
@@ -622,21 +815,12 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "prüfungen",
             "pruefung",
             "pruefungen",
+            "lernzielkontrolle",
+            "selbsttest",
         ],
     ) {
         "assessment"
-    } else if has_any_token(
-        &words,
-        &[
-            "table",
-            "tables",
-            "tabelle",
-            "tabellen",
-            "overview",
-            "übersicht",
-            "uebersicht",
-        ],
-    ) {
+    } else if has_any_token(&words, &["table", "tables", "tabelle", "tabellen"]) {
         "table"
     } else {
         "explanation"
@@ -647,12 +831,26 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
 /// or containing numbered/lettered task items is an exercise, while dated
 /// historical chronologies (`1. 1789...`, `2. 1791...`) stay explanations.
 fn looks_like_exercise(text: &str) -> bool {
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if first_line.eq_ignore_ascii_case("inhaltsverzeichnis")
+        || first_line.eq_ignore_ascii_case("table of contents")
+        || first_line.eq_ignore_ascii_case("inhalt")
+        || first_line.eq_ignore_ascii_case("contents")
+    {
+        return false;
+    }
     if text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .take(5)
-        .any(|line| explicit_label_from_line(line).is_some())
+        .any(|line| {
+            explicit_label_from_line(line).is_some() || numbered_imperative_label(line).is_some()
+        })
     {
         return true;
     }
@@ -719,21 +917,46 @@ fn looks_like_exercise(text: &str) -> bool {
             "analyse",
             "analyze",
             "erkläre",
+            "erklärt",
             "erklare",
             "vergleiche",
+            "vergleicht",
             "nenne",
+            "nennt",
             "beschreibe",
+            "beschreibt",
+            "berichte",
+            "berichtet",
+            "stelle",
+            "stellt",
+            "diskutiere",
+            "diskutiert",
+            "erkundige",
+            "erkundigt",
             "beantworte",
+            "beantwortet",
+            "analysiere",
+            "analysiert",
+            "beurteile",
+            "beurteilt",
             "ergänze",
+            "ergänzt",
             "erganze",
             "berechne",
+            "berechnet",
             "löse",
+            "löst",
             "lose",
             "fasse",
+            "fasst",
             "untersuche",
+            "untersucht",
             "ordne",
+            "ordnet",
             "bestimme",
+            "bestimmt",
             "begründe",
+            "begründet",
             "begrunde",
             "addiere",
             "kürze",
@@ -1045,5 +1268,50 @@ mod tests {
         )];
         let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
         assert_eq!(chunks[0].kind, "table");
+    }
+
+    #[test]
+    fn cornelsen_imperative_exercise_splits_and_classifies_while_chronology_stays_explanation() {
+        let pages = vec![page(
+            11,
+            vec![
+                heading("Pläne der Alliierten", 1),
+                body("Stalin wollte einen Schutzgürtel benachbarter Staaten."),
+                body(
+                    "1 Stellt in einer Liste die verschiedenen Ziele der Alliierten gegeneinander.",
+                ),
+                body("7.Oktober 1949: Gründung der DDR."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "explanation");
+        assert_eq!(chunks[0].chapter.as_deref(), Some("Pläne der Alliierten"));
+        assert_eq!(chunks[1].kind, "exercise");
+        assert_eq!(chunks[1].exercise_label.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn table_of_contents_never_classifies_as_exercise() {
+        let pages = vec![page(
+            6,
+            vec![body("Inhaltsverzeichnis\n1. Die Mauer\n6\n2. Potsdam\n8")],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "explanation");
+    }
+
+    #[test]
+    fn joins_soft_hyphenated_word_across_adjacent_blocks() {
+        let pages = vec![page(
+            11,
+            vec![
+                heading("Potsdam", 1),
+                body("1945: Abschluss des Pots-"),
+                body("damer Abkommens in Berlin."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert!(chunks[0].text.contains("Abschluss des Potsdamer Abkommens"));
+        assert!(!chunks[0].text.contains("Pots-"));
     }
 }

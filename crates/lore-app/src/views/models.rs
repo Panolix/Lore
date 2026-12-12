@@ -46,32 +46,24 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Models").size(theme::FONT_DISPLAY).strong());
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(
-                                "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
-                            )
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::secondary_button(ui, "Open folder").clicked() {
-                            open_folder = true;
-                        }
+                widgets::page_header(
+                    ui,
+                    "Models",
+                    Some("Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries."),
+                    |ui| {
                         if widgets::primary_button(ui, setup_label).clicked() {
                             setup_recommended = true;
                         }
-                    });
-                });
+                        if widgets::ghost_button(ui, "Open folder").clicked() {
+                            open_folder = true;
+                        }
+                    },
+                );
 
-                ui.add_space(14.0);
+                ui.add_space(theme::SPACE_LG);
 
                 widgets::card(ui, |ui| {
-                    ui.set_width(ui.available_width().min(1100.0));
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
@@ -201,7 +193,7 @@ impl LoreApp {
         let mut delete_clicked = false;
 
         widgets::card(ui, |ui| {
-            ui.set_width(ui.available_width().min(1100.0));
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
                 if recommended {
@@ -281,12 +273,12 @@ impl LoreApp {
                             .size(theme::FONT_SMALL)
                             .color(theme::GREEN),
                     );
-                } else if ui.button("Use").clicked() {
+                } else if widgets::primary_button(ui, "Use").clicked() {
                     use_clicked = true;
                 }
             } else if let Some(download) = &download {
                 widgets::progress_bar(ui, download.fraction(), theme::ACCENT);
-                ui.add_space(3.0);
+                ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -297,19 +289,21 @@ impl LoreApp {
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_MUTED),
                     );
-                    if ui.button("Cancel").clicked() {
+                    if widgets::ghost_button(ui, "Cancel").clicked() {
                         download.cancel();
                     }
                 });
             } else if partial > 0 {
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(format!(
+                    if widgets::secondary_button(
+                        ui,
+                        format!(
                             "Resume · {:.0} / {} MB",
                             partial as f64 / 1e6,
                             spec.total_size_mb()
-                        ))
-                        .clicked()
+                        ),
+                    )
+                    .clicked()
                     {
                         download_clicked = true;
                     }
@@ -319,9 +313,11 @@ impl LoreApp {
                             .color(theme::TEXT_MUTED),
                     );
                 });
-            } else if ui
-                .button(format!("Download · {} MB", spec.total_size_mb()))
-                .clicked()
+            } else if widgets::secondary_button(
+                ui,
+                format!("Download · {} MB", spec.total_size_mb()),
+            )
+            .clicked()
             {
                 download_clicked = true;
             }

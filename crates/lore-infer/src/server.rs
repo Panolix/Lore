@@ -83,7 +83,7 @@ pub struct Router {
     key_file: Option<ApiKeyFile>,
     preserve_log: bool,
     log_path: PathBuf,
-    job: Option<isize>,
+    _job: Option<JobGuard>,
 }
 
 impl Router {
@@ -135,10 +135,7 @@ impl Router {
         }
 
         let child = command.spawn()?;
-        #[cfg(target_os = "windows")]
-        let job = setup_job_object(child.as_raw_handle());
-        #[cfg(not(target_os = "windows"))]
-        let job = None;
+        let job = attach_job_object(&child);
 
         let mut router = Self {
             child,
@@ -148,7 +145,7 @@ impl Router {
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
-            job,
+            _job: job,
         };
         router.wait_ready(Duration::from_secs(300))?;
         router.key_file = None;
@@ -313,15 +310,6 @@ impl Drop for Router {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        #[cfg(target_os = "windows")]
-        if let Some(job) = self.job.take() {
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(job as _);
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = self.job;
-
         if !self.preserve_log {
             let _ = std::fs::remove_file(&self.log_path);
         }
@@ -337,7 +325,7 @@ pub struct LlamaServer {
     preserve_log: bool,
     log_path: PathBuf,
     /// Windows job handle. Closing it kills the child, even if Lore is force-killed.
-    job: Option<isize>,
+    _job: Option<JobGuard>,
 }
 
 impl LlamaServer {
@@ -444,10 +432,7 @@ impl LlamaServer {
         }
 
         let child = command.spawn()?;
-        #[cfg(target_os = "windows")]
-        let job = setup_job_object(child.as_raw_handle());
-        #[cfg(not(target_os = "windows"))]
-        let job = None;
+        let job = attach_job_object(&child);
 
         // A 20 GB vision model on a busy desktop can take several minutes to
         // map its weights. Scale the readiness limit with the file size.
@@ -464,7 +449,7 @@ impl LlamaServer {
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
-            job,
+            _job: job,
         };
 
         server.wait_ready(timeout)?;
@@ -656,20 +641,11 @@ impl LlamaServer {
 impl Drop for LlamaServer {
     fn drop(&mut self) {
         if let Ok(Some(_)) = self.child.try_wait() {
-            // Already exited; still close the job handle.
+            // Already exited; job guard cleans up on drop.
         } else {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-
-        #[cfg(target_os = "windows")]
-        if let Some(job) = self.job.take() {
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(job as _);
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = self.job;
 
         if !self.preserve_log {
             let _ = std::fs::remove_file(&self.log_path);
@@ -742,14 +718,47 @@ fn apply_auth(command: &mut Command, key_file: &Path) {
 /// the child bind atomically, avoiding Lore's old bind/read/drop/re-bind race.
 fn listening_port(log_path: &Path) -> Option<u16> {
     let text = std::fs::read_to_string(log_path).ok()?;
-    let marker = "http://127.0.0.1:";
-    let start = text.rfind(marker)? + marker.len();
-    let digits: String = text[start..]
-        .chars()
-        .take_while(|character| character.is_ascii_digit())
-        .collect();
-    let port = digits.parse::<u16>().ok()?;
-    (port != 0).then_some(port)
+    let parse_after = |marker: &str| -> Option<u16> {
+        let start = text.rfind(marker)? + marker.len();
+        let digits: String = text[start..]
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect();
+        let port = digits.parse::<u16>().ok()?;
+        (port != 0).then_some(port)
+    };
+    parse_after("server is listening on http://127.0.0.1:")
+        .or_else(|| parse_after("http://127.0.0.1:"))
+}
+
+/// Closes the Windows Job Object when dropped, terminating the child and any
+/// descendants (`KILL_ON_JOB_CLOSE`).
+pub struct JobGuard {
+    #[cfg(target_os = "windows")]
+    handle: isize,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle as _);
+        }
+    }
+}
+
+/// Attach `child` to an owned Windows Job Object so it and its descendants are
+/// terminated if the guard is dropped or the parent exits unexpectedly.
+pub fn attach_job_object(child: &std::process::Child) -> Option<JobGuard> {
+    #[cfg(target_os = "windows")]
+    {
+        setup_job_object(child.as_raw_handle()).map(|handle| JobGuard { handle })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = child;
+        None
+    }
 }
 
 #[cfg(target_os = "windows")]

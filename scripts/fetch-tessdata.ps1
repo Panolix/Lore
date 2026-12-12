@@ -1,4 +1,4 @@
-# Download the German Tesseract language pack into Lore's user data folder.
+﻿# Download the German Tesseract language pack into Lore's user data folder.
 #
 # The Tesseract installer ships English only. German umlauts and ß need
 # deu.traineddata; without it OCR silently falls back to English and writes
@@ -15,7 +15,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$pathCmd = Get-Command tesseract -ErrorAction SilentlyContinue
 $tesseract = @(
+    $env:LORE_TESSERACT,
+    $(if ($pathCmd) { $pathCmd.Source }),
     (Join-Path $env:ProgramFiles 'Tesseract-OCR\tesseract.exe'),
     (Join-Path ${env:ProgramFiles(x86)} 'Tesseract-OCR\tesseract.exe'),
     (Join-Path $env:LOCALAPPDATA 'Tesseract-OCR\tesseract.exe')

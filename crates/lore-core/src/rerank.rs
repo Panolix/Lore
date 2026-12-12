@@ -12,12 +12,16 @@ pub const CANDIDATES: usize = 30;
 /// One long chunk must not push a batch past the model's context window.
 const MAX_DOCUMENT_CHARS: usize = 2000;
 
-/// Build the passage a reranker scores: section context first, then the text,
-/// capped so one long chunk cannot exceed the model's context window.
+/// Build the passage a reranker scores: section context and book title first,
+/// then the text, capped so one long chunk cannot exceed the model's context window.
 pub fn document(hit: &SearchHit) -> String {
     let mut text = String::new();
     if let Some(context) = hit.section.as_deref().or(hit.chapter.as_deref()) {
         text.push_str(context);
+        text.push('\n');
+    }
+    if !hit.book_title.trim().is_empty() {
+        text.push_str(hit.book_title.trim());
         text.push('\n');
     }
     text.push_str(&hit.text);
@@ -36,15 +40,15 @@ pub fn document(hit: &SearchHit) -> String {
 /// or shuffling results. Ties keep their incoming order.
 pub fn reorder(hits: &mut Vec<SearchHit>, scores: &[f32]) {
     let order = rank_order(hits.len(), scores);
-    let old = std::mem::take(hits);
-    hits.extend(order.into_iter().map(|index| {
-        let mut hit = old[index].clone();
+    let mut old: Vec<Option<SearchHit>> = std::mem::take(hits).into_iter().map(Some).collect();
+    hits.extend(order.into_iter().filter_map(|index| {
+        let mut hit = old[index].take()?;
         if let Some(score) = scores.get(index)
             && score.is_finite()
         {
             hit.score = *score as f64;
         }
-        hit
+        Some(hit)
     }));
 }
 
@@ -101,9 +105,10 @@ mod tests {
     fn documents_carry_section_context_and_are_capped() {
         let mut source = hit("a");
         source.section = Some("Kapitel 4".into());
+        source.book_title = "Mathematik 6".into();
         source.text = "x".repeat(5000);
         let document = document(&source);
-        assert!(document.starts_with("Kapitel 4\n"));
+        assert!(document.starts_with("Kapitel 4\nMathematik 6\n"));
         assert_eq!(document.chars().count(), MAX_DOCUMENT_CHARS);
     }
 

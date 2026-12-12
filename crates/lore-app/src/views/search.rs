@@ -24,6 +24,7 @@ impl LoreApp {
                     )),
             )
             .show(ctx, |ui| {
+                widgets::content(ui, |ui| {
                 widgets::page_header(
                     ui,
                     "Search",
@@ -295,6 +296,7 @@ impl LoreApp {
                             }
                         },
                     );
+                });
                 });
             });
 
@@ -682,9 +684,10 @@ fn hit_context(
     )
     .id_salt("agent-context")
     .show(ui, |ui| {
-        if ui.button("Copy JSON").clicked() {
+        if widgets::secondary_button(ui, "Copy JSON").clicked() {
             *copy = Some(pretty.clone());
         }
+        ui.add_space(theme::SPACE_XS);
         ui.add(egui::Label::new(
             RichText::new(&pretty)
                 .monospace()

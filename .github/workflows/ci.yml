@@ -59,7 +59,7 @@ jobs:
           python-version: "3.11"
 
       - name: Sidecar syntax
-        run: python -m py_compile sidecar/lore_extract/main.py
+        run: python -m compileall -q sidecar/lore_extract
 
       - name: Sidecar tests
         run: python -m unittest discover -s sidecar/lore_extract -p "test_*.py"

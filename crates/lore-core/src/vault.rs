@@ -149,9 +149,39 @@ pub fn slugify(input: &str) -> String {
     let out = out.trim_matches('-').to_string();
     if out.is_empty() {
         "book".to_string()
+    } else if is_windows_reserved_name(&out) {
+        format!("{out}-book")
     } else {
         out
     }
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    matches!(
+        name,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }
 
 /// Read `figures.json`. A missing file is an empty list, not an error.
@@ -310,5 +340,13 @@ mod tests {
         assert_eq!(back[0].text, "Zusammenfassung");
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn slug_avoids_windows_reserved_device_names() {
+        assert_eq!(slugify("CON"), "con-book");
+        assert_eq!(slugify("aux"), "aux-book");
+        assert_eq!(slugify("LPT1"), "lpt1-book");
+        assert_eq!(slugify("com3"), "com3-book");
     }
 }

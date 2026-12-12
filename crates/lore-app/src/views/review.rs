@@ -52,9 +52,9 @@ impl LoreApp {
                 }
                 ReviewConfirmation::Suggestions(_) => { ui.label("Embedding-only candidates are excluded and require individual review."); }
             }
-            ui.horizontal(|ui| {
-                cancel |= widgets::secondary_button(ui, "Cancel").clicked();
+            widgets::modal_actions(ui, |ui| {
                 approve = widgets::primary_button(ui, "Confirm approval").clicked();
+                cancel |= widgets::secondary_button(ui, "Cancel").clicked();
             });
         });
         if approve {
@@ -203,13 +203,13 @@ impl LoreApp {
                             for proposal in &self.incomplete_proposals {
                                 ui.label(format!("{} · {}", proposal.task, proposal.target));
                                 ui.horizontal(|ui| {
-                                    if ui.button("Retry apply").clicked() {
+                                    if widgets::secondary_button(ui, "Retry apply").clicked() {
                                         action = Some(Action::RecoverProposal(
                                             proposal.clone(),
                                             true,
                                         ));
                                     }
-                                    if ui.button("Dismiss…").clicked() {
+                                    if widgets::ghost_button(ui, "Dismiss…").clicked() {
                                         action = Some(Action::RecoverProposal(
                                             proposal.clone(),
                                             false,

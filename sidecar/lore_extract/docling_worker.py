@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -160,6 +161,28 @@ def label_of(item) -> str:
     return str(getattr(label, "value", label))
 
 
+def _dehyphenate(text: str) -> str:
+    """Join soft line-break hyphenations while keeping hyphenated proper compounds intact."""
+    text = re.sub(r"([a-zäöüß])-\s*\n\s*([a-zäöüß])", r"\1\2", text)
+    return re.sub(r"([A-Za-zÄÖÜäöüß0-9])-\s*\n\s*([A-ZÄÖÜ])", r"\1-\2", text)
+
+
+def _heading_level(item, label: str, text: str, coords: list[float], page_height: float) -> int:
+    if label == "title":
+        return 1
+    explicit = int(getattr(item, "level", 1) or 1)
+    if explicit >= 2:
+        return min(explicit, 3)
+    stripped = text.strip()
+    words = stripped.split()
+    box_h = abs(coords[3] - coords[1]) if len(coords) == 4 else 0.0
+    rel_h = (box_h / page_height) if page_height > 0 else 0.0
+    is_glossary = stripped.endswith((":", "*:")) or stripped.startswith("▶")
+    if not is_glossary and len(words) <= 8 and rel_h >= 0.019:
+        return 1
+    return 2
+
+
 def text_of(item, document) -> str:
     label = label_of(item)
     if label == "table":
@@ -168,7 +191,7 @@ def text_of(item, document) -> str:
         except TypeError:
             # Older Docling releases take no document argument.
             return item.export_to_markdown().strip()
-    return str(getattr(item, "text", "") or "").strip()
+    return _dehyphenate(str(getattr(item, "text", "") or "").strip())
 
 
 def source_fields(item) -> dict:
@@ -186,6 +209,16 @@ def source_fields(item) -> dict:
 
 def build_converter(args):
     """Create a Docling converter with Lore's device, OCR and table choices."""
+    os.environ.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
+    try:
+        from docling_core.utils.settings import settings as docling_core_settings
+
+        docling_core_settings.max_image_decoded_size = max(
+            int(getattr(docling_core_settings, "max_image_decoded_size", 0)),
+            256 * 1024 * 1024,
+        )
+    except Exception:
+        pass
     from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import (
@@ -211,6 +244,7 @@ def build_converter(args):
             lang=[part for part in args.ocr_language.split("+") if part],
             tesseract_cmd=args.tesseract,
             path=args.tessdata,
+            force_full_page_ocr=bool(getattr(args, "force_ocr", False)),
         )
     elif args.ocr and args.ocr_engine in {"rapidocr", "rapidocr-torch"}:
         from docling.datamodel.pipeline_options import RapidOcrOptions
@@ -219,6 +253,7 @@ def build_converter(args):
         pipeline.ocr_options = RapidOcrOptions(
             backend=backend,
             lang=rapidocr_languages(args.ocr_language, backend),
+            force_full_page_ocr=bool(getattr(args, "force_ocr", False)),
             print_verbose=False,
         )
 
@@ -269,7 +304,11 @@ def normalize(document) -> list[dict]:
             coords = [0.0, 0.0, 0.0, 0.0]
 
         heading = label in HEADING_LABELS
-        level = int(getattr(item, "level", 1) or 1) if heading else 0
+        level = (
+            _heading_level(item, label, text, coords, float(page["height"]))
+            if heading
+            else 0
+        )
         page["blocks"].append(
             {
                 "text": text,
@@ -285,17 +324,17 @@ def normalize(document) -> list[dict]:
     return [pages[key] for key in sorted(pages)]
 
 
-def _shift_relative_pages(result, converted: list[dict], start: int) -> None:
+def _shift_relative_pages(result, converted: list[dict], start: int) -> int:
     """Shift Docling 1-based batch page numbers back to source PDF page numbers."""
     if not converted or start <= 1:
-        return
+        return 0
     raw_pages = getattr(result.document, "pages", None)
     if raw_pages:
         min_raw_page = min(int(page) for page in raw_pages)
     else:
         min_raw_page = min(page["page"] for page in converted)
     if min_raw_page >= start:
-        return
+        return 0
     delta = start - 1
     for page in converted:
         page["page"] += delta
@@ -303,6 +342,54 @@ def _shift_relative_pages(result, converted: list[dict], start: int) -> None:
             for provenance in block.get("source_provenance", []):
                 if "page_no" in provenance:
                     provenance["page_no"] += delta
+    return delta
+
+
+def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
+    """Collect figure bounding boxes and captions detected on PDF pages."""
+    raw_pictures = getattr(document, "pictures", None) or []
+    raw_pages = getattr(document, "pages", None) or {}
+    collected: list[dict] = []
+    for picture in raw_pictures:
+        prov = getattr(picture, "prov", None) or []
+        if not prov:
+            continue
+        first = prov[0]
+        raw_page_no = int(getattr(first, "page_no", 1) or 1)
+        page_info = raw_pages.get(raw_page_no)
+        page_height = float(page_info.size.height) if page_info is not None else 0.0
+        bbox = getattr(first, "bbox", None)
+        if bbox is None or page_height <= 0.0:
+            continue
+        try:
+            top_left = bbox.to_top_left_origin(page_height)
+            coords = [
+                round(float(top_left.l), 1),
+                round(float(top_left.t), 1),
+                round(float(top_left.r), 1),
+                round(float(top_left.b), 1),
+            ]
+        except Exception:  # noqa: BLE001
+            continue
+        page_no = raw_page_no + delta
+        caption = picture.caption_text(document) if hasattr(picture, "caption_text") else ""
+        fields = source_fields(picture)
+        if delta:
+            for provenance in fields.get("source_provenance", []):
+                if "page_no" in provenance:
+                    provenance["page_no"] += delta
+        collected.append(
+            {
+                "page": page_no,
+                "bbox": coords,
+                "caption": (caption or "").strip() or None,
+                **fields,
+                "caption_refs": [
+                    str(ref.cref) for ref in (getattr(picture, "captions", None) or [])
+                ],
+            }
+        )
+    return collected
 
 
 def convert(args) -> dict:
@@ -310,43 +397,49 @@ def convert(args) -> dict:
         return convert_material(args)
     converter = build_converter(args)
     pages: list[dict] = []
+    pictures: list[dict] = []
     first = 1 if args.first_page is None else args.first_page
     last = args.last_page
     batch = max(1, args.batch_pages)
 
-    if last is None:
-        options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
-        result = converter.convert(args.pdf, **options)
-        converted = normalize(result.document)
-        _shift_relative_pages(result, converted, first)
-        scope = f"docling-pages-{first}-end"
-        for page in converted:
-            for block in page["blocks"]:
-                block["source_scope"] = scope
-        pages.extend(converted)
-        done = len(converted)
-        print(f"lore-progress {done} {done}", file=sys.stderr, flush=True)
-    else:
-        for start in range(first, last + 1, batch):
-            stop = min(last, start + batch - 1)
-            result = converter.convert(args.pdf, page_range=(start, stop))
+    with heartbeat():
+        if last is None:
+            options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
+            result = converter.convert(args.pdf, **options)
             converted = normalize(result.document)
-
-            # Docling can report page numbers relative to the page range. Shift
-            # them back to the source PDF so citations match the scan.
-            _shift_relative_pages(result, converted, start)
+            delta = _shift_relative_pages(result, converted, first)
+            scope = f"docling-pages-{first}-end"
             for page in converted:
                 for block in page["blocks"]:
-                    block["source_scope"] = f"docling-pages-{start}-{stop}"
+                    block["source_scope"] = scope
             pages.extend(converted)
+            pictures.extend(_collect_pdf_pictures(result.document, delta))
+            done = len(converted)
+            print(f"lore-progress {done} {done}", file=sys.stderr, flush=True)
+        else:
+            for start in range(first, last + 1, batch):
+                stop = min(last, start + batch - 1)
+                result = converter.convert(args.pdf, page_range=(start, stop))
+                converted = normalize(result.document)
 
-            # stdout is the sidecar protocol; stderr carries progress and logs and
-            # keeps the Rust runner's stall watchdog fed.
-            print(f"lore-progress {stop} {last}", file=sys.stderr, flush=True)
+                # Docling can report page numbers relative to the page range. Shift
+                # them back to the source PDF so citations match the scan.
+                delta = _shift_relative_pages(result, converted, start)
+                for page in converted:
+                    for block in page["blocks"]:
+                        block["source_scope"] = f"docling-pages-{start}-{stop}"
+                pages.extend(converted)
+                pictures.extend(_collect_pdf_pictures(result.document, delta))
+
+                # stdout is the sidecar protocol; stderr carries progress and logs and
+                # keeps the Rust runner's stall watchdog fed.
+                print(f"lore-progress {stop} {last}", file=sys.stderr, flush=True)
 
     return {
         "tool": f"docling {docling_version()}",
         "pages": sorted(pages, key=lambda page: page["page"]),
+        "pictures": pictures,
+        "force_ocr": bool(getattr(args, "force_ocr", False)),
         "ocr_engine": getattr(args, "ocr_engine", "auto"),
         "ocr_device": getattr(args, "device", "auto"),
         "ocr_runtime": ocr_runtime(args),
@@ -400,8 +493,11 @@ def normalize_material(document, source_format: str) -> list[dict]:
             continue
         coords = [0.0,0.0,0.0,0.0]
         if prov and getattr(prov[0],"bbox",None) is not None:
-            box = prov[0].bbox.to_top_left_origin(page["height"])
-            coords = [float(box.l),float(box.t),float(box.r),float(box.b)]
+            try:
+                box = prov[0].bbox.to_top_left_origin(page["height"])
+                coords = [float(box.l),float(box.t),float(box.r),float(box.b)]
+            except Exception:  # noqa: BLE001 - keep the material usable without geometry
+                coords = [0.0,0.0,0.0,0.0]
         page["blocks"].append({"text":text,"bbox":coords,"label":label,"heading":heading,
             "level":max(1,min(int(getattr(item,"level",1) or 1),3)) if heading else 0,
             "table":label=="table",**source_fields(item)})
@@ -510,7 +606,11 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],i
                 raise ValueError("material exceeds the configured figure limit")
             image = picture.get_image(document)
             if image is None:
-                raise ValueError(f"Docling did not expose image data for {picture.self_ref}; original source is preserved")
+                print(
+                    f"skipped picture {picture.self_ref}: no raster image data",
+                    file=sys.stderr,
+                )
+                continue
             ref = str(picture.self_ref)
             number = next((page["page"] for page in pages if ref in page["source_refs"]),1)
             sequence = sum(figure["page"]==number for figure in figures)+1
@@ -568,7 +668,7 @@ def convert_material(args) -> dict:
         # Preserve Docling's complete structure/table cells/media provenance,
         # not only the simplified text blocks consumed by the current index.
         from docling_core.types.doc import ImageRefMode
-        result.document.save_as_json(args.material_out/"docling.json",image_mode=ImageRefMode.EMBEDDED)
+        result.document.save_as_json(args.material_out/"docling.json",image_mode=ImageRefMode.PLACEHOLDER)
     print(f"lore-progress {len(pages)} {len(pages)}",file=sys.stderr,flush=True)
     return {"tool":f"docling {docling_version()}","source_format":source_format,
         "location_kind":{"docx":"section","pptx":"slide","image":"image"}[source_format],
@@ -591,6 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ocr", action=argparse.BooleanOptionalAction, default=True
     )
+    parser.add_argument("--force-ocr", action="store_true", default=False)
     parser.add_argument(
         "--ocr-engine",
         default="auto",

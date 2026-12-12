@@ -71,9 +71,27 @@ fn paint_button(
         return response;
     }
 
-    let hovered = response.hovered();
-    let pressed = response.is_pointer_button_down_on();
-    let bg = if hovered || pressed { hover_fill } else { fill };
+    let enabled = response.enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let motion = if pressed {
+        1.0
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), hovered, 0.12)
+    };
+    let mut bg = theme::lerp_color(fill, hover_fill, motion);
+    let mut text_color = theme::lerp_color(fg, hover_fg, motion);
+    let mut stroke = stroke;
+    if !enabled {
+        bg = if bg == Color32::TRANSPARENT {
+            bg
+        } else {
+            bg.gamma_multiply(0.55)
+        };
+        text_color = text_color.gamma_multiply(0.5);
+        stroke.color = stroke.color.gamma_multiply(0.45);
+    }
     if bg != Color32::TRANSPARENT {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
@@ -87,7 +105,6 @@ fn paint_button(
         );
     }
 
-    let text_color = if hovered { hover_fg } else { fg };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, text_color);
@@ -106,7 +123,11 @@ fn paint_button(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
     });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// The one primary action on a screen.
@@ -241,7 +262,7 @@ pub fn page_header(
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::NONE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(theme::RADIUS_LG)
         .inner_margin(egui::Margin::same(theme::SPACE_LG as i8))
         .show(ui, |ui| {
@@ -250,14 +271,30 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
         .response
 }
 
+/// Consistent right-aligned modal footer with a hairline separator above.
+/// Callers supply actions in right-to-left order (primary/destructive first,
+/// `Cancel` second).
+pub fn modal_actions(ui: &mut Ui, add_right_to_left: impl FnOnce(&mut Ui)) {
+    ui.add_space(theme::SPACE_MD);
+    let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rule, 0, theme::BORDER);
+    ui.add_space(theme::SPACE_MD);
+    ui.with_layout(
+        egui::Layout::right_to_left(egui::Align::Center),
+        add_right_to_left,
+    );
+}
+
 pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(2), theme::PANEL_ELEVATED);
 
-    let clamped = fraction.clamp(0.0, 1.0);
-    if clamped > 0.0 {
+    let clamped =
+        ui.ctx()
+            .animate_value_with_time(response.id.with("bar"), fraction.clamp(0.0, 1.0), 0.16);
+    if clamped > 0.002 {
         let filled =
             egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * clamped, rect.height()));
         ui.painter()
@@ -307,23 +344,21 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
 
-    let bg = if selected {
-        theme::ACCENT_SOFT
-    } else if response.hovered() {
-        theme::PANEL
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    let hover_bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    if bg.a() > 0 {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
 
-    let color = if selected || response.hovered() {
-        theme::TEXT
-    } else {
-        theme::TEXT_MUTED
-    };
+    let color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t.max(select_t));
 
     let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
     paint_icon(ui.painter(), icon_center, icon, color);
@@ -362,23 +397,21 @@ pub fn nav_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
 
-    let bg = if selected {
-        theme::ACCENT_SOFT
-    } else if response.hovered() {
-        theme::PANEL
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    let hover_bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    if bg.a() > 0 {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
 
-    let color = if selected || response.hovered() {
-        theme::TEXT
-    } else {
-        theme::TEXT_MUTED
-    };
+    let color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t.max(select_t));
     paint_icon(ui.painter(), rect.center(), icon, color);
 
     if response.has_focus() {
@@ -406,40 +439,46 @@ pub fn nav_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
 /// Underline tabs. One row, no counts in bubbles, selected state is a rule.
 pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let font = FontId::proportional(theme::FONT_BODY);
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        font.clone(),
-        if selected {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        },
-    );
-    let size = Vec2::new(galley.size().x + 20.0, 34.0);
+    let probe = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT);
+    let size = Vec2::new(probe.size().x + 20.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
-    if response.hovered() && !selected {
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && !selected,
+        0.12,
+    );
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    if hover_t > 0.01 {
+        let bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::PANEL);
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
 
+    let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.7));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, text_color);
     ui.painter().galley(
         Pos2::new(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        if selected {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        },
+        text_color,
     );
 
-    if selected {
-        let underline = egui::Rect::from_min_size(
-            Pos2::new(rect.left() + 10.0, rect.bottom() - 2.0),
-            Vec2::new(rect.width() - 20.0, 2.0),
+    if select_t > 0.01 {
+        let max_w = rect.width() - 20.0;
+        let line_w = max_w * select_t;
+        let underline = egui::Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.bottom() - 1.0),
+            Vec2::new(line_w, 2.0),
         );
         ui.painter()
             .rect_filled(underline, CornerRadius::same(1), theme::ACCENT);
@@ -475,15 +514,25 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
         return response;
     }
 
-    let bg = if selected {
-        theme::ACCENT_SOFT
-    } else if response.hovered() {
-        theme::PANEL_ELEVATED
-    } else {
-        theme::PANEL
-    };
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
+    let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
 
     // Monogram tile stands in for a cover until covers exist.
     let cover = egui::Rect::from_min_size(

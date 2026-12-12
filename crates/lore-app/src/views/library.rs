@@ -30,6 +30,7 @@ impl LoreApp {
     fn library_home(&mut self, ui: &mut egui::Ui) {
         let mut add = false;
         let mut export = false;
+        let mut import_bundle = false;
 
         let stats = self.stats.clone();
         let category = library_category_label(self.library_subject.as_deref(), self.library_grade);
@@ -54,12 +55,15 @@ impl LoreApp {
             if widgets::secondary_button(ui, "Export").clicked() {
                 export = true;
             }
+            if widgets::ghost_button(ui, "Import bundle…").clicked() {
+                import_bundle = true;
+            }
         });
 
         ui.add_space(theme::SPACE_LG);
 
         if self.books.is_empty() {
-            self.empty_library(ui, &mut add);
+            self.empty_library(ui, &mut add, &mut import_bundle);
         } else {
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
@@ -83,10 +87,10 @@ impl LoreApp {
                 .unwrap_or_default();
         }
         if export {
-            self.export_open = true;
-            self.export_book = None;
-            self.export_subject = self.library_subject.clone();
-            self.export_grade = self.library_grade;
+            self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
+        }
+        if import_bundle {
+            self.pick_and_import_bundle();
         }
     }
 
@@ -272,15 +276,15 @@ impl LoreApp {
         }
     }
 
-    fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool) {
+    fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool, import_bundle: &mut bool) {
         ui.add_space(theme::SPACE_XXL);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Nothing in the library yet").size(theme::FONT_TITLE));
             ui.add_space(theme::SPACE_SM);
             ui.label(
                 RichText::new(
-                    "Drop PDF, Word, PowerPoint or image files here, or add one file. Lore extracts text, \
-                     figures and headings locally — nothing leaves the machine.",
+                    "Drop PDF, Word, PowerPoint or image files here, add materials, or import an existing Lore bundle. \
+                     Everything runs locally on your machine.",
                 )
                 .size(theme::FONT_SMALL)
                 .color(theme::TEXT_MUTED),
@@ -288,6 +292,10 @@ impl LoreApp {
             ui.add_space(theme::SPACE_LG);
             if widgets::primary_button(ui, "Add material").clicked() {
                 *add = true;
+            }
+            ui.add_space(theme::SPACE_SM);
+            if widgets::secondary_button(ui, "Import bundle…").clicked() {
+                *import_bundle = true;
             }
         });
     }

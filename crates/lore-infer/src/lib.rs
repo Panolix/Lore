@@ -3,4 +3,7 @@
 
 pub mod server;
 
-pub use server::{InferError, LlamaServer, Mode, Router, ServerOptions, default_llama_server};
+pub use server::{
+    InferError, JobGuard, LlamaServer, Mode, Router, ServerOptions, attach_job_object,
+    default_llama_server,
+};

@@ -103,6 +103,9 @@ def _environment(args) -> dict[str, str]:
     ).rstrip(os.pathsep)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    # High-resolution DSLR/phone textbook spreads expand past docling-core's
+    # 20 MiB default base64/PIL image budget when encoded as PNG.
+    env.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
     if getattr(args, "ocr_engine", "auto") == "tesseract":
         tessdata = getattr(args, "tessdata", None)
         if tessdata:
@@ -157,6 +160,8 @@ def collect(
             if args.figures: command.append("--include-figures")
         if not getattr(args, "ocr", True):
             command.append("--no-ocr")
+        elif getattr(args, "force_ocr", False):
+            command.append("--force-ocr")
         tesseract = getattr(args, "tesseract", None)
         if tesseract:
             command.extend(["--tesseract", str(tesseract)])
@@ -176,25 +181,35 @@ def collect(
         )
         tail: list[str] = []
         assert process.stderr is not None
-        for line in process.stderr:
-            line = line.rstrip("\r\n")
-            if not line:
-                continue
-            if line.startswith("lore-progress "):
-                _, done, total = line.split(maxsplit=2)
-                try:
-                    if on_progress is not None:
-                        on_progress(int(done), int(total))
-                except ValueError:
-                    pass
-                continue
-            tail.append(line)
-            if len(tail) > 40:
-                tail.pop(0)
-            if log is not None:
-                log(line)
+        try:
+            for line in process.stderr:
+                line = line.rstrip("\r\n")
+                if not line:
+                    continue
+                if line.startswith("lore-progress "):
+                    try:
+                        _, done, total = line.split(maxsplit=2)
+                        if on_progress is not None:
+                            on_progress(int(done), int(total))
+                    except ValueError:
+                        pass
+                    continue
+                tail.append(line)
+                if len(tail) > 40:
+                    tail.pop(0)
+                if log is not None:
+                    log(line)
 
-        code = process.wait()
+            code = process.wait()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
         if code != 0:
             detail = " | ".join(tail[-4:]) or f"exit code {code}"
             raise RuntimeError(f"Docling worker failed: {detail}")

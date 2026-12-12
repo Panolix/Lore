@@ -1,4 +1,4 @@
-use egui::{Align, Layout, RichText, ScrollArea};
+use egui::{RichText, ScrollArea};
 
 use crate::app::LoreApp;
 use crate::theme;
@@ -24,26 +24,18 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Health").size(theme::FONT_DISPLAY).strong());
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(
-                                "Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings.",
-                            )
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::page_header(
+                    ui,
+                    "Health",
+                    Some("Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings."),
+                    |ui| {
                         if widgets::secondary_button(ui, "Recheck").clicked() {
                             recheck = true;
                         }
-                    });
-                });
+                    },
+                );
 
-                ui.add_space(14.0);
+                ui.add_space(theme::SPACE_LG);
 
                 if let Some(error) = &self.health_error { ui.colored_label(theme::RED, format!("Health check failed: {error}")); return; }
                 if self.health_pending.is_some() { ui.spinner(); ui.label("Checking materials…"); return; }
@@ -62,7 +54,7 @@ impl LoreApp {
                     .show(ui, |ui| {
                         for report in &reports {
                             widgets::card(ui, |ui| {
-                                ui.set_width(ui.available_width().min(1100.0));
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(&report.title)

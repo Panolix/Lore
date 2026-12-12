@@ -163,6 +163,7 @@ impl LoreApp {
                 self.detail = None;
             }
             DetailAction::OpenFolder => crate::app::reveal(&self.vault.book_dir(&book.slug)),
+            DetailAction::Export => self.open_export_dialog(Some(book.slug.clone()), None, None),
             DetailAction::Delete => self.confirm_delete = Some(book.id),
             DetailAction::Reextract => self.reingest_book(&book),
             DetailAction::SuggestTags => self.suggest_tags(&book),
@@ -244,6 +245,10 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                     }
                     if ui.button("Open folder").clicked() {
                         *action = DetailAction::OpenFolder;
+                        ui.close();
+                    }
+                    if ui.button("Export bundle…").clicked() {
+                        *action = DetailAction::Export;
                         ui.close();
                     }
                     if ui
@@ -579,7 +584,7 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
         } else {
             "Write summaries"
         };
-        if ui.button(label).clicked() {
+        if widgets::secondary_button(ui, label).clicked() {
             detail.request_summaries = Some(has_summaries);
         }
         ui.label(
@@ -702,11 +707,12 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                         .desired_rows(4)
                         .desired_width(f32::INFINITY),
                 );
+                ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if widgets::primary_button(ui, "Save").clicked() {
                         detail.summary_save = Some(row.id.clone());
                     }
-                    if ui.button("Cancel").clicked() {
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
                         detail.summary_editing = None;
                     }
                 });
@@ -728,15 +734,18 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                             .color(theme::TEXT_SOFT),
                     );
                 }
+                ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
-                    if !row.reviewed && ui.button("Approve").clicked() {
+                    if !row.reviewed && widgets::primary_button(ui, "Approve").clicked() {
                         detail.summary_approve = Some(row.id.clone());
                     }
-                    if ui.button("Edit").clicked() {
+                    if widgets::secondary_button(ui, "Edit").clicked() {
                         detail.summary_editing = Some(row.id.clone());
                         detail.summary_draft = row.text.clone();
                     }
-                    if row.ai_draft.is_some() && ui.button("Restore AI draft").clicked() {
+                    if row.ai_draft.is_some()
+                        && widgets::ghost_button(ui, "Restore AI draft").clicked()
+                    {
                         detail.summary_restore = Some(row.id.clone());
                     }
                 });
@@ -755,7 +764,7 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                                         .size(theme::FONT_MICRO)
                                         .color(theme::TEXT_SOFT),
                                     );
-                                    if ui.button("Restore").clicked() {
+                                    if widgets::ghost_button(ui, "Restore").clicked() {
                                         detail.summary_restore_revision =
                                             Some((row.id.clone(), index));
                                     }
@@ -800,7 +809,7 @@ fn figures_tab(
         } else {
             "Regenerate descriptions"
         };
-        if ui.button(label).clicked() {
+        if widgets::secondary_button(ui, label).clicked() {
             detail.request_caption = Some(!any_missing);
         }
         ui.label(
@@ -1054,13 +1063,12 @@ fn metadata_modal(
                 });
             }
 
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
+            widgets::modal_actions(ui, |ui| {
                 if widgets::primary_button(ui, "Save").clicked() {
                     save = true;
+                }
+                if widgets::secondary_button(ui, "Cancel").clicked() {
+                    cancel = true;
                 }
             });
         });
@@ -1200,11 +1208,12 @@ fn figure_modal(
                                 .desired_rows(4)
                                 .desired_width(f32::INFINITY),
                         );
+                        ui.add_space(theme::SPACE_XS);
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() {
+                            if widgets::primary_button(ui, "Save").clicked() {
                                 save = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if widgets::secondary_button(ui, "Cancel").clicked() {
                                 cancel = true;
                             }
                         });
@@ -1225,14 +1234,17 @@ fn figure_modal(
                                     .color(theme::TEXT_SOFT),
                             );
                         }
+                        ui.add_space(theme::SPACE_XS);
                         ui.horizontal(|ui| {
-                            if !figure.reviewed && ui.button("Approve").clicked() {
+                            if !figure.reviewed && widgets::primary_button(ui, "Approve").clicked()
+                            {
                                 approve = true;
                             }
-                            if ui.button("Edit").clicked() {
+                            if widgets::secondary_button(ui, "Edit").clicked() {
                                 start_edit = true;
                             }
-                            if figure.ai_draft.is_some() && ui.button("Restore AI draft").clicked()
+                            if figure.ai_draft.is_some()
+                                && widgets::ghost_button(ui, "Restore AI draft").clicked()
                             {
                                 restore = true;
                             }
@@ -1255,7 +1267,7 @@ fn figure_modal(
                                             .size(theme::FONT_MICRO)
                                             .color(theme::TEXT_SOFT),
                                         );
-                                        if ui.button("Restore").clicked() {
+                                        if widgets::ghost_button(ui, "Restore").clicked() {
                                             restore_revision = Some(index);
                                         }
                                     });

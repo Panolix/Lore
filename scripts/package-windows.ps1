@@ -47,7 +47,6 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $stage "scripts") | Out-Null
     Copy-Item "scripts\fetch-llama.ps1","scripts\fetch-tessdata.ps1","scripts\install-docling.ps1" `
         (Join-Path $stage "scripts")
-    Copy-Item "scripts\package-windows.ps1" (Join-Path $stage "scripts")
 
     $run = @"
 Lore $Version - portable Windows build

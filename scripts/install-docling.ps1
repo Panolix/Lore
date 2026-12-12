@@ -33,27 +33,30 @@ if ([version]$version -lt [version]'3.11') {
 if (-not (Test-Path $Target)) {
     Write-Host "Creating $Target ..."
     & $python -m venv $Target
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create virtual environment at $Target" }
 }
 
 $venvPython = Join-Path $Target 'Scripts\python.exe'
 & $venvPython -m pip install --upgrade pip
-
-Write-Host 'Installing Docling (this downloads several hundred MB)...'
-& $venvPython -m pip install docling
+if ($LASTEXITCODE -ne 0) { throw 'Failed to upgrade pip.' }
 
 if ($Cuda) {
     $gpu = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if ($gpu) {
         Write-Host "Installing CUDA PyTorch from $TorchIndex ..."
-        & $venvPython -m pip install --force-reinstall `
-            torch torchvision `
-            --index-url $TorchIndex
+        & $venvPython -m pip install torch torchvision --index-url $TorchIndex
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to install CUDA PyTorch.' }
     } else {
         Write-Host 'No NVIDIA GPU found; Docling will run its layout models on the CPU.'
     }
 }
 
+Write-Host 'Installing Docling (this downloads several hundred MB)...'
+& $venvPython -m pip install docling
+if ($LASTEXITCODE -ne 0) { throw 'Failed to install Docling.' }
+
 $probe = & $venvPython -c "import docling, torch; print('docling', docling.__version__, 'torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+if ($LASTEXITCODE -ne 0) { throw 'Docling probe failed after installation.' }
 Write-Host ''
 Write-Host $probe
 Write-Host ''

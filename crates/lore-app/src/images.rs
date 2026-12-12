@@ -165,8 +165,10 @@ impl ImageCache {
             self.remove(&key);
         }
         if let Some(entry) = self.entries.get(&key) {
-            self.order.retain(|old| old != &key);
-            self.order.push_back(key.clone());
+            if self.order.back() != Some(&key) {
+                self.order.retain(|old| old != &key);
+                self.order.push_back(key.clone());
+            }
             return entry.texture.clone();
         }
         if !self.pending.contains_key(&key) {

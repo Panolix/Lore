@@ -74,9 +74,11 @@ def find_tesseract() -> str | None:
     if override:
         candidate = Path(override).expanduser()
         if candidate.is_file():
-            os.environ["PATH"] = (
-                f"{candidate.parent}{os.pathsep}" + os.environ.get("PATH", "")
-            )
+            parent = str(candidate.parent)
+            current_path = os.environ.get("PATH", "")
+            parts = current_path.split(os.pathsep) if current_path else []
+            if parent not in parts:
+                os.environ["PATH"] = f"{parent}{os.pathsep}{current_path}" if current_path else parent
             return str(candidate)
 
     found = shutil.which("tesseract")
@@ -109,9 +111,11 @@ def _find_tesseract_in_default_locations() -> str | None:
 
     for candidate in candidates:
         if candidate.is_file():
-            os.environ["PATH"] = (
-                f"{candidate.parent}{os.pathsep}" + os.environ.get("PATH", "")
-            )
+            parent = str(candidate.parent)
+            current_path = os.environ.get("PATH", "")
+            parts = current_path.split(os.pathsep) if current_path else []
+            if parent not in parts:
+                os.environ["PATH"] = f"{parent}{os.pathsep}{current_path}" if current_path else parent
             return str(candidate)
     return None
 
@@ -278,10 +282,33 @@ def section_label(cell: str) -> str:
     return re.sub(r"^(\d{1,2}\.\d{1,2})\s*", r"\1 ", cell.strip()).strip()
 
 
+def _looks_garbled_text(blocks: list[dict]) -> bool:
+    """Detect broken PDF text layers (replacement/control garbage or non-alnum noise)."""
+    joined = "".join(block.get("text", "") for block in blocks)
+    non_space = [ch for ch in joined if not ch.isspace()]
+    if len(non_space) < 40:
+        return False
+    broken = sum(
+        1
+        for ch in non_space
+        if ch == "\ufffd" or (ord(ch) < 32) or (0x7F <= ord(ch) <= 0x9F)
+    )
+    if broken / len(non_space) > 0.15:
+        return True
+    if len(non_space) >= 80:
+        alnum = sum(1 for ch in non_space if ch.isalnum())
+        if alnum / len(non_space) < 0.30:
+            return True
+    return False
+
+
 def needs_tesseract_fallback(
-    blocks: list[dict], threshold: int = 40, native_chars: int = 0
+    blocks: list[dict],
+    threshold: int = 40,
+    native_chars: int = 0,
+    used_full_page_ocr: bool = False,
 ) -> bool:
-    """True when an extractor returned (almost) no text for a page.
+    """True when an extractor returned (almost) no text or garbled encoding.
 
     Docling's layout model drops the three dense glossary columns on some
     pages. A page below the same 40-character threshold the health report uses
@@ -289,13 +316,21 @@ def needs_tesseract_fallback(
 
     It also occasionally drops text boxes from a page that has a usable PDF
     text layer. For non-table pages, compare against the native layer; a large
-    shortfall is retried with Tesseract. Tables are excluded because replacing
-    Docling's structured cells with OCR text would lose their structure.
+    shortfall is retried with Tesseract. When Docling already ran full-page
+    OCR (`used_full_page_ocr=True`), do not compare against a potentially noisy
+    pre-baked PDF OCR layer. Tables are excluded because replacing Docling's
+    structured cells with OCR text would lose their structure.
     """
     chars = sum(len(block.get("text", "")) for block in blocks)
     if chars < threshold:
         return True
-    if native_chars < 100 or any(block.get("table") for block in blocks):
+    if any(block.get("table") for block in blocks):
+        return False
+    if _looks_garbled_text(blocks):
+        return True
+    if used_full_page_ocr:
+        return False
+    if native_chars < 100:
         return False
     return chars < native_chars * 0.75
 
@@ -635,9 +670,17 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
             level = 2
         elif re.match(r"^gf\s+\d", lower) and len(words) <= 12:
             level = 2
-        elif re.match(r"^\d{1,2}\.\d{1,2}\s*[A-Z]", text) and 2 <= len(words) <= 10:
+        elif (
+            re.match(r"^\d{1,2}\.\d{1,2}\s*[A-ZÄÖÜ]", text)
+            and 2 <= len(words) <= 10
+            and not text.rstrip().endswith((".", "!", "?"))
+        ):
             level = 2
-        elif re.match(r"^\d{1,2}\s+[A-Z].{2,60}$", text) and 2 <= len(words) <= 8:
+        elif (
+            re.match(r"^\d{1,2}\s+[A-ZÄÖÜ].{2,60}$", text)
+            and 2 <= len(words) <= 8
+            and not text.rstrip().endswith((".", "!", "?"))
+        ):
             level = 2
         elif lower in OCR_HEADINGS:
             level = 2
@@ -742,7 +785,8 @@ def tesseract_ocr_blocks(
             return None, None
 
         return _ocr_blocks_from_rows(parse_tesseract_tsv(proc.stdout), dpi)
-    except Exception:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001
+        log(f"tesseract ocr failed: {error}")
         return None, None
     finally:
         path.unlink(missing_ok=True)
@@ -1197,6 +1241,195 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     )
 
 
+def _sample_page_indices(first_page: int, last_page: int, limit: int = 5) -> list[int]:
+    total = last_page - first_page + 1
+    if total <= limit:
+        return list(range(first_page, last_page + 1))
+    step = (total - 1) / max(1, limit - 1)
+    return sorted({first_page + round(i * step) for i in range(limit)})
+
+
+def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, bool]:
+    """Detect whether a PDF range consists of scanned page bitmaps and whether
+    the existing invisible OCR layer looks hidden/garbled."""
+    sample = _sample_page_indices(first_page, last_page)
+    scanned = 0
+    noisy_or_hidden = 0
+    for page_no in sample:
+        try:
+            page = doc[page_no - 1]
+            page_area = float(page.rect.width) * float(page.rect.height)
+            if page_area <= 0:
+                continue
+            full_image = False
+            for img in page.get_images(full=True):
+                try:
+                    rects = page.get_image_rects(int(img[0]))
+                except Exception:  # noqa: BLE001
+                    continue
+                for item in rects:
+                    rect = item[0] if isinstance(item, tuple) else item
+                    if (float(rect.width) * float(rect.height)) / page_area >= 0.75:
+                        full_image = True
+                        break
+                if full_image:
+                    break
+            if not full_image:
+                continue
+            scanned += 1
+            font_names = " ".join(str(f[3]).lower() for f in page.get_fonts() if len(f) > 3)
+            text = page.get_text("text") or ""
+            has_hidden_ocr = "occulta" in font_names or "glyphlessfont" in font_names
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+            if has_hidden_ocr or has_cjk or len(text.strip()) < 40:
+                noisy_or_hidden += 1
+        except Exception:  # noqa: BLE001
+            continue
+    is_scanned = scanned > 0 and scanned >= (len(sample) + 1) // 2
+    return is_scanned, noisy_or_hidden > 0
+
+
+def _render_docling_pdf_pictures(
+    doc, raw_pictures: list[dict], figure_dir: Path, args
+) -> list[dict]:
+    """Render crisp crops from the source PDF for pictures found by Docling."""
+    import fitz
+
+    records: list[dict] = []
+    seen_boxes: set[tuple[int, int, int, int, int]] = set()
+    by_page_count: dict[int, int] = {}
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    for item in raw_pictures:
+        if len(records) >= args.max_figures:
+            break
+        page_no = int(item.get("page") or 0)
+        if page_no < 1 or page_no > doc.page_count:
+            continue
+        bbox = item.get("bbox") or []
+        if len(bbox) != 4:
+            continue
+        page = doc[page_no - 1]
+        rect = fitz.Rect(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])) & page.rect
+        if rect.width < 36 or rect.height < 36:
+            continue
+        page_area = float(page.rect.width) * float(page.rect.height)
+        if page_area > 0 and (float(rect.width) * float(rect.height)) / page_area >= 0.85:
+            continue
+        key = (
+            page_no,
+            round(rect.x0),
+            round(rect.y0),
+            round(rect.x1),
+            round(rect.y1),
+        )
+        if key in seen_boxes:
+            continue
+        seen_boxes.add(key)
+
+        local = by_page_count.get(page_no, 0) + 1
+        by_page_count[page_no] = local
+        figure_id = f"p{page_no:04d}-f{local:02d}"
+        out_path = figure_dir / f"{figure_id}.png"
+        try:
+            pixmap = page.get_pixmap(clip=rect, dpi=args.figure_dpi, alpha=False)
+            if pixmap.width < 48 or pixmap.height < 48:
+                continue
+            pixmap.save(out_path)
+        except Exception as exc:  # noqa: BLE001
+            log(f"docling figure {figure_id} failed: {exc}")
+            continue
+
+        records.append(
+            {
+                "figure_id": figure_id,
+                "page": page_no,
+                "path": f"figures/{figure_id}.png",
+                "bbox": [
+                    round(float(rect.x0), 1),
+                    round(float(rect.y0), 1),
+                    round(float(rect.x1), 1),
+                    round(float(rect.y1), 1),
+                ],
+                "width": pixmap.width,
+                "height": pixmap.height,
+                "caption": item.get("caption"),
+                "ai_generated": False,
+                "reviewed": False,
+                "source_ref": item.get("source_ref"),
+                "source_provenance": item.get("source_provenance", []),
+                "caption_refs": item.get("caption_refs", []),
+            }
+        )
+    return records
+
+
+def _is_toc_like_page(blocks: list[dict]) -> bool:
+    joined = "\n".join(block.get("text", "") for block in blocks)
+    lower = joined.lower()
+    if (
+        "inhaltsverzeichnis" in lower
+        or "table of contents" in lower
+        or re.search(r"(?im)^(contents|inhalt|sommaire|índice)\s*$", lower)
+    ):
+        return True
+    if joined.count("....") >= 4 or joined.count("…") >= 8:
+        return True
+    return False
+
+
+def _is_ocr_noise_block(text: str) -> bool:
+    """Filter halftone photo/collage OCR hallucination blocks without dropping real formulas."""
+    stripped = text.strip()
+    if not stripped or len(stripped) >= 120 or "$" in stripped or "\\frac" in stripped:
+        return False
+    if re.search(r"([A-Za-z])\1{4,}", stripped):
+        return True
+    tokens = stripped.split()
+    alpha_words = [
+        tok for tok in tokens if sum(1 for ch in tok if ch.isalpha()) >= 3
+    ]
+    if not alpha_words:
+        return True
+    for tok in alpha_words:
+        clean = "".join(ch for ch in tok if ch.isalpha())
+        flips = sum(
+            1 for a, b in zip(clean, clean[1:]) if a.islower() and b.isupper()
+        )
+        if flips >= 3:
+            return True
+    stray_symbols = sum(1 for ch in stripped if ch in "\\|~^")
+    single_or_symbol = sum(
+        1 for tok in tokens if sum(1 for ch in tok if ch.isalpha()) <= 1
+    )
+    if stray_symbols >= 2 and single_or_symbol * 2 >= len(tokens):
+        return True
+    return False
+
+
+def _is_valid_docling_heading(text: str, is_toc: bool) -> bool:
+    """Keep real Docling headings while filtering OCR noise, quotes, URLs, and TOC rows."""
+    if is_toc:
+        return False
+    stripped = text.strip()
+    if len(stripped) < 3 or len(stripped) > 85:
+        return False
+    if not stripped[0].isalnum():
+        return False
+    if "\n" in stripped and len(stripped.splitlines()) > 2:
+        return False
+    letters = sum(1 for ch in stripped if ch.isalpha())
+    if letters < 3:
+        return False
+    if sum(1 for ch in stripped if ch in "\\|~^") >= 2:
+        return False
+    lower = stripped.lower()
+    if lower.startswith(("http://", "https://", "www.", "internettipp", "q1 ", "q2 ", "q3 ", "q4 ")):
+        return False
+    if stripped.endswith(".") and not re.match(r"^\d{1,2}\.\s", stripped):
+        return False
+    return True
+
+
 def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     """Collect pages with Docling, then reuse the normal writer.
 
@@ -1235,8 +1468,22 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
     version = docling_backend.version() or "unknown"
     tool = f"docling {version}"
+    is_scanned_pdf, has_hidden_or_noisy_ocr = _is_scanned_ocr_pdf(
+        doc, first_page, last_page
+    )
+    args.force_ocr = bool(
+        args.ocr
+        and is_scanned_pdf
+        and (
+            getattr(args, "ocr_engine", "auto") in {"rapidocr-torch", "rapidocr", "tesseract"}
+            or has_hidden_or_noisy_ocr
+        )
+    )
     emit(event="start", pages=pages_total, backend="docling", tool=tool)
-    log(f"docling extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}")
+    log(
+        f"docling extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}"
+        + (" (full-page OCR)" if args.force_ocr else "")
+    )
 
     payload = docling_backend.collect(
         args,
@@ -1249,6 +1496,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         log=log,
     )
     by_page = {int(page["page"]): page for page in payload.get("pages", [])}
+    docling_forced_ocr = bool(payload.get("force_ocr", False))
 
     pages: list[dict] = []
     rendered = 0
@@ -1281,15 +1529,17 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                         }
                     )
             else:
+                heading = bool(block.get("heading"))
+                level = int(block.get("level", 0) or 0) if heading else 0
                 blocks.append(
                     {
                         "text": block["text"],
                         "bbox": block["bbox"],
                         "size": 0.0,
                         "bold": False,
-                        "heading": False,
-                        "level": 0,
-                        "type": "paragraph",
+                        "heading": heading,
+                        "level": level,
+                        "type": "heading" if heading else "paragraph",
                         "source_ref": block.get("source_ref"),
                         "source_scope": block.get("source_scope"),
                         "source_provenance": block.get("source_provenance", []),
@@ -1308,7 +1558,11 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         if (
             args.ocr
             and tesseract is not None
-            and needs_tesseract_fallback(blocks, native_chars=native_chars)
+            and needs_tesseract_fallback(
+                blocks,
+                native_chars=native_chars,
+                used_full_page_ocr=docling_forced_ocr,
+            )
         ):
             docling_chars = sum(len(block["text"]) for block in blocks)
             ocr_dpi = recommended_ocr_dpi(page, args.ocr_dpi)
@@ -1320,6 +1574,12 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 args.ocr_psm,
                 tessdata,
             )
+            if ocr_blocks:
+                ocr_blocks = [
+                    block
+                    for block in ocr_blocks
+                    if not _is_ocr_noise_block(block.get("text", ""))
+                ]
             ocr_chars = sum(len(block.get("text", "")) for block in ocr_blocks or [])
             if ocr_blocks and (docling_chars < 40 or ocr_chars > docling_chars):
                 blocks = ocr_blocks
@@ -1339,12 +1599,26 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     ),
                 )
 
-        # Lore's keyword classifier decides headings for both extractors:
-        # Docling's own labels mark table labels and example sentences as
-        # headings. Table section labels are inserted afterwards.
-        for block, (heading, level) in zip(blocks, classify_ocr_blocks(blocks)):
-            block["heading"] = heading
-            block["level"] = level
+        # Preserve validated Docling headings (`section_header` / `title`), while
+        # letting explicit curriculum patterns (`Unit X`, `Grammar file`, `3.1 ...`)
+        # set canonical levels when present.
+        is_toc = _is_toc_like_page(blocks)
+        for block, (ocr_heading, ocr_level) in zip(blocks, classify_ocr_blocks(blocks)):
+            if ocr_heading:
+                block["heading"] = True
+                block["level"] = ocr_level
+                block["type"] = "heading"
+            elif block.get("heading") and block.get("type") != "table":
+                if _is_valid_docling_heading(block.get("text", ""), is_toc):
+                    block["level"] = int(block.get("level") or 2)
+                    block["type"] = "heading"
+                else:
+                    block["heading"] = False
+                    block["level"] = 0
+                    block["type"] = "paragraph"
+            else:
+                block["heading"] = False
+                block["level"] = 0
 
         expanded: list[dict] = []
         for block in blocks:
@@ -1371,9 +1645,12 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         printed_from_pdf = bool(printed_page)
         if not printed_page:
             printed_page = detect_printed_page(blocks, height)
+        if not printed_page:
+            raw_blocks, _ = page_blocks(page)
+            printed_page = detect_printed_page(raw_blocks, height)
 
         text_layer = len(page.get_text("text").strip()) >= 40
-        ocr_used = bool(args.ocr) and not text_layer
+        ocr_used = bool(args.ocr) and (docling_forced_ocr or not text_layer)
         if ocr_used:
             ocr_pages += 1
 
@@ -1410,6 +1687,14 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             ),
         )
 
+    figures_override = None
+    if args.figures and payload.get("pictures"):
+        rendered_figures = _render_docling_pdf_pictures(
+            doc, payload["pictures"], out / "figures", args
+        )
+        if rendered_figures:
+            figures_override = rendered_figures
+
     return _finalize(
         ExtractRun(
             args=args,
@@ -1443,6 +1728,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             ocr_language=ocr_language,
             ocr_language_available=ocr_language == args.ocr_language,
             ocr_tessdata=tessdata,
+            figures_override=figures_override,
         )
     )
 
@@ -1468,6 +1754,10 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
         for block in raw["blocks"]:
             pieces = table_blocks(block["text"]) if block.get("table") else [{"text":block["text"],"heading":None}]
             for piece_index, piece in enumerate(pieces):
+                if piece["heading"]:
+                    blocks.append({"text":piece["heading"],"bbox":block["bbox"],"size":0.0,"bold":True,
+                        "heading":True,"level":2,"type":"heading",
+                        "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[])})
                 blocks.append({"text":piece["text"],"bbox":block["bbox"],"size":0.0,"bold":False,
                     "heading":block["heading"],"level":block["level"],"type":"table" if block.get("table") else ("heading" if block["heading"] else "paragraph"),
                     "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[]),

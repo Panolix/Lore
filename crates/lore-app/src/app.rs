@@ -369,6 +369,7 @@ enum UiEvent {
     ExportDone {
         message: String,
         ok: bool,
+        dir: Option<PathBuf>,
     },
 }
 
@@ -425,6 +426,7 @@ pub(crate) enum DetailAction {
     None,
     Back,
     OpenFolder,
+    Export,
     Delete,
     Reextract,
     SuggestTags,
@@ -466,6 +468,8 @@ pub struct LoreApp {
     pub(crate) sidecar: Sidecar,
     pub(crate) sidecar_probe: Option<String>,
 
+    pub(crate) brand_icon: Option<egui::TextureHandle>,
+    pub(crate) recent_vaults: Vec<PathBuf>,
     pub(crate) books: Vec<Book>,
     pub(crate) stats: lore_core::Stats,
     pub(crate) search_embedding_count: usize,
@@ -523,6 +527,9 @@ pub struct LoreApp {
     pub(crate) merge_target: String,
     pub(crate) export_open: bool,
     pub(crate) export_dir: Option<PathBuf>,
+    pub(crate) export_name: String,
+    pub(crate) export_name_custom: bool,
+    pub(crate) last_export_dir: Option<PathBuf>,
     pub(crate) export_exclude_ai: bool,
     pub(crate) export_images: bool,
     pub(crate) export_embeddings: bool,
@@ -531,6 +538,7 @@ pub struct LoreApp {
     pub(crate) export_book: Option<String>,
     pub(crate) export_subject: Option<String>,
     pub(crate) export_grade: Option<u8>,
+    pub(crate) import_confirm: Option<(PathBuf, lore_core::Manifest, Vec<String>)>,
     pub(crate) upload_open: bool,
     pub(crate) upload_subject: String,
     pub(crate) upload_grade: String,
@@ -606,6 +614,8 @@ impl LoreApp {
 
         let sidecar = Sidecar::discover();
         let sidecar_probe = probe_summary(&sidecar);
+        let brand_icon = load_brand_texture(&cc.egui_ctx);
+        let recent_vaults = config.recent_vaults.clone();
 
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
@@ -620,6 +630,8 @@ impl LoreApp {
             fatal_error,
             sidecar,
             sidecar_probe,
+            brand_icon,
+            recent_vaults,
             books: Vec::new(),
             stats: lore_core::Stats::default(),
             search_embedding_count: 0,
@@ -671,6 +683,9 @@ impl LoreApp {
             merge_target: String::new(),
             export_open: false,
             export_dir: None,
+            export_name: String::new(),
+            export_name_custom: false,
+            last_export_dir: None,
             export_exclude_ai: false,
             export_images: true,
             export_embeddings: false,
@@ -679,6 +694,7 @@ impl LoreApp {
             export_book: None,
             export_subject: None,
             export_grade: None,
+            import_confirm: None,
             upload_open: false,
             upload_subject: String::new(),
             upload_grade: String::new(),
@@ -1253,7 +1269,10 @@ impl LoreApp {
                     self.set_toast(message, true);
                     reload = true;
                 }
-                UiEvent::ExportDone { message, ok } => {
+                UiEvent::ExportDone { message, ok, dir } => {
+                    if ok {
+                        self.last_export_dir = dir;
+                    }
                     self.set_toast(message, !ok);
                 }
             }
@@ -1574,8 +1593,8 @@ impl LoreApp {
                 ui.set_width(470.0);
                 ui.label(
                     RichText::new(
-                        "Choose the area first, then pick the PDF. The subject and grade become \
-                         the material's category; the language is detected from the text.",
+                        "Set the category first, then choose one or more files (PDF, DOCX, PPTX, or images). \
+                         Subject and grade organize the library; language is detected from the text.",
                     )
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
@@ -1671,10 +1690,29 @@ impl LoreApp {
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.upload_title)
-                                .hint_text("defaults to the file name")
+                                .hint_text("optional · defaults to file name")
                                 .desired_width(f32::INFINITY),
                         );
                         ui.end_row();
+
+                        let trimmed_title = self.upload_title.trim();
+                        if !trimmed_title.is_empty() {
+                            ui.label(
+                                RichText::new("Vault folder")
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_SOFT),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "books/{}",
+                                    lore_core::vault::slugify(trimmed_title)
+                                ))
+                                .monospace()
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_MUTED),
+                            );
+                            ui.end_row();
+                        }
 
                         ui.label(
                             RichText::new("Pages")
@@ -1709,23 +1747,12 @@ impl LoreApp {
                     }
                 });
 
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Choose file…")
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::ACCENT),
-                        )
-                        .clicked()
-                    {
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::primary_button(ui, "Choose file(s)…").clicked() {
                         choose = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
                     }
                 });
             });
@@ -1756,7 +1783,7 @@ impl LoreApp {
             self.upload_type.trim().to_lowercase()
         };
         let language = self.upload_language.trim().to_string();
-        let title = if self.upload_title.trim().is_empty() {
+        let base_title = if self.upload_title.trim().is_empty() {
             None
         } else {
             Some(self.upload_title.trim().to_string())
@@ -1769,25 +1796,32 @@ impl LoreApp {
             }
         };
 
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Add material")
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("Add material(s)")
             .add_filter("Teaching materials", lore_core::SOURCE_EXTENSIONS)
-            .pick_file()
+            .pick_files()
         else {
             return;
         };
+        if paths.is_empty() {
+            return;
+        }
 
         self.upload_open = false;
-        self.queue_ingest_with(
-            path,
-            subject,
-            grade,
-            material_type,
-            language,
-            title,
-            pages,
-            false,
-        );
+        let total = paths.len();
+        for (index, path) in paths.into_iter().enumerate() {
+            let item_title = numbered_batch_title(base_title.as_deref(), index, total);
+            self.queue_ingest_with(
+                path,
+                subject.clone(),
+                grade,
+                material_type.clone(),
+                language.clone(),
+                item_title,
+                pages,
+                false,
+            );
+        }
     }
 
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
@@ -1828,6 +1862,7 @@ impl LoreApp {
 
                     let mut config = AppConfig::load();
                     config.remember_vault(self.vault.root());
+                    self.recent_vaults = config.recent_vaults.clone();
                     let _ = config.save();
                 }
                 Err(error) => self.set_toast(error.to_string(), true),
@@ -1964,6 +1999,7 @@ impl LoreApp {
         };
         let mut open = true;
         let mut start = false;
+        let mut cancel = false;
         egui::Window::new("Find semantic curriculum tags")
             .open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1977,7 +2013,20 @@ impl LoreApp {
                 ui.label("Suggestions include model provenance, similarity and cited evidence. Review them in Review → All matches. Existing decisions are preserved.");
                 ui.add(egui::Slider::new(&mut draft.minimum_similarity, 0.0..=1.0).text("Similarity floor"));
                 ui.label("Default: retain the best-ranked candidates. Raise the floor only after checking your material; cosine is not a probability.");
-                if ui.add_enabled(draft.selected.is_some(), egui::Button::new("Generate candidates")).clicked() { start = true; }
+                widgets::modal_actions(ui, |ui| {
+                    if ui
+                        .add_enabled_ui(draft.selected.is_some(), |ui| {
+                            widgets::primary_button(ui, "Generate candidates")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        start = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
             });
         if start {
             if let Some(index) = draft.selected {
@@ -1987,7 +2036,7 @@ impl LoreApp {
                     draft.minimum_similarity,
                 );
             }
-        } else if open {
+        } else if open && !cancel {
             self.semantic_tag_draft = Some(draft);
         }
     }
@@ -2887,8 +2936,11 @@ impl LoreApp {
     // -------------------------------------------------------------- chrome
 
     fn sidebar(&mut self, ctx: &egui::Context) {
-        let width = if self.show_sidebar { 200.0 } else { 48.0 };
-        let margin = if self.show_sidebar { 8 } else { 6 };
+        let target_width = if self.show_sidebar { 200.0 } else { 48.0 };
+        let width =
+            ctx.animate_value_with_time(egui::Id::new("lore-sidebar-width"), target_width, 0.14);
+        let expanded = width > 135.0;
+        let margin = if expanded { 8 } else { 6 };
         egui::SidePanel::left("nav")
             .exact_width(width)
             .resizable(false)
@@ -2898,8 +2950,14 @@ impl LoreApp {
                     .inner_margin(egui::Margin::symmetric(margin, 12)),
             )
             .show(ctx, |ui| {
-                if self.show_sidebar {
+                if expanded {
                     ui.horizontal(|ui| {
+                        if let Some(icon) = &self.brand_icon {
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                                icon.id(),
+                                Vec2::splat(22.0),
+                            )));
+                        }
                         ui.label(
                             RichText::new("Lore")
                                 .size(theme::FONT_TITLE)
@@ -3002,12 +3060,20 @@ impl LoreApp {
                     });
                 } else {
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("L")
-                                .size(theme::FONT_TITLE)
-                                .strong()
-                                .color(theme::TEXT),
-                        );
+                        if let Some(icon) = &self.brand_icon {
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                                icon.id(),
+                                Vec2::splat(22.0),
+                            )));
+                            ui.add_space(theme::SPACE_XS);
+                        } else {
+                            ui.label(
+                                RichText::new("L")
+                                    .size(theme::FONT_TITLE)
+                                    .strong()
+                                    .color(theme::TEXT),
+                            );
+                        }
                         if widgets::icon_button(ui, "»")
                             .on_hover_text("Expand sidebar  Ctrl+B")
                             .clicked()
@@ -3133,6 +3199,72 @@ impl LoreApp {
             });
     }
 
+    pub(crate) fn open_export_dialog(
+        &mut self,
+        book: Option<String>,
+        subject: Option<String>,
+        grade: Option<u8>,
+    ) {
+        self.export_open = true;
+        self.export_book = book;
+        self.export_subject = subject;
+        self.export_grade = grade;
+        self.export_name_custom = false;
+        self.export_name = suggested_bundle_name(
+            self.export_book.as_deref(),
+            self.export_subject.as_deref(),
+            self.export_grade,
+            &today_iso_date(),
+        );
+        if self.export_dir.is_none() {
+            self.export_dir = self.vault.root().parent().map(Path::to_path_buf);
+        }
+    }
+
+    pub(crate) fn pick_and_import_bundle(&mut self) {
+        if self.vault_write_busy() {
+            self.set_toast("Wait for the current vault operation to finish", true);
+            return;
+        }
+        let Some(bundle_dir) = rfd::FileDialog::new()
+            .set_title("Choose an exported Lore bundle folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        match inspect_bundle_collisions(&bundle_dir, &self.vault) {
+            Ok((manifest, collisions)) if collisions.is_empty() => {
+                self.start_import_bundle(bundle_dir, false, manifest.books);
+            }
+            Ok((manifest, collisions)) => {
+                self.import_confirm = Some((bundle_dir, manifest, collisions));
+            }
+            Err(error) => self.set_toast(error, true),
+        }
+    }
+
+    fn start_import_bundle(&mut self, bundle_dir: PathBuf, force: bool, expected_books: usize) {
+        self.submit_vault(
+            format!("Importing bundle ({} material(s))…", expected_books),
+            move |vault, store, _ctx| {
+                let report = lore_core::import(&bundle_dir, vault, store, force)
+                    .map_err(|error| error.to_string())?;
+                Ok(VaultOutcome {
+                    changed: report.books,
+                    failed: 0,
+                    message: format!(
+                        "Imported {} material(s), {} unit(s)",
+                        report.books, report.units
+                    ),
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: true,
+                    search_dirty: true,
+                })
+            },
+        );
+    }
+
     pub(crate) fn export_dialog(&mut self, ctx: &egui::Context) {
         if !self.export_open {
             return;
@@ -3140,9 +3272,14 @@ impl LoreApp {
 
         let mut open = true;
         let mut choose = false;
+        let mut reveal_last = false;
         let mut run = false;
         let mut cancel = false;
-        let books: Vec<String> = self.books.iter().map(|book| book.slug.clone()).collect();
+        let books: Vec<(String, String)> = self
+            .books
+            .iter()
+            .map(|book| (book.slug.clone(), book.title.clone()))
+            .collect();
         let mut subjects: Vec<String> = self
             .books
             .iter()
@@ -3164,55 +3301,122 @@ impl LoreApp {
         grades.sort_unstable();
         grades.dedup();
 
+        let scope_before = (
+            self.export_book.clone(),
+            self.export_subject.clone(),
+            self.export_grade,
+        );
+
         egui::Window::new("Export bundle")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.set_width(520.0);
+                ui.set_width(540.0);
                 ui.label(
                     RichText::new(
-                        "A bundle is a portable folder: manifest, book.json, units with citations, tags and optional images, vectors and source PDFs. It works without MCP.",
+                        "Exports a portable folder (manifest, book.json, units with citations, tags, and optional images/vectors/sources). Works standalone or with AI agents.",
                     )
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(10.0);
+                ui.add_space(theme::SPACE_MD);
 
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Folder").size(theme::FONT_SMALL));
-                    let label = self
-                        .export_dir
-                        .as_ref()
-                        .map(|path| short_path(path))
-                        .unwrap_or_else(|| "Choose…".to_string());
-                    if widgets::secondary_button(ui, label).clicked() {
-                        choose = true;
-                    }
-                });
+                egui::Grid::new("export-grid")
+                    .num_columns(2)
+                    .spacing([theme::SPACE_MD, theme::SPACE_SM])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Save in")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            let label = self
+                                .export_dir
+                                .as_ref()
+                                .map(|path| short_path(path))
+                                .unwrap_or_else(|| "Choose folder…".to_string());
+                            if widgets::secondary_button(ui, label)
+                                .on_hover_text(
+                                    self.export_dir
+                                        .as_ref()
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_else(|| "Pick destination folder".to_string()),
+                                )
+                                .clicked()
+                            {
+                                choose = true;
+                            }
+                            if self.last_export_dir.is_some()
+                                && widgets::ghost_button(ui, "Open last").clicked()
+                            {
+                                reveal_last = true;
+                            }
+                        });
+                        ui.end_row();
 
-                ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Folder name")
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.export_name)
+                                    .hint_text("leave blank to export directly into chosen folder")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            self.export_name_custom = true;
+                        }
+                        ui.end_row();
+                    });
+
+                let preview_target = self
+                    .export_dir
+                    .as_deref()
+                    .map(|base| resolve_export_path(base, &self.export_name));
+                if let Some(target) = &preview_target {
+                    ui.add_space(theme::SPACE_XS);
+                    ui.label(
+                        RichText::new(format!("Output path: {}", target.display()))
+                            .monospace()
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
+
+                ui.add_space(theme::SPACE_SM);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Books").size(theme::FONT_SMALL));
+                    ui.label(RichText::new("Material").size(theme::FONT_SMALL));
+                    let selected_book_label = self
+                        .export_book
+                        .as_deref()
+                        .map(|slug| {
+                            books
+                                .iter()
+                                .find(|(s, _)| s == slug)
+                                .map(|(s, title)| format!("{title} ({s})"))
+                                .unwrap_or_else(|| slug.to_string())
+                        })
+                        .unwrap_or_else(|| "All materials".to_string());
                     egui::ComboBox::from_id_salt("export-book")
-                        .selected_text(
-                            self.export_book
-                                .as_deref()
-                                .unwrap_or("All books"),
-                        )
+                        .selected_text(widgets::truncate(&selected_book_label, 42))
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.export_book.is_none(), "All books")
+                                .selectable_label(self.export_book.is_none(), "All materials")
                                 .clicked()
                             {
                                 self.export_book = None;
                             }
-                            for slug in &books {
+                            for (slug, title) in &books {
                                 if ui
                                     .selectable_label(
                                         self.export_book.as_deref() == Some(slug),
-                                        slug,
+                                        format!("{title} ({slug})"),
                                     )
                                     .clicked()
                                 {
@@ -3224,7 +3428,7 @@ impl LoreApp {
                         });
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Category").size(theme::FONT_SMALL));
                     egui::ComboBox::from_id_salt("export-subject")
@@ -3272,7 +3476,10 @@ impl LoreApp {
                             }
                             for grade in &grades {
                                 if ui
-                                    .selectable_label(self.export_grade == Some(*grade), format!("Grade {grade}"))
+                                    .selectable_label(
+                                        self.export_grade == Some(*grade),
+                                        format!("Grade {grade}"),
+                                    )
                                     .clicked()
                                 {
                                     self.export_grade = Some(*grade);
@@ -3283,13 +3490,13 @@ impl LoreApp {
                 });
                 ui.label(
                     RichText::new(
-                        "A category exports only its materials. A selected book overrides the category.",
+                        "A category exports only its materials. A selected material overrides the category.",
                     )
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_SOFT),
                 );
 
-                ui.add_space(6.0);
+                ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Harness").size(theme::FONT_SMALL));
                     egui::ComboBox::from_id_salt("export-target")
@@ -3305,22 +3512,38 @@ impl LoreApp {
                         });
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(theme::SPACE_SM);
                 ui.checkbox(&mut self.export_exclude_ai, "Exclude AI captions and summaries");
                 ui.checkbox(&mut self.export_images, "Include page images and figure crops");
                 ui.checkbox(&mut self.export_embeddings, "Include stored vectors");
-                ui.checkbox(&mut self.export_source, "Include source PDFs");
+                ui.checkbox(&mut self.export_source, "Include original source files");
 
-                ui.add_space(10.0);
+                let folder_conflict = preview_target
+                    .as_ref()
+                    .is_some_and(|target| target.exists() && is_non_empty_dir(target));
                 if self.export_dir.is_none() {
+                    ui.add_space(theme::SPACE_XS);
                     ui.label(
-                        RichText::new("Choose an empty folder first.")
+                        RichText::new("Choose a destination folder first.")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::AMBER),
+                    );
+                } else if folder_conflict {
+                    ui.add_space(theme::SPACE_XS);
+                    ui.label(
+                        RichText::new("That folder already contains files — change the folder name to avoid overwriting.")
                             .size(theme::FONT_CAPTION)
                             .color(theme::AMBER),
                     );
                 }
-                ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, "Export").clicked() {
+
+                widgets::modal_actions(ui, |ui| {
+                    let ready = self.export_dir.is_some() && !folder_conflict;
+                    if ui
+                        .add_enabled_ui(ready, |ui| widgets::primary_button(ui, "Export"))
+                        .inner
+                        .clicked()
+                    {
                         run = true;
                     }
                     if widgets::secondary_button(ui, "Cancel").clicked() {
@@ -3329,29 +3552,56 @@ impl LoreApp {
                 });
             });
 
+        if !self.export_name_custom
+            && scope_before
+                != (
+                    self.export_book.clone(),
+                    self.export_subject.clone(),
+                    self.export_grade,
+                )
+        {
+            self.export_name = suggested_bundle_name(
+                self.export_book.as_deref(),
+                self.export_subject.as_deref(),
+                self.export_grade,
+                &today_iso_date(),
+            );
+        }
+
         if cancel {
             open = false;
         }
+        if reveal_last && let Some(dir) = &self.last_export_dir {
+            reveal(dir);
+        }
         if choose
             && let Some(folder) = rfd::FileDialog::new()
-                .set_title("Choose an empty folder for the bundle")
+                .set_title("Choose destination folder for the bundle")
                 .pick_folder()
         {
             self.export_dir = Some(folder);
         }
         if open && run {
-            if let Some(dir) = self.export_dir.clone() {
-                self.start_export(dir);
-                open = false;
+            if let Some(base) = self.export_dir.clone() {
+                let target = resolve_export_path(&base, &self.export_name);
+                if target.exists() && is_non_empty_dir(&target) {
+                    self.set_toast(
+                        "Export folder already exists and is not empty; pick a new folder name",
+                        true,
+                    );
+                } else {
+                    self.start_export(target);
+                    open = false;
+                }
             } else {
-                self.set_toast("Choose an export folder first", true);
+                self.set_toast("Choose a destination folder first", true);
             }
         }
         self.export_open = open;
     }
 
     fn start_export(&mut self, dir: PathBuf) {
-        let mut options = ExportOptions::new(dir);
+        let mut options = ExportOptions::new(dir.clone());
         options.book = self.export_book.clone();
         options.subject = self.export_subject.clone();
         options.grade = self.export_grade;
@@ -3373,24 +3623,95 @@ impl LoreApp {
                 lore_core::export(&vault, &store, &options)
                     .map_err(|error| lore_core::CoreError::msg(error.to_string()))
             });
-            let (message, ok) = match result {
-                Ok(report) => (
-                    format!(
-                        "Exported {} books, {} units to {}",
-                        report.books,
-                        report.units,
-                        report
-                            .manifest
-                            .parent()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_default()
-                    ),
-                    true,
-                ),
-                Err(error) => (format!("Export failed: {error}"), false),
+            let (message, ok, out_dir) = match result {
+                Ok(report) => {
+                    let parent = report.manifest.parent().map(Path::to_path_buf);
+                    let display = parent
+                        .as_deref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| dir.display().to_string());
+                    (
+                        format!(
+                            "Exported {} books, {} units to {}",
+                            report.books, report.units, display
+                        ),
+                        true,
+                        parent.or(Some(dir)),
+                    )
+                }
+                Err(error) => (format!("Export failed: {error}"), false, None),
             };
-            let _ = tx.send(UiEvent::ExportDone { message, ok });
+            let _ = tx.send(UiEvent::ExportDone {
+                message,
+                ok,
+                dir: out_dir,
+            });
         });
+    }
+
+    fn import_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some((bundle_dir, manifest, collisions)) = self.import_confirm.take() else {
+            return;
+        };
+
+        let mut open = true;
+        let mut overwrite = false;
+        let mut cancel = false;
+
+        egui::Window::new("Overwrite existing materials?")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(
+                    RichText::new(format!(
+                        "This bundle contains {} material(s), and {} already exist in the current vault:",
+                        manifest.books,
+                        collisions.len()
+                    ))
+                    .size(theme::FONT_BODY),
+                );
+                ui.add_space(theme::SPACE_XS);
+                for slug in collisions.iter().take(6) {
+                    ui.label(
+                        RichText::new(format!("• {slug}"))
+                            .monospace()
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+                if collisions.len() > 6 {
+                    ui.label(
+                        RichText::new(format!("… and {} more", collisions.len() - 6))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
+                ui.add_space(theme::SPACE_SM);
+                ui.label(
+                    RichText::new(
+                        "Continuing replaces those material folders from the bundle and rebuilds the search cache.",
+                    )
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::danger_button(ui, "Overwrite & import").clicked() {
+                        overwrite = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if overwrite {
+            self.start_import_bundle(bundle_dir, true, manifest.books);
+        } else if open && !cancel {
+            self.import_confirm = Some((bundle_dir, manifest, collisions));
+        }
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
@@ -3420,29 +3741,18 @@ impl LoreApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "This deletes the extracted files and the search index for this book. \
-                         The original PDF outside the vault is untouched.",
+                        "This deletes the extracted files and the search index for this material. \
+                         The original file outside the vault is untouched.",
                     )
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Remove")
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::RED),
-                        )
-                        .clicked()
-                    {
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::danger_button(ui, "Remove").clicked() {
                         confirmed = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
                     }
                 });
             });
@@ -3489,23 +3799,12 @@ impl LoreApp {
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Delete")
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::ON_ACCENT),
-                            )
-                            .fill(theme::RED),
-                        )
-                        .clicked()
-                    {
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::danger_button(ui, "Delete").clicked() {
                         confirmed = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
                     }
                 });
             });
@@ -3718,6 +4017,7 @@ impl eframe::App for LoreApp {
         }
         self.upload_dialog(ctx);
         self.export_dialog(ctx);
+        self.import_confirm_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
         self.semantic_tags_dialog(ctx);
@@ -3872,6 +4172,122 @@ pub(crate) fn short_path(path: &Path) -> String {
     parts.join("/")
 }
 
+fn load_brand_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../assets/lore.png");
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    Some(ctx.load_texture("lore-brand-icon", image, egui::TextureOptions::LINEAR))
+}
+
+fn today_iso_date() -> String {
+    lore_core::model::now().chars().take(10).collect()
+}
+
+pub(crate) fn sanitize_folder_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .map(|ch| match ch {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            ch if ch.is_control() => '-',
+            other => other,
+        })
+        .collect();
+    cleaned.trim().trim_matches('.').to_string()
+}
+
+pub(crate) fn suggested_bundle_name(
+    book: Option<&str>,
+    subject: Option<&str>,
+    grade: Option<u8>,
+    date: &str,
+) -> String {
+    let scope = if let Some(slug) = book.filter(|s| !s.trim().is_empty()) {
+        lore_core::vault::slugify(slug)
+    } else if let Some(subject) = subject.filter(|s| !s.trim().is_empty()) {
+        let base = lore_core::vault::slugify(subject);
+        match grade {
+            Some(g) => format!("{base}-grade-{g}"),
+            None => base,
+        }
+    } else {
+        "vault".to_string()
+    };
+    if date.trim().is_empty() {
+        format!("lore-bundle-{scope}")
+    } else {
+        format!("lore-bundle-{scope}-{date}")
+    }
+}
+
+pub(crate) fn resolve_export_path(base: &Path, folder_name: &str) -> PathBuf {
+    let clean = sanitize_folder_name(folder_name);
+    if clean.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(clean)
+    }
+}
+
+fn is_non_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+pub(crate) fn numbered_batch_title(
+    base: Option<&str>,
+    index: usize,
+    total: usize,
+) -> Option<String> {
+    let trimmed = base.map(str::trim).filter(|s| !s.is_empty())?;
+    if total > 1 {
+        Some(format!("{trimmed} ({})", index + 1))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn inspect_bundle_collisions(
+    bundle_dir: &Path,
+    vault: &Vault,
+) -> std::result::Result<(lore_core::Manifest, Vec<String>), String> {
+    let manifest_path = bundle_dir.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest_path).map_err(|error| {
+        format!(
+            "Not a Lore bundle (missing manifest.json in {}): {error}",
+            bundle_dir.display()
+        )
+    })?;
+    let manifest: lore_core::Manifest = serde_json::from_str(&text)
+        .map_err(|error| format!("Invalid bundle manifest.json: {error}"))?;
+    if !(1..=lore_core::BUNDLE_SCHEMA_VERSION).contains(&manifest.schema_version)
+        || manifest.bundle_type != "lore-vault-bundle"
+    {
+        return Err(format!(
+            "Unsupported bundle schema/type: v{} ({})",
+            manifest.schema_version, manifest.bundle_type
+        ));
+    }
+    let books_dir = bundle_dir.join("books");
+    let mut collisions = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(books_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let slug = entry.file_name().to_string_lossy().to_string();
+                if !slug.is_empty() && vault.book_dir(&slug).exists() {
+                    collisions.push(slug);
+                }
+            }
+        }
+    }
+    collisions.sort();
+    Ok((manifest, collisions))
+}
+
 pub(crate) fn reveal(path: &Path) {
     #[cfg(target_os = "windows")]
     {
@@ -3962,5 +4378,38 @@ mod search_tests {
         assert_eq!(state.selected, None);
         assert_eq!(state.elapsed_ms, 0.0);
         assert!(state.submitted.is_none());
+    }
+
+    #[test]
+    fn suggested_bundle_naming_and_batch_titles_follow_scope() {
+        assert_eq!(
+            suggested_bundle_name(None, None, None, "2026-12-12"),
+            "lore-bundle-vault-2026-12-12"
+        );
+        assert_eq!(
+            suggested_bundle_name(None, Some("History"), Some(9), "2026-12-12"),
+            "lore-bundle-history-grade-9-2026-12-12"
+        );
+        assert_eq!(
+            suggested_bundle_name(Some("entdecken-9"), Some("History"), Some(9), "2026-12-12"),
+            "lore-bundle-entdecken-9-2026-12-12"
+        );
+        assert_eq!(
+            resolve_export_path(Path::new("C:\\Exports"), "my:bundle/v1 "),
+            PathBuf::from("C:\\Exports").join("my-bundle-v1")
+        );
+        assert_eq!(
+            resolve_export_path(Path::new("C:\\Exports"), "  "),
+            PathBuf::from("C:\\Exports")
+        );
+        assert_eq!(
+            numbered_batch_title(Some("Worksheet"), 0, 1).as_deref(),
+            Some("Worksheet")
+        );
+        assert_eq!(
+            numbered_batch_title(Some("Spread"), 1, 3).as_deref(),
+            Some("Spread (2)")
+        );
+        assert_eq!(numbered_batch_title(None, 0, 3), None);
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -262,6 +263,7 @@ impl Sidecar {
         command.creation_flags(CREATE_NO_WINDOW);
 
         let mut child = command.spawn()?;
+        let job = lore_infer::attach_job_object(&child);
         let stdout = child
             .stdout
             .take()
@@ -271,15 +273,11 @@ impl Sidecar {
             .take()
             .ok_or_else(|| SidecarError::Msg("no stderr".to_string()))?;
 
-        let tail = Arc::new(Mutex::new(String::new()));
+        let tail = Arc::new(Mutex::new(StderrRing::default()));
         let tail_writer = Arc::clone(&tail);
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let mut buffer = tail_writer.lock().unwrap();
-                if buffer.len() < 16_000 {
-                    buffer.push_str(&line);
-                    buffer.push('\n');
-                }
+                tail_writer.lock().unwrap().push(line);
             }
         });
 
@@ -300,6 +298,7 @@ impl Sidecar {
             stderr_tail: tail,
             finished: false,
             timed_out: false,
+            _job: job,
         })
     }
 
@@ -310,12 +309,45 @@ impl Sidecar {
     }
 }
 
+#[derive(Default)]
+struct StderrRing {
+    lines: VecDeque<String>,
+    bytes: usize,
+}
+
+impl StderrRing {
+    const MAX_BYTES: usize = 16_384;
+    const MAX_LINES: usize = 200;
+
+    fn push(&mut self, line: String) {
+        self.bytes += line.len() + 1;
+        self.lines.push_back(line);
+        while self.lines.len() > Self::MAX_LINES
+            || (self.bytes > Self::MAX_BYTES && self.lines.len() > 1)
+        {
+            if let Some(dropped) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(dropped.len() + 1);
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::with_capacity(self.bytes);
+        for line in &self.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
 pub struct ExtractProcess {
     child: Child,
     rx: Receiver<String>,
-    stderr_tail: Arc<Mutex<String>>,
+    stderr_tail: Arc<Mutex<StderrRing>>,
     finished: bool,
     timed_out: bool,
+    _job: Option<lore_infer::JobGuard>,
 }
 
 impl ExtractProcess {
@@ -349,7 +381,7 @@ impl ExtractProcess {
     }
 
     pub fn stderr_tail(&self) -> String {
-        self.stderr_tail.lock().unwrap().clone()
+        self.stderr_tail.lock().unwrap().text()
     }
 
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
@@ -448,4 +480,21 @@ fn responds(program: &Path, args: &[String]) -> bool {
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StderrRing;
+
+    #[test]
+    fn stderr_ring_keeps_tail_when_exceeding_cap() {
+        let mut ring = StderrRing::default();
+        for index in 0..300 {
+            ring.push(format!("line {index:03} {}", "x".repeat(80)));
+        }
+        let text = ring.text();
+        assert!(!text.contains("line 000"));
+        assert!(text.contains("line 299"));
+        assert!(text.len() <= StderrRing::MAX_BYTES);
+    }
 }
