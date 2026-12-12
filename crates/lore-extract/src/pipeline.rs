@@ -213,15 +213,11 @@ pub fn ingest(
         }
     }
 
-    let title = existing
-        .as_ref()
-        .map(|book| book.title.clone())
-        .or_else(|| {
-            request
-                .title
-                .clone()
-                .filter(|title| !title.trim().is_empty())
-        })
+    let title = request
+        .title
+        .clone()
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| existing.as_ref().map(|book| book.title.clone()))
         .unwrap_or_else(|| prettify_stem(&request.source));
 
     let slug = existing
