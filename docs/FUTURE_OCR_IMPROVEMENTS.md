@@ -19,58 +19,73 @@ PowerPoint decks (`.pptx`), and Word documents (`.docx`).
 - German (`du`/`ihr`) and English imperative exercise splitting, `Review Questions`
   classification, and separating `Overview` / `Übersicht` sections from `table` chunks
 - Graceful skipping of vector/DrawingML shapes without raster pixels in
-  `save_material_media` for `.pptx` and `.docx` imports
+  `save_material_media` for `.pptx` and `.docx` imports (while keeping existing
+  headless LibreOffice slide rendering in `_render_pptx_with_libreoffice`)
 
-## Planned follow-up items
+---
 
-### 1. Wire `ocr_model` (`paddleocr-vl-1.6-q8` / VLM fallback) into extraction
+## Prioritized roadmap for next cycle
+
+### Priority 1 — Stage 2 cropped-region VLM OCR fallback (`lore-infer` + `lore-extract`)
 
 - **Current state:** [`config.ocr_model`](../crates/lore-core/src/config.rs)
-  (`paddleocr-vl-1.6-q8`) is registered in [`models.rs`](../crates/lore-core/src/models.rs)
-  and recommended by `lore init`, but PDF/image extraction currently only runs
-  Docling (`rapidocr`, `rapidocr-torch`, or `tesseract`) or PyMuPDF + Tesseract.
-- **Next step:**
-  1. Add an optional VLM OCR pass in `lore-extract` / `lore-infer` (using the
-     configured `ocr_model` or `helper` vision model via `llama-server`).
-  2. Trigger it selectively on dense/collage pages or blocks flagged as
-     low-confidence / interleaved rather than slowing down clean prose pages.
-  3. Benchmark latency vs. accuracy on double-column textbook spreads before changing defaults.
+  (`paddleocr-vl-1.6-q8`, currently pinned in [`models.json`](../crates/lore-core/assets/models.json)
+  to `minimalifestyle/paddleocr-vl-1.6-q8-gguf` + `mmproj`) is registered in the
+  catalog and recommended by `lore init`, while `llama-server` lifecycle, API key
+  handling, and GPU offload live in Rust (`lore-infer`). PDF/image extraction still
+  only runs Docling (`rapidocr`, `rapidocr-torch`, `tesseract`) or PyMuPDF + Tesseract.
+- **Recommended design (2-stage cropped regions, not full-page prompts):**
+  1. Keep Docling CUDA (`rapidocr-torch`) as fast Stage 1 layout + baseline OCR
+     (`~2.5s/page`).
+  2. Add a post-extraction Rust pass in `lore-extract` calling `lore-infer`'s
+     `llama-server` **only on flagged blocks/regions** cropped at ~300 DPI from
+     the source page image (e.g., low OCR confidence, overlapping margin/callout
+     bounding boxes, horizontal line-jump anomalies, or suspicious fused tokens).
+  3. Match element prompts explicitly to the model/template being tested (e.g.,
+     PaddleOCR-VL GGUF element prompts such as `OCR:`, `Table Recognition:`,
+     `Formula Recognition:` at `--temp 0`, verifying `llama.cpp` Unicode smart-quote
+     handling).
+  4. **Head-to-head bakeoff before choosing defaults:** Benchmark
+     `paddleocr-vl-1.6-q8` (0.9B, 100+ languages), the already-installed
+     `qwen3vl-8b-instruct-q4`, and optionally `MiniCPM-OCR 1.0` (1.3B, official GGUF
+     + 4x `mmproj` + optional DSpark draft) specifically on **German + English
+     dual-column textbook spreads** — verify MiniCPM-OCR's German umlaut/ß
+     accuracy carefully since its primary headline focus is Chinese/English.
 
-### 2. Region-level re-OCR / word-box line sorting for interleaved inset boxes
+### Priority 2 — `XY-Cut++` reading order + complex `.pptx` / `.docx` structure
 
-- **Observed issue:** On dense textbook spreads with narrow margin glossary boxes
-  or inset callouts alongside body columns, RapidOCR's region recognizer can merge
-  adjacent lines horizontally (e.g. interleaving phrases from two wrapped lines
-  into one block).
-- **Next step:**
-  1. When a Docling text block overlaps horizontally with a nearby margin/glossary
-     box or shows implausible horizontal line jumps, split using word-level boxes
-     or crop the bounding box and re-OCR that region independently at higher DPI.
-  2. Emit margin glossary definitions (`*:` callouts) as separate blocks tied to the
-     closest matching term rather than splicing mid-sentence.
+- **Reading order across margin callouts (`XY-Cut++`, `arXiv:2504.10258`):**
+  1. Pre-mask spanning titles, figures, tables, and narrow sidebar/glossary boxes
+     (`*:`) before recursively splitting body columns, then reinsert them at their
+     logical Y-position or as distinct sidebar blocks instead of interleaving into
+     bullet lists.
+  2. Note that reading-order sorting fixes **inter-block interleaving**, whereas
+     **intra-block horizontal line fusion** (two wrapped lines merged inside one
+     Docling block) requires Priority 1's 300 DPI region crop + VLM re-OCR.
+- **PowerPoint speaker notes & slide titles:**
+  1. Parse `<p:notesSlide>` XML (`ppt/notesSlides/notesSlide*.xml`) directly from
+     `.pptx` zip archives, stripping slide-number and `"Click to add notes"`
+     placeholder boilerplate so presenter notes are preserved cleanly. Decide
+     explicitly whether speaker notes become a slide subsection (`kind = "explanation"`
+     / labeled provenance) or a new `kind` wired through CLI/GUI/MCP filters.
+  2. Add a fallback title selector for slides lacking a formal title placeholder:
+     pick the largest top-third non-logo text box when short enough to be a title.
+  3. Keep headless LibreOffice PDF slide rendering (`_render_pptx_with_libreoffice`)
+     for visual SmartArt/chart slides, and optionally discover/crop chart regions
+     into `figures/` for VLM captioning alongside a real-world `.pptx`/`.docx`
+     evaluation corpus (kept outside Git for publisher data).
 
-### 3. Context-aware OCR post-correction without breaking code/STEM tokens
+### Priority 3 — Scoped prose OCR post-correction (no destructive regexes)
 
-- **Observed issue:** RapidOCR occasionally drops spaces before capitalized nouns
-  (`DerVietnamkrieg`, `Gründung derNATO`) or drops opening `„` quotes on scanned
-  prose (`Hamsterfahrten"`).
-- **Next step:**
-  1. Keep naive `aA → a A` regex splitting **disabled** so CamelCase identifiers
-     in technical/STEM materials (`JavaScript`, `PowerPoint`, `PyTorch`, `onClick`)
-     are never corrupted.
-  2. Optionally add a dictionary- or helper-model-assisted pass scoped strictly to
-     running prose paragraphs (skipping code spans, formulas, URLs, and table cells),
-     plus balanced German/English quotation restoration only when pixel/context
-     evidence supports it.
-
-### 4. Real-world complex Office (`.pptx` / `.docx`) evaluation corpus
-
-- **Observed scope:** End-to-end verification in `v1.2.0` covered clean
-  multi-slide `.pptx` and multi-section `.docx` fixtures; heavy real-world decks
-  with grouped SmartArt diagrams, embedded vector charts, speaker notes, and
-  multicolumn handouts still need systematic validation.
-- **Next step:**
-  1. Build a small synthetic + real anonymized `.pptx`/`.docx` evaluation set under
-     `eval` rules (keeping private material outside Git).
-  2. Verify speaker notes handling, slide-title fallback when slides lack formal
-     title placeholders, and chart/SmartArt rendering under LibreOffice/Docling.
+- **Keep disabled:** Naive `aA → a A` CamelCase splitting (breaks CS/STEM terms
+  like `JavaScript`, `PowerPoint`, `PyTorch`, `onClick`) and greedy odd-count
+  quote restoration (fails when two closing quotes occur in the same string, e.g.
+  `Trümmerfrauen" und Hamsterfahrten"`, and risks guessing wrong word boundaries).
+- **Safe optional prose cleanup before Stage 2 VLM fallback:**
+  1. Apply a closed-class German/English function-word prefix splitter
+     (`der`/`die`/`das`/`dem`/`den`/`des`/`im`/`am`/`zum`/`zur`/`vom`/`the`/`and`/`of`/`in`
+     + capitalized noun or ALL-CAPS acronym such as `DerVietnamkrieg`, `derNATO`,
+     leaving noun+noun merges like `BegriffEiserner` to Stage 2 VLM re-OCR).
+  2. Scope strictly to `ocr_used` body prose — never run it on born-digital PDFs,
+     `.pptx`/`.docx`, tables, URLs, formulas (`$...$`), code spans, or STEM allowlist
+     tokens (including mixed brands like `InDesign`).
