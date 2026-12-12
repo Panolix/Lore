@@ -444,6 +444,17 @@ pub fn ingest(
                 Err(error) => format!("could not wait for sidecar: {error}; {}", stderr.trim()),
             }
         };
+        let reason = if stderr.contains("RapidOCR returned")
+            || stderr.contains("text detection result is empty")
+        {
+            format!(
+                "{reason}\nDocling/RapidOCR returned no pages. In Settings → Extraction, set \
+                 Docling OCR to “RapidOCR (CUDA Torch)” or “Tesseract”, then retry. \
+                 You can also choose PyMuPDF + Tesseract as the extractor."
+            )
+        } else {
+            reason
+        };
         return fail(
             store,
             book_id,

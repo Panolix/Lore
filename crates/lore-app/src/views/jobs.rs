@@ -95,28 +95,26 @@ impl LoreApp {
                                     widgets::progress_bar(ui, job.progress, color);
                                     ui.add_space(theme::SPACE_SM);
 
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(&job.message)
+                                    if job.total > 0 {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}/{} pages",
+                                                    job.page, job.total
+                                                ))
+                                                .size(theme::FONT_CAPTION)
+                                                .color(theme::TEXT_SOFT),
+                                            );
+                                        });
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(clean_ansi(&job.message))
                                                 .size(theme::FONT_CAPTION)
                                                 .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if job.total > 0 {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{}/{} pages",
-                                                            job.page, job.total
-                                                        ))
-                                                        .size(theme::FONT_CAPTION)
-                                                        .color(theme::TEXT_SOFT),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    });
+                                        )
+                                        .wrap(),
+                                    );
                                 });
                                 ui.add_space(theme::SPACE_MD);
                             }
@@ -124,4 +122,24 @@ impl LoreApp {
                 });
             });
     }
+}
+
+fn clean_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
