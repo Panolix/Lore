@@ -1088,114 +1088,12 @@ fn auto_tags(subject: &str, grades: &[u8], material_type: &str, chunks: &[Chunk]
         push_tag(&mut tags, material_type.to_string());
     }
 
-    // A real chapter heading repeats across its chunks. One-off OCR lines are
-    // usually page furniture, figure labels or recognition noise; counting
-    // them stops those from becoming tags.
-    let mut chapter_counts: HashMap<String, usize> = HashMap::new();
-    for chunk in chunks {
-        if let Some(chapter) = chunk.chapter.as_deref() {
-            *chapter_counts
-                .entry(chapter.trim().to_lowercase())
-                .or_default() += 1;
-        }
-    }
-
-    let generic = [
-        "introduction",
-        "einleitung",
-        "vorwort",
-        "contents",
-        "inhaltsverzeichnis",
-        "overview",
-        "übungen",
-        "loesungen",
-        "lösungen",
-    ];
-    for chunk in chunks {
-        if tags.len() >= 8 {
-            break;
-        }
-        let Some(chapter) = chunk.chapter.as_deref() else {
-            continue;
-        };
-        let chapter = chapter.trim();
-        let lower = chapter.to_lowercase();
-        if chapter_counts.get(&lower).copied().unwrap_or(0) < 2
-            || !plausible_heading(chapter)
-            || generic.iter().any(|word| lower.contains(word))
-            || (lower.starts_with("unit ") && lower.split_whitespace().count() <= 3)
-            || (lower.starts_with("part ") && lower.split_whitespace().count() <= 3)
-        {
-            continue;
-        }
-        push_tag(&mut tags, chapter.to_string());
-    }
-
-    tags.truncate(8);
+    // Chapter headings are available in the Catalog and search results. They
+    // are deliberately not copied into tags: a book has many chapters, and a
+    // partial list is more misleading than no chapter tags at all.
+    let _ = chunks;
+    tags.truncate(4);
     tags
-}
-
-/// OCR often produces lines that look like headings but are noise. Keep only
-/// short, mostly alphanumeric lines with a normal vowel ratio and no stray
-/// punctuation or one-letter token soup.
-fn plausible_heading(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    let length = chars.len();
-    if !(3..=48).contains(&length) {
-        return false;
-    }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.is_empty() || words.len() > 8 {
-        return false;
-    }
-    if text.contains(" - ")
-        || text
-            .chars()
-            .any(|ch| matches!(ch, '\'' | '"' | '`' | '´' | '’' | '‘'))
-    {
-        return false;
-    }
-    if words
-        .iter()
-        .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() <= 1)
-        .count()
-        > 1
-    {
-        return false;
-    }
-    let average_letters = words
-        .iter()
-        .map(|word| word.chars().filter(|ch| ch.is_alphabetic()).count())
-        .sum::<usize>() as f32
-        / words.len() as f32;
-    if average_letters < 3.0 {
-        return false;
-    }
-    for word in &words {
-        let letters = word.chars().filter(|ch| ch.is_alphabetic()).count();
-        if letters >= 3 && !word.chars().any(is_vowel) {
-            return false;
-        }
-    }
-    let letters = chars.iter().filter(|ch| ch.is_alphabetic()).count();
-    let clean = chars
-        .iter()
-        .filter(|ch| {
-            ch.is_alphanumeric()
-                || ch.is_whitespace()
-                || matches!(ch, ':' | '-' | '&' | ',' | '.' | '/' | '(' | ')')
-        })
-        .count();
-    let vowels = chars.iter().filter(|ch| is_vowel(**ch)).count();
-
-    letters >= 3 && clean as f32 / length as f32 >= 0.82 && vowels as f32 / letters as f32 >= 0.22
-}
-
-fn is_vowel(ch: char) -> bool {
-    matches!(
-        ch.to_lowercase().next().unwrap_or(ch),
-        'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y'
-    )
 }
 
 fn prettify_stem(path: &Path) -> String {
@@ -1448,37 +1346,32 @@ mod tests {
     }
 
     #[test]
-    fn auto_tags_use_area_type_and_chapters() {
+    fn auto_tags_are_stable_metadata_only() {
         let chunks = vec![
             chunk("Kapitel 2: Photosynthese", "text"),
             chunk("Kapitel 3: Zellen", "text"),
             chunk("Kapitel 2: Photosynthese", "text"),
+            chunk("Liebe Schülerinnen und Schüler!", "text"),
         ];
         let tags = auto_tags("Biology", &[6], "worksheet", &chunks);
-        assert!(tags.contains(&"biology".to_string()));
-        assert!(tags.contains(&"grade 6".to_string()));
-        assert!(tags.contains(&"worksheet".to_string()));
-        assert!(tags.contains(&"kapitel 2: photosynthese".to_string()));
         assert_eq!(
-            tags.iter()
-                .filter(|tag| tag.as_str() == "kapitel 2: photosynthese")
-                .count(),
-            1
+            tags,
+            vec![
+                "biology".to_string(),
+                "grade 6".to_string(),
+                "worksheet".to_string()
+            ]
         );
-    }
 
-    #[test]
-    fn auto_tags_skip_noise_and_one_off_headings() {
-        let chunks = vec![
-            chunk("drrl sar jocus dr - j dnr 'i", "text"),
-            chunk("Die Potsdamer Konferenz", "text"),
-            chunk("Die Potsdamer Konferenz", "text"),
-        ];
         let tags = auto_tags("History", &[9, 10], "book", &chunks);
-        assert!(!tags.iter().any(|tag| tag.contains("drrl")));
-        assert!(tags.contains(&"die potsdamer konferenz".to_string()));
-        assert!(tags.contains(&"grade 9".to_string()));
-        assert!(tags.contains(&"grade 10".to_string()));
+        assert_eq!(
+            tags,
+            vec![
+                "history".to_string(),
+                "grade 9".to_string(),
+                "grade 10".to_string()
+            ]
+        );
     }
 
     #[test]

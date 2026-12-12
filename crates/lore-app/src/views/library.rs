@@ -51,7 +51,7 @@ impl LoreApp {
             if widgets::primary_button(ui, "Add material").clicked() {
                 add = true;
             }
-            if widgets::secondary_button(ui, "Export").clicked() {
+            if widgets::secondary_button(ui, "Export for AI").clicked() {
                 export = true;
             }
         });
@@ -61,9 +61,14 @@ impl LoreApp {
         if self.books.is_empty() {
             self.empty_library(ui, &mut add);
         } else {
-            ui.horizontal(|ui| {
+            // Capture the full body height before laying out the sidebar; using
+            // ui.available_height() inside the horizontal row can collapse the
+            // materials column to its content height and create a one-item
+            // scrollbar.
+            let body_height = ui.available_height();
+            ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(190.0, ui.available_height()),
+                    Vec2::new(190.0, body_height),
                     Layout::top_down(Align::Min),
                     |ui| self.library_categories(ui),
                 );
@@ -71,7 +76,7 @@ impl LoreApp {
                 ui.separator();
                 ui.add_space(theme::SPACE_MD);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), ui.available_height()),
+                    Vec2::new(ui.available_width(), body_height),
                     Layout::top_down(Align::Min),
                     |ui| self.library_materials(ui),
                 );

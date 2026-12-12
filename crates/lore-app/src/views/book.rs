@@ -82,18 +82,23 @@ impl LoreApp {
         ui.painter().rect_filled(rect, 0, theme::BORDER);
         ui.add_space(theme::SPACE_MD);
 
-        match detail.tab {
-            DetailTab::Text => {
-                let vault = &self.vault;
-                let images = &mut self.images;
-                text_tab(ui, ctx, &book, vault, images, &mut detail, &mut copy);
-            }
-            DetailTab::Figures => {
-                figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
-            }
-            DetailTab::Summaries => summaries_tab(ui, &mut detail),
-            DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count),
-        }
+        let body_height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), body_height),
+            Layout::top_down(Align::Min),
+            |ui| match detail.tab {
+                DetailTab::Text => {
+                    let vault = &self.vault;
+                    let images = &mut self.images;
+                    text_tab(ui, ctx, &book, vault, images, &mut detail, &mut copy);
+                }
+                DetailTab::Figures => {
+                    figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
+                }
+                DetailTab::Summaries => summaries_tab(ui, &mut detail),
+                DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count),
+            },
+        );
 
         if let Some(force) = detail.request_caption.take() {
             self.start_caption(book.clone(), force);
@@ -278,17 +283,27 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
     if !book.tags.is_empty() {
         ui.add_space(theme::SPACE_SM);
         ui.horizontal_wrapped(|ui| {
-            for tag in book.tags.iter().take(8) {
-                badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
+            for tag in book.tags.iter().take(4) {
+                badge(
+                    ui,
+                    &widgets::truncate(tag, 28),
+                    theme::TEXT_MUTED,
+                    theme::PANEL_ELEVATED,
+                );
+            }
+            if book.tags.len() > 4 {
+                let hidden = &book.tags[4..];
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("+{} more", hidden.len()))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    )
+                    .sense(Sense::hover()),
+                )
+                .on_hover_text(hidden.join("  ·  "));
             }
         });
-        ui.label(
-            RichText::new(
-                "Tags are generated automatically from subject, grade, type and repeated chapter headings.",
-            )
-            .size(theme::FONT_MICRO)
-            .color(theme::TEXT_SOFT),
-        );
     }
 }
 
@@ -1214,16 +1229,23 @@ fn figure_modal(
     let mut restore = false;
     let mut restore_revision: Option<usize> = None;
 
+    let screen = ctx.content_rect();
     egui::Window::new(&figure.figure_id)
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(720.0)
+        .max_width((screen.width() * 0.9).max(360.0))
+        .max_height((screen.height() * 0.9).max(320.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
+            ui.set_max_width((screen.width() * 0.85).max(340.0));
             if let Some(texture) = texture {
                 let size = texture.size_vec2();
-                let scale = (ui.available_width() / size.x).clamp(0.2, 1.0);
+                let max_height = (screen.height() * 0.5).max(180.0);
+                let scale = (ui.available_width() / size.x)
+                    .min(max_height / size.y)
+                    .clamp(0.05, 1.0);
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(
                     texture.id(),
                     size * scale,

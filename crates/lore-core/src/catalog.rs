@@ -178,6 +178,7 @@ impl Catalog {
 
 /// Build a catalog from books in memory: sort books, derive topics, timestamp.
 pub fn build(mut books: Vec<CatalogBook>) -> Catalog {
+    clean_chapters(&mut books);
     sort_books(&mut books);
     let topics = build_topics(&books);
     Catalog {
@@ -194,6 +195,7 @@ pub fn build_with_control(
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<Catalog> {
     check_current(current)?;
+    clean_chapters(&mut books);
     sort_books(&mut books);
     let topics = cluster_topics(&books, current, progress)?;
     Ok(Catalog {
@@ -201,6 +203,62 @@ pub fn build_with_control(
         books,
         topics,
     })
+}
+
+fn clean_chapters(books: &mut [CatalogBook]) {
+    for book in books {
+        let mut seen = std::collections::HashSet::new();
+        book.chapters.retain(|chapter| {
+            let title = chapter.title.trim();
+            if !plausible_chapter_title(title) {
+                return false;
+            }
+            seen.insert(title.to_lowercase())
+        });
+    }
+}
+
+fn plausible_chapter_title(title: &str) -> bool {
+    let title = title.trim();
+    if title.is_empty() {
+        return false;
+    }
+    let lower = title.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "untitled" | "contents" | "table of contents" | "inhaltsverzeichnis"
+    ) {
+        return false;
+    }
+    let chars = title.chars().count();
+    if !(3..=90).contains(&chars) {
+        return false;
+    }
+    let words: Vec<&str> = title.split_whitespace().collect();
+    if words.is_empty() || words.len() > 14 {
+        return false;
+    }
+    let one_letter = words
+        .iter()
+        .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
+        .count();
+    if one_letter >= 2 {
+        return false;
+    }
+    let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
+    if letters < words.len() * 2 {
+        return false;
+    }
+    let vowels = title
+        .chars()
+        .filter(|ch| {
+            matches!(
+                ch.to_lowercase().next().unwrap_or(*ch),
+                'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y'
+            )
+        })
+        .count();
+    vowels as f32 / letters as f32 >= 0.15
 }
 
 fn sort_books(books: &mut [CatalogBook]) {
@@ -925,6 +983,46 @@ mod tests {
             pipeline_version: String::new(),
             block_ids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn catalog_drops_untitled_and_ocr_noise_chapters() {
+        let catalog = build(vec![CatalogBook {
+            slug: "buch".into(),
+            title: "Geschichte".into(),
+            subject: "Geschichte".into(),
+            grade: Some(9),
+            grades: vec![9],
+            language: "de".into(),
+            chapters: vec![
+                CatalogChapter {
+                    id: "1".into(),
+                    title: "Untitled".into(),
+                    pages: "1-2".into(),
+                    summary: None,
+                    ai_generated: false,
+                },
+                CatalogChapter {
+                    id: "2".into(),
+                    title: "Drlrl sar Joqus dr - J dnr 'I".into(),
+                    pages: "9-10".into(),
+                    summary: None,
+                    ai_generated: false,
+                },
+                CatalogChapter {
+                    id: "3".into(),
+                    title: "Die Potsdamer Konferenz".into(),
+                    pages: "10".into(),
+                    summary: None,
+                    ai_generated: false,
+                },
+            ],
+        }]);
+        assert_eq!(catalog.books[0].chapters.len(), 1);
+        assert_eq!(
+            catalog.books[0].chapters[0].title,
+            "Die Potsdamer Konferenz"
+        );
     }
 
     #[test]

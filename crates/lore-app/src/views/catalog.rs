@@ -34,27 +34,38 @@ impl LoreApp {
                 widgets::page_header(
                     ui,
                     "Catalog",
-                    Some("Every material, its chapters and the topics they share. Topic overviews use the summarizer; everything else is deterministic."),
+                    Some("Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle."),
                     |ui| {
-                        if self.catalog.is_some()
-                            && ui.add_enabled_ui(!busy, |ui| widgets::primary_button(
-                                ui,
-                                if has_synthesis { "Regenerate overviews" } else { "Synthesize topics" },
-                            )).inner
-                            .clicked()
-                        {
-                            synthesize = true;
-                        }
-                        let label = if self.catalog.is_some() {
-                            "Rebuild catalog"
-                        } else {
-                            "Build catalog"
-                        };
-                        if ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label)).inner.clicked() {
-                            build = true;
-                        }
                         if widgets::ghost_button(ui, "Open folder").clicked() {
                             open_folder = true;
+                        }
+                        let label = if self.catalog.is_some() {
+                            "Refresh"
+                        } else {
+                            "Build"
+                        };
+                        if ui
+                            .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
+                            .inner
+                            .clicked()
+                        {
+                            build = true;
+                        }
+                        if self.catalog.is_some() {
+                            ui.menu_button("•••", |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new("Write optional AI topic summaries"),
+                                    )
+                                    .clicked()
+                                {
+                                    synthesize = true;
+                                    ui.close();
+                                }
+                            })
+                            .response
+                            .on_hover_text("Optional catalog actions");
                         }
                     },
                 );
@@ -335,37 +346,57 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
         });
 
         ui.add_space(6.0);
-        for chapter in &book.chapters {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(&chapter.title)
-                        .size(theme::FONT_SMALL)
-                        .strong(),
-                );
-                if !chapter.pages.is_empty() {
-                    ui.label(
-                        RichText::new(format!("p. {}", chapter.pages))
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_MUTED),
-                    );
-                }
-                if chapter.ai_generated {
-                    ui.label(
-                        RichText::new("AI")
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
-                    );
+        if book.chapters.is_empty() {
+            ui.label(
+                RichText::new("No chapters extracted yet.")
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+            );
+        } else {
+            egui::CollapsingHeader::new(
+                RichText::new(format!("Chapters ({})", book.chapters.len()))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+            )
+            .id_salt(format!("catalog-book-{}", book.slug))
+            .default_open(book.chapters.len() <= 12)
+            .show(ui, |ui| {
+                for chapter in &book.chapters {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(widgets::truncate(&chapter.title, 88))
+                                .size(theme::FONT_SMALL)
+                                .color(theme::TEXT),
+                        )
+                        .on_hover_text(&chapter.title);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !chapter.pages.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("p. {}", chapter.pages))
+                                        .size(theme::FONT_MICRO)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                            }
+                            if chapter.ai_generated {
+                                ui.label(
+                                    RichText::new("AI")
+                                        .size(theme::FONT_MICRO)
+                                        .color(theme::TEXT_SOFT),
+                                );
+                            }
+                        });
+                    });
+                    if let Some(summary) = &chapter.summary {
+                        ui.label(
+                            RichText::new(widgets::truncate(summary, 220))
+                                .size(theme::FONT_CAPTION)
+                                .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                    ui.add_space(4.0);
                 }
             });
-            if let Some(summary) = &chapter.summary {
-                ui.label(
-                    RichText::new(widgets::truncate(summary, 260))
-                        .size(theme::FONT_CAPTION)
-                        .line_height(Some(theme::FONT_CAPTION * 1.4))
-                        .color(theme::TEXT_MUTED),
-                );
-            }
-            ui.add_space(4.0);
         }
     });
 }
@@ -382,13 +413,16 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enable
                     .color(theme::TEXT_SOFT),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled_ui(enabled, |ui| widgets::ghost_button(ui, "Merge…"))
-                    .inner
-                    .clicked()
-                {
-                    merge = true;
-                }
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.menu_button("•••", |ui| {
+                        if ui.button("Combine with another topic…").clicked() {
+                            merge = true;
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Topic actions");
+                });
             });
         });
         ui.add_space(4.0);
@@ -452,22 +486,14 @@ mod tests {
             },
             (false, false),
         );
-        assert!(
-            harness
-                .get_by_label("Merge…")
-                .accesskit_node()
-                .is_disabled()
-        );
+        assert!(harness.get_by_label("•••").accesskit_node().is_disabled());
         assert!(!harness.state().1);
         harness.state_mut().0 = true;
         harness.run();
-        assert!(
-            !harness
-                .get_by_label("Merge…")
-                .accesskit_node()
-                .is_disabled()
-        );
-        harness.get_by_label("Merge…").click();
+        assert!(!harness.get_by_label("•••").accesskit_node().is_disabled());
+        harness.get_by_label("•••").click();
+        harness.run();
+        harness.get_by_label("Combine with another topic…").click();
         harness.run();
         assert!(harness.state().1);
     }

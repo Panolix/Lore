@@ -2,6 +2,7 @@
 //! consumer needs. SQLite is a rebuildable cache; losing `.lore/` must never
 //! lose the library list, metadata, tags or citations.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -263,9 +264,79 @@ pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
     })
 }
 
+/// Remove old chapter-derived tags once. Tags are now stable metadata only;
+/// chapter headings remain available through the Catalog and search results.
+pub fn sync_book_tags_once(vault: &Vault, store: &Store) -> Result<bool> {
+    let marker = vault.cache_dir().join("book-tags-v2.synced");
+    if marker.exists() {
+        return Ok(false);
+    }
+    for mut book in store.list_books()? {
+        let chapters: HashSet<String> = store
+            .distinct_chapters(book.id)?
+            .into_iter()
+            .map(|chapter| chapter.chapter.trim().to_lowercase())
+            .collect();
+        let before = book.tags.clone();
+        book.tags
+            .retain(|tag| !chapters.contains(&tag.trim().to_lowercase()));
+        if book.tags == before {
+            continue;
+        }
+        store.set_book_tags(book.id, &book.tags)?;
+        let dir = vault.book_dir(&book.slug);
+        let version = read_book_file(&dir)?
+            .map(|file| file.pipeline_version)
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        write_book_file(&dir, &book, &version)?;
+    }
+    crate::fsutil::write_text_atomic(&marker, "1")?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_tag_sync_removes_chapter_tags_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new(
+            "geschichte-9",
+            "Geschichte 9",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "sha",
+        );
+        book.tags = vec!["geschichte".into(), "die potsdamer konferenz".into()];
+        let id = store.upsert_book(&book).unwrap();
+        let chunk = crate::chunk::Chunk {
+            chunk_id: "c1".into(),
+            chapter: Some("Die Potsdamer Konferenz".into()),
+            section: None,
+            pages: "10".into(),
+            kind: "explanation".into(),
+            tokens: 10,
+            text: "Die Potsdamer Konferenz".into(),
+            text_hash: "hash".into(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        store.replace_chunks(id, &[chunk]).unwrap();
+        assert!(sync_book_tags_once(&vault, &store).unwrap());
+        assert_eq!(
+            store.get_book(id).unwrap().unwrap().tags,
+            vec!["geschichte".to_string()]
+        );
+        assert!(!sync_book_tags_once(&vault, &store).unwrap());
+    }
 
     #[test]
     fn sync_refreshes_stale_book_json_once_without_changing_pipeline_version() {

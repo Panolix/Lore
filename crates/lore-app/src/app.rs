@@ -805,6 +805,9 @@ impl LoreApp {
             }
         }
 
+        if let Err(error) = lore_core::sync_book_tags_once(&app.vault, &app.store) {
+            tracing::warn!(%error, "could not clean old chapter tags");
+        }
         if let Err(error) = lore_core::sync_book_files_once(&app.vault, &app.store) {
             tracing::warn!(%error, "could not refresh book.json master files");
         }

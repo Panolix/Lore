@@ -36,7 +36,7 @@ pub use assist::{
 };
 pub use bookfile::{
     BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
-    read_book_file, sync_book_files_once, write_book_file,
+    read_book_file, sync_book_files_once, sync_book_tags_once, write_book_file,
 };
 pub use catalog::{
     Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, CatalogWriteGuard,
