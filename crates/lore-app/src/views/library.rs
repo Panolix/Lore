@@ -70,7 +70,11 @@ impl LoreApp {
                 ui.add_space(theme::SPACE_MD);
                 ui.separator();
                 ui.add_space(theme::SPACE_MD);
-                ui.vertical(|ui| self.library_materials(ui));
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), ui.available_height()),
+                    Layout::top_down(Align::Min),
+                    |ui| self.library_materials(ui),
+                );
             });
         }
 
@@ -238,6 +242,7 @@ impl LoreApp {
         }
 
         ScrollArea::vertical()
+            .max_height(ui.available_height())
             .id_salt((
                 "library-grid",
                 self.library_subject.clone(),
