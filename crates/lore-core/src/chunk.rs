@@ -713,6 +713,47 @@ fn has_phrase(text: &str, phrases: &[&str]) -> bool {
         .any(|phrase| padded.contains(&format!(" {phrase} ")))
 }
 
+/// A heading is a solutions section only when it is short and either starts
+/// with the solution word or names exercises/answers. Prose titles such as
+/// “Frieden – die einzige Lösung für die Zukunft” must stay explanations.
+fn is_solution_heading(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() > 6 {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let actual = tokens(&lower);
+    let solution_word = actual.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "solution" | "solutions" | "lösung" | "lösungen" | "loesung" | "loesungen"
+        )
+    });
+    if !solution_word {
+        return false;
+    }
+    if words.len() <= 2
+        || lower.trim_start().starts_with("lösung")
+        || lower.trim_start().starts_with("loesung")
+    {
+        return true;
+    }
+    [
+        "aufgabe",
+        "aufgaben",
+        "übung",
+        "übungen",
+        "exercise",
+        "exercises",
+        "answer",
+        "answers",
+        "key",
+        "manual",
+    ]
+    .iter()
+    .any(|word| actual.contains(*word))
+}
+
 fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     let text = format!(
         "{} {}",
@@ -723,19 +764,7 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
 
     // Exact tokens only. Plurals are listed explicitly so "Aufgaben" matches
     // but "Aufgabenheft" and "Lösungsmenge" do not.
-    if has_any_token(
-        &words,
-        &[
-            "solution",
-            "solutions",
-            "lösung",
-            "lösungen",
-            "loesung",
-            "loesungen",
-            "answers",
-        ],
-    ) || has_phrase(&text, &["answer key", "solutions manual"])
-    {
+    if chapter.is_some_and(is_solution_heading) || section.is_some_and(is_solution_heading) {
         "solution"
     } else if has_any_token(
         &words,
@@ -1126,6 +1155,12 @@ mod tests {
         assert_eq!(classify(Some("Examen"), None), "explanation");
         assert_eq!(classify(Some("Example"), None), "explanation");
         assert_eq!(classify(Some("Lösungen"), None), "solution");
+        assert_eq!(classify(Some("Lösungen zu den Aufgaben"), None), "solution");
+        assert_eq!(classify(Some("Lösung für Aufgabe 5"), None), "solution");
+        assert_eq!(
+            classify(Some("Frieden – die einzige Lösung für die Zukunft"), None),
+            "explanation"
+        );
         assert_eq!(classify(Some("Aufgaben"), None), "exercise");
     }
 
