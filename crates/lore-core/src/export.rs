@@ -256,6 +256,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             title: book.title.clone(),
             subject: book.subject.clone(),
             grade: book.grade,
+            grades: book.effective_grades(),
             material_type: book.material_type.clone(),
             units: chunks.len(),
             figures: figures.len(),
@@ -362,7 +363,7 @@ fn select_books(store: &Store, options: &ExportOptions) -> Result<Vec<crate::mod
             .subject
             .as_deref()
             .is_none_or(|value| book.subject.eq_ignore_ascii_case(value))
-            && options.grade.is_none_or(|value| book.grade == Some(value))
+            && options.grade.is_none_or(|value| book.matches_grade(value))
     });
     Ok(books)
 }
@@ -599,6 +600,7 @@ struct BundleIndexEntry {
     title: String,
     subject: String,
     grade: Option<u8>,
+    grades: Vec<u8>,
     material_type: String,
     units: usize,
     figures: usize,
@@ -620,10 +622,14 @@ fn write_bundle_index(
     }
     md.push_str(&format!("- **Materials:** {}\n\n", entries.len()));
     for entry in entries {
-        let grade = entry
-            .grade
-            .map(|g| format!("Grade {g}"))
-            .unwrap_or_else(|| "All grades".to_string());
+        let grade = if entry.grades.is_empty() {
+            entry
+                .grade
+                .map(|g| format!("Grade {g}"))
+                .unwrap_or_else(|| "All grades".to_string())
+        } else {
+            crate::model::format_grades_label(&entry.grades)
+        };
         let subject = if entry.subject.is_empty() {
             "General"
         } else {
@@ -1399,7 +1405,12 @@ mod tests {
         history7.slug = "history7".into();
         history7.title = "History 7".into();
         history7.subject = "History".into();
-        for book in [&english7, &english8, &history7] {
+        let mut english910 = english7.clone();
+        english910.slug = "english910".into();
+        english910.title = "English 9/10".into();
+        english910.grade = Some(9);
+        english910.grades = vec![9, 10];
+        for book in [&english7, &english8, &history7, &english910] {
             store.upsert_book(book).unwrap();
         }
 
@@ -1409,6 +1420,11 @@ mod tests {
         let selected = select_books(&store, &options).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].slug, "english7");
+
+        options.grade = Some(10);
+        let selected = select_books(&store, &options).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].slug, "english910");
 
         options.book = Some("english8".into());
         let selected = select_books(&store, &options).unwrap();

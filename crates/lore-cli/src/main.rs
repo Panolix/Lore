@@ -630,6 +630,7 @@ async fn real_main() -> CliResult {
             request.title = title;
             request.subject = subject.unwrap_or_default();
             request.grade = grade;
+            request.grades = grade.into_iter().collect();
             // "auto" keeps an existing book's language on a forced re-add and
             // detects it for a new book. Passing the vault default here used to
             // relabel an English textbook as German.
@@ -798,7 +799,7 @@ async fn real_main() -> CliResult {
                             subject
                                 .as_deref()
                                 .is_none_or(|value| book.subject.eq_ignore_ascii_case(value))
-                                && grade.is_none_or(|value| book.grade == Some(value))
+                                && grade.is_none_or(|value| book.matches_grade(value))
                                 && material_type.as_deref().is_none_or(|value| {
                                     book.material_type.eq_ignore_ascii_case(value)
                                 })
@@ -2154,11 +2155,13 @@ async fn real_main() -> CliResult {
                         .collect()
                 };
 
+                let grades = book.effective_grades();
                 catalog_books.push(CatalogBook {
                     slug: book.slug,
                     title: book.title,
                     subject: book.subject,
                     grade: book.grade,
+                    grades,
                     language: book.language,
                     chapters,
                 });
@@ -2273,6 +2276,7 @@ async fn real_main() -> CliResult {
                         "title": book_record.title,
                         "subject": book_record.subject,
                         "grade": book_record.grade,
+                        "grades": book_record.effective_grades(),
                         "language": book_record.language,
                         "material_type": book_record.material_type,
                         "tags": book_record.tags,
@@ -2427,7 +2431,8 @@ async fn real_main() -> CliResult {
                                 lore_core::load_curriculum(path)
                                     .map(|curriculum| {
                                         curriculum.subject.eq_ignore_ascii_case(&book.subject)
-                                            && curriculum.grade == book.grade.unwrap_or(0)
+                                            && (book.effective_grades().is_empty()
+                                                || book.matches_grade(curriculum.grade))
                                     })
                                     .unwrap_or(false)
                             })
@@ -2560,12 +2565,7 @@ async fn real_main() -> CliResult {
                     println!("models       {}", models_dir.display());
                     println!(
                         "disk         {}",
-                        models::human_bytes(
-                            models::catalog()
-                                .iter()
-                                .map(|spec| spec.disk_bytes(&models_dir))
-                                .sum()
-                        )
+                        models::human_bytes(models::directory_bytes(&models_dir))
                     );
                     println!(
                         "machine      {} · {} MiB budget · {}",
@@ -3141,6 +3141,7 @@ fn report(event: PipelineEvent) {
                     .unwrap_or_default();
                 eprintln!("\n  ! {prefix}{message}");
             }
+            ExtractEvent::Heartbeat => {}
             ExtractEvent::Done { .. } => eprintln!(),
             ExtractEvent::Error { message } => eprintln!("\n  error: {message}"),
         },

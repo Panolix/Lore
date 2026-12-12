@@ -13,6 +13,7 @@ impl LoreApp {
         let mut run = false;
         let mut copy: Option<String> = None;
         let mut selected = self.search.selected;
+        let mut build_index = false;
 
         egui::CentralPanel::default()
             .frame(
@@ -30,6 +31,12 @@ impl LoreApp {
                     "Search",
                     Some("Inspect retrieved passages and their source citations."),
                     |ui| {
+                        if self.search_embedding_count == 0
+                            && !self.books.is_empty()
+                            && widgets::secondary_button(ui, "Build search index").clicked()
+                        {
+                            build_index = true;
+                        }
                         if !self.search.query.is_empty() {
                             ui.label(
                                 RichText::new(if self.search.pending.is_some() {
@@ -302,6 +309,10 @@ impl LoreApp {
 
         self.search.selected = selected;
 
+        if build_index {
+            self.build_search_index();
+        }
+
         if let Some(text) = copy {
             ctx.copy_text(text);
             self.set_toast("Copied to clipboard", false);
@@ -324,7 +335,7 @@ fn material_filters(
         .collect::<std::collections::BTreeSet<_>>();
     let grades = books
         .iter()
-        .filter_map(|book| book.grade)
+        .flat_map(|book| book.effective_grades())
         .collect::<std::collections::BTreeSet<_>>();
     let types = books
         .iter()

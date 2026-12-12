@@ -327,9 +327,15 @@ impl ModelDownload {
     }
 }
 
+/// Batch imports queue one thread per file. Heavy extraction, embedding and
+/// model-server startup must still run one at a time, or several Docling jobs
+/// and llama-server instances fight over the same GPU and vault.
+static INGEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 enum UiEvent {
     StageStarted {
         run: u64,
+        stage: lore_core::Stage,
     },
     Extract {
         run: u64,
@@ -377,17 +383,15 @@ enum UiEvent {
 pub(crate) enum SettingsSection {
     Vault,
     Extraction,
-    Models,
     Index,
     Interface,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 6] = [
+    pub(crate) const ALL: [SettingsSection; 5] = [
         SettingsSection::Vault,
         SettingsSection::Extraction,
-        SettingsSection::Models,
         SettingsSection::Index,
         SettingsSection::Interface,
         SettingsSection::About,
@@ -397,7 +401,6 @@ impl SettingsSection {
         match self {
             SettingsSection::Vault => "Vault",
             SettingsSection::Extraction => "Extraction",
-            SettingsSection::Models => "Models",
             SettingsSection::Index => "Index",
             SettingsSection::Interface => "Interface",
             SettingsSection::About => "About",
@@ -408,7 +411,6 @@ impl SettingsSection {
         match self {
             SettingsSection::Vault => "Location and storage",
             SettingsSection::Extraction => "What gets pulled from PDFs",
-            SettingsSection::Models => "Local model ids",
             SettingsSection::Index => "Search and rebuild",
             SettingsSection::Interface => "Size and legibility",
             SettingsSection::About => "Build information",
@@ -523,6 +525,8 @@ pub struct LoreApp {
     deleting_models: HashSet<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
+    pub(crate) confirm_orphan_cleanup: bool,
+    pub(crate) show_optional_models: bool,
     pub(crate) merge_topic: Option<String>,
     pub(crate) merge_target: String,
     pub(crate) export_open: bool,
@@ -546,6 +550,7 @@ pub struct LoreApp {
     pub(crate) upload_language: String,
     pub(crate) upload_title: String,
     pub(crate) upload_pages: String,
+    pub(crate) upload_all_pages: bool,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<Toast>,
 
@@ -679,6 +684,8 @@ impl LoreApp {
             deleting_models: HashSet::new(),
             confirm_delete: None,
             confirm_model_delete: None,
+            confirm_orphan_cleanup: false,
+            show_optional_models: false,
             merge_topic: None,
             merge_target: String::new(),
             export_open: false,
@@ -702,6 +709,7 @@ impl LoreApp {
             upload_language: String::new(),
             upload_title: String::new(),
             upload_pages: String::new(),
+            upload_all_pages: true,
             focus_search: false,
             toast: None,
             tx,
@@ -789,13 +797,16 @@ impl LoreApp {
             if let Ok(section) = std::env::var("LORE_DEBUG_SETTINGS") {
                 app.settings_section = match section.as_str() {
                     "extraction" => SettingsSection::Extraction,
-                    "models" => SettingsSection::Models,
                     "index" => SettingsSection::Index,
                     "interface" => SettingsSection::Interface,
                     "about" => SettingsSection::About,
                     _ => SettingsSection::Vault,
                 };
             }
+        }
+
+        if let Err(error) = lore_core::sync_book_files_once(&app.vault, &app.store) {
+            tracing::warn!(%error, "could not refresh book.json master files");
         }
 
         Ok(app)
@@ -1147,12 +1158,22 @@ impl LoreApp {
     fn poll_events(&mut self, ctx: &egui::Context) {
         let mut reload = false;
         let mut rebuild_catalog = false;
+        let mut finished_ingest = false;
 
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                UiEvent::StageStarted { run } => {
+                UiEvent::StageStarted { run, stage } => {
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
-                        job.message = "extracting".to_string();
+                        let (base, message) = match stage {
+                            lore_core::Stage::Extract => (0.0, "extracting"),
+                            lore_core::Stage::Figures => (0.78, "collecting figures"),
+                            lore_core::Stage::Chunk => (0.82, "chunking"),
+                            lore_core::Stage::Embed => (0.85, "indexing"),
+                            lore_core::Stage::Caption => (0.80, "describing figures"),
+                            lore_core::Stage::Summarize => (0.85, "summarizing"),
+                        };
+                        job.progress = job.progress.max(base);
+                        job.message = message.to_string();
                     }
                     ctx.request_repaint();
                 }
@@ -1161,17 +1182,25 @@ impl LoreApp {
                         match event {
                             ExtractEvent::Start { pages, .. } => job.total = pages,
                             ExtractEvent::Progress { page, total } => {
-                                job.page = page;
+                                // Never move the bar backwards: a late or stale
+                                // progress line must not snap the page counter
+                                // back to 1.
+                                job.page = job.page.max(page);
                                 job.total = total;
-                                job.progress = if total > 0 {
+                                let fraction = if total > 0 {
                                     page as f32 / total as f32
                                 } else {
                                     0.0
                                 };
+                                job.progress = job.progress.max(fraction * 0.78);
                             }
                             ExtractEvent::Warn { page, message, .. } => {
-                                job.message = format!("page {}: {message}", page.unwrap_or(0));
+                                job.message = match page {
+                                    Some(page) => format!("page {page}: {message}"),
+                                    None => message,
+                                };
                             }
+                            ExtractEvent::Heartbeat => {}
                             _ => {}
                         }
                     }
@@ -1215,6 +1244,7 @@ impl LoreApp {
                     }
                     reload = true;
                     self.selected = Some(book_id);
+                    finished_ingest = true;
                     ctx.request_repaint();
                 }
                 UiEvent::Failed { run, message } => {
@@ -1231,7 +1261,16 @@ impl LoreApp {
                     message,
                 } => {
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
-                        job.progress = progress.clamp(0.0, 1.0);
+                        // Ingest embedding runs after extraction. Scale it into
+                        // the final slice so the bar does not jump back to zero.
+                        // Standalone caption/summary/tag jobs have no extracted
+                        // page total and keep their own 0..1 progress.
+                        let progress = progress.clamp(0.0, 1.0);
+                        job.progress = if job.total > 0 {
+                            (0.85 + progress * 0.15).clamp(0.0, 1.0)
+                        } else {
+                            progress
+                        };
                         job.message = widgets::truncate(&message, 160);
                     }
                     ctx.request_repaint();
@@ -1284,6 +1323,17 @@ impl LoreApp {
                 self.select(id);
             }
         }
+        if finished_ingest
+            && self.screen == Screen::Jobs
+            && !self
+                .jobs
+                .iter()
+                .any(|job| matches!(job.state, JobState::Running | JobState::Failed))
+        {
+            // The result is ready: show the finished material instead of
+            // leaving the user on a completed queue.
+            self.screen = Screen::Library;
+        }
         if rebuild_catalog
             && !self.catalog_work.loaded
             && self.catalog_work.pending.is_none()
@@ -1294,10 +1344,22 @@ impl LoreApp {
     }
 
     pub(crate) fn queue_ingest(&mut self, path: PathBuf) {
+        let parent_name = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str());
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        let subject = parent_name
+            .and_then(lore_core::infer_subject)
+            .or_else(|| stem.and_then(lore_core::infer_subject))
+            .unwrap_or_default();
+        let grades = parent_name
+            .map(lore_core::infer_grades_from_category)
+            .unwrap_or_default();
         self.queue_ingest_with(
             path,
-            String::new(),
-            None,
+            subject,
+            grades,
             "book".to_string(),
             String::new(),
             None,
@@ -1343,7 +1405,7 @@ impl LoreApp {
         self.queue_ingest_with(
             source,
             book.subject.clone(),
-            book.grade,
+            book.effective_grades(),
             book.material_type.clone(),
             book.language.clone(),
             Some(book.title.clone()),
@@ -1358,7 +1420,7 @@ impl LoreApp {
         &mut self,
         path: PathBuf,
         subject: String,
-        grade: Option<u8>,
+        grades: Vec<u8>,
         material_type: String,
         language: String,
         title: Option<String>,
@@ -1407,7 +1469,8 @@ impl LoreApp {
         let mut request = IngestRequest::new(&path);
         request.title = title;
         request.subject = subject;
-        request.grade = grade;
+        request.grade = grades.first().copied();
+        request.grades = grades;
         request.material_type = material_type;
         request.language = language;
         request.dpi = self.vault_config.dpi;
@@ -1428,6 +1491,9 @@ impl LoreApp {
         let models_dir = self.models_dir.clone();
 
         std::thread::spawn(move || {
+            let _serial = INGEST_SERIAL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let store = match Store::open(vault.db_path()) {
                 Ok(store) => store,
                 Err(error) => {
@@ -1442,7 +1508,9 @@ impl LoreApp {
             let result = {
                 let mut emit = |event: PipelineEvent| {
                     let mapped = match event {
-                        PipelineEvent::StageStarted { .. } => UiEvent::StageStarted { run },
+                        PipelineEvent::StageStarted { stage, .. } => {
+                            UiEvent::StageStarted { run, stage }
+                        }
                         PipelineEvent::StageFinished { message, .. } => {
                             UiEvent::StageFinished { run, message }
                         }
@@ -1461,7 +1529,15 @@ impl LoreApp {
 
             match result {
                 Ok(book_id) => {
-                    let mut note = "keyword index only".to_string();
+                    let mut note = if lore_infer::default_llama_server().is_none() {
+                        "keyword index only · llama-server not found".to_string()
+                    } else if models::by_id(&embedding_model)
+                        .is_none_or(|spec| !spec.installed(&models_dir))
+                    {
+                        "keyword index only · embedding model not installed".to_string()
+                    } else {
+                        "keyword index only".to_string()
+                    };
 
                     // Embed straight after ingest when the selected model is
                     // installed. Embedding is still a cache: a failure leaves
@@ -1560,9 +1636,16 @@ impl LoreApp {
     pub(crate) fn add_book_dialog(&mut self) {
         self.upload_open = true;
         self.upload_title.clear();
+        self.upload_subject.clear();
+        self.upload_grade.clear();
+        self.upload_type.clear();
+        self.upload_language.clear();
+        self.upload_pages.clear();
+        self.upload_all_pages = true;
     }
 
-    /// Modal that asks where a material belongs before selecting the file.
+    /// One-step picker: choose files or a folder first, then optionally override
+    /// inferred metadata. The default path needs no form filling.
     pub(crate) fn upload_dialog(&mut self, ctx: &egui::Context) {
         if !self.upload_open {
             return;
@@ -1570,12 +1653,13 @@ impl LoreApp {
 
         let mut open = true;
         let mut cancel = false;
-        let mut choose = false;
+        let mut choose_files = false;
+        let mut choose_folder = false;
 
-        let areas: Vec<(String, Option<u8>)> = {
-            let mut areas: Vec<(String, Option<u8>)> = Vec::new();
+        let areas: Vec<(String, Vec<u8>)> = {
+            let mut areas: Vec<(String, Vec<u8>)> = Vec::new();
             for book in &self.books {
-                let area = (book.subject.clone(), book.grade);
+                let area = (book.subject.clone(), book.effective_grades());
                 if !areas.contains(&area) {
                     areas.push(area);
                 }
@@ -1585,195 +1669,186 @@ impl LoreApp {
         };
 
         egui::Window::new("Add material")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_width(470.0);
-                ui.label(
-                    RichText::new(
-                        "Set the category first, then choose one or more files (PDF, DOCX, PPTX, or images). \
-                         Subject and grade organize the library; language is detected from the text.",
-                    )
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
-                );
-                ui.add_space(10.0);
-
-                if !areas.is_empty() {
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_width(520.0);
                     ui.label(
-                        RichText::new("Existing areas")
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(
+                            "Pick files or a folder. Lore extracts the text, page order, figures and tables, \
+                             then infers subject and grade from the names. Nothing else is required.",
+                        )
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        for (subject, grade) in &areas {
-                            let label = match grade {
-                                Some(grade) => format!("{subject} · Grade {grade}"),
-                                None => subject.clone(),
-                            };
-                            if ui
-                                .selectable_label(
-                                    self.upload_subject == *subject
-                                        && self.upload_grade
-                                            == grade.map(|g| g.to_string()).unwrap_or_default(),
-                                    label,
-                                )
-                                .clicked()
-                            {
-                                self.upload_subject = subject.clone();
-                                self.upload_grade =
-                                    grade.map(|g| g.to_string()).unwrap_or_default();
-                            }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if widgets::primary_button(ui, "Add files…").clicked() {
+                            choose_files = true;
                         }
+                        if widgets::secondary_button(ui, "Add folder…").clicked() {
+                            choose_folder = true;
+                        }
+                        ui.label(
+                            RichText::new("PDF · DOCX · PPTX · images")
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_SOFT),
+                        );
                     });
-                    ui.add_space(8.0);
-                }
 
-                egui::Grid::new("upload-grid")
-                    .num_columns(2)
-                    .spacing([12.0, 9.0])
+                    ui.add_space(12.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new("Optional details")
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_SOFT),
+                    )
+                    .id_salt("upload-details")
+                    .default_open(false)
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Subject")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_subject)
-                                .hint_text("Biology, Mathematics, Curriculum…")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
-
-                        ui.label(
-                            RichText::new("Grade")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_grade)
-                                .hint_text("6 (optional)")
-                                .desired_width(120.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(
-                            RichText::new("Type")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_type)
-                                .hint_text("book, worksheet, guide, curriculum…")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
-
-                        ui.label(
-                            RichText::new("Language")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_language)
-                                .hint_text("auto")
-                                .desired_width(120.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(
-                            RichText::new("Title")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_title)
-                                .hint_text("optional · defaults to file name")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
-
-                        let trimmed_title = self.upload_title.trim();
-                        if !trimmed_title.is_empty() {
+                        if !areas.is_empty() {
                             ui.label(
-                                RichText::new("Vault folder")
-                                    .size(theme::FONT_CAPTION)
+                                RichText::new("Existing areas")
+                                    .size(theme::FONT_MICRO)
                                     .color(theme::TEXT_SOFT),
                             );
-                            ui.label(
-                                RichText::new(format!(
-                                    "books/{}",
-                                    lore_core::vault::slugify(trimmed_title)
-                                ))
-                                .monospace()
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_MUTED),
-                            );
-                            ui.end_row();
+                            ui.horizontal_wrapped(|ui| {
+                                for (subject, grades) in &areas {
+                                    let label = if grades.is_empty() {
+                                        subject.clone()
+                                    } else {
+                                        format!("{subject} · {}", lore_core::format_grades_label(grades))
+                                    };
+                                    let grade_text = lore_core::format_grades(grades);
+                                    if ui
+                                        .selectable_label(
+                                            self.upload_subject == *subject
+                                                && self.upload_grade == grade_text,
+                                            label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.upload_subject = subject.clone();
+                                        self.upload_grade = grade_text;
+                                    }
+                                }
+                            });
+                            ui.add_space(8.0);
                         }
 
-                        ui.label(
-                            RichText::new("Pages")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_pages)
-                                .hint_text("all pages, or 1-24 for a partial test")
-                                .desired_width(180.0),
-                        );
-                        ui.end_row();
+                        egui::Grid::new("upload-grid")
+                            .num_columns(2)
+                            .spacing([12.0, 9.0])
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Subject")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.upload_subject)
+                                        .hint_text("inferred from the file or folder name")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Grade")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.upload_grade)
+                                        .hint_text("inferred, e.g. 9, 9/10 or 5-7")
+                                        .desired_width(180.0),
+                                );
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Type")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.upload_type)
+                                        .hint_text("book")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Language")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                widgets::language_input(ui, &mut self.upload_language);
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Title")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.upload_title)
+                                        .hint_text("defaults to the file name")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Pages")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut self.upload_all_pages, true, "All pages");
+                                    ui.selectable_value(
+                                        &mut self.upload_all_pages,
+                                        false,
+                                        "Page range",
+                                    );
+                                });
+                                ui.end_row();
+
+                                if !self.upload_all_pages {
+                                    ui.label(
+                                        RichText::new("Range")
+                                            .size(theme::FONT_CAPTION)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.upload_pages)
+                                            .hint_text("1-24")
+                                            .desired_width(180.0),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
                     });
 
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Common types")
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for suggestion in lore_core::MATERIAL_TYPE_SUGGESTIONS {
-                        if ui
-                            .selectable_label(
-                                self.upload_type.eq_ignore_ascii_case(suggestion),
-                                *suggestion,
-                            )
-                            .clicked()
-                        {
-                            self.upload_type = (*suggestion).to_string();
+                    ui.add_space(8.0);
+                    widgets::modal_actions(ui, |ui| {
+                        if widgets::secondary_button(ui, "Cancel").clicked() {
+                            cancel = true;
                         }
-                    }
+                    });
                 });
-
-                widgets::modal_actions(ui, |ui| {
-                    if widgets::primary_button(ui, "Choose file(s)…").clicked() {
-                        choose = true;
-                    }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
 
         if cancel || !open {
             self.upload_open = false;
             return;
         }
-        if !choose {
+        if !choose_files && !choose_folder {
             return;
         }
 
-        let grade = if self.upload_grade.trim().is_empty() {
-            None
-        } else {
-            match self.upload_grade.trim().parse::<u8>() {
-                Ok(grade) => Some(grade),
-                Err(_) => {
-                    self.set_toast("Grade must be a number, for example 6", true);
-                    return;
-                }
+        let grades = match lore_core::parse_grades(&self.upload_grade) {
+            Ok(grades) => grades,
+            Err(error) => {
+                self.set_toast(error, true);
+                return;
             }
         };
         let subject = self.upload_subject.trim().to_string();
@@ -1782,26 +1857,47 @@ impl LoreApp {
         } else {
             self.upload_type.trim().to_lowercase()
         };
-        let language = self.upload_language.trim().to_string();
+        let language = lore_core::normalize_language(&self.upload_language);
         let base_title = if self.upload_title.trim().is_empty() {
             None
         } else {
             Some(self.upload_title.trim().to_string())
         };
-        let pages = match parse_page_range(&self.upload_pages) {
-            Ok(pages) => pages,
-            Err(message) => {
-                self.set_toast(message, true);
-                return;
+        let pages = if self.upload_all_pages {
+            None
+        } else {
+            match parse_page_range(&self.upload_pages) {
+                Ok(pages) => pages,
+                Err(message) => {
+                    self.set_toast(message, true);
+                    return;
+                }
             }
         };
 
-        let Some(paths) = rfd::FileDialog::new()
-            .set_title("Add material(s)")
-            .add_filter("Teaching materials", lore_core::SOURCE_EXTENSIONS)
-            .pick_files()
-        else {
-            return;
+        let paths = if choose_folder {
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title("Add a folder of materials")
+                .pick_folder()
+            else {
+                return;
+            };
+            let mut paths = collect_folder_sources(&folder);
+            paths.sort();
+            if paths.is_empty() {
+                self.set_toast("No supported materials found in that folder", true);
+                return;
+            }
+            paths
+        } else {
+            let Some(paths) = rfd::FileDialog::new()
+                .set_title("Add material(s)")
+                .add_filter("Teaching materials", lore_core::SOURCE_EXTENSIONS)
+                .pick_files()
+            else {
+                return;
+            };
+            paths
         };
         if paths.is_empty() {
             return;
@@ -1810,11 +1906,34 @@ impl LoreApp {
         self.upload_open = false;
         let total = paths.len();
         for (index, path) in paths.into_iter().enumerate() {
-            let item_title = numbered_batch_title(base_title.as_deref(), index, total);
+            let parent_name = path
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str());
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            let item_subject = if !subject.is_empty() {
+                subject.clone()
+            } else {
+                parent_name
+                    .and_then(lore_core::infer_subject)
+                    .or_else(|| stem.and_then(lore_core::infer_subject))
+                    .unwrap_or_default()
+            };
+            let mut item_grades = grades.clone();
+            if item_grades.is_empty() {
+                item_grades = parent_name
+                    .map(lore_core::infer_grades_from_category)
+                    .unwrap_or_default();
+            }
+            let item_title = if choose_folder && total > 1 {
+                None
+            } else {
+                numbered_batch_title(base_title.as_deref(), index, total)
+            };
             self.queue_ingest_with(
                 path,
-                subject.clone(),
-                grade,
+                item_subject,
+                item_grades,
                 material_type.clone(),
                 language.clone(),
                 item_title,
@@ -1917,7 +2036,8 @@ impl LoreApp {
             .find_map(|path| {
                 lore_core::load_curriculum(path).ok().filter(|curriculum| {
                     curriculum.subject.eq_ignore_ascii_case(&book.subject)
-                        && curriculum.grade == book.grade.unwrap_or(curriculum.grade)
+                        && (book.effective_grades().is_empty()
+                            || book.matches_grade(curriculum.grade))
                 })
             })
             .or_else(|| {
@@ -1963,7 +2083,7 @@ impl LoreApp {
             for path in files {
                 let curriculum = lore_core::load_curriculum(&path).map_err(|e| e.to_string())?;
                 if curriculum.subject.eq_ignore_ascii_case(&book.subject)
-                    && book.grade.is_none_or(|grade| grade == curriculum.grade)
+                    && (book.effective_grades().is_empty() || book.matches_grade(curriculum.grade))
                 {
                     matching.push(choices.len());
                 }
@@ -2404,6 +2524,109 @@ impl LoreApp {
                 .map_err(|error| error.to_string())?;
 
                 Ok(format!("{} caption(s) written", outcome.written))
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
+                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                }
+            }
+        });
+    }
+
+    /// Embed every book that has no vectors yet with the selected model. This is
+    /// the repair path for vaults ingested before llama.cpp or the embedding
+    /// model was installed; normal ingest embeds automatically.
+    pub(crate) fn build_search_index(&mut self) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+            self.set_toast("Wait for the running job to finish first", true);
+            return;
+        }
+        let Some(spec) = models::by_id(&self.vault_config.embedding_model) else {
+            self.set_toast("Selected embedding model is not in the catalog", true);
+            return;
+        };
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+        let missing: Vec<Book> = self
+            .books
+            .iter()
+            .filter(|book| {
+                book.chunk_count > 0
+                    && self.store.embedding_count(book.id).unwrap_or(0) < book.chunk_count
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            self.set_toast("Search index is already built", false);
+            return;
+        }
+
+        let run = self.next_run;
+        self.next_run += 1;
+        let total = missing.len();
+        self.jobs.push(JobView {
+            run,
+            title: "Search index".to_string(),
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: "starting embedding model".to_string(),
+        });
+
+        let tx = self.tx.clone();
+        let vault = self.vault.clone();
+        let db = self.vault.db_path();
+        let models_dir = self.models_dir.clone();
+        let model_path = spec.path(&models_dir);
+        let options = server_options(spec, lore_infer::Mode::Embedding, &models_dir);
+        let model_id = spec.id.clone();
+
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let store = Store::open(&db).map_err(|error| error.to_string())?;
+                let server =
+                    lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
+                        .map_err(|error| error.to_string())?;
+                let mut vectors = 0usize;
+                for (index, book) in missing.iter().enumerate() {
+                    let base = index as f32;
+                    let span = total as f32;
+                    let outcome = lore_extract::embed_book(
+                        &server,
+                        &store,
+                        &vault,
+                        book,
+                        &model_id,
+                        &mut |progress, message| {
+                            let _ = tx.send(UiEvent::ModelJob {
+                                run,
+                                progress: (base + progress.clamp(0.0, 1.0)) / span,
+                                message: format!("{} · {message}", book.title),
+                            });
+                        },
+                    )
+                    .map_err(|error| format!("{}: {error}", book.title))?;
+                    vectors += outcome.chunks;
+                }
+                Ok(format!(
+                    "indexed {} material(s) · {} vector(s)",
+                    missing.len(),
+                    vectors
+                ))
             })();
 
             match result {
@@ -2920,16 +3143,30 @@ impl LoreApp {
                 .collect()
         });
 
+        let mut queued = 0usize;
         for path in dropped {
-            if lore_core::SourceFormat::from_path(&path).is_ok() {
+            if path.is_dir() {
+                let files = collect_folder_sources(&path);
+                if files.is_empty() {
+                    self.set_toast("No supported materials found in that folder", true);
+                    continue;
+                }
+                for file in files {
+                    self.queue_ingest(file);
+                    queued += 1;
+                }
+            } else if lore_core::SourceFormat::from_path(&path).is_ok() {
                 self.queue_ingest(path);
-                self.screen = Screen::Jobs;
+                queued += 1;
             } else {
                 self.set_toast(
                     "Unsupported material: choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP",
                     true,
                 );
             }
+        }
+        if queued > 0 {
+            self.screen = Screen::Jobs;
         }
     }
 
@@ -2991,7 +3228,6 @@ impl LoreApp {
                     for (icon, screen, label) in [
                         (Icon::Library, Screen::Library, "Library"),
                         (Icon::Search, Screen::Search, "Search"),
-                        (Icon::Review, Screen::Review, "Review"),
                     ] {
                         if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
                             self.navigate(screen);
@@ -3020,6 +3256,7 @@ impl LoreApp {
                     ui.add_space(theme::SPACE_XS);
                     if self.tools_open {
                         for (icon, screen, label) in [
+                            (Icon::Review, Screen::Review, "Review"),
                             (Icon::Catalog, Screen::Catalog, "Catalog"),
                             (Icon::Health, Screen::Health, "Health"),
                             (Icon::Models, Screen::Models, "Models"),
@@ -3126,7 +3363,7 @@ impl LoreApp {
         }
         if matches!(
             screen,
-            Screen::Catalog | Screen::Health | Screen::Models | Screen::Jobs
+            Screen::Review | Screen::Catalog | Screen::Health | Screen::Models | Screen::Jobs
         ) {
             self.tools_open = true;
         }
@@ -3296,7 +3533,7 @@ impl LoreApp {
                     .as_deref()
                     .is_none_or(|subject| book.subject == subject)
             })
-            .filter_map(|book| book.grade)
+            .flat_map(|book| book.effective_grades())
             .collect();
         grades.sort_unstable();
         grades.dedup();
@@ -3497,26 +3734,35 @@ impl LoreApp {
                 );
 
                 ui.add_space(theme::SPACE_XS);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Harness").size(theme::FONT_SMALL));
-                    egui::ComboBox::from_id_salt("export-target")
-                        .selected_text(match self.export_target {
-                            1 => "opencode",
-                            2 => "Claude Desktop",
-                            _ => "generic",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.export_target, 0, "generic");
-                            ui.selectable_value(&mut self.export_target, 1, "opencode");
-                            ui.selectable_value(&mut self.export_target, 2, "Claude Desktop");
-                        });
-                });
+                egui::CollapsingHeader::new(
+                    RichText::new("Advanced export options")
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_SOFT),
+                )
+                .id_salt("export-advanced")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Harness").size(theme::FONT_SMALL));
+                        egui::ComboBox::from_id_salt("export-target")
+                            .selected_text(match self.export_target {
+                                1 => "opencode",
+                                2 => "Claude Desktop",
+                                _ => "generic",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.export_target, 0, "generic");
+                                ui.selectable_value(&mut self.export_target, 1, "opencode");
+                                ui.selectable_value(&mut self.export_target, 2, "Claude Desktop");
+                            });
+                    });
 
-                ui.add_space(theme::SPACE_SM);
-                ui.checkbox(&mut self.export_exclude_ai, "Exclude AI captions and summaries");
-                ui.checkbox(&mut self.export_images, "Include page images and figure crops");
-                ui.checkbox(&mut self.export_embeddings, "Include stored vectors");
-                ui.checkbox(&mut self.export_source, "Include original source files");
+                    ui.add_space(theme::SPACE_SM);
+                    ui.checkbox(&mut self.export_exclude_ai, "Exclude AI captions and summaries");
+                    ui.checkbox(&mut self.export_images, "Include page images and figure crops");
+                    ui.checkbox(&mut self.export_embeddings, "Include stored vectors");
+                    ui.checkbox(&mut self.export_source, "Include original source files");
+                });
 
                 let folder_conflict = preview_target
                     .as_ref()
@@ -3847,6 +4093,111 @@ impl LoreApp {
         }
     }
 
+    fn confirm_orphan_cleanup_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_orphan_cleanup {
+            return;
+        }
+        let orphans = lore_core::models::orphan_files(&self.models_dir);
+        if orphans.is_empty() {
+            self.confirm_orphan_cleanup = false;
+            return;
+        }
+        let bytes: u64 = orphans.iter().map(|(_, bytes)| *bytes).sum();
+
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancel = false;
+
+        egui::Window::new("Remove unused model files")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Delete {} file(s) that no Lore catalog entry uses?",
+                        orphans.len()
+                    ))
+                    .size(theme::FONT_BODY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "This frees {}. These are leftovers from older downloads or models added by hand; Lore will not use them.",
+                        lore_core::models::human_bytes(bytes)
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                for (path, size) in orphans.iter().take(8) {
+                    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  {}",
+                            name,
+                            lore_core::models::human_bytes(*size)
+                        ))
+                        .monospace()
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
+                    );
+                }
+                if orphans.len() > 8 {
+                    ui.label(
+                        RichText::new(format!("…and {} more", orphans.len() - 8))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                }
+                ui.add_space(6.0);
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::danger_button(ui, "Delete files").clicked() {
+                        confirmed = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            let mut freed = 0u64;
+            let mut failures = 0usize;
+            for (path, size) in &orphans {
+                match std::fs::remove_file(path) {
+                    Ok(()) => freed += size,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => failures += 1,
+                }
+            }
+            self.confirm_orphan_cleanup = false;
+            if failures == 0 {
+                self.set_toast(
+                    format!(
+                        "Removed unused model files · {} freed",
+                        lore_core::models::human_bytes(freed)
+                    ),
+                    false,
+                );
+            } else {
+                self.set_toast(
+                    format!(
+                        "Removed {} of {} files · {} freed",
+                        orphans.len() - failures,
+                        orphans.len(),
+                        lore_core::models::human_bytes(freed)
+                    ),
+                    true,
+                );
+            }
+        } else if cancel || !open {
+            self.confirm_orphan_cleanup = false;
+        }
+    }
+
     fn finish_model_delete(
         &mut self,
         spec: &lore_core::ModelSpec,
@@ -4020,6 +4371,7 @@ impl eframe::App for LoreApp {
         self.import_confirm_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
+        self.confirm_orphan_cleanup_dialog(ctx);
         self.semantic_tags_dialog(ctx);
         self.draw_toast(ctx);
 
@@ -4042,8 +4394,47 @@ impl eframe::App for LoreApp {
     }
 }
 
+fn collect_folder_sources(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                walk(&path, depth + 1, out);
+            } else if lore_core::SourceFormat::from_path(&path).is_ok() {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}
+
 fn parse_page_range(value: &str) -> Result<Option<(u32, u32)>, String> {
+    let value = value.trim().to_lowercase().replace(['–', '—', '−'], "-");
     let value = value.trim();
+    if value.is_empty()
+        || matches!(
+            value,
+            "*" | "all" | "all pages" | "all-pages" | "alle" | "alle seiten" | "everything"
+        )
+    {
+        return Ok(None);
+    }
+    let value = ["pages", "page", "seiten", "seite", "p."]
+        .iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+        .unwrap_or(value)
+        .trim();
     if value.is_empty() {
         return Ok(None);
     }
@@ -4340,6 +4731,47 @@ mod search_tests {
         assert!(state.accept(6, Err("old model error".into())).is_none());
         assert_eq!(state.pending, Some(7));
         assert_eq!(state.elapsed_ms, 0.0);
+    }
+
+    #[test]
+    fn folder_scan_finds_supported_materials_recursively() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("book.pdf"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub").join("scan.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("sub").join("skip.docx.bak"), b"x").unwrap();
+
+        let files = collect_folder_sources(dir.path());
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().any(|path| path.ends_with("book.pdf")));
+        assert!(files.iter().any(|path| path.ends_with("scan.png")));
+    }
+
+    #[test]
+    fn page_range_accepts_all_aliases_and_dashes() {
+        for value in [
+            "",
+            " all ",
+            "All pages",
+            "alle",
+            "alle seiten",
+            "*",
+            "pages 1-24",
+            "Seiten 3–5",
+            "p. 7",
+        ] {
+            let result = parse_page_range(value).unwrap();
+            match value.trim().to_lowercase().as_str() {
+                "pages 1-24" => assert_eq!(result, Some((1, 24))),
+                "seiten 3–5" => assert_eq!(result, Some((3, 5))),
+                "p. 7" => assert_eq!(result, Some((7, 7))),
+                _ => assert_eq!(result, None),
+            }
+        }
+        assert!(parse_page_range("0-3").is_err());
+        assert!(parse_page_range("9-4").is_err());
+        assert!(parse_page_range("abc").is_err());
     }
 
     #[test]

@@ -64,8 +64,21 @@ pub struct CatalogBook {
     pub subject: String,
     #[serde(default)]
     pub grade: Option<u8>,
+    #[serde(default)]
+    pub grades: Vec<u8>,
     pub language: String,
     pub chapters: Vec<CatalogChapter>,
+}
+
+impl CatalogBook {
+    /// Every grade, falling back to the legacy single `grade` field.
+    pub fn effective_grades(&self) -> Vec<u8> {
+        if self.grades.is_empty() {
+            self.grade.into_iter().collect()
+        } else {
+            crate::model::normalize_grades(&self.grades)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -195,7 +208,7 @@ fn sort_books(books: &mut [CatalogBook]) {
         a.subject
             .to_lowercase()
             .cmp(&b.subject.to_lowercase())
-            .then(a.grade.cmp(&b.grade))
+            .then(a.effective_grades().cmp(&b.effective_grades()))
             .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
 }
@@ -813,9 +826,9 @@ pub fn render_markdown(catalog: &Catalog) -> String {
         catalog.topics.len()
     ));
 
-    let mut groups: Vec<(String, Option<u8>, Vec<&CatalogBook>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<u8>, Vec<&CatalogBook>)> = Vec::new();
     for book in &catalog.books {
-        let key = (book.subject.clone(), book.grade);
+        let key = (book.subject.clone(), book.effective_grades());
         if let Some(group) = groups
             .iter_mut()
             .find(|group| group.0 == key.0 && group.1 == key.1)
@@ -826,7 +839,7 @@ pub fn render_markdown(catalog: &Catalog) -> String {
         }
     }
 
-    for (subject, grade, books) in groups {
+    for (subject, grades, books) in groups {
         let subject = if subject.is_empty() {
             "Uncategorised".to_string()
         } else {
@@ -836,9 +849,13 @@ pub fn render_markdown(catalog: &Catalog) -> String {
                 None => subject.clone(),
             }
         };
-        match grade {
-            Some(grade) => out.push_str(&format!("## {subject} · Grade {grade}\n\n")),
-            None => out.push_str(&format!("## {subject}\n\n")),
+        if grades.is_empty() {
+            out.push_str(&format!("## {subject}\n\n"));
+        } else {
+            out.push_str(&format!(
+                "## {subject} · {}\n\n",
+                crate::model::format_grades_label(&grades)
+            ));
         }
 
         for book in books {
@@ -955,6 +972,7 @@ mod tests {
             title: "Mathematik 6".into(),
             subject: "mathematics".into(),
             grade: Some(6),
+            grades: Vec::new(),
             language: "de".into(),
             chapters: vec![
                 CatalogChapter {
@@ -1019,6 +1037,7 @@ mod tests {
             title: "Biologie 6".into(),
             subject: "biology".into(),
             grade: Some(6),
+            grades: Vec::new(),
             language: "de".into(),
             chapters: vec![CatalogChapter {
                 id: "chapter-01".into(),
@@ -1079,6 +1098,7 @@ mod tests {
                 title: "Biologie 6".into(),
                 subject: "biology".into(),
                 grade: Some(6),
+                grades: Vec::new(),
                 language: "de".into(),
                 chapters: vec![
                     CatalogChapter {
@@ -1109,6 +1129,7 @@ mod tests {
                 title: "Chemie 7".into(),
                 subject: "chemistry".into(),
                 grade: Some(7),
+                grades: Vec::new(),
                 language: "de".into(),
                 chapters: vec![CatalogChapter {
                     id: "chapter-01".into(),
@@ -1289,6 +1310,7 @@ mod tests {
                 title: format!("Book {index}"),
                 subject: "subject".into(),
                 grade: Some(6),
+                grades: Vec::new(),
                 language: "de".into(),
                 chapters: (0..16)
                     .map(|chapter| CatalogChapter {

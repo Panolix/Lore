@@ -88,10 +88,53 @@ TESSERACT_TO_PPOCR = {
     "srp": "cyrillic",
 }
 LATIN_PPOCR = {
-    "af", "az", "bs", "ca", "cs", "cy", "da", "de", "en", "es", "et", "eu",
-    "fi", "fil", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la",
-    "lb", "lt", "lv", "mi", "ms", "mt", "nl", "no", "oc", "pl", "pt", "qu",
-    "rm", "ro", "sk", "sl", "sq", "sr-Latn", "sv", "sw", "tr", "uz", "vi",
+    "af",
+    "az",
+    "bs",
+    "ca",
+    "cs",
+    "cy",
+    "da",
+    "de",
+    "en",
+    "es",
+    "et",
+    "eu",
+    "fi",
+    "fil",
+    "fr",
+    "ga",
+    "gl",
+    "hr",
+    "hu",
+    "id",
+    "is",
+    "it",
+    "ku",
+    "la",
+    "lb",
+    "lt",
+    "lv",
+    "mi",
+    "ms",
+    "mt",
+    "nl",
+    "no",
+    "oc",
+    "pl",
+    "pt",
+    "qu",
+    "rm",
+    "ro",
+    "sk",
+    "sl",
+    "sq",
+    "sr-Latn",
+    "sv",
+    "sw",
+    "tr",
+    "uz",
+    "vi",
 }
 SKIP_OCR_LANGUAGES = {"osd", "equ", "snum", "auto", ""}
 
@@ -138,7 +181,11 @@ def ocr_runtime(args) -> str:
         if engine == "rapidocr-torch":
             import torch
 
-            return "torch-cuda" if device != "cpu" and torch.cuda.is_available() else "torch-cpu"
+            return (
+                "torch-cuda"
+                if device != "cpu" and torch.cuda.is_available()
+                else "torch-cpu"
+            )
         import onnxruntime
 
         has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
@@ -147,10 +194,10 @@ def ocr_runtime(args) -> str:
         return engine
 
 
-
 def docling_version() -> str:
     try:
         from importlib.metadata import version
+
         return version("docling")
     except Exception:  # pragma: no cover - exercised only without Docling
         return "unknown"
@@ -167,7 +214,9 @@ def _dehyphenate(text: str) -> str:
     return re.sub(r"([A-Za-zÄÖÜäöüß0-9])-\s*\n\s*([A-ZÄÖÜ])", r"\1-\2", text)
 
 
-def _heading_level(item, label: str, text: str, coords: list[float], page_height: float) -> int:
+def _heading_level(
+    item, label: str, text: str, coords: list[float], page_height: float
+) -> int:
     if label == "title":
         return 1
     explicit = int(getattr(item, "level", 1) or 1)
@@ -198,7 +247,11 @@ def source_fields(item) -> dict:
     """Keep native references and compact cells without duplicating computed grids."""
     fields = {
         "source_ref": str(getattr(item, "self_ref", "") or "") or None,
-        "source_provenance": [entry.model_dump(mode="json") for entry in (getattr(item, "prov", None) or []) if hasattr(entry, "model_dump")],
+        "source_provenance": [
+            entry.model_dump(mode="json")
+            for entry in (getattr(item, "prov", None) or [])
+            if hasattr(entry, "model_dump")
+        ],
     }
     if label_of(item) == "table":
         data = getattr(item, "data", None)
@@ -226,7 +279,11 @@ def build_converter(args):
         TableFormerMode,
         TableStructureOptions,
     )
-    from docling.document_converter import DocumentConverter, PdfFormatOption, ImageFormatOption
+    from docling.document_converter import (
+        DocumentConverter,
+        PdfFormatOption,
+        ImageFormatOption,
+    )
 
     pipeline = PdfPipelineOptions()
     pipeline.accelerator_options = AcceleratorOptions(device=args.device)
@@ -234,8 +291,8 @@ def build_converter(args):
         mode=TableFormerMode(args.table_mode)
     )
     pipeline.do_ocr = args.ocr
-    pipeline.generate_page_images = bool(getattr(args,"render_pages",False))
-    pipeline.generate_picture_images = bool(getattr(args,"include_figures",False))
+    pipeline.generate_page_images = bool(getattr(args, "render_pages", False))
+    pipeline.generate_picture_images = bool(getattr(args, "include_figures", False))
 
     if args.ocr and args.ocr_engine == "tesseract":
         from docling.datamodel.pipeline_options import TesseractCliOcrOptions
@@ -258,8 +315,16 @@ def build_converter(args):
         )
 
     return DocumentConverter(
-        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX, InputFormat.IMAGE],
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline), InputFormat.IMAGE: ImageFormatOption(pipeline_options=pipeline)}
+        allowed_formats=[
+            InputFormat.PDF,
+            InputFormat.DOCX,
+            InputFormat.PPTX,
+            InputFormat.IMAGE,
+        ],
+        format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline),
+            InputFormat.IMAGE: ImageFormatOption(pipeline_options=pipeline),
+        },
     )
 
 
@@ -372,7 +437,9 @@ def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
         except Exception:  # noqa: BLE001
             continue
         page_no = raw_page_no + delta
-        caption = picture.caption_text(document) if hasattr(picture, "caption_text") else ""
+        caption = (
+            picture.caption_text(document) if hasattr(picture, "caption_text") else ""
+        )
         fields = source_fields(picture)
         if delta:
             for provenance in fields.get("source_provenance", []):
@@ -450,14 +517,20 @@ def convert(args) -> dict:
 def heartbeat():
     """Keep progress alive, with a hard bound so a hung worker cannot run forever."""
     stop = threading.Event()
-    deadline = time.monotonic()+1800
+    deadline = time.monotonic() + 1800
+
     def report():
         while not stop.wait(15):
             if time.monotonic() >= deadline:
-                print("Docling conversion exceeded the 30-minute worker limit",file=sys.stderr,flush=True)
+                print(
+                    "Docling conversion exceeded the 30-minute worker limit",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 os._exit(124)  # This is the owned conversion subprocess, never the GUI.
-            print("lore-progress 0 0",file=sys.stderr,flush=True)
-    thread = threading.Thread(target=report,daemon=True)
+            print("lore-heartbeat", file=sys.stderr, flush=True)
+
+    thread = threading.Thread(target=report, daemon=True)
     thread.start()
     try:
         yield
@@ -471,38 +544,70 @@ def normalize_material(document, source_format: str) -> list[dict]:
     pages = {}
     if source_format != "docx":
         for number, page in document.pages.items():
-            pages[int(number)] = {"page":int(number),"width":float(page.size.width),"height":float(page.size.height),"blocks":[],"source_refs":[]}
+            pages[int(number)] = {
+                "page": int(number),
+                "width": float(page.size.width),
+                "height": float(page.size.height),
+                "blocks": [],
+                "source_refs": [],
+            }
     current = 1
     for item, _level in document.iterate_items():
         label = label_of(item)
-        if label in {"page_header","page_footer","marker","empty_value"}:
+        if label in {"page_header", "page_footer", "marker", "empty_value"}:
             continue
-        prov = getattr(item,"prov",None) or []
-        text = text_of(item,document)
+        prov = getattr(item, "prov", None) or []
+        text = text_of(item, document)
         heading = label in HEADING_LABELS
         if source_format == "docx":
-            if heading and pages.get(current,{}).get("blocks"):
+            if heading and pages.get(current, {}).get("blocks"):
                 current += 1
             number = current
         else:
             number = int(prov[0].page_no) if prov else 1
-        page = pages.setdefault(number,{"page":number,"width":0.0,"height":0.0,"blocks":[],"source_refs":[]})
-        ref = str(getattr(item,"self_ref","") or "")
-        if ref: page["source_refs"].append(ref)
+        page = pages.setdefault(
+            number,
+            {
+                "page": number,
+                "width": 0.0,
+                "height": 0.0,
+                "blocks": [],
+                "source_refs": [],
+            },
+        )
+        ref = str(getattr(item, "self_ref", "") or "")
+        if ref:
+            page["source_refs"].append(ref)
         if label == "picture" or not text:
             continue
-        coords = [0.0,0.0,0.0,0.0]
-        if prov and getattr(prov[0],"bbox",None) is not None:
+        coords = [0.0, 0.0, 0.0, 0.0]
+        if prov and getattr(prov[0], "bbox", None) is not None:
             try:
                 box = prov[0].bbox.to_top_left_origin(page["height"])
-                coords = [float(box.l),float(box.t),float(box.r),float(box.b)]
+                coords = [float(box.l), float(box.t), float(box.r), float(box.b)]
             except Exception:  # noqa: BLE001 - keep the material usable without geometry
-                coords = [0.0,0.0,0.0,0.0]
-        page["blocks"].append({"text":text,"bbox":coords,"label":label,"heading":heading,
-            "level":max(1,min(int(getattr(item,"level",1) or 1),3)) if heading else 0,
-            "table":label=="table",**source_fields(item)})
+                coords = [0.0, 0.0, 0.0, 0.0]
+        page["blocks"].append(
+            {
+                "text": text,
+                "bbox": coords,
+                "label": label,
+                "heading": heading,
+                "level": max(1, min(int(getattr(item, "level", 1) or 1), 3))
+                if heading
+                else 0,
+                "table": label == "table",
+                **source_fields(item),
+            }
+        )
     if not pages:
-        pages[1] = {"page":1,"width":0.0,"height":0.0,"blocks":[],"source_refs":[]}
+        pages[1] = {
+            "page": 1,
+            "width": 0.0,
+            "height": 0.0,
+            "blocks": [],
+            "source_refs": [],
+        }
     return [pages[number] for number in sorted(pages)]
 
 
@@ -577,7 +682,9 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
             count = min(len(doc), max_pages)
             for idx in range(count):
                 bitmap = doc[idx].render(scale=2.0)
-                bitmap.to_pil().save(pages_dir / f"page-{idx + 1:04d}.png", format="PNG")
+                bitmap.to_pil().save(
+                    pages_dir / f"page-{idx + 1:04d}.png", format="PNG"
+                )
             return count
         except Exception:  # noqa: BLE001 - fall back to PyMuPDF if pypdfium2 unavailable
             try:
@@ -594,13 +701,14 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
                 return 0
 
 
-def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],int]:
+def save_material_media(document, pages: list[dict], args) -> tuple[list[dict], int]:
     out = args.material_out
-    if out is None: return [],0
-    out.mkdir(parents=True,exist_ok=True)
+    if out is None:
+        return [], 0
+    out.mkdir(parents=True, exist_ok=True)
     figures = []
     if args.include_figures:
-        (out/"figures").mkdir(parents=True,exist_ok=True)
+        (out / "figures").mkdir(parents=True, exist_ok=True)
         for picture in document.pictures:
             if len(figures) >= args.max_figures:
                 raise ValueError("material exceeds the configured figure limit")
@@ -612,69 +720,123 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict],i
                 )
                 continue
             ref = str(picture.self_ref)
-            number = next((page["page"] for page in pages if ref in page["source_refs"]),1)
-            sequence = sum(figure["page"]==number for figure in figures)+1
+            number = next(
+                (page["page"] for page in pages if ref in page["source_refs"]), 1
+            )
+            sequence = sum(figure["page"] == number for figure in figures) + 1
             figure_id = f"p{number:04d}-f{sequence:02d}"
             relative = f"figures/{figure_id}.png"
-            image.save(out/relative,format="PNG")
-            captions = picture.caption_text(document) if hasattr(picture,"caption_text") else ""
-            figures.append({"figure_id":figure_id,"page":number,"path":relative,"width":image.width,"height":image.height,
-                "caption":captions or None,"ai_generated":False,"reviewed":False,**source_fields(picture),
-                "caption_refs":[str(caption.cref) for caption in (getattr(picture,"captions",None) or [])]})
+            image.save(out / relative, format="PNG")
+            captions = (
+                picture.caption_text(document)
+                if hasattr(picture, "caption_text")
+                else ""
+            )
+            figures.append(
+                {
+                    "figure_id": figure_id,
+                    "page": number,
+                    "path": relative,
+                    "width": image.width,
+                    "height": image.height,
+                    "caption": captions or None,
+                    "ai_generated": False,
+                    "reviewed": False,
+                    **source_fields(picture),
+                    "caption_refs": [
+                        str(caption.cref)
+                        for caption in (getattr(picture, "captions", None) or [])
+                    ],
+                }
+            )
     rendered = 0
     if args.render_pages:
-        (out/"pages").mkdir(parents=True,exist_ok=True)
-        for number,page in document.pages.items():
-            image_ref = getattr(page,"image",None)
-            image = getattr(image_ref,"pil_image",None)
+        (out / "pages").mkdir(parents=True, exist_ok=True)
+        for number, page in document.pages.items():
+            image_ref = getattr(page, "image", None)
+            image = getattr(image_ref, "pil_image", None)
             if image is not None:
-                image.save(out/"pages"/f"page-{int(number):04d}.png",format="PNG")
+                image.save(out / "pages" / f"page-{int(number):04d}.png", format="PNG")
                 rendered += 1
-        if args.pdf.suffix.lower() in {".png",".jpg",".jpeg",".tif",".tiff",".bmp"} and not rendered:
+        if (
+            args.pdf.suffix.lower()
+            in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+            and not rendered
+        ):
             from PIL import Image
+
             with Image.open(args.pdf) as image:
-                if getattr(image,"n_frames",1) != 1: raise ValueError("multi-frame images are not supported; split them into separate files")
-                image.convert("RGB").save(out/"pages"/"page-0001.png",format="PNG")
+                if getattr(image, "n_frames", 1) != 1:
+                    raise ValueError(
+                        "multi-frame images are not supported; split them into separate files"
+                    )
+                image.convert("RGB").save(out / "pages" / "page-0001.png", format="PNG")
             rendered = 1
         elif args.pdf.suffix.lower() == ".pptx" and not rendered:
-            rendered = _render_pptx_with_libreoffice(args.pdf, out / "pages", args.max_pages)
-    return figures,rendered
+            rendered = _render_pptx_with_libreoffice(
+                args.pdf, out / "pages", args.max_pages
+            )
+    return figures, rendered
 
 
 def convert_material(args) -> dict:
     suffix = args.pdf.suffix.lower()
-    source_format = {".docx":"docx",".pptx":"pptx"}.get(suffix,"image")
-    if source_format=="image":
+    source_format = {".docx": "docx", ".pptx": "pptx"}.get(suffix, "image")
+    if source_format == "image":
         from PIL import Image
+
         with Image.open(args.pdf) as image:
-            if getattr(image,"n_frames",1)!=1: raise ValueError("multi-frame images are not supported; split them into separate files")
-    if source_format == "docx" and (args.first_page is not None or args.last_page is not None):
-        raise ValueError("Word has no stable physical pages; import the whole document and cite sections")
+            if getattr(image, "n_frames", 1) != 1:
+                raise ValueError(
+                    "multi-frame images are not supported; split them into separate files"
+                )
+    if source_format == "docx" and (
+        args.first_page is not None or args.last_page is not None
+    ):
+        raise ValueError(
+            "Word has no stable physical pages; import the whole document and cite sections"
+        )
     converter = build_converter(args)
-    options = {"max_num_pages":args.max_pages}
+    options = {"max_num_pages": args.max_pages}
     if args.first_page is not None or args.last_page is not None:
-        options["page_range"] = (args.first_page or 1,args.last_page or sys.maxsize)
+        options["page_range"] = (args.first_page or 1, args.last_page or sys.maxsize)
     with heartbeat():
-        result = converter.convert(args.pdf,**options)
-    if str(getattr(result.status,"value",result.status)) != "success":
-        raise ValueError(f"Docling did not complete the material conversion: {result.status}")
-    actual = getattr(result.input,"format",None)
-    if getattr(actual,"value",actual) != source_format:
-        raise ValueError("The file content does not match its declared source format; use the correct file extension")
-    pages = normalize_material(result.document,source_format)
-    if len(pages)>args.max_pages: raise ValueError("material exceeds the configured position limit")
-    figures,rendered = save_material_media(result.document,pages,args)
+        result = converter.convert(args.pdf, **options)
+    if str(getattr(result.status, "value", result.status)) != "success":
+        raise ValueError(
+            f"Docling did not complete the material conversion: {result.status}"
+        )
+    actual = getattr(result.input, "format", None)
+    if getattr(actual, "value", actual) != source_format:
+        raise ValueError(
+            "The file content does not match its declared source format; use the correct file extension"
+        )
+    pages = normalize_material(result.document, source_format)
+    if len(pages) > args.max_pages:
+        raise ValueError("material exceeds the configured position limit")
+    figures, rendered = save_material_media(result.document, pages, args)
     if args.material_out is not None:
         # Preserve Docling's complete structure/table cells/media provenance,
         # not only the simplified text blocks consumed by the current index.
         from docling_core.types.doc import ImageRefMode
-        result.document.save_as_json(args.material_out/"docling.json",image_mode=ImageRefMode.PLACEHOLDER)
-    print(f"lore-progress {len(pages)} {len(pages)}",file=sys.stderr,flush=True)
-    return {"tool":f"docling {docling_version()}","source_format":source_format,
-        "location_kind":{"docx":"section","pptx":"slide","image":"image"}[source_format],
-        "ocr_engine":getattr(args,"ocr_engine","auto"),"ocr_device":getattr(args,"device","auto"),
-        "ocr_runtime":ocr_runtime(args),
-        "pages":pages,"figures":figures,"rendered":rendered}
+
+        result.document.save_as_json(
+            args.material_out / "docling.json", image_mode=ImageRefMode.PLACEHOLDER
+        )
+    print(f"lore-progress {len(pages)} {len(pages)}", file=sys.stderr, flush=True)
+    return {
+        "tool": f"docling {docling_version()}",
+        "source_format": source_format,
+        "location_kind": {"docx": "section", "pptx": "slide", "image": "image"}[
+            source_format
+        ],
+        "ocr_engine": getattr(args, "ocr_engine", "auto"),
+        "ocr_device": getattr(args, "device", "auto"),
+        "ocr_runtime": ocr_runtime(args),
+        "pages": pages,
+        "figures": figures,
+        "rendered": rendered,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -682,15 +844,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source", "--pdf", dest="pdf", required=True, type=Path)
     parser.add_argument("--first-page", type=int, default=None)
     parser.add_argument("--last-page", type=int, default=None)
-    parser.add_argument(
-        "--device", default="auto", choices=["auto", "cpu", "cuda"]
-    )
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     parser.add_argument(
         "--table-mode", default="accurate", choices=["accurate", "fast"]
     )
-    parser.add_argument(
-        "--ocr", action=argparse.BooleanOptionalAction, default=True
-    )
+    parser.add_argument("--ocr", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--force-ocr", action="store_true", default=False)
     parser.add_argument(
         "--ocr-engine",
@@ -708,11 +866,11 @@ def main(argv: list[str] | None = None) -> int:
         help="pages per conversion; smaller batches keep the progress feed alive",
     )
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--material-out",type=Path,default=None)
-    parser.add_argument("--render-pages",action="store_true")
-    parser.add_argument("--include-figures",action="store_true")
-    parser.add_argument("--max-pages",type=int,default=5000)
-    parser.add_argument("--max-figures",type=int,default=5000)
+    parser.add_argument("--material-out", type=Path, default=None)
+    parser.add_argument("--render-pages", action="store_true")
+    parser.add_argument("--include-figures", action="store_true")
+    parser.add_argument("--max-pages", type=int, default=5000)
+    parser.add_argument("--max-figures", type=int, default=5000)
     args = parser.parse_args(argv)
 
     if not args.pdf.is_file():
@@ -720,9 +878,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     payload = convert(args)
-    args.out.write_text(
-        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-    )
+    args.out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     print(
         f"docling: {len(payload['pages'])} pages, "
         f"{sum(len(page['blocks']) for page in payload['pages'])} blocks",

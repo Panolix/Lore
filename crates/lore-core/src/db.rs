@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS books (
     author        TEXT,
     subject       TEXT NOT NULL DEFAULT '',
     grade         INTEGER,
+    grades        TEXT NOT NULL DEFAULT '',
     language      TEXT NOT NULL DEFAULT 'de',
     material_type TEXT NOT NULL DEFAULT 'book',
     tags          TEXT NOT NULL DEFAULT '[]',
@@ -166,6 +167,23 @@ fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> r
             Box::new(error),
         )
     })
+}
+
+fn grades_csv(grades: &[u8]) -> String {
+    grades
+        .iter()
+        .map(|grade| grade.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_grades_csv(value: &str) -> Vec<u8> {
+    crate::model::normalize_grades(
+        &value
+            .split(',')
+            .filter_map(|grade| grade.trim().parse::<u8>().ok())
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -536,6 +554,7 @@ pub struct Store {
     media_fts: bool,
     book_extractor: bool,
     book_source_file: bool,
+    book_grades: bool,
     chunk_block_ids: bool,
     figure_provenance: bool,
 }
@@ -555,6 +574,7 @@ impl Store {
             media_fts: false,
             book_extractor: false,
             book_source_file: false,
+            book_grades: false,
             chunk_block_ids: false,
             figure_provenance: false,
         };
@@ -570,6 +590,7 @@ impl Store {
             media_fts: false,
             book_extractor: false,
             book_source_file: false,
+            book_grades: false,
             chunk_block_ids: false,
             figure_provenance: false,
         };
@@ -605,6 +626,7 @@ impl Store {
         let book_source_file = conn
             .prepare("SELECT source_file FROM books LIMIT 0")
             .is_ok();
+        let book_grades = conn.prepare("SELECT grades FROM books LIMIT 0").is_ok();
         let chunk_block_ids = conn.prepare("SELECT block_ids FROM chunks LIMIT 0").is_ok();
         let figure_provenance = conn
             .prepare("SELECT provenance FROM figures LIMIT 0")
@@ -616,6 +638,7 @@ impl Store {
             media_fts,
             book_extractor,
             book_source_file,
+            book_grades,
             chunk_block_ids,
             figure_provenance,
         })
@@ -666,6 +689,15 @@ impl Store {
                 .execute("ALTER TABLE books ADD COLUMN extractor TEXT", [])?;
         }
         self.book_extractor = true;
+        if !book_columns.iter().any(|column| column == "grades") {
+            self.conn.execute(
+                "ALTER TABLE books ADD COLUMN grades TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        self.book_grades = true;
+        self.backfill_inferred_grades()?;
+        self.backfill_inferred_subjects()?;
         if !book_columns.iter().any(|column| column == "source_file") {
             self.conn.execute(
                 "ALTER TABLE books ADD COLUMN source_file TEXT NOT NULL DEFAULT 'source.pdf'",
@@ -775,18 +807,20 @@ impl Store {
         };
         let stamp = now();
         let tags = serde_json::to_string(&book.tags).unwrap_or_else(|_| "[]".to_string());
+        let grades = grades_csv(&book.effective_grades());
         let id = self.conn.query_row(
             r#"
             INSERT INTO books
-                (slug, title, author, subject, grade, language, source_sha256,
+                (slug, title, author, subject, grade, grades, language, source_sha256,
                  page_count, char_count, status, added_at, updated_at,
                   material_type, tags, extractor, source_file)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(slug) DO UPDATE SET
                 title         = excluded.title,
                 author        = excluded.author,
                 subject       = excluded.subject,
                 grade         = excluded.grade,
+                grades        = excluded.grades,
                 language      = excluded.language,
                 source_sha256 = excluded.source_sha256,
                 material_type = excluded.material_type,
@@ -802,6 +836,7 @@ impl Store {
                 book.author,
                 book.subject,
                 book.grade,
+                grades,
                 book.language,
                 book.source_sha256,
                 book.page_count,
@@ -836,20 +871,24 @@ impl Store {
     ) -> Result<Vec<i64>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, subject, grade, material_type FROM books")?;
+            .prepare("SELECT id, subject, grade, material_type, grades FROM books")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<i64>>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         let mut ids = Vec::new();
         for row in rows {
-            let (id, row_subject, row_grade, row_type) = row?;
+            let (id, row_subject, row_grade, row_type, row_grades) = row?;
             if subject.is_none_or(|value| row_subject.eq_ignore_ascii_case(value))
-                && grade.is_none_or(|value| row_grade == Some(i64::from(value)))
+                && grade.is_none_or(|value| {
+                    row_grade == Some(i64::from(value))
+                        || parse_grades_csv(&row_grades).contains(&value)
+                })
                 && material_type.is_none_or(|value| row_type.eq_ignore_ascii_case(value))
             {
                 ids.push(id);
@@ -891,8 +930,9 @@ impl Store {
         } else {
             "NULL"
         };
+        let grades = if self.book_grades { "b.grades" } else { "''" };
         format!(
-            "{BOOK_COLS}, {extractor} AS extractor, {} AS source_file",
+            "{BOOK_COLS}, {extractor} AS extractor, {} AS source_file, {grades} AS grades",
             self.source_column()
         )
     }
@@ -910,6 +950,78 @@ impl Store {
             "UPDATE books SET extractor = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, extractor.map(Extractor::as_str), now()],
         )?;
+        Ok(())
+    }
+
+    pub fn set_book_grades(&self, id: i64, grades: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET grades = ?2, updated_at = ?3 WHERE id = ?1",
+            params![
+                id,
+                grades_csv(&crate::model::normalize_grades(grades)),
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Upgrade vaults from the single-grade era: a title such as
+    /// `Entdecken und Verstehen 9/10` is confident enough to fill `grades`.
+    /// Only runs for rows that have no explicit grade list yet.
+    fn backfill_inferred_grades(&self) -> Result<()> {
+        let rows: Vec<(i64, String, Option<u8>)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, title, grade FROM books WHERE grades = ''")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<u8>>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, title, grade) in rows {
+            let mut grades = crate::model::infer_grades_from_category(&title);
+            if grades.len() < 2 {
+                continue;
+            }
+            if let Some(grade) = grade
+                && !grades.contains(&grade)
+            {
+                grades.push(grade);
+            }
+            let grades = crate::model::normalize_grades(&grades);
+            let primary = grades.first().copied().or(grade);
+            self.conn.execute(
+                "UPDATE books SET grade = ?2, grades = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, primary, grades_csv(&grades), now()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Fill an empty subject only when the title contains an unambiguous
+    /// subject word. Unknown titles stay empty rather than being mislabelled.
+    fn backfill_inferred_subjects(&self) -> Result<()> {
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, title FROM books WHERE subject = ''")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, title) in rows {
+            if let Some(subject) = crate::model::infer_subject(&title) {
+                self.conn.execute(
+                    "UPDATE books SET subject = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, subject, now()],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -948,17 +1060,44 @@ impl Store {
         material_type: &str,
         tags: &[String],
     ) -> Result<()> {
+        let grades: Vec<u8> = grade.into_iter().collect();
+        self.update_book_meta_with_grades(
+            id,
+            title,
+            subject,
+            grade,
+            &grades,
+            language,
+            material_type,
+            tags,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_book_meta_with_grades(
+        &self,
+        id: i64,
+        title: &str,
+        subject: &str,
+        grade: Option<u8>,
+        grades: &[u8],
+        language: &str,
+        material_type: &str,
+        tags: &[String],
+    ) -> Result<()> {
         let tags = serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string());
+        let grades = grades_csv(&crate::model::normalize_grades(grades));
         self.conn.execute(
             r#"UPDATE books
-               SET title = ?2, subject = ?3, grade = ?4, language = ?5,
-                   material_type = ?6, tags = ?7, updated_at = ?8
+               SET title = ?2, subject = ?3, grade = ?4, grades = ?5, language = ?6,
+                   material_type = ?7, tags = ?8, updated_at = ?9
                WHERE id = ?1"#,
             params![
                 id,
                 title,
                 subject,
                 grade,
+                grades,
                 language,
                 material_type,
                 tags,
@@ -2689,6 +2828,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         author: row.get(3)?,
         subject: row.get(4)?,
         grade: row.get::<_, Option<i64>>(5)?.map(|g| g as u8),
+        grades: parse_grades_csv(&row.get::<_, String>(19)?),
         language: row.get(6)?,
         source_sha256: row.get(7)?,
         source_file: row.get(18)?,
@@ -2700,7 +2840,9 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         chunk_count: row.get::<_, i64>(13)? as usize,
         figure_count: row.get::<_, i64>(14)? as usize,
         material_type: row.get::<_, String>(15)?,
-        tags: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+        tags: crate::model::sanitize_tags(
+            &serde_json::from_str::<Vec<String>>(&row.get::<_, String>(16)?).unwrap_or_default(),
+        ),
         extractor: row
             .get::<_, Option<String>>(17)?
             .map(|value| value.parse::<Extractor>())
@@ -2778,6 +2920,116 @@ mod tests {
             pipeline_version: String::new(),
             block_ids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn migration_backfills_multi_grade_titles_without_overwriting_explicit_grades() {
+        let store = Store::open_in_memory().unwrap();
+        let book = Book::new(
+            "entdecken-9-10",
+            "Entdecken und Verstehen 9/10",
+            None,
+            "History",
+            Some(9),
+            "de",
+            "sha",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        // Simulate a row written before the grades column existed.
+        store
+            .conn
+            .execute("UPDATE books SET grades = '' WHERE id = ?1", params![id])
+            .unwrap();
+        store.backfill_inferred_grades().unwrap();
+        let loaded = store.get_book(id).unwrap().unwrap();
+        assert_eq!(loaded.grades, vec![9, 10]);
+        assert_eq!(loaded.grade, Some(9));
+
+        store.set_book_grades(id, &[12]).unwrap();
+        store.backfill_inferred_grades().unwrap();
+        assert_eq!(store.get_book(id).unwrap().unwrap().grades, vec![12]);
+    }
+
+    #[test]
+    fn migration_backfills_only_confident_subjects() {
+        let store = Store::open_in_memory().unwrap();
+        let english = Book::new(
+            "english-g-5",
+            "English G Access 5",
+            None,
+            "",
+            Some(5),
+            "en",
+            "sha",
+        );
+        let english_id = store.upsert_book(&english).unwrap();
+        let unknown = Book::new(
+            "entdecken-9-10",
+            "Entdecken und Verstehen 9/10",
+            None,
+            "",
+            Some(9),
+            "de",
+            "sha2",
+        );
+        let unknown_id = store.upsert_book(&unknown).unwrap();
+        store.backfill_inferred_subjects().unwrap();
+        assert_eq!(
+            store.get_book(english_id).unwrap().unwrap().subject,
+            "English"
+        );
+        assert!(
+            store
+                .get_book(unknown_id)
+                .unwrap()
+                .unwrap()
+                .subject
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn multi_grade_books_match_each_grade_filter() {
+        let store = Store::open_in_memory().unwrap();
+        let book = Book::new(
+            "entdecken-9-10",
+            "Entdecken 9/10",
+            None,
+            "History",
+            Some(9),
+            "de",
+            "sha",
+        )
+        .with_grades(vec![9, 10]);
+        let id = store.upsert_book(&book).unwrap();
+        assert_eq!(store.get_book(id).unwrap().unwrap().grades, vec![9, 10]);
+        assert_eq!(
+            store.matching_book_ids(None, Some(9), None).unwrap(),
+            vec![id]
+        );
+        assert_eq!(
+            store.matching_book_ids(None, Some(10), None).unwrap(),
+            vec![id]
+        );
+        assert!(
+            store
+                .matching_book_ids(None, Some(8), None)
+                .unwrap()
+                .is_empty()
+        );
+
+        store.set_book_grades(id, &[11, 12]).unwrap();
+        assert_eq!(store.get_book(id).unwrap().unwrap().grades, vec![11, 12]);
+        assert!(
+            store
+                .matching_book_ids(None, Some(10), None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.matching_book_ids(None, Some(12), None).unwrap(),
+            vec![id]
+        );
     }
 
     #[test]

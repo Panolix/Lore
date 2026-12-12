@@ -13,10 +13,9 @@ impl LoreApp {
         let memory = self.machine.memory_mb();
         let recommended = models::recommended_set(memory);
         let recommended_ids: Vec<&str> = recommended.iter().map(|spec| spec.id.as_str()).collect();
-        let disk_bytes: u64 = models::catalog()
-            .iter()
-            .map(|spec| spec.disk_bytes(&self.models_dir))
-            .sum();
+        let disk_bytes = models::directory_bytes(&self.models_dir);
+        let orphans = models::orphan_files(&self.models_dir);
+        let orphan_bytes: u64 = orphans.iter().map(|(_, bytes)| *bytes).sum();
         let missing: Vec<&ModelSpec> = recommended
             .iter()
             .copied()
@@ -128,21 +127,59 @@ impl LoreApp {
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                     );
+                    if !orphans.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} in {} unused file(s) not used by Lore",
+                                    models::human_bytes(orphan_bytes),
+                                    orphans.len()
+                                ))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::AMBER),
+                            );
+                            if widgets::ghost_button(ui, "Review and clean…").clicked() {
+                                self.confirm_orphan_cleanup = true;
+                            }
+                        });
+                    }
                 });
 
                 ui.add_space(12.0);
+
+                ui.checkbox(
+                    &mut self.show_optional_models,
+                    "Show optional and unvalidated models",
+                )
+                .on_hover_text(
+                    "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
+                );
+                ui.add_space(4.0);
 
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for role in ModelRole::ALL {
+                            if role == ModelRole::Ocr && !self.show_optional_models {
+                                continue;
+                            }
+                            let selected_id = models::selected(&self.vault_config, role);
+                            let visible: Vec<&'static ModelSpec> = models::catalog()
+                                .iter()
+                                .filter(|spec| spec.role == role)
+                                .filter(|spec| {
+                                    self.show_optional_models
+                                        || spec.status == "recommended"
+                                        || spec.installed(&self.models_dir)
+                                        || selected_id == spec.id
+                                })
+                                .collect();
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(role.label())
                                         .size(theme::FONT_H2)
                                         .strong(),
                                 );
-                                let selected_id = models::selected(&self.vault_config, role);
                                 if let Some(spec) = models::by_id(selected_id) {
                                     ui.label(
                                         RichText::new(format!("· {}", spec.label))
@@ -158,10 +195,7 @@ impl LoreApp {
                             );
                             ui.add_space(6.0);
 
-                            for spec in models::catalog()
-                                .iter()
-                                .filter(|spec| spec.role == role)
-                            {
+                            for spec in visible {
                                 let is_recommended =
                                     recommended_ids.contains(&spec.id.as_str());
                                 self.model_card(ui, spec, is_recommended);

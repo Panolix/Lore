@@ -3,7 +3,7 @@
 //! The report is written next to the book as `health.json` and shown in the UI
 //! and by `lore health`. It measures the things that make a knowledge base
 //! untrustworthy: missing OCR, low OCR confidence, page and exercise gaps,
-//! tiny or oversized units, uncaptioned figures and truncated sentences.
+//! tiny or oversized units and truncated sentences.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::bookfile::read_book_file;
 use crate::db::Store;
 use crate::error::Result;
-use crate::model::now;
+use crate::model::{BookStatus, now};
 use crate::vault::{Vault, read_figures, read_summaries};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,11 +91,66 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
     let book_file = read_book_file(&book_dir)?
         .unwrap_or_else(|| crate::bookfile::BookFile::from_book(&book, env!("CARGO_PKG_VERSION")));
 
+    // Do not diagnose a half-extracted book. Page, language and quality checks
+    // only make sense once extraction has finished; before that they produce
+    // alarming but meaningless warnings.
+    if matches!(book.status, BookStatus::Pending | BookStatus::Working) {
+        return Ok(BookHealth {
+            schema_version: 1,
+            book_slug: slug.to_string(),
+            title: book_file.title,
+            checked_at: now(),
+            pipeline_version: env!("CARGO_PKG_VERSION").to_string(),
+            metrics: HealthMetrics {
+                pages: book.page_count as usize,
+                chunks: book.chunk_count,
+                ..Default::default()
+            },
+            issues: vec![HealthIssue {
+                code: "extraction_in_progress".to_string(),
+                severity: "low".to_string(),
+                message:
+                    "Extraction is in progress — page, language, and quality checks update once finished."
+                        .to_string(),
+                count: 1,
+                pages: Vec::new(),
+                units: Vec::new(),
+                fix: None,
+            }],
+        });
+    }
+
     let labels = read_page_labels(&book_dir)?;
     let ocr_language_missing = read_ocr_language_missing(&book_dir);
     let chunks = store.chunks(book.id)?;
     let figures = read_figures(&book_dir.join("figures.json"))?;
     let summaries = read_summaries(&book_dir.join("summaries.json"))?;
+
+    if book.page_count == 0 && chunks.is_empty() {
+        return Ok(BookHealth {
+            schema_version: 1,
+            book_slug: slug.to_string(),
+            title: book_file.title,
+            checked_at: now(),
+            pipeline_version: env!("CARGO_PKG_VERSION").to_string(),
+            metrics: HealthMetrics {
+                pages: 0,
+                chunks: 0,
+                figures: figures.len(),
+                summaries: summaries.len(),
+                ..Default::default()
+            },
+            issues: vec![HealthIssue {
+                code: "extraction_incomplete".to_string(),
+                severity: "low".to_string(),
+                message: "No pages or units extracted yet.".to_string(),
+                count: 1,
+                pages: Vec::new(),
+                units: Vec::new(),
+                fix: Some("Check the stage log in Jobs, then re-extract the material.".to_string()),
+            }],
+        });
+    }
 
     let ocr_pages = labels.iter().filter(|label| label.ocr).count();
     let low: Vec<&PageLabel> = labels
@@ -378,22 +433,9 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
-    let uncaptioned: Vec<String> = figures
-        .iter()
-        .filter(|figure| figure.caption.is_none())
-        .map(|figure| figure.figure_id.clone())
-        .collect();
-    if !uncaptioned.is_empty() {
-        issues.push(HealthIssue {
-            code: "figures_without_caption".to_string(),
-            severity: "low".to_string(),
-            message: format!("{} figure(s) have no caption", uncaptioned.len()),
-            count: uncaptioned.len(),
-            pages: Vec::new(),
-            units: uncaptioned,
-            fix: Some("Run `lore caption` and review the descriptions.".into()),
-        });
-    }
+    // Figure descriptions are opt-in (they need a vision model), so missing
+    // captions stay a metric, not a health issue. The Figures tab explains how
+    // to generate them.
 
     if book.language.trim().is_empty() {
         issues.push(HealthIssue {
@@ -624,6 +666,44 @@ mod tests {
                 .iter()
                 .all(|issue| issue.code != "possible_spreads"
                     && issue.code != "printed_pages_incomplete")
+        );
+    }
+
+    #[test]
+    fn working_books_skip_premature_language_and_quality_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = crate::Book::new("working", "Working", None, "History", Some(9), "", "sha");
+        book.status = BookStatus::Working;
+        store.upsert_book(&book).unwrap();
+        let report = check_book(&vault, &store, "working").unwrap();
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].code, "extraction_in_progress");
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.code != "language_missing")
+        );
+    }
+
+    #[test]
+    fn unextracted_books_report_incomplete_without_blaming_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = crate::Book::new("empty", "Empty", None, "History", Some(9), "", "sha");
+        book.status = BookStatus::Ready;
+        store.upsert_book(&book).unwrap();
+        let report = check_book(&vault, &store, "empty").unwrap();
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].code, "extraction_incomplete");
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.code != "language_missing")
         );
     }
 

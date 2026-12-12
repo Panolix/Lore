@@ -1,225 +1,107 @@
-# Lore handoff — 10 November 2026 (private v1.0 release)
+# Handoff for Next Agent (`Lore` UX, Multi-Grade, Progress & Health Fixes)
 
-## Read first
+## 1. Current Repository & Release State
 
-1. `docs/PRODUCT.md` — general lesson-knowledge workflow, organization model and quality policy.
-2. `docs/STATUS.md` — capabilities, verification and remaining limits.
-3. `docs/PLAN_STATUS.md` — the single active backlog.
-4. `docs/OCR_TUNING.md` — Docling OCR choices, values, measurements and limits.
-5. `docs/MEDIA.md` — media IDs, association evidence, bounds and consumer smoke.
-6. `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/FORMATS.md` — data/consumer/source contracts.
+- **Workspace:** `c:\Users\panag\Documents\GitHub\Lore` (`main` branch, clean working tree except this `HANDOFF.md`)
+- **Latest pushed commits on `main`:**
+  - `87887c7` â€” `Refine OCR and extraction roadmap in FUTURE_OCR_IMPROVEMENTS.md`
+  - `ce28c18` â€” `Release Lore 1.2.0: audit fixes, UI polish, and Docling PDF/Office extraction` (tagged `v1.2.0`)
+- **GitHub Release / CI:**
+  - `v1.2.0` release notes published at `https://github.com/Panolix/Lore/releases/tag/v1.2.0`.
+  - GitHub Actions tagged release workflow `48975904003` (`v1.2.0`) was `in_progress` at last check (builds `Lore-1.2.0-windows-x64-setup.exe`, `Lore-1.2.0-windows-x64.zip`, `SHA256SUMS.txt`). `main` CI run `48975903842` already completed with `success`.
+- **Current verified baseline before these new UX fixes:**
+  - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `git diff --check`: passing.
+  - `cargo test --workspace --locked`: `267` passed, `0` failed, `2` ignored.
+  - Python sidecar `unittest`: `54` passed, `0` failed.
 
-Older handoffs and evidence are in `docs/history/`. Historical “next”, “uncommitted”
-and “not implemented” statements are not current instructions.
+### Status: issues Aâ€“D implemented in the working tree (2026-12-12)
 
-## Current checkpoint
+- **A â€” progress resets:** Docling heartbeat is now `lore-heartbeat`; the sidecar forwards `{"event":"heartbeat"}` to stdout, Rust parses `ExtractEvent::Heartbeat`, and the app never moves `job.page`/`job.progress` backwards. Extraction, figures/chunking and embedding are scaled into one bar; `Warn` no longer prints `page 0` when the page is unknown.
+- **B â€” Pages/language input:** `All pages` vs `Page range` toggle (default all pages); `parse_page_range` accepts `all`, `all pages`, `alle`, `alle seiten`, `*`, `pages 1-24`, en/em dashes; upload and metadata language rows have `Auto`/`de`/`en` pills plus normalization.
+- **C â€” multi-grade:** `Book::grades`, safe `books.grades` migration, CSV helpers, `Book::with_grades`/`effective_grades`/`matches_grade`, title inference, and propagation through bookfile/db/catalog/export/pipeline/CLI/MCP/app. Existing rows are backfilled from confident titles (`9/10` â†’ `[9, 10]`) on writable open, and a one-time pass rewrites `book.json` from the migrated row without changing `pipeline_version`.
+- **D â€” Health:** `Pending`/`Working` books return an informational `extraction_in_progress` note and skip page/language/quality checks; zero-page/zero-chunk books report `extraction_incomplete` in the UI as `pending` rather than `N issue(s)`.
+- **Figures/tags paper cuts:** failed previews retry instead of staying "Image missing", the 733-figure grid is virtualized (no texture thrash/flashing), stage hover text explains captions, and OCR-noise tags are sanitized on read and while generating new tags.
+- **Clutter/model audit:** the Models screen hides optional/unvalidated models behind a toggle and offers one-click cleanup of orphan GGUF files; the unvalidated 4B reranker is no longer "recommended" (the measured 0.6B is); OCR model entries are marked reserved and hidden because extraction currently uses Docling/Tesseract engine settings; the duplicate Settings â†’ Models tab was removed. `lore models list` now counts orphan files in its disk total.
+- **Hands-off ingest:** Add material now opens straight into **Add filesâ€¦ / Add folderâ€¦** with metadata under an optional collapsed section; folders are scanned recursively, drag-and-dropped folders work, subject and grade are inferred from names, and the app returns to the finished material when the queue drains. Batch imports are serialized so only one GPU job runs at a time. Search offers **Build search index** when a vault predates the embedding model/`llama-server`, and ingest messages explain why embedding was skipped. Review moved under Tools, Library lost its redundant Import button, and Export hides harness/format switches under Advanced.
+- **Verified:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (**289 passed, 2 ignored**), Python `unittest` (**54 passed**).
+- **Release:** version bumped to **1.3.0** across Cargo, the installer and MCP; patch notes live in `docs/releases/v1.3.0.md`; the CI release job publishes that file automatically when the `v1.3.0` tag is pushed.
 
-- Branch: `main`, clean and synchronized with `origin/main`.
-- Delivery commits: **`ff13a64` Lore 1.0.0 private build**, **`a0e792c`
-  packaging/licensing docs**, **`a1336b7` MCP hybrid and 0.45 gate**, **`baac04b`
-  media Review queue**, **`8333a35` book-detail worker**, **`ca570ff`
-  reliability/OCR/hybrid validation**, **`94d5a63` embedding preservation/recovery
-  inputs**, **`75e8844` off-thread vault writes/recovery**, **`6299ab1` 8B
-  default/audit** and **`9186c7b` model-server hardening**. Earlier media work:
-  **`1a4d589` reviewed media descriptions**, **`c054249` hybrid no-match gate**,
-  **`e3d7ae0` Docling coverage fallback** and **`c52422d` deterministic media
-  briefs**; the broader setup/category checkpoint was `344b085`.
-- Previous checkpoint: `f7cf0f3` Add cited source media access for lesson knowledge.
-- User-confirmed scope: a local knowledge-base builder for **English and History
-  separately, by grade**. Materials include PDFs, DOCX, PPTX, single images,
-  worksheets, maps and tables. The teacher wants to upload into a subject/grade
-  place, process into citable high-quality source evidence, then give **only that
-  category** to an external AI agent or export bundle. The agent selects relevant
-  pages/passages for a prompt and cites them; Lore does not plan lessons itself.
-- Workstation: **Ryzen 7 7800X3D (8C/16T), 32 GB RAM, RTX 4090 24 GB**.
-  Quality-first backend/model tuning; use the CPU or GPU where appropriate.
-- Working policy: small coherent tested commits/pushes with matching docs.
-  Never force-push or include private/publisher material, vault data, rendered pages,
-  model weights or logs.
+---
 
-## Working environment (local machine, not in git)
+## 2. User-Reported Bugs & UX Issues to Fix Next
 
-- Permanent Docling environment:
-  `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`
-  (copied from the temporary bake-off venv and verified with CUDA).
-- `LORE_DOCLING_PYTHON` is saved as a user environment variable to that path.
-  `sidecar/lore_extract/docling_backend.py` also auto-discovers the same stable
-  path, so new shells and the desktop app find Docling without manual setup.
-- The user’s local `vault/lore.toml` is set to `docling_ocr = "rapidocr-torch"`.
-  That file is private/ignored and is **not** part of the commit.
-- Docling 2.149.0, docling-core 2.106.0, PyTorch 2.14.1+cu130, RapidOCR 3.10.0,
-  ONNX Runtime 1.31.1 (CPU-only providers), Tesseract 5.5.3 (user-local Windows
-  build; 5.5.4 has no packaged Windows installer), llama.cpp b12189.
-  Docling/PyTorch/RapidOCR/ONNX/PyMuPDF are current; Rust is now 1.99.1 and CI
-  pins the same. Keep the workspace MSRV at 1.92 unless intentionally raised.
-- PyTorch 2.14.1+cu130 is the newest wheel on the CUDA 13.0 index. PyPI offers
-  2.15.0, but no matching cu130 Windows wheel was available; do not force it.
-  `pip list --outdated` also reports transitive packages (e.g. huggingface_hub,
-  docling-parse) and unrelated packages in the shared venv; do not bulk-upgrade
-  them without a clean Docling environment and a compatibility test.
-- The selected Qwen3-Embedding 4B and Qwen3-VL 8B helper/vision model are
-  installed. The selected 4B reranker, optional 27B helper/vision model and
-  PaddleOCR-VL model are **not downloaded**.
+The user reported four concrete UX/pipeline issues (plus an uploaded screenshot of the Health screen) and asked to audit & clean up the whole flow:
 
-## What is now implemented
+### Issue A â€” Progress bar periodically snaps back to `1/260 pages` (CONFIRMED ROOT CAUSE)
+- **Symptom:** While processing a 260-page textbook, the Jobs progress bar keeps advancing in the background but periodically snaps back to `1/260 pages`.
+- **Exact root cause:**
+  1. `sidecar/lore_extract/docling_worker.py` line `459`: `heartbeat()` prints `"lore-progress 0 0"` to `stderr` every 15s while a Docling batch runs (`batch_pages = 8`).
+  2. `sidecar/lore_extract/docling_backend.py` lines `189â€“196`: parses `"lore-progress 0 0"` and invokes `on_progress(0, 0)`.
+  3. `sidecar/lore_extract/main.py` lines `1493â€“1495`: computes `page=max(1, done - first_page + 1)` -> `max(1, 0 - 1 + 1) = 1`, emitting `{"event":"progress","page":1,"total":260}`.
+  4. `crates/lore-app/src/app.rs` lines `1163â€“1170`: overwrites `job.page = 1` and `job.progress = 1.0 / 260.0` unconditionally!
+- **Fix to implement:**
+  1. Change `heartbeat()` in `docling_worker.py` to print `"lore-heartbeat"` (still feeds `crates/lore-extract/src/runner.rs` stall watchdog without touching progress).
+  2. In `docling_backend.py`, handle `"lore-heartbeat"` without calling `on_progress`, and only call `on_progress(done, total)` when `done > 0 and total > 0` (check existing `test_docling.py` line `237` uses `lore-progress 1 2`).
+  3. In `main.py` `_extract_docling` (line `1493`), ignore `done <= 0` and enforce monotonically non-decreasing `last_reported_page`.
+  4. In `crates/lore-app/src/app.rs`:
+     - Guard `ExtractEvent::Progress` monotonically (`job.page = job.page.max(page)`), scale extraction + chunking + embedding progress cleanly across `[0.0..1.0]` instead of jumping back to `0.0` when embedding starts (`ModelJob` line `1234` and `StageStarted` line `1154` currently hardcode `"extracting"` for all stages).
+     - Fix `ExtractEvent::Warn` (line `1173`) so `page: None` does not display `"page 0: ..."`.
 
-### Subject/grade organization and scoped access
+### Issue B â€” Why users think they need to enter `"all pages"` & fragile `Pages` input (CONFIRMED)
+- **Symptom:** The Add Material dialog (`crates/lore-app/src/app.rs` lines `1722â€“1726`, `parse_page_range` lines `4045â€“4073`) shows `.hint_text("all pages, or 1-24 for a partial test")` inside a blank `TextEdit`. If a user actually types `"all pages"` or `"all"` or uses an en-dash `"1â€“24"`, `parse_page_range` fails with `"Pages must look like 1-24"`.
+- **Fix to implement:**
+  1. Add an explicit **`All pages`** toggle/pill (`upload_all_pages: bool`, `true` by default) in `upload_dialog`; only show the range box (`1-24`) when switching to **`Page range`**.
+  2. Also harden `parse_page_range` so `""`, `"all"`, `"all pages"`, `"alle"`, `"alle seiten"`, `"*"` return `Ok(None)`, and en-dashes/em-dashes (`â€“`, `â€”`) normalize to `-`.
+  3. Improve the `Language` row in `Add material` and `Material metadata` with clear quick-select buttons (`Auto`, `de`, `en`) + input normalization (`German`/`Deutsch` -> `de`, `English` -> `en`, `Auto` -> `""`).
 
-- Library has **virtual categories** derived from book metadata:
-  `English → Grade 7`, `History → Grade 7`, etc. No physical path is used as the
-  contract, so rescans/bundles remain portable.
-- Selecting a category filters the material list; **Add material** pre-fills the
-  selected subject/grade, making it feel like uploading into that folder.
-- Export dialog accepts a category (subject + grade), so a bundle contains only
-  that category. A single-book selection still overrides it. The CLI supports
-  `lore export <dir> --subject English --grade 7 --include-images --include-source`.
-- CLI `lore search` now accepts `--subject`, `--grade` and `--material-type` in
-  addition to `--book`/curriculum filters. MCP already accepts subject/grade/type.
-  This lets an external agent stay inside one subject/grade.
-- Category export was verified on a synthetic native vault: two English-7 books,
-  three units and two figures in the bundle; CLI search returned the expected
-  English-7 hits with typed citations.
+### Issue C â€” Multi-grade books (`9/10`, `5/6`, `7-8`, `9, 10`) & automatic inference from filenames/titles
+- **Symptom:** Textbooks like `Entdecken und Verstehen 9/10` (`9` and `10`) are rejected in `Add material` (`parse::<u8>()` returns `"Grade must be a number, for example 6"`, `app.rs` lines `1768â€“1778`) and silently dropped in `Material metadata` (`views/book.rs` line `1086`). Even if stored as `9`, filtering Library / Search / Export for `Grade 10` misses the book, and leaving Grade blank does not infer `[9, 10]` from `"Entdecken und Verstehen 9 10"`.
+- **Plan already mapped across crates:**
+  1. **`crates/lore-core/src/model.rs`:**
+     - Keep `pub grade: Option<u8>` for backward compatibility (primary/first grade) and add `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub grades: Vec<u8>`.
+     - Add `parse_grades(&str) -> Result<Vec<u8>, String>` (accepts `"9"`, `"9/10"`, `"9-10"`, `"9â€“10"`, `"9, 10"`, `"9 & 10"`, `"9 und 10"`, `"5-7"`, `"Grade 9/10"`, `"Klasse 9/10"`; bounded to `1..=13`), `format_grades(&[u8])`, `format_grades_label(&[u8])` (`"Grade 9"` / `"Grades 9/10"`), `infer_grades_from_title(&str) -> Vec<u8>` (matches `Klasse/Grade/Jgst` prefixes, `a/b` or `a-b` pairs, or trailing space-separated pairs like `"Entdecken und Verstehen 9 10"` where `1..=13` and `b - a <= 2` so years like `1945` or editions never trigger).
+     - Add `Book::with_grades`, `Book::effective_grades()`, `Book::matches_grade(u8)`, and update `Book::meta_line()`.
+  2. **`crates/lore-core/src/{bookfile.rs, db.rs, catalog.rs, export.rs, lib.rs}`:**
+     - Add `grades: Vec<u8>` to `BookFile`, `CatalogBook`, `BundleIndexEntry`.
+     - In `db.rs`, add safe schema migration `ALTER TABLE books ADD COLUMN grades TEXT NOT NULL DEFAULT ''` guarded by `book_grades: bool` on `Store` (preserving read-only MCP compatibility in `open_read_only`). Store CSV (`"9,10"`), add `Store::set_book_grades`, and update `matching_book_ids` so filtering by `Grade 9` **or** `Grade 10` returns `[9, 10]` books.
+     - Update `select_books` in `export.rs` and `list_books`/`search`/`list_categories`/`curriculum` matching in `lore-cli` (`main.rs` + `mcp.rs`) to use `effective_grades()` / `matches_grade()`.
+  3. **`crates/lore-extract/src/pipeline.rs`:**
+     - Add `pub grades: Vec<u8>` to `IngestRequest`. If `grades` and `grade` are both empty on a new book, infer from `title` via `infer_grades_from_title(&title)`. Emit `"grade 9"`, `"grade 10"` in `auto_tags`.
+  4. **`crates/lore-app/src/`:**
+     - Update `app.rs` (`upload_dialog`, `areas`, `queue_ingest_with`), `views/book.rs` (`edit` modal & `inspection_worker.rs` init), `views/library.rs` (book appears under **both** `Grade 9` and `Grade 10` in sidebar tree), `views/search.rs` (grade dropdown collects `effective_grades()` and filters via `matches_grade()`), `views/catalog.rs`, `views/settings.rs`, and `widgets::book_meta_line`.
 
-### Docling OCR choice
+### Issue D â€” Health view shows `0 pages Â· 0 units Â· ... low: the book has no language code` while extracting (CONFIRMED)
+- **Symptom (user screenshot):** While `Entdecken und Verstehen 9/10` has `0 pages Â· 0 units` (extracting / unextracted, before `detect_language` finishes at `pipeline.rs:420`), Health (`crates/lore-core/src/health.rs` & `crates/lore-app/src/views/health.rs`) flags `1 issue(s): [low] the book has no language code Â· fix: Set the language in the material metadata.`
+- **Fix to implement:**
+  - In `crates/lore-core/src/health.rs` `check_book`:
+    - When `book.status == BookStatus::Pending || book.status == BookStatus::Working`, return early with an informational `extraction_in_progress` note (`"Extraction is in progress â€” page, language, and quality checks update once finished."`) and **skip** false `language_missing` / `printed_pages_incomplete` checks.
+    - When `book.page_count == 0 && chunks.is_empty()` (e.g., failed/unextracted), report `extraction_incomplete` (`"No pages or units extracted yet."`) instead of blaming missing language code.
 
-- `docling_ocr` values: `auto` (default, Docling’s choice), `rapidocr`,
-  `rapidocr-torch` (CUDA when available), `tesseract`.
-- Settings → Extraction exposes the choice; CLI supports `--ocr-engine` and
-  `--ocr-language`. `meta.json` records requested engine/device and a best-effort
-  `ocr_runtime` marker (`torch-cuda`, `onnxruntime-cpu`, etc.).
-- Warm synthetic dense English/German pages: Torch CUDA ~0.72 s/page vs ONNX CPU
-  ~1.73 s/page (~2.4×), peak VRAM ~602 MiB. Text was identical on one page and had
-  minor substitutions on two; this is not real-material quality proof.
-- Native DOCX/PPTX/PNG imports with Torch/ONNX retained prior counts and recorded
-  `torch-cuda` / `onnxruntime-cpu` correctly.
-- Error paths are explicit: missing Torch/model, invalid engine, missing pixels and
-  oversized media fail visibly instead of silently falling back or pretending a path
-  is image access.
+### Additional Smaller Paper Cuts Found During Code Audit (Recommended to clean up in the same pass)
+1. **`views/book.rs` line `1086`:** Silently dropped invalid grade text (`parse::<u8>().ok()`). With `parse_grades`, validate explicitly and show a toast if invalid instead of silently erasing user input.
+2. **Drag-and-drop & unconfigured ingest (`app.rs` lines `1296â€“1307`, `2913â€“2934`):** `queue_ingest` passes empty grade/language â€” wiring title grade inference + auto-language detection handles drag-and-drop seamlessly too.
+3. **`app.rs` `Add material` modal:** Allow clicking an existing area pill even when multi-grade (`History Â· Grades 9/10`), and check whether `views/catalog.rs` groups multi-grade books cleanly (`format_grades_label`).
+4. **Release note reminder:** Notice after fixing these, bump patch/minor version cleanly across `Cargo.toml`, `Cargo.lock`, `installer/Lore.iss`, and `crates/lore-cli/src/mcp.rs` (`MCP_VERSION` + `#[tool_handler(version = ...)]` asserted by `mcp_version_matches_the_crate`) before any new release/tag.
 
-### Source knowledge and media (from previous checkpoint)
+---
 
-- PDF/DOCX/PPTX/single-image ingest through Docling; PyMuPDF/Tesseract PDF
-  alternative; typed citations by page/section/slide/image.
-- Units retain contributing block IDs. Figure native refs, PDF conversion scopes,
-  provenance and caption refs survive review, rescan and bundles.
-- Tables preserve full Markdown/cells before row splitting; `media.rs` exposes
-  figures, page previews and tables independently of text chunks.
-- CLI/MCP can retrieve actual original image bytes and complete table content.
-  Media associations are explicit: `unit_content`, `caption_reference`,
-  `same_position`, `page_context`. Positional context is **not** proof of required
-  task context; a vision-capable agent or reviewed description is needed for maps.
-- Every media descriptor and search result now carries a deterministic brief:
-  caption/origin, table shape/preview and bounded nearby text. `ai_description`
-  stays null until an optional reviewed description exists; original bytes/full
-  cells still come from `get_media`.
-- Optional vision descriptions can be generated with `lore media-describe`,
-  reviewed with `lore media-review --approve/--reject`, and stored separately in
-  `media_descriptions.json` with model and source hash. Page images/maps require
-  `--position`/`--id`; table cells are never replaced. An external vision agent or
-  human can submit reviewed text with `media-review --text ... --ai` without a
-  local helper model. The official Qwen3-VL 8B is the installed/recommended local
-  helper and vision model; a nine-image demo benchmark found usable drafts but
-  still misreads the Louis XIV portrait's pose/crown. GUI media-description review
-  remains open.
+## 3. Exact Line-Number Map for Key Files
 
-### Reliability, recovery and startup
-
-- One FIFO vault-write worker handles Review approvals/edits, book-detail
-  figure/summary actions, bulk review, Settings rescan and keyword-index rebuild
-  off the egui thread; stale events are rejected and rescan preserves unchanged
-  embeddings.
-- Interrupted proposals have a Review recovery card with Retry/Dismiss and
-  `lore proposals recover`; interrupted bundle imports have a journal and
-  `lore import-recover` plus `lore doctor` diagnostics. Catalog writers use a
-  cross-process lock.
-- Model startup writes a temporary key file instead of exposing the key on the
-  command line, asks llama-server for an ephemeral port, requires authenticated
-  health, preserves failure logs and falls back to Glow if WGPU fails.
-- Native smoke covered WGPU startup, Glow, Settings/Index rescan, Search with media
-  thumbnails and a real Review Retry (proposal approved, `book.json` updated).
-
-### Supported uploads and honest gaps
-
-- Supported: PDF, DOCX, PPTX, PNG, JPEG, TIFF, BMP.
-- Not supported: legacy `.doc`/`.ppt`, multi-frame/animated images, whole-slide or
-  vector-shape rendering, audio/video/HTML/EPUB.
-- Dense dictionary/table collapse and some PDF table-row splits remain possible.
-- Tables and figures are preserved and retrievable, but **visual interpretation is
-  not generated automatically**. Installed helper/vision models are not the selected
-  catalog quality; captions/summaries remain optional.
-- Embeddings are optional semantic retrieval. Keyword search works without a model.
-  MCP search is keyword by default and accepts opt-in `hybrid`; CLI/desktop can also
-  use hybrid embeddings. Reranking is opt-in and currently known-worse 0.6B; the 4B
-  reranker needs validation before use.
-
-## Verified in this checkpoint
-
-- `cargo test --workspace --locked`: **249 pass, 2 ignored** on Windows
-  (64 app, 14 CLI/MCP, 144 core, 22 extraction, 5 inference).
-- Python sidecar: **41 pass**.
-- `cargo fmt --all --check`, locked all-target clippy with `-D warnings`, and
-  `cargo build -p lore-cli -p lore-app --locked` pass on Rust 1.99.1.
-- Tesseract 5.5.3 is installed in a user-local folder; `LORE_TESSERACT` overrides
-  the older Program Files copy. 5.5.4 has no packaged Windows installer.
-- Docling environment is permanent and auto-discovered; local vault OCR is
-  `rapidocr-torch`.
-- Category export smoke: 2 English-7 books / 3 units / 2 figures.
-- CLI search smoke now returns deterministic media briefs (caption/table preview/
-  nearby text) without changing citations; `get_media` remains the full source access.
-- Real ownCloud school demo imported in a temporary vault: 9 materials (English
-  6/8, History 6/7, PDF/DOCX/PPTX/PNG/JPEG), **35 image responses, 10 tables,
-  8 units with context**, 25 embedded chunks in 3.4s, and category exports of
-  2 English-8 books / 5 History-7 books. Source bytes remained unchanged.
-- The English-8 worksheet exposed Docling's missed text box (212 vs 340 native
-  chars). The new non-table coverage fallback recovered 300 chars including the
-  vocabulary labels; table pages are excluded from this replacement.
-- Real demo eval (12 questions, 10 positive/2 absent): keyword recall@5 1.00,
-  MRR 1.00, negatives 2/2; hybrid recall@5 1.00, MRR 0.95, negatives 2/2 after the
-  no-keyword dense gate. A 20-question demo set then calibrated floors 0.30–0.45;
-  the real English 9 full book (8 positive/6 absent) required **0.45** for 6/6
-  negatives. Keyword remains the default; hybrid stays opt-in.
-- Media-description drafts now appear in the desktop Review queue with image
-  previews; MCP search accepts opt-in `hybrid` and exposes dense scores. The
-  Windows packaging script produced and smoke-tested a private release-candidate zip.
-- OCR runtime smoke: DOCX Torch CUDA, PPTX ONNX CPU, PNG Torch CUDA; prior text
-  counts retained.
-- Media smoke (previous checkpoint): model-free fixture and native DOCX/PPTX/PNG;
-  CLI/MCP bytes, checksums and typed citations matched source files.
-
-## Next session — start here
-
-1. Check `git status`; run the safe verification commands below before changing code.
-2. Use `docs/PLAN_STATUS.md`, not old handoffs, for the active backlog.
-3. Broaden the private acceptance test beyond the real English 9 retrieval set:
-   multi-page exercises, table/map-dependent tasks, wrong-grade/subject negatives
-   and complete lesson requests. Do not reprocess the real 252-page book merely to
-   smoke-test a change.
-4. Review Qwen3-VL 8B media drafts on real maps/diagrams and compare with external
-   vision before promotion; descriptions remain review-only.
-5. Resolve the public-release blockers: PyMuPDF/AGPL decision, installer/version/tag
-   mechanics and platform validation. The current zip is explicitly a private
-   release candidate. See `docs/LICENSING.md` and `docs/DEPENDENCIES.md`.
-6. Remaining quality work: private OCR validation, whole-slide/vector rendering and
-   richer map/region crops. Do not add more enrichment before the real lesson set
-   is measured.
-
-## Verify safely
-
-```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build -p lore-cli -p lore-app --locked
-$env:PYTHONPATH = 'sidecar'
-python -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'
-```
-
-```powershell
-$out = Join-Path "$env:LOCALAPPDATA/Temp/opencode" ('lore-media-' + [guid]::NewGuid().ToString('N'))
-python -B scripts/smoke_media.py --exe target/debug/lore.exe --out $out
-```
-
-Use isolated temporary vault/config/model directories. Never call `lore init`
-against a smoke fixture with real machine config: it remembers that vault.
-`docs/FORMATS.md` and `docs/MEDIA.md` describe synthetic native/consumer testing
-without private material.
+- `sidecar/lore_extract/docling_worker.py` â€” `405â€“465` (`convert`, `heartbeat` `"lore-progress 0 0"`)
+- `sidecar/lore_extract/docling_backend.py` â€” `185â€“202` (`stderr` progress parsing)
+- `sidecar/lore_extract/main.py` â€” `1488â€“1497` (`on_progress` clamping `max(1, done - first_page + 1)`)
+- `crates/lore-app/src/app.rs` â€” `1153â€“1271` (`UiEvent` progress handling), `1296â€“1558` (`queue_ingest`, `reingest_book`, `queue_ingest_with`), `1566â€“1825` (`upload_dialog`), `4045â€“4073` (`parse_page_range`)
+- `crates/lore-app/src/views/jobs.rs` â€” `54â€“125` (progress card & page counter)
+- `crates/lore-app/src/views/book.rs` â€” `970â€“1120` (`Material metadata` modal)
+- `crates/lore-app/src/views/library.rs` â€” `84â€“155`, `308â€“360` (`library_grade` & tree grouping)
+- `crates/lore-app/src/views/search.rs` â€” `315â€“362` (`material_filters` grade dropdown)
+- `crates/lore-app/src/views/health.rs` â€” `8â€“150`
+- `crates/lore-core/src/health.rs` â€” `85â€“460` (`check_book`)
+- `crates/lore-core/src/model.rs` â€” `201â€“310` (`Book` & `meta_line`)
+- `crates/lore-core/src/bookfile.rs` â€” `60â€“159` (`BookFile`)
+- `crates/lore-core/src/db.rs` â€” `26â€“45`, `155â€“158`, `532â€“710`, `778â€“860`, `940â€“980`, `2684â€“2716`
+- `crates/lore-core/src/catalog.rs` â€” `60â€“75`, `815â€“855`
+- `crates/lore-core/src/export.rs` â€” `32â€“55`, `254â€“265`, `351â€“368`, `598â€“644`
+- `crates/lore-extract/src/pipeline.rs` â€” `13â€“69`, `235â€“369`, `418â€“426`, `642â€“695`, `930â€“1010`
+- `crates/lore-cli/src/main.rs` â€” CLI `--grade` / search / export / curriculum (`2430`)
+- `crates/lore-cli/src/mcp.rs` â€” `42â€“65`, `230â€“410`, `944â€“952` (`MCP_VERSION`)

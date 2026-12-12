@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026-11-09",
+  "catalog_version": "2026-12-12",
   "models": [
     {
       "id": "qwen3-embedding-4b-q4",
@@ -86,7 +86,7 @@
       "memory_mb": { "weights": 2400, "typical_total": 3200 },
       "released": "2026-06",
       "reviewed": "2026-11",
-      "status": "recommended",
+      "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
       "notes": "4B quality candidate, not locally validated. Replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Download metadata verified; prompt-template compatibility and gold-set quality must be tested before enabling reranking. Reranking remains opt-in."
     },
@@ -112,7 +112,7 @@
       "memory_mb": { "weights": 640, "typical_total": 1100 },
       "released": "2026-06",
       "reviewed": "2026-11",
-      "status": "supported",
+      "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": 0.90 },
       "notes": "Installed locally. On the full-book set hybrid + 0.6B rerank scored recall@5 0.94 / MRR 0.90, against recall@5 1.00 / MRR 0.94 for hybrid without rerank. Keep it opt-in until a verified 4B reranker is available."
     },
@@ -246,7 +246,7 @@
       "reviewed": "2026-11",
       "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "0.9B document-OCR model with 100+ languages. Confirm that the VLM can run page by page without Paddle's separate layout model before using it as the default OCR path."
+      "notes": "Reserved for a future OCR backend; the current ingest pipeline uses Docling/Tesseract engine settings and does not load this model. 0.9B document-OCR model with 100+ languages."
     },
     {
       "id": "granite-docling-258m-q8",
@@ -278,7 +278,7 @@
       "reviewed": "2026-11",
       "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Structured document output for Docling. Mainly English; keep Tesseract with German language data as the baseline."
+      "notes": "Reserved for a future OCR backend; the current ingest pipeline uses Docling/Tesseract engine settings and does not load this model. Structured document output for Docling, mainly English."
     }
   ]
 }

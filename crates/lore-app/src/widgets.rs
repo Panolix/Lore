@@ -618,13 +618,38 @@ pub fn book_meta_line(book: &lore_core::Book) -> String {
     if !book.subject.is_empty() {
         parts.push(capitalize(&book.subject));
     }
-    if let Some(grade) = book.grade {
-        parts.push(format!("Grade {grade}"));
+    let grades = book.effective_grades();
+    if !grades.is_empty() {
+        parts.push(lore_core::format_grades_label(&grades));
     }
     if parts.is_empty() {
         parts.push(book.language.to_uppercase());
     }
     parts.join(" · ")
+}
+
+/// Language field with the common choices as one-click pills. The free-text
+/// field stays available for other languages and for OCR-style hints.
+pub fn language_input(ui: &mut Ui, language: &mut String) {
+    ui.horizontal(|ui| {
+        let is_auto = language.trim().is_empty() || language.trim().eq_ignore_ascii_case("auto");
+        if ui.selectable_label(is_auto, "Auto").clicked() {
+            language.clear();
+        }
+        for code in ["de", "en"] {
+            if ui
+                .selectable_label(language.eq_ignore_ascii_case(code), code)
+                .clicked()
+            {
+                *language = code.to_string();
+            }
+        }
+        ui.add(
+            egui::TextEdit::singleline(language)
+                .hint_text("auto")
+                .desired_width(72.0),
+        );
+    });
 }
 
 pub fn capitalize(text: &str) -> String {

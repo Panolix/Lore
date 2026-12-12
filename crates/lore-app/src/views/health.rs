@@ -61,8 +61,17 @@ impl LoreApp {
                                             .size(theme::FONT_H2)
                                             .strong(),
                                     );
+                                    let informational = !report.issues.is_empty()
+                                        && report.issues.iter().all(|issue| {
+                                            matches!(
+                                                issue.code.as_str(),
+                                                "extraction_in_progress" | "extraction_incomplete"
+                                            )
+                                        });
                                     let (color, label) = if report.issues.is_empty() {
                                         (theme::GREEN, "clean".to_string())
+                                    } else if informational {
+                                        (theme::TEXT_MUTED, "pending".to_string())
                                     } else {
                                         let high = report
                                             .issues

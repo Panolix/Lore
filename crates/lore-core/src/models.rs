@@ -33,6 +33,15 @@ impl ModelRole {
         ModelRole::Ocr,
     ];
 
+    /// Roles the current ingest/search pipeline actually loads. OCR model
+    /// entries are catalog placeholders; extraction uses the Docling/Tesseract
+    /// engine settings in the Extraction tab instead.
+    pub const ACTIVE: [ModelRole; 3] = [
+        ModelRole::Embedding,
+        ModelRole::Reranker,
+        ModelRole::HelperVision,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             ModelRole::Embedding => "Embedding",
@@ -51,7 +60,9 @@ impl ModelRole {
             ModelRole::HelperVision => {
                 "Assistant tasks, summaries, tag re-ranking, captions, maps and OCR checks."
             }
-            ModelRole::Ocr => "Reads scanned and photographed pages during ingest.",
+            ModelRole::Ocr => {
+                "Reserved for a future OCR backend. Ingest currently uses the Docling/Tesseract engine chosen in Settings → Extraction."
+            }
         }
     }
 }
@@ -284,6 +295,58 @@ pub fn catalog() -> &'static [ModelSpec] {
         .as_slice()
 }
 
+/// Total bytes for every file in the models directory, including files that
+/// are no longer referenced by the catalog. Orphan weights still consume disk,
+/// so the UI and CLI must count them.
+pub fn directory_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+/// Model-weight files in the models directory that no catalog entry references.
+/// These still consume disk, so the Models screen offers to remove them.
+pub fn orphan_files(models_dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut referenced = std::collections::HashSet::new();
+    for spec in catalog() {
+        let path = spec.path(models_dir);
+        referenced.insert(path.clone());
+        referenced.insert(partial_path(&path));
+        if let Some(mmproj) = spec.mmproj_path(models_dir) {
+            referenced.insert(mmproj.clone());
+            referenced.insert(partial_path(&mmproj));
+        }
+    }
+
+    let mut orphans = Vec::new();
+    let Ok(entries) = fs::read_dir(models_dir) else {
+        return orphans;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || referenced.contains(&path) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if !name.ends_with(".gguf") && !name.ends_with(".gguf.part") {
+            continue;
+        }
+        if let Ok(metadata) = entry.metadata() {
+            orphans.push((path, metadata.len()));
+        }
+    }
+    orphans.sort_by_key(|left| std::cmp::Reverse(left.1));
+    orphans
+}
+
 /// Compact human-readable size, e.g. `2.3 GB` or `610 MB`.
 pub fn human_bytes(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
@@ -341,7 +404,7 @@ pub fn recommended(role: ModelRole, memory_mb: u64) -> &'static ModelSpec {
 }
 
 pub fn recommended_set(memory_mb: u64) -> Vec<&'static ModelSpec> {
-    ModelRole::ALL
+    ModelRole::ACTIVE
         .iter()
         .map(|role| recommended(*role, memory_mb))
         .collect()
@@ -737,10 +800,10 @@ mod tests {
     #[test]
     fn recommendations_follow_the_fixed_profile() {
         let chosen = recommended_set(21_000);
+        assert_eq!(chosen.len(), ModelRole::ACTIVE.len());
         assert_eq!(chosen[0].id, "qwen3-embedding-4b-q4");
-        assert_eq!(chosen[1].id, "qwen3-reranker-4b-q4");
+        assert_eq!(chosen[1].id, "qwen3-reranker-0.6b-q8");
         assert_eq!(chosen[2].id, "qwen3vl-8b-instruct-q4");
-        assert_eq!(chosen[3].id, "paddleocr-vl-1.6-q8");
 
         let small = recommended_set(1_000);
         assert_eq!(small[0].id, "bge-m3-q8");
@@ -793,6 +856,41 @@ mod tests {
         spec.remove(&dir).unwrap();
         assert!(!part.exists());
 
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn directory_bytes_counts_orphan_files_too() {
+        let dir = std::env::temp_dir().join(format!("lore-models-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("orphan.gguf"), b"1234567").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"abc").unwrap();
+        assert_eq!(directory_bytes(&dir), 10);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn orphan_files_ignore_catalog_weights_and_non_models() {
+        let dir = std::env::temp_dir().join(format!("lore-models-orphans-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = by_id("bge-m3-q8").unwrap();
+        std::fs::write(spec.path(&dir), b"used").unwrap();
+        std::fs::write(dir.join("Qwen3.5-9B-Q4_K_M.gguf"), b"orphan").unwrap();
+        std::fs::write(dir.join("old.gguf.part"), b"partial").unwrap();
+        std::fs::write(dir.join("lore-presets.ini"), b"config").unwrap();
+
+        let orphans = orphan_files(&dir);
+        assert_eq!(orphans.len(), 2);
+        assert!(
+            orphans
+                .iter()
+                .any(|(path, _)| path.ends_with("Qwen3.5-9B-Q4_K_M.gguf"))
+        );
+        assert!(
+            orphans
+                .iter()
+                .any(|(path, _)| path.ends_with("old.gguf.part"))
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 

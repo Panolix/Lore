@@ -231,19 +231,20 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                         detail.editing = true;
                         ui.close();
                     }
-                    if ui.button("Suggest metadata").clicked() {
-                        *action = DetailAction::AssistMetadata;
-                        ui.close();
-                    }
-                    if ui.button("Suggest tags (headings only)").clicked() {
-                        *action = DetailAction::SuggestTags;
-                        ui.close();
-                    }
-                    if ui.button("Find semantic tags (model)").clicked() {
-                        *action = DetailAction::SuggestSemanticTags;
-                        ui.close();
-                    }
-                    if ui.button("Open folder").clicked() {
+                    ui.menu_button("Suggestions", |ui| {
+                        if ui.button("Suggest metadata").clicked() {
+                            *action = DetailAction::AssistMetadata;
+                            ui.close();
+                        }
+                        if ui.button("Tags from headings").clicked() {
+                            *action = DetailAction::SuggestTags;
+                            ui.close();
+                        }
+                        if ui.button("Curriculum tags (model)").clicked() {
+                            *action = DetailAction::SuggestSemanticTags;
+                            ui.close();
+                        }
+                    });                    if ui.button("Open folder").clicked() {
                         *action = DetailAction::OpenFolder;
                         ui.close();
                     }
@@ -281,6 +282,13 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                 badge(ui, tag, theme::TEXT_MUTED, theme::PANEL_ELEVATED);
             }
         });
+        ui.label(
+            RichText::new(
+                "Tags are generated automatically from subject, grade, type and repeated chapter headings.",
+            )
+            .size(theme::FONT_MICRO)
+            .color(theme::TEXT_SOFT),
+        );
     }
 }
 
@@ -309,9 +317,20 @@ fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
                         theme::TEXT_MUTED
                     }),
             );
-            response
-                .union(label)
-                .on_hover_text(format!("{} · {}", stage.label(), status.as_str()));
+            response.union(label).on_hover_text(format!(
+                "{} · {}{}",
+                stage.label(),
+                status.as_str(),
+                match stage {
+                    Stage::Extract => ": text and page structure from the source file",
+                    Stage::Figures => ": image crops found inside the source",
+                    Stage::Caption =>
+                        ": optional AI descriptions of figures, used by search and review",
+                    Stage::Chunk => ": searchable passages built from the extracted text",
+                    Stage::Summarize => ": optional chapter and section summaries",
+                    Stage::Embed => ": optional semantic search vectors",
+                }
+            ));
             ui.add_space(theme::SPACE_MD);
         }
     });
@@ -803,7 +822,7 @@ fn figures_tab(
     let mut open: Option<String> = None;
 
     let any_missing = detail.figures.iter().any(|figure| figure.caption.is_none());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let label = if any_missing {
             "Describe figures"
         } else {
@@ -813,25 +832,44 @@ fn figures_tab(
             detail.request_caption = Some(!any_missing);
         }
         ui.label(
-            RichText::new("Runs the captioning model in the background.")
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(
+                "Optional: generates a short, searchable description of each image. \
+                 Run this if you want figures included in search and review.",
+            )
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_SOFT),
         );
     });
     ui.add_space(8.0);
 
+    // Draw only the visible rows. A 260-page book can contain hundreds of
+    // figures; laying out every card on every frame made the image cache thrash
+    // and the thumbnails flash.
+    let gap = 8.0;
+    // The card frame is 240 px wide plus 8 px inner margin on each side.
+    let card_width = 256.0;
+    let columns = (((ui.available_width() + gap) / (card_width + gap)).floor() as usize).max(1);
+    let rows = detail.figures.len().div_ceil(columns);
+    let row_height = 210.0;
     ScrollArea::vertical()
         .id_salt("figure-grid")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for figure in &detail.figures {
-                    let path = base.join(&figure.path);
-                    if figure_card(ui, ctx, images, &path, figure, detail.source_format) {
-                        open = Some(figure.figure_id.clone());
+        .show_rows(ui, row_height, rows, |ui, row_range| {
+            for row in row_range {
+                ui.horizontal(|ui| {
+                    for column in 0..columns {
+                        let index = row * columns + column;
+                        let Some(figure) = detail.figures.get(index) else {
+                            continue;
+                        };
+                        let path = base.join(&figure.path);
+                        if figure_card(ui, ctx, images, &path, figure, detail.source_format) {
+                            open = Some(figure.figure_id.clone());
+                        }
+                        ui.add_space(gap);
                     }
-                }
-            });
+                });
+            }
         });
 
     if let Some(figure_id) = open {
@@ -871,10 +909,17 @@ fn figure_card(
                     let (rect, _) = ui.allocate_exact_size(slot, Sense::hover());
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(6), theme::PANEL_ELEVATED);
+                    let label = if !path.is_file() {
+                        "crop not on disk"
+                    } else if images.failed(path, 420) {
+                        "preview unavailable"
+                    } else {
+                        "loading preview…"
+                    };
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "image missing",
+                        label,
                         FontId::proportional(theme::FONT_MICRO),
                         theme::TEXT_SOFT,
                     );
@@ -892,7 +937,7 @@ fn figure_card(
                         ""
                     };
                     ui.label(
-                        RichText::new(format!("{prefix}{}", widgets::truncate(caption, 92)))
+                        RichText::new(format!("{prefix}{}", widgets::truncate(caption, 48)))
                             .size(theme::FONT_MICRO)
                             .color(if figure.ai_generated {
                                 theme::TEXT_MUTED
@@ -1004,7 +1049,11 @@ fn metadata_modal(
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
-                    ui.add(egui::TextEdit::singleline(&mut detail.grade).desired_width(60.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut detail.grade)
+                            .hint_text("9, 9/10 or 5-7")
+                            .desired_width(90.0),
+                    );
                     ui.end_row();
 
                     ui.label(
@@ -1024,7 +1073,7 @@ fn metadata_modal(
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
-                    ui.add(egui::TextEdit::singleline(&mut detail.language).desired_width(60.0));
+                    widgets::language_input(ui, &mut detail.language);
                     ui.end_row();
 
                     ui.label(
@@ -1083,15 +1132,31 @@ fn metadata_modal(
     }
 
     if save {
-        let grade = detail.grade.trim().parse::<u8>().ok();
+        let grades = match lore_core::parse_grades(&detail.grade) {
+            Ok(grades) => grades,
+            Err(error) => {
+                app.set_toast(error, true);
+                return false;
+            }
+        };
+        let grade = grades.first().copied();
+        let language = lore_core::normalize_language(&detail.language);
+        // "Auto" in the metadata editor keeps the detected language; clearing
+        // it here would make a finished book look unhealthy until re-extract.
+        let language = if language.is_empty() {
+            book.language.clone()
+        } else {
+            language
+        };
         let result = app
             .store
-            .update_book_meta(
+            .update_book_meta_with_grades(
                 book.id,
                 detail.title.trim(),
                 detail.subject.trim(),
                 grade,
-                detail.language.trim(),
+                &grades,
+                &language,
                 &detail.material_type,
                 &detail.tags,
             )
@@ -1163,8 +1228,20 @@ fn figure_modal(
                     texture.id(),
                     size * scale,
                 )));
+            } else if !path.is_file() {
+                widgets::empty_state(
+                    ui,
+                    "Crop not on disk",
+                    "The extraction recorded this figure, but its image file is missing. Re-extract the material to rebuild the crops.",
+                );
+            } else if app.images.failed(&path, 1400) {
+                widgets::empty_state(
+                    ui,
+                    "Preview unavailable",
+                    "The crop exists but could not be decoded. The file may be corrupt; re-extract the material to rebuild it.",
+                );
             } else {
-                widgets::empty_state(ui, "Image missing", "The crop is not on disk.");
+                widgets::empty_state(ui, "Loading preview…", "The crop is being decoded.");
             }
 
             ui.add_space(8.0);

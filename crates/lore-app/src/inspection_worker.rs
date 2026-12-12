@@ -190,6 +190,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
             *figure = saved.clone();
         }
     }
+    let grade = lore_core::format_grades(&book.effective_grades());
     Ok(Detail {
         book_id: id,
         source_format: lore_core::SourceFormat::from_path(std::path::Path::new(&book.source_file))
@@ -216,10 +217,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
         summary_restore_revision: None,
         title: book.title,
         subject: book.subject,
-        grade: book
-            .grade
-            .map(|grade| grade.to_string())
-            .unwrap_or_default(),
+        grade,
         language: book.language,
         material_type: book.material_type,
         tags: book.tags,

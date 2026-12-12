@@ -6,8 +6,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Store;
 use crate::error::Result;
 use crate::model::{Book, BookStatus, now};
+use crate::vault::Vault;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -69,6 +71,8 @@ pub struct BookFile {
     #[serde(default)]
     pub grade: Option<u8>,
     #[serde(default)]
+    pub grades: Vec<u8>,
+    #[serde(default)]
     pub language: String,
     #[serde(default)]
     pub material_type: String,
@@ -106,6 +110,7 @@ impl BookFile {
             author: book.author.clone(),
             subject: book.subject.clone(),
             grade: book.grade,
+            grades: book.grades.clone(),
             language: book.language.clone(),
             material_type: book.material_type.clone(),
             tags: book.tags.clone(),
@@ -140,6 +145,7 @@ impl BookFile {
         } else {
             self.material_type.clone()
         };
+        book.grades = self.grades.clone();
         book.tags = self.tags.clone();
         book.extractor = self.extractor;
         book.source_file = if self.source_file.is_empty() {
@@ -178,6 +184,26 @@ pub fn write_book_file(book_dir: &Path, book: &Book, pipeline_version: &str) -> 
     crate::fsutil::write_json_atomic(&book_file_path(book_dir), &file)
 }
 
+/// One-time upgrade of the on-disk master files after metadata migrations.
+/// DB rows may gain grades or lose OCR-noise tags before `book.json` does;
+/// exports and agents read `book.json`, so the two must agree. Existing
+/// `pipeline_version` is preserved: this is not a re-extraction.
+pub fn sync_book_files_once(vault: &Vault, store: &Store) -> Result<bool> {
+    let marker = vault.cache_dir().join("book-files-1.3.synced");
+    if marker.exists() {
+        return Ok(false);
+    }
+    for book in store.list_books()? {
+        let dir = vault.book_dir(&book.slug);
+        let version = read_book_file(&dir)?
+            .map(|file| file.pipeline_version)
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        write_book_file(&dir, &book, &version)?;
+    }
+    crate::fsutil::write_text_atomic(&marker, "1")?;
+    Ok(true)
+}
+
 /// Legacy vaults only had `meta.json` from the sidecar. Build a minimal
 /// `book.json` from it so a rescan can adopt them.
 pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
@@ -202,6 +228,7 @@ pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
             .map(str::to_string),
         subject: String::new(),
         grade: None,
+        grades: Vec::new(),
         language: String::new(),
         material_type: "book".to_string(),
         tags: Vec::new(),
@@ -241,6 +268,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_refreshes_stale_book_json_once_without_changing_pipeline_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "entdecken-9-10",
+            "Entdecken und Verstehen 9/10",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "sha",
+        )
+        .with_grades(vec![9, 10]);
+        let id = store.upsert_book(&book).unwrap();
+        let stored = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&stored.slug);
+
+        let mut stale = stored.clone();
+        stale.grades.clear();
+        stale.tags = vec!["noise".into()];
+        write_book_file(&book_dir, &stale, "1.2.0").unwrap();
+
+        assert!(sync_book_files_once(&vault, &store).unwrap());
+        let refreshed = read_book_file(&book_dir).unwrap().unwrap();
+        assert_eq!(refreshed.grades, vec![9, 10]);
+        assert_eq!(refreshed.pipeline_version, "1.2.0");
+        assert!(refreshed.tags.is_empty());
+
+        // The marker makes the upgrade one-shot.
+        write_book_file(&book_dir, &stale, "1.2.0").unwrap();
+        assert!(!sync_book_files_once(&vault, &store).unwrap());
+        assert!(
+            read_book_file(&book_dir)
+                .unwrap()
+                .unwrap()
+                .grades
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn book_file_roundtrips_metadata() {
         let dir = std::env::temp_dir().join(format!("lore-bookfile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -256,6 +325,7 @@ mod tests {
         );
         book.tags = vec!["GY-GE-7-LB2".into()];
         book.extractor = Some(crate::config::Extractor::Pymupdf);
+        book.grades = vec![9, 10];
         book.status = BookStatus::Ready;
         book.chunk_count = 42;
         book.figure_count = 3;
@@ -264,6 +334,8 @@ mod tests {
         let back = read_book_file(&dir).unwrap().unwrap();
         assert_eq!(back.slug, "geschichte-7");
         assert_eq!(back.grade, Some(7));
+        assert_eq!(back.grades, vec![9, 10]);
+        assert_eq!(back.to_book().effective_grades(), vec![9, 10]);
         assert_eq!(back.tags, vec!["GY-GE-7-LB2"]);
         assert_eq!(back.counts.chunks, 42);
         assert_eq!(back.to_book().status, BookStatus::Ready);

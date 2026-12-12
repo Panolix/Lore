@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
@@ -16,6 +17,9 @@ pub struct IngestRequest {
     pub title: Option<String>,
     pub subject: String,
     pub grade: Option<u8>,
+    /// Every grade the material covers. Empty means fall back to `grade` or
+    /// infer from the title.
+    pub grades: Vec<u8>,
     pub language: String,
     pub material_type: String,
     pub tags: Vec<String>,
@@ -48,6 +52,7 @@ impl IngestRequest {
             title: None,
             subject: String::new(),
             grade: None,
+            grades: Vec::new(),
             language: "de".to_string(),
             material_type: "book".to_string(),
             tags: Vec::new(),
@@ -155,6 +160,7 @@ pub fn ingest(
             // edits must still be applied instead of silently ignored.
             if !request.subject.trim().is_empty()
                 || request.grade.is_some()
+                || !request.grades.is_empty()
                 || !request.tags.is_empty()
                 || request.extractor.is_some()
                 || book.extractor != book_extractor
@@ -164,17 +170,30 @@ pub fn ingest(
                 } else {
                     request.subject.clone()
                 };
-                let grade = request.grade.or(book.grade);
+                let existing_grades = book.effective_grades();
+                let grades = if !request.grades.is_empty() {
+                    lore_core::normalize_grades(&request.grades)
+                } else if !existing_grades.is_empty() {
+                    existing_grades
+                } else {
+                    request.grade.into_iter().collect()
+                };
+                let grade = if request.grades.is_empty() {
+                    request.grade.or(book.grade)
+                } else {
+                    grades.first().copied()
+                };
                 let tags = if request.tags.is_empty() {
                     book.tags.clone()
                 } else {
                     request.tags.clone()
                 };
-                store.update_book_meta(
+                store.update_book_meta_with_grades(
                     book.id,
                     &book.title,
                     &subject,
                     grade,
+                    &grades,
                     &book.language,
                     &book.material_type,
                     &tags,
@@ -212,12 +231,29 @@ pub fn ingest(
         existing
             .as_ref()
             .map(|book| book.subject.clone())
+            .filter(|subject| !subject.trim().is_empty())
+            .or_else(|| lore_core::infer_subject(&title))
             .unwrap_or_default()
     } else {
         request.subject.clone()
     };
-    let grade = request
-        .grade
+    let mut grades = if !request.grades.is_empty() {
+        lore_core::normalize_grades(&request.grades)
+    } else if let Some(grade) = request.grade {
+        vec![grade]
+    } else {
+        existing
+            .as_ref()
+            .map(Book::effective_grades)
+            .unwrap_or_default()
+    };
+    if grades.is_empty() {
+        grades = lore_core::infer_grades_from_category(&title);
+    }
+    let grade = grades
+        .first()
+        .copied()
+        .or(request.grade)
         .or_else(|| existing.as_ref().and_then(|book| book.grade));
     let material_type = {
         let requested = request.material_type.trim().to_lowercase();
@@ -238,15 +274,15 @@ pub fn ingest(
     } else {
         request.tags.clone()
     };
-    let auto_language =
-        request.language.trim().is_empty() || request.language.trim().eq_ignore_ascii_case("auto");
+    let requested_language = lore_core::normalize_language(&request.language);
+    let auto_language = requested_language.is_empty();
     let language = if auto_language {
         existing
             .as_ref()
             .map(|book| book.language.clone())
             .unwrap_or_default()
     } else {
-        request.language.clone()
+        requested_language
     };
 
     let book_dir = vault.book_dir(&slug);
@@ -257,7 +293,8 @@ pub fn ingest(
 
     let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
         .with_material_type(material_type.clone())
-        .with_tags(tags);
+        .with_tags(tags)
+        .with_grades(grades.clone());
     book.extractor = book_extractor;
     book.source_file = source_file;
     let book_id = store.upsert_book(&book)?;
@@ -329,14 +366,11 @@ pub fn ingest(
             ExtractEvent::Start { tool: reported, .. } => {
                 tool = reported.clone();
             }
-            ExtractEvent::Progress { page, total } => {
-                let progress = if *total > 0 {
-                    *page as f32 / *total as f32
-                } else {
-                    0.0
-                };
-                store.set_job_progress(job_id, progress * 0.8, None)?;
+            ExtractEvent::Progress { page, total } if *page > 0 && *total > 0 => {
+                let progress = *page as f32 / *total as f32;
+                store.set_job_progress(job_id, progress * 0.78, None)?;
             }
+            ExtractEvent::Progress { .. } | ExtractEvent::Heartbeat => {}
             ExtractEvent::Done {
                 pages: done_pages,
                 chars: done_chars,
@@ -642,7 +676,7 @@ pub fn ingest(
     // Auto tags: the subject and grade are explicit, the rest comes from the
     // chapter structure. They are stored as metadata for agents and filters.
     if request.tags.is_empty() {
-        let tags = auto_tags(&subject, grade, &material_type, &chunks);
+        let tags = auto_tags(&subject, &grades, &material_type, &chunks);
         if !tags.is_empty() {
             let _ = store.set_book_tags(book_id, &tags);
         }
@@ -969,34 +1003,39 @@ fn detect_language(text: &str) -> String {
 
 fn push_tag(tags: &mut Vec<String>, tag: String) {
     // OCR headings occasionally contain underscores from gap lines. They are
-    // not meaningful in a tag and make the Library filter look broken.
-    let tag = tag
-        .replace('_', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    if tag.len() >= 2 && tag.len() <= 48 && !tags.iter().any(|existing| existing == &tag) {
+    // not meaningful in a tag and make the Library filter look broken. The
+    // shared sanitizer also drops one-letter soup and quote fragments.
+    let Some(tag) = lore_core::sanitize_tag(&tag.to_lowercase()) else {
+        return;
+    };
+    if !tags.iter().any(|existing| existing == &tag) {
         tags.push(tag);
     }
 }
 
-fn auto_tags(
-    subject: &str,
-    grade: Option<u8>,
-    material_type: &str,
-    chunks: &[Chunk],
-) -> Vec<String> {
+fn auto_tags(subject: &str, grades: &[u8], material_type: &str, chunks: &[Chunk]) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
 
     if !subject.trim().is_empty() {
         push_tag(&mut tags, subject.to_string());
     }
-    if let Some(grade) = grade {
+    for grade in grades {
         push_tag(&mut tags, format!("grade {grade}"));
     }
     if !material_type.trim().is_empty() && material_type != "book" {
         push_tag(&mut tags, material_type.to_string());
+    }
+
+    // A real chapter heading repeats across its chunks. One-off OCR lines are
+    // usually page furniture, figure labels or recognition noise; counting
+    // them stops those from becoming tags.
+    let mut chapter_counts: HashMap<String, usize> = HashMap::new();
+    for chunk in chunks {
+        if let Some(chapter) = chunk.chapter.as_deref() {
+            *chapter_counts
+                .entry(chapter.trim().to_lowercase())
+                .or_default() += 1;
+        }
     }
 
     let generic = [
@@ -1019,7 +1058,8 @@ fn auto_tags(
         };
         let chapter = chapter.trim();
         let lower = chapter.to_lowercase();
-        if !plausible_heading(chapter)
+        if chapter_counts.get(&lower).copied().unwrap_or(0) < 2
+            || !plausible_heading(chapter)
             || generic.iter().any(|word| lower.contains(word))
             || (lower.starts_with("unit ") && lower.split_whitespace().count() <= 3)
             || (lower.starts_with("part ") && lower.split_whitespace().count() <= 3)
@@ -1034,29 +1074,66 @@ fn auto_tags(
 }
 
 /// OCR often produces lines that look like headings but are noise. Keep only
-/// short, mostly alphanumeric lines with a normal vowel ratio.
+/// short, mostly alphanumeric lines with a normal vowel ratio and no stray
+/// punctuation or one-letter token soup.
 fn plausible_heading(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let length = chars.len();
     if !(3..=48).contains(&length) {
         return false;
     }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || words.len() > 8 {
+        return false;
+    }
+    if text.contains(" - ")
+        || text
+            .chars()
+            .any(|ch| matches!(ch, '\'' | '"' | '`' | '´' | '’' | '‘'))
+    {
+        return false;
+    }
+    if words
+        .iter()
+        .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() <= 1)
+        .count()
+        > 1
+    {
+        return false;
+    }
+    let average_letters = words
+        .iter()
+        .map(|word| word.chars().filter(|ch| ch.is_alphabetic()).count())
+        .sum::<usize>() as f32
+        / words.len() as f32;
+    if average_letters < 3.0 {
+        return false;
+    }
+    for word in &words {
+        let letters = word.chars().filter(|ch| ch.is_alphabetic()).count();
+        if letters >= 3 && !word.chars().any(is_vowel) {
+            return false;
+        }
+    }
     let letters = chars.iter().filter(|ch| ch.is_alphabetic()).count();
     let clean = chars
         .iter()
-        .filter(|ch| ch.is_alphanumeric() || ch.is_whitespace())
-        .count();
-    let vowels = chars
-        .iter()
         .filter(|ch| {
-            matches!(
-                ch.to_lowercase().next().unwrap_or(**ch),
-                'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü'
-            )
+            ch.is_alphanumeric()
+                || ch.is_whitespace()
+                || matches!(ch, ':' | '-' | '&' | ',' | '.' | '/' | '(' | ')')
         })
         .count();
+    let vowels = chars.iter().filter(|ch| is_vowel(**ch)).count();
 
-    letters >= 3 && clean as f32 / length as f32 >= 0.78 && vowels as f32 / letters as f32 >= 0.20
+    letters >= 3 && clean as f32 / length as f32 >= 0.82 && vowels as f32 / letters as f32 >= 0.22
+}
+
+fn is_vowel(ch: char) -> bool {
+    matches!(
+        ch.to_lowercase().next().unwrap_or(ch),
+        'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y'
+    )
 }
 
 fn prettify_stem(path: &Path) -> String {
@@ -1278,7 +1355,7 @@ mod tests {
             chunk("Kapitel 3: Zellen", "text"),
             chunk("Kapitel 2: Photosynthese", "text"),
         ];
-        let tags = auto_tags("Biology", Some(6), "worksheet", &chunks);
+        let tags = auto_tags("Biology", &[6], "worksheet", &chunks);
         assert!(tags.contains(&"biology".to_string()));
         assert!(tags.contains(&"grade 6".to_string()));
         assert!(tags.contains(&"worksheet".to_string()));
@@ -1289,5 +1366,28 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn auto_tags_skip_noise_and_one_off_headings() {
+        let chunks = vec![
+            chunk("drrl sar jocus dr - j dnr 'i", "text"),
+            chunk("Die Potsdamer Konferenz", "text"),
+            chunk("Die Potsdamer Konferenz", "text"),
+        ];
+        let tags = auto_tags("History", &[9, 10], "book", &chunks);
+        assert!(!tags.iter().any(|tag| tag.contains("drrl")));
+        assert!(tags.contains(&"die potsdamer konferenz".to_string()));
+        assert!(tags.contains(&"grade 9".to_string()));
+        assert!(tags.contains(&"grade 10".to_string()));
+    }
+
+    #[test]
+    fn push_tag_rejects_quotes_and_one_letter_soup() {
+        let mut tags = Vec::new();
+        push_tag(&mut tags, "drrl sar jocus dr - j dnr 'i".to_string());
+        assert!(tags.is_empty());
+        push_tag(&mut tags, "Unit 2 _ Vocabulary".to_string());
+        assert_eq!(tags, ["unit 2 vocabulary"]);
     }
 }

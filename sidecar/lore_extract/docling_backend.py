@@ -39,11 +39,29 @@ def default_python_candidates() -> list[Path]:
     """
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")
-        return [Path(local) / "Lore" / "docling-venv" / "Scripts" / "python.exe"] if local else []
+        return (
+            [Path(local) / "Lore" / "docling-venv" / "Scripts" / "python.exe"]
+            if local
+            else []
+        )
     if sys.platform == "darwin":
-        return [Path.home() / "Library" / "Application Support" / "Lore" / "docling-venv" / "bin" / "python"]
+        return [
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "Lore"
+            / "docling-venv"
+            / "bin"
+            / "python"
+        ]
     data = os.environ.get("XDG_DATA_HOME")
-    return [(Path(data) if data else Path.home() / ".local" / "share") / "lore" / "docling-venv" / "bin" / "python"]
+    return [
+        (Path(data) if data else Path.home() / ".local" / "share")
+        / "lore"
+        / "docling-venv"
+        / "bin"
+        / "python"
+    ]
 
 
 def invalid_configured_python() -> str | None:
@@ -120,6 +138,7 @@ def collect(
     first_page: int | None,
     last_page: int | None,
     on_progress: Callable[[int, int], None] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict:
     """Run Docling and return {"tool": str, "pages": [...]}.
@@ -152,12 +171,25 @@ def collect(
             "--out",
             str(payload_path),
         ]
-        if first_page is not None: command.extend(["--first-page",str(first_page)])
-        if last_page is not None: command.extend(["--last-page",str(last_page)])
-        if getattr(args,"material_out",None):
-            command.extend(["--material-out",str(args.material_out),"--max-pages",str(args.max_pages),"--max-figures",str(args.max_figures)])
-            if args.page_images: command.append("--render-pages")
-            if args.figures: command.append("--include-figures")
+        if first_page is not None:
+            command.extend(["--first-page", str(first_page)])
+        if last_page is not None:
+            command.extend(["--last-page", str(last_page)])
+        if getattr(args, "material_out", None):
+            command.extend(
+                [
+                    "--material-out",
+                    str(args.material_out),
+                    "--max-pages",
+                    str(args.max_pages),
+                    "--max-figures",
+                    str(args.max_figures),
+                ]
+            )
+            if args.page_images:
+                command.append("--render-pages")
+            if args.figures:
+                command.append("--include-figures")
         if not getattr(args, "ocr", True):
             command.append("--no-ocr")
         elif getattr(args, "force_ocr", False):
@@ -186,11 +218,17 @@ def collect(
                 line = line.rstrip("\r\n")
                 if not line:
                     continue
+                if line == "lore-heartbeat":
+                    if on_heartbeat is not None:
+                        on_heartbeat()
+                    continue
                 if line.startswith("lore-progress "):
                     try:
                         _, done, total = line.split(maxsplit=2)
-                        if on_progress is not None:
-                            on_progress(int(done), int(total))
+                        done = int(done)
+                        total = int(total)
+                        if done > 0 and total > 0 and on_progress is not None:
+                            on_progress(done, total)
                     except ValueError:
                         pass
                     continue

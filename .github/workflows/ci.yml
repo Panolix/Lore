@@ -169,9 +169,12 @@ jobs:
             (Get-Item "dist\Lore-*-windows-x64.zip").FullName,
             (Get-Item "dist\SHA256SUMS.txt").FullName
           )
-          $notes = "Private Windows build $tag. See docs/LICENSING.md and PRIVATE-BUILD.txt inside the archive before sharing."
+          $notesFile = "docs/releases/$tag.md"
           if (gh release view $tag 2>$null) {
             gh release upload $tag @assets --clobber
+          } elseif (Test-Path $notesFile) {
+            gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile
           } else {
+            $notes = "Private Windows build $tag. See docs/LICENSING.md and PRIVATE-BUILD.txt inside the archive before sharing."
             gh release create $tag @assets --title "Lore $tag" --notes $notes
           }

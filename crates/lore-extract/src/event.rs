@@ -12,6 +12,8 @@ pub enum ExtractEvent {
         page: u32,
         total: u32,
     },
+    /// Keep-alive from long conversions; carries no progress information.
+    Heartbeat,
     Warn {
         #[serde(default)]
         page: Option<u32>,
@@ -59,6 +61,10 @@ mod tests {
                 page: 17,
                 total: 312
             })
+        ));
+        assert!(matches!(
+            ExtractEvent::parse(r#"{"event":"heartbeat"}"#),
+            Some(ExtractEvent::Heartbeat)
         ));
         assert!(matches!(
             ExtractEvent::parse(r#"{"event":"warn","page":88,"code":"no_text","message":"x"}"#),

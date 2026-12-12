@@ -92,10 +92,10 @@ impl LoreApp {
                     .id_salt("catalog")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut groups: Vec<(String, Option<u8>, Vec<&lore_core::CatalogBook>)> =
+                        let mut groups: Vec<(String, Vec<u8>, Vec<&lore_core::CatalogBook>)> =
                             Vec::new();
                         for book in &catalog.books {
-                            let key = (book.subject.clone(), book.grade);
+                            let key = (book.subject.clone(), book.effective_grades());
                             if let Some(group) = groups
                                 .iter_mut()
                                 .find(|group| group.0 == key.0 && group.1 == key.1)
@@ -106,7 +106,7 @@ impl LoreApp {
                             }
                         }
 
-                        for (subject, grade, books) in groups {
+                        for (subject, grades, books) in groups {
                             let subject = if subject.is_empty() {
                                 "Uncategorised".to_string()
                             } else {
@@ -118,9 +118,13 @@ impl LoreApp {
                                     None => subject.clone(),
                                 }
                             };
-                            let label = match grade {
-                                Some(grade) => format!("{subject} · Grade {grade}"),
-                                None => subject,
+                            let label = if grades.is_empty() {
+                                subject
+                            } else {
+                                format!(
+                                    "{subject} · {}",
+                                    lore_core::format_grades_label(&grades)
+                                )
                             };
                             widgets::section_label(ui, &label);
 

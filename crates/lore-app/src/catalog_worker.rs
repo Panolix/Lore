@@ -407,11 +407,13 @@ fn build_from_vault(
                 &store.chunks(book.id).map_err(|error| error.to_string())?,
             );
         }
+        let grades = book.effective_grades();
         catalog_books.push(lore_core::CatalogBook {
             slug: book.slug,
             title: book.title,
             subject: book.subject,
             grade: book.grade,
+            grades,
             language: book.language,
             chapters,
         });

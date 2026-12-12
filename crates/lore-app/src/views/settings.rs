@@ -16,8 +16,6 @@ impl LoreApp {
         let mut reprobe = false;
         let mut rebuild = false;
         let mut rescan = false;
-        let mut open_models = false;
-        let mut setup_models = false;
         let mut import_curriculum = false;
 
         let stats = self.stats.clone();
@@ -378,156 +376,6 @@ impl LoreApp {
                                             });
                                         }
 
-                                        SettingsSection::Models => {
-                                            widgets::card(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Local models");
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} · {} · {} MiB budget",
-                                                        self.machine.gpu,
-                                                        self.machine.llama_cpp_build,
-                                                        self.machine.memory_mb()
-                                                    ))
-                                                    .size(theme::FONT_SMALL)
-                                                    .color(theme::TEXT),
-                                                );
-                                                ui.label(
-                                                    RichText::new(
-                                                        "The catalog is chosen for the fixed machine profile in machine.toml. The embedding and reranker models stay loaded for the session; the helper and OCR models run on demand.",
-                                                    )
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.add_space(10.0);
-
-                                                let models_dir = self.models_dir.clone();
-                                                let memory = self.machine.memory_mb();
-                                                for role in lore_core::models::ModelRole::ALL {
-                                                    let selected =
-                                                        lore_core::models::selected(
-                                                            &self.vault_config,
-                                                            role,
-                                                        );
-                                                    let spec = lore_core::models::by_id(selected);
-                                                    let installed = spec
-                                                        .map(|spec| {
-                                                            spec.installed(&models_dir)
-                                                        })
-                                                        .unwrap_or(false);
-                                                    let recommendation =
-                                                        lore_core::models::recommended(
-                                                            role, memory,
-                                                        );
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(role.label())
-                                                                .size(theme::FONT_SMALL)
-                                                                .color(theme::TEXT_SOFT),
-                                                        );
-                                                        ui.with_layout(
-                                                            Layout::right_to_left(Align::Center),
-                                                            |ui| {
-                                                                let (mark, color) = if installed {
-                                                                    ("installed", theme::GREEN)
-                                                                } else {
-                                                                    (
-                                                                        "not downloaded",
-                                                                        theme::TEXT_MUTED,
-                                                                    )
-                                                                };
-                                                                ui.label(
-                                                                    RichText::new(mark)
-                                                                        .size(theme::FONT_MICRO)
-                                                                        .color(color),
-                                                                );
-                                                                let disk: u64 =
-                                                                    lore_core::models::catalog()
-                                                                        .iter()
-                                                                        .filter(|spec| spec.role == role)
-                                                                        .map(|spec| {
-                                                                            spec.disk_bytes(&models_dir)
-                                                                        })
-                                                                        .sum();
-                                                                if disk > 0 {
-                                                                    ui.label(
-                                                                        RichText::new(
-                                                                            lore_core::models::human_bytes(
-                                                                                disk,
-                                                                            ),
-                                                                        )
-                                                                        .size(theme::FONT_MICRO)
-                                                                        .color(theme::TEXT_SOFT),
-                                                                    );
-                                                                }
-                                                                ui.label(
-                                                                    RichText::new(
-                                                                        spec.map(|spec| {
-                                                                            spec.label.as_str()
-                                                                        })
-                                                                        .unwrap_or(selected),
-                                                                    )
-                                                                    .size(theme::FONT_SMALL)
-                                                                    .color(theme::TEXT),
-                                                                );
-                                                                if recommendation.id != selected {
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "recommended: {}",
-                                                                            recommendation.label
-                                                                        ))
-                                                                        .size(theme::FONT_MICRO)
-                                                                        .color(theme::TEXT_SOFT),
-                                                                    );
-                                                                }
-                                                            },
-                                                        );
-                                                    });
-                                                }
-
-                                                let recommended =
-                                                    lore_core::models::recommended_set(memory);
-                                                let missing: Vec<_> = recommended
-                                                    .iter()
-                                                    .filter(|spec| {
-                                                        !spec.installed(&models_dir)
-                                                    })
-                                                    .collect();
-                                                let missing_bytes: u64 = missing
-                                                    .iter()
-                                                    .map(|spec| {
-                                                        spec.total_size_mb()
-                                                            .saturating_mul(1_000_000)
-                                                    })
-                                                    .sum();
-
-                                                ui.add_space(12.0);
-                                                ui.horizontal(|ui| {
-                                                    let label = if missing.is_empty() {
-                                                        "Use recommended for this machine"
-                                                            .to_string()
-                                                    } else {
-                                                        format!(
-                                                            "Set up for this machine · {} to download",
-                                                            lore_core::models::human_bytes(
-                                                                missing_bytes
-                                                            )
-                                                        )
-                                                    };
-                                                    if widgets::primary_button(ui, label).clicked() {
-                                                        setup_models = true;
-                                                    }
-                                                    if widgets::secondary_button(
-                                                        ui,
-                                                        "Open model manager",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        open_models = true;
-                                                    }
-                                                });
-                                            });
-                                        }
 
                                         SettingsSection::Index => {
                                             widgets::card(ui, |ui| {
@@ -814,14 +662,6 @@ impl LoreApp {
                                 });
                 });
             });
-
-        if open_models {
-            self.screen = crate::app::Screen::Models;
-        }
-
-        if setup_models {
-            self.setup_recommended();
-        }
 
         if dirty {
             match self.vault_config.save(&self.vault.config_path()) {

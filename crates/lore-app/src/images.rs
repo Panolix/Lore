@@ -16,6 +16,7 @@ type Stamp = Option<(u64, SystemTime)>;
 struct Entry {
     stamp: Stamp,
     checked: Instant,
+    retry_at: Instant,
     texture: Option<TextureHandle>,
     bytes: usize,
 }
@@ -139,6 +140,7 @@ impl ImageCache {
                 Entry {
                     stamp: decoded.stamp,
                     checked: Instant::now(),
+                    retry_at: Instant::now() + Duration::from_secs(3),
                     texture,
                     bytes,
                 },
@@ -151,25 +153,33 @@ impl ImageCache {
             path: path.to_path_buf(),
             max_edge: max_edge.clamp(1, 2048),
         };
-        let changed = if let Some(entry) = self.entries.get_mut(&key) {
-            if entry.checked.elapsed() >= Duration::from_secs(1) {
-                entry.checked = Instant::now();
-                stamp(path) != entry.stamp
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if changed {
+        let mut refresh = false;
+        if let Some(entry) = self.entries.get_mut(&key)
+            && entry.checked.elapsed() >= Duration::from_secs(1)
+        {
+            entry.checked = Instant::now();
+            refresh = stamp(path) != entry.stamp;
+        }
+        if refresh {
             self.remove(&key);
         }
         if let Some(entry) = self.entries.get(&key) {
-            if self.order.back() != Some(&key) {
-                self.order.retain(|old| old != &key);
-                self.order.push_back(key.clone());
+            if let Some(texture) = &entry.texture {
+                if self.order.back() != Some(&key) {
+                    self.order.retain(|old| old != &key);
+                    self.order.push_back(key.clone());
+                }
+                return Some(texture.clone());
             }
-            return entry.texture.clone();
+            // A failed decode stays in the cache so the UI can say "preview
+            // unavailable" instead of requesting the same file on every
+            // frame. Retry only after a short pause, or immediately when the
+            // file changes.
+            if Instant::now() < entry.retry_at {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return None;
+            }
+            self.remove(&key);
         }
         if !self.pending.contains_key(&key) {
             let id = self.next_id;
@@ -189,6 +199,17 @@ impl ImageCache {
         }
         ctx.request_repaint_after(Duration::from_millis(100));
         None
+    }
+
+    /// True when the last decode failed. Pending images are not failures.
+    pub fn failed(&self, path: &Path, max_edge: u32) -> bool {
+        let key = Key {
+            path: path.to_path_buf(),
+            max_edge: max_edge.clamp(1, 2048),
+        };
+        self.entries
+            .get(&key)
+            .is_some_and(|entry| entry.texture.is_none())
     }
 }
 fn stamp(path: &Path) -> Stamp {

@@ -78,7 +78,9 @@ def find_tesseract() -> str | None:
             current_path = os.environ.get("PATH", "")
             parts = current_path.split(os.pathsep) if current_path else []
             if parent not in parts:
-                os.environ["PATH"] = f"{parent}{os.pathsep}{current_path}" if current_path else parent
+                os.environ["PATH"] = (
+                    f"{parent}{os.pathsep}{current_path}" if current_path else parent
+                )
             return str(candidate)
 
     found = shutil.which("tesseract")
@@ -107,7 +109,9 @@ def _find_tesseract_in_default_locations() -> str | None:
             ]
         )
     else:
-        candidates.extend([Path("/usr/bin/tesseract"), Path("/usr/local/bin/tesseract")])
+        candidates.extend(
+            [Path("/usr/bin/tesseract"), Path("/usr/local/bin/tesseract")]
+        )
 
     for candidate in candidates:
         if candidate.is_file():
@@ -115,7 +119,9 @@ def _find_tesseract_in_default_locations() -> str | None:
             current_path = os.environ.get("PATH", "")
             parts = current_path.split(os.pathsep) if current_path else []
             if parent not in parts:
-                os.environ["PATH"] = f"{parent}{os.pathsep}{current_path}" if current_path else parent
+                os.environ["PATH"] = (
+                    f"{parent}{os.pathsep}{current_path}" if current_path else parent
+                )
             return str(candidate)
     return None
 
@@ -135,10 +141,16 @@ def tessdata_dirs(tesseract: str) -> list[Path]:
         if local:
             dirs.append(Path(local) / "Lore" / "tessdata")
     elif sys.platform == "darwin":
-        dirs.append(Path.home() / "Library" / "Application Support" / "Lore" / "tessdata")
+        dirs.append(
+            Path.home() / "Library" / "Application Support" / "Lore" / "tessdata"
+        )
     else:
         data = os.environ.get("XDG_DATA_HOME")
-        dirs.append((Path(data) if data else Path.home() / ".local" / "share") / "lore" / "tessdata")
+        dirs.append(
+            (Path(data) if data else Path.home() / ".local" / "share")
+            / "lore"
+            / "tessdata"
+        )
 
     dirs.append(Path(tesseract).resolve().parent / "tessdata")
 
@@ -384,7 +396,10 @@ def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
         for row in group_rows:
             if current and size + len(row) + 1 > limit:
                 out.append(
-                    {"heading": group_heading, "text": prefix + "\n" + "\n".join(current)}
+                    {
+                        "heading": group_heading,
+                        "text": prefix + "\n" + "\n".join(current),
+                    }
                 )
                 group_heading = None
                 current = []
@@ -496,7 +511,11 @@ def cmd_probe(_args: argparse.Namespace) -> int:
 
 def page_blocks(page, textpage=None) -> tuple[list[dict], list[float]]:
     """Text blocks with size and bold hints. Returns (blocks, span_sizes)."""
-    data = page.get_text("dict", textpage=textpage) if textpage is not None else page.get_text("dict")
+    data = (
+        page.get_text("dict", textpage=textpage)
+        if textpage is not None
+        else page.get_text("dict")
+    )
     blocks: list[dict] = []
     sizes: list[float] = []
 
@@ -639,7 +658,8 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
     # standalone unit line counts towards the contents guard.
     unit_mentions = len(re.findall(r"(?im)^unit\s+[0-9a-z]\s*$", page_text))
     overview_markers = sum(
-        marker in page_text.lower() for marker in ("skills file", "grammar file", "dictionary")
+        marker in page_text.lower()
+        for marker in ("skills file", "grammar file", "dictionary")
     )
     if (
         page_text.count("....") >= 4
@@ -662,9 +682,10 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
             and not re.search(r"[:;]|\bp\.\s*\d|exercise", lower)
         ):
             level = 1
-        elif lower.startswith(("grammar file", "skills file", "dictionary", "wordbank")) and len(
-            words
-        ) <= 8:
+        elif (
+            lower.startswith(("grammar file", "skills file", "dictionary", "wordbank"))
+            and len(words) <= 8
+        ):
             level = 1
         elif re.match(r"^part\s+[a-c]\b", lower) and len(words) <= 5:
             level = 2
@@ -857,7 +878,9 @@ def _ocr_blocks_from_rows(
     gap_threshold = 120.0 * dpi / 150.0
     paragraphs: dict[tuple[int, int], list[tuple[int, list[float], str, float]]] = {}
 
-    def add_segment(line: int, words: list[tuple[float, float, str, float, float]]) -> None:
+    def add_segment(
+        line: int, words: list[tuple[float, float, str, float, float]]
+    ) -> None:
         if not words:
             return
         left = min(word[0] for word in words)
@@ -879,7 +902,9 @@ def _ocr_blocks_from_rows(
             current.append(word)
         add_segment(line, current)
 
-    def split_point(segments: list[tuple[int, list[float], str, float]]) -> float | None:
+    def split_point(
+        segments: list[tuple[int, list[float], str, float]],
+    ) -> float | None:
         if len(segments) < 2:
             return None
         by_left = sorted(segments, key=lambda item: item[1][0])
@@ -988,17 +1013,36 @@ def cmd_extract(args: argparse.Namespace) -> int:
         emit(event="error", message=f"Material not found: {pdf}")
         return 2
 
-    if pdf.suffix.lower() not in {".pdf",".docx",".pptx",".png",".jpg",".jpeg",".tif",".tiff",".bmp"}:
-        emit(event="error",message="Unsupported material format; choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP")
+    if pdf.suffix.lower() not in {
+        ".pdf",
+        ".docx",
+        ".pptx",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".tif",
+        ".tiff",
+        ".bmp",
+    }:
+        emit(
+            event="error",
+            message="Unsupported material format; choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP",
+        )
         return 2
     if pdf.suffix.lower() != ".pdf":
         if args.extractor == "pymupdf":
-            emit(event="error",message="Office and image imports require Docling, not the PDF-only PyMuPDF path")
+            emit(
+                event="error",
+                message="Office and image imports require Docling, not the PDF-only PyMuPDF path",
+            )
             return 3
         if not docling_backend.available():
-            emit(event="error",message="Office/image imports require Docling. Run scripts/install-docling.ps1 or set LORE_DOCLING_PYTHON to an installed environment.")
+            emit(
+                event="error",
+                message="Office/image imports require Docling. Run scripts/install-docling.ps1 or set LORE_DOCLING_PYTHON to an installed environment.",
+            )
             return 3
-        return _extract_material(args,pdf,out,time.perf_counter())
+        return _extract_material(args, pdf, out, time.perf_counter())
 
     module = load_pymupdf()
     if module is None:
@@ -1019,7 +1063,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
         return 4
     if not doc.is_pdf:
         doc.close()
-        emit(event="error",message="The file is not a PDF; use the correct source extension instead of renaming an image or Office file")
+        emit(
+            event="error",
+            message="The file is not a PDF; use the correct source extension instead of renaming an image or Office file",
+        )
         return 4
 
     extractor = pick_extractor(args.extractor)
@@ -1075,9 +1122,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         figure_dir.mkdir(parents=True, exist_ok=True)
 
     emit(event="start", pages=pages_total, backend="pymupdf", tool=f"pymupdf {version}")
-    log(
-        f"extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}"
-    )
+    log(f"extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}")
 
     # The outline is often the best structure a PDF has; keep it even when the
     # font-size heuristics guessed wrong.
@@ -1277,7 +1322,9 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
             if not full_image:
                 continue
             scanned += 1
-            font_names = " ".join(str(f[3]).lower() for f in page.get_fonts() if len(f) > 3)
+            font_names = " ".join(
+                str(f[3]).lower() for f in page.get_fonts() if len(f) > 3
+            )
             text = page.get_text("text") or ""
             has_hidden_ocr = "occulta" in font_names or "glyphlessfont" in font_names
             has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
@@ -1309,11 +1356,17 @@ def _render_docling_pdf_pictures(
         if len(bbox) != 4:
             continue
         page = doc[page_no - 1]
-        rect = fitz.Rect(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])) & page.rect
+        rect = (
+            fitz.Rect(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+            & page.rect
+        )
         if rect.width < 36 or rect.height < 36:
             continue
         page_area = float(page.rect.width) * float(page.rect.height)
-        if page_area > 0 and (float(rect.width) * float(rect.height)) / page_area >= 0.85:
+        if (
+            page_area > 0
+            and (float(rect.width) * float(rect.height)) / page_area >= 0.85
+        ):
             continue
         key = (
             page_no,
@@ -1385,16 +1438,12 @@ def _is_ocr_noise_block(text: str) -> bool:
     if re.search(r"([A-Za-z])\1{4,}", stripped):
         return True
     tokens = stripped.split()
-    alpha_words = [
-        tok for tok in tokens if sum(1 for ch in tok if ch.isalpha()) >= 3
-    ]
+    alpha_words = [tok for tok in tokens if sum(1 for ch in tok if ch.isalpha()) >= 3]
     if not alpha_words:
         return True
     for tok in alpha_words:
         clean = "".join(ch for ch in tok if ch.isalpha())
-        flips = sum(
-            1 for a, b in zip(clean, clean[1:]) if a.islower() and b.isupper()
-        )
+        flips = sum(1 for a, b in zip(clean, clean[1:]) if a.islower() and b.isupper())
         if flips >= 3:
             return True
     stray_symbols = sum(1 for ch in stripped if ch in "\\|~^")
@@ -1423,7 +1472,9 @@ def _is_valid_docling_heading(text: str, is_toc: bool) -> bool:
     if sum(1 for ch in stripped if ch in "\\|~^") >= 2:
         return False
     lower = stripped.lower()
-    if lower.startswith(("http://", "https://", "www.", "internettipp", "q1 ", "q2 ", "q3 ", "q4 ")):
+    if lower.startswith(
+        ("http://", "https://", "www.", "internettipp", "q1 ", "q2 ", "q3 ", "q4 ")
+    ):
         return False
     if stripped.endswith(".") and not re.match(r"^\d{1,2}\.\s", stripped):
         return False
@@ -1475,7 +1526,8 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         args.ocr
         and is_scanned_pdf
         and (
-            getattr(args, "ocr_engine", "auto") in {"rapidocr-torch", "rapidocr", "tesseract"}
+            getattr(args, "ocr_engine", "auto")
+            in {"rapidocr-torch", "rapidocr", "tesseract"}
             or has_hidden_or_noisy_ocr
         )
     )
@@ -1485,14 +1537,25 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         + (" (full-page OCR)" if args.force_ocr else "")
     )
 
+    last_reported_page = 0
+
+    def report_progress(done: int, _total: int) -> None:
+        nonlocal last_reported_page
+        if done <= 0:
+            return
+        page = min(pages_total, max(1, done - first_page + 1))
+        if page <= last_reported_page:
+            return
+        last_reported_page = page
+        emit(event="progress", page=page, total=pages_total)
+
     payload = docling_backend.collect(
         args,
         pdf,
         first_page,
         last_page,
-        on_progress=lambda done, _total: emit(
-            event="progress", page=max(1, done - first_page + 1), total=pages_total
-        ),
+        on_progress=report_progress,
+        on_heartbeat=lambda: emit(event="heartbeat"),
         log=log,
     )
     by_page = {int(page["page"]): page for page in payload.get("pages", [])}
@@ -1524,8 +1587,12 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                             "source_ref": block.get("source_ref"),
                             "source_scope": block.get("source_scope"),
                             "source_provenance": block.get("source_provenance", []),
-                            "table_data": block.get("table_data") if piece_index == 0 else None,
-                            "table_markdown": block["text"] if piece_index == 0 else None,
+                            "table_data": block.get("table_data")
+                            if piece_index == 0
+                            else None,
+                            "table_markdown": block["text"]
+                            if piece_index == 0
+                            else None,
                         }
                     )
             else:
@@ -1588,9 +1655,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     event="warn",
                     page=index,
                     code=(
-                        "docling_no_text"
-                        if docling_chars < 40
-                        else "docling_low_text"
+                        "docling_no_text" if docling_chars < 40 else "docling_low_text"
                     ),
                     message=(
                         f"Docling found {docling_chars} characters "
@@ -1735,46 +1800,117 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
 def _extract_material(args, source: Path, out: Path, started: float) -> int:
     """Use native Docling Office/image backends, never a renamed/fake PDF."""
-    out.mkdir(parents=True,exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     args.material_out = out
     if args.ocr_engine == "tesseract":
         tesseract = find_tesseract()
         if tesseract is None:
-            emit(event="error",message="Tesseract OCR was requested but Tesseract is unavailable")
+            emit(
+                event="error",
+                message="Tesseract OCR was requested but Tesseract is unavailable",
+            )
             return 3
         args.tesseract = tesseract
-        tessdata,_available = pick_tessdata(tesseract,args.ocr_language)
+        tessdata, _available = pick_tessdata(tesseract, args.ocr_language)
         args.tessdata = str(tessdata) if tessdata else None
-    emit(event="start",pages=0,backend="docling",tool=f"docling {docling_backend.version() or 'unknown'}")
-    payload = docling_backend.collect(args,source,args.first_page,args.last_page,
-        on_progress=lambda done,total: emit(event="progress",page=done,total=total),log=log)
+    emit(
+        event="start",
+        pages=0,
+        backend="docling",
+        tool=f"docling {docling_backend.version() or 'unknown'}",
+    )
+    payload = docling_backend.collect(
+        args,
+        source,
+        args.first_page,
+        args.last_page,
+        on_progress=lambda done, total: emit(event="progress", page=done, total=total),
+        on_heartbeat=lambda: emit(event="heartbeat"),
+        log=log,
+    )
     pages = []
     for raw in payload["pages"]:
         blocks = []
         for block in raw["blocks"]:
-            pieces = table_blocks(block["text"]) if block.get("table") else [{"text":block["text"],"heading":None}]
+            pieces = (
+                table_blocks(block["text"])
+                if block.get("table")
+                else [{"text": block["text"], "heading": None}]
+            )
             for piece_index, piece in enumerate(pieces):
                 if piece["heading"]:
-                    blocks.append({"text":piece["heading"],"bbox":block["bbox"],"size":0.0,"bold":True,
-                        "heading":True,"level":2,"type":"heading",
-                        "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[])})
-                blocks.append({"text":piece["text"],"bbox":block["bbox"],"size":0.0,"bold":False,
-                    "heading":block["heading"],"level":block["level"],"type":"table" if block.get("table") else ("heading" if block["heading"] else "paragraph"),
-                    "source_ref":block.get("source_ref"),"source_provenance":block.get("source_provenance",[]),
-                    "table_data":block.get("table_data") if piece_index==0 else None,
-                    "table_markdown":block["text"] if block.get("table") and piece_index==0 else None})
-        pages.append({**raw,"blocks":blocks,"printed_page":None,"ocr":payload["source_format"]=="image","classified":True})
+                    blocks.append(
+                        {
+                            "text": piece["heading"],
+                            "bbox": block["bbox"],
+                            "size": 0.0,
+                            "bold": True,
+                            "heading": True,
+                            "level": 2,
+                            "type": "heading",
+                            "source_ref": block.get("source_ref"),
+                            "source_provenance": block.get("source_provenance", []),
+                        }
+                    )
+                blocks.append(
+                    {
+                        "text": piece["text"],
+                        "bbox": block["bbox"],
+                        "size": 0.0,
+                        "bold": False,
+                        "heading": block["heading"],
+                        "level": block["level"],
+                        "type": "table"
+                        if block.get("table")
+                        else ("heading" if block["heading"] else "paragraph"),
+                        "source_ref": block.get("source_ref"),
+                        "source_provenance": block.get("source_provenance", []),
+                        "table_data": block.get("table_data")
+                        if piece_index == 0
+                        else None,
+                        "table_markdown": block["text"]
+                        if block.get("table") and piece_index == 0
+                        else None,
+                    }
+                )
+        pages.append(
+            {
+                **raw,
+                "blocks": blocks,
+                "printed_page": None,
+                "ocr": payload["source_format"] == "image",
+                "classified": True,
+            }
+        )
     if not pages:
-        emit(event="error",message="Docling returned no source positions")
+        emit(event="error", message="Docling returned no source positions")
         return 4
-    return _finalize(ExtractRun(args=args,pdf=source,out=out,doc=SimpleNamespace(page_count=len(pages),metadata={}),started=started,
-        version=docling_backend.version() or "unknown",extractor="docling",tool=payload["tool"],ocr_tool=payload["tool"],text_tool=payload["tool"],
-        first_page=pages[0]["page"],last_page=pages[-1]["page"],pages=pages,rendered=payload["rendered"],
-        ocr_pages=len(pages) if payload["source_format"]=="image" else 0,
-        ocr_backend="docling" if payload["source_format"]=="image" else None,
-        ocr_engine=payload.get("ocr_engine", args.ocr_engine),ocr_device=payload.get("ocr_device", args.device),
-        ocr_runtime=payload.get("ocr_runtime"),
-        source_format=payload["source_format"],location_kind=payload["location_kind"],figures_override=payload["figures"]))
+    return _finalize(
+        ExtractRun(
+            args=args,
+            pdf=source,
+            out=out,
+            doc=SimpleNamespace(page_count=len(pages), metadata={}),
+            started=started,
+            version=docling_backend.version() or "unknown",
+            extractor="docling",
+            tool=payload["tool"],
+            ocr_tool=payload["tool"],
+            text_tool=payload["tool"],
+            first_page=pages[0]["page"],
+            last_page=pages[-1]["page"],
+            pages=pages,
+            rendered=payload["rendered"],
+            ocr_pages=len(pages) if payload["source_format"] == "image" else 0,
+            ocr_backend="docling" if payload["source_format"] == "image" else None,
+            ocr_engine=payload.get("ocr_engine", args.ocr_engine),
+            ocr_device=payload.get("ocr_device", args.device),
+            ocr_runtime=payload.get("ocr_runtime"),
+            source_format=payload["source_format"],
+            location_kind=payload["location_kind"],
+            figures_override=payload["figures"],
+        )
+    )
 
 
 def _finalize(run: ExtractRun) -> int:
@@ -1790,7 +1926,9 @@ def _finalize(run: ExtractRun) -> int:
     source_pages = doc.page_count
     figure_dir = out / "figures"
     body_size = statistics.median(run.sizes) if run.sizes else 10.0
-    margins = repeated_margins(pages, pages_total) if run.source_format == "pdf" else set()
+    margins = (
+        repeated_margins(pages, pages_total) if run.source_format == "pdf" else set()
+    )
 
     # If several pages expose a printed number, the offset between the scan
     # position and the printed number is usually constant. Use the median to
@@ -1892,10 +2030,13 @@ def _finalize(run: ExtractRun) -> int:
                         "tier": tier,
                         "tool": tool,
                         "confidence": 1.0,
-                        "source_location": {"kind":run.location_kind,"position":index},
+                        "source_location": {
+                            "kind": run.location_kind,
+                            "position": index,
+                        },
                         "source_ref": block.get("source_ref"),
                         "source_scope": block.get("source_scope"),
-                        "source_provenance": block.get("source_provenance",[]),
+                        "source_provenance": block.get("source_provenance", []),
                         "table_data": block.get("table_data"),
                         "table_markdown": block.get("table_markdown"),
                     },
@@ -1916,9 +2057,11 @@ def _finalize(run: ExtractRun) -> int:
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),
-                "location_kind":run.location_kind,
-                "source_refs":page.get("source_refs",[]),
-                "section_title":next((block["text"] for block in kept if block["heading"]),None),
+                "location_kind": run.location_kind,
+                "source_refs": page.get("source_refs", []),
+                "section_title": next(
+                    (block["text"] for block in kept if block["heading"]), None
+                ),
             }
         )
 
@@ -1945,7 +2088,10 @@ def _finalize(run: ExtractRun) -> int:
 
     figures = 0
     if run.figures_override is not None:
-        (out/"figures.json").write_text(json.dumps(run.figures_override,indent=2,ensure_ascii=False),encoding="utf-8")
+        (out / "figures.json").write_text(
+            json.dumps(run.figures_override, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
         figures = len(run.figures_override)
     elif args.figures:
         figures = extract_figures(doc, figure_dir, out, args)
@@ -1968,9 +2114,11 @@ def _finalize(run: ExtractRun) -> int:
         "figures": figures,
         "body_size": round(float(body_size), 1),
         "source": pdf.name,
-        "source_format":run.source_format,
-        "location_kind":run.location_kind,
-        "position_note":"Word sections follow extraction/document order, not physical printed pages" if run.source_format=="docx" else None,
+        "source_format": run.source_format,
+        "location_kind": run.location_kind,
+        "position_note": "Word sections follow extraction/document order, not physical printed pages"
+        if run.source_format == "docx"
+        else None,
         "source_sha256": sha256_file(pdf),
         "extractor": run.extractor,
         "tool": run.tool,
@@ -2035,12 +2183,17 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
                 # A scanned book is one image per page. That is the page image,
                 # not a figure crop; cropping it again adds hundreds of MB.
                 page_area = float(page.rect.width) * float(page.rect.height)
-                if page_area > 0 and (float(rect.width) * float(rect.height)) / page_area >= 0.85:
+                if (
+                    page_area > 0
+                    and (float(rect.width) * float(rect.height)) / page_area >= 0.85
+                ):
                     continue
                 candidates.append((rect, xref))
 
         # Reading order: top to bottom, then left to right.
-        candidates.sort(key=lambda item: (round(float(item[0].y0)), round(float(item[0].x0))))
+        candidates.sort(
+            key=lambda item: (round(float(item[0].y0)), round(float(item[0].x0)))
+        )
         local = 0
 
         for rect, xref in candidates:
@@ -2113,7 +2266,9 @@ def build_parser() -> argparse.ArgumentParser:
     extract = sub.add_parser("extract", help="extract a PDF into a book folder")
     extract.add_argument("--source", "--pdf", dest="source", required=True)
     extract.add_argument("--out", required=True)
-    extract.add_argument("--title", default=None, help="display title for book.md and meta.json")
+    extract.add_argument(
+        "--title", default=None, help="display title for book.md and meta.json"
+    )
     extract.add_argument("--first-page", type=int, default=None)
     extract.add_argument("--last-page", type=int, default=None)
     extract.add_argument("--dpi", type=int, default=140)
@@ -2128,10 +2283,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="auto uses Docling when it is installed, otherwise PyMuPDF + Tesseract",
     )
     extract.add_argument(
-        "--device", default="auto", choices=["auto", "cpu", "cuda"], help="Docling inference device"
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Docling inference device",
     )
     extract.add_argument(
-        "--table-mode", default="accurate", choices=["accurate", "fast"], help="Docling TableFormer mode"
+        "--table-mode",
+        default="accurate",
+        choices=["accurate", "fast"],
+        help="Docling TableFormer mode",
     )
     extract.add_argument(
         "--ocr-engine",
@@ -2140,7 +2301,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="OCR engine inside Docling; auto keeps Docling's own default",
     )
     extract.add_argument(
-        "--tesseract", default=None, help="Tesseract binary for Docling OCR (auto-detected)"
+        "--tesseract",
+        default=None,
+        help="Tesseract binary for Docling OCR (auto-detected)",
     )
     extract.add_argument(
         "--tessdata", default=None, help="tessdata folder for Docling's Tesseract OCR"
@@ -2157,7 +2320,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="use Tesseract TSV for OCR geometry and confidence; disable to use PyMuPDF's OCR text layer",
     )
-    extract.add_argument("--ocr-psm", type=int, default=3, help="Tesseract page segmentation mode")
+    extract.add_argument(
+        "--ocr-psm", type=int, default=3, help="Tesseract page segmentation mode"
+    )
     extract.add_argument("--ocr-language", default="deu+eng")
     extract.set_defaults(page_images=True, figures=True, ocr=True)
     extract.set_defaults(func=cmd_extract)

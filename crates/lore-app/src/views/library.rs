@@ -30,7 +30,6 @@ impl LoreApp {
     fn library_home(&mut self, ui: &mut egui::Ui) {
         let mut add = false;
         let mut export = false;
-        let mut import_bundle = false;
 
         let stats = self.stats.clone();
         let category = library_category_label(self.library_subject.as_deref(), self.library_grade);
@@ -55,15 +54,12 @@ impl LoreApp {
             if widgets::secondary_button(ui, "Export").clicked() {
                 export = true;
             }
-            if widgets::ghost_button(ui, "Import bundle…").clicked() {
-                import_bundle = true;
-            }
         });
 
         ui.add_space(theme::SPACE_LG);
 
         if self.books.is_empty() {
-            self.empty_library(ui, &mut add, &mut import_bundle);
+            self.empty_library(ui, &mut add);
         } else {
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
@@ -88,9 +84,6 @@ impl LoreApp {
         }
         if export {
             self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
-        }
-        if import_bundle {
-            self.pick_and_import_bundle();
         }
     }
 
@@ -276,14 +269,14 @@ impl LoreApp {
         }
     }
 
-    fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool, import_bundle: &mut bool) {
+    fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool) {
         ui.add_space(theme::SPACE_XXL);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Nothing in the library yet").size(theme::FONT_TITLE));
             ui.add_space(theme::SPACE_SM);
             ui.label(
                 RichText::new(
-                    "Drop PDF, Word, PowerPoint or image files here, add materials, or import an existing Lore bundle. \
+                    "Drop PDF, Word, PowerPoint or image files here — or a whole folder. \
                      Everything runs locally on your machine.",
                 )
                 .size(theme::FONT_SMALL)
@@ -292,10 +285,6 @@ impl LoreApp {
             ui.add_space(theme::SPACE_LG);
             if widgets::primary_button(ui, "Add material").clicked() {
                 *add = true;
-            }
-            ui.add_space(theme::SPACE_SM);
-            if widgets::secondary_button(ui, "Import bundle…").clicked() {
-                *import_bundle = true;
             }
         });
     }
@@ -324,7 +313,7 @@ fn library_categories(books: &[Book]) -> Vec<LibraryCategory> {
             continue;
         }
         let grades = grouped.entry(subject.to_string()).or_default();
-        if let Some(grade) = book.grade {
+        for grade in book.effective_grades() {
             *grades.entry(grade).or_default() += 1;
         }
     }
@@ -349,7 +338,7 @@ fn book_matches(book: &Book, needle: &str, subject: Option<&str>, grade: Option<
         return false;
     }
     if let Some(grade) = grade
-        && book.grade != Some(grade)
+        && !book.matches_grade(grade)
     {
         return false;
     }
@@ -383,6 +372,20 @@ mod tests {
         assert_eq!(categories[0].grades, vec![(7, 2), (8, 1)]);
         assert_eq!(categories[1].subject, "History");
         assert_eq!(categories[1].grades, vec![(7, 1)]);
+    }
+
+    #[test]
+    fn multi_grade_books_appear_under_every_grade() {
+        let books = vec![
+            book("History", Some(9), "Entdecken 9/10").with_grades(vec![9, 10]),
+            book("History", Some(9), "History 9"),
+        ];
+        let categories = library_categories(&books);
+        assert_eq!(categories[0].grades, vec![(9, 2), (10, 1)]);
+        let multi = &books[0];
+        assert!(book_matches(multi, "", Some("History"), Some(10)));
+        assert!(book_matches(multi, "", Some("History"), Some(9)));
+        assert!(!book_matches(&books[1], "", Some("History"), Some(10)));
     }
 
     #[test]
