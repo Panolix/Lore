@@ -1230,8 +1230,8 @@ fn figure_modal(
     let mut restore_revision: Option<usize> = None;
 
     let screen = ctx.content_rect();
-    egui::Window::new(&figure.figure_id)
-        .open(&mut open)
+    let response = egui::Window::new(&figure.figure_id)
+        .title_bar(false)
         .collapsible(false)
         .resizable(true)
         .default_width(720.0)
@@ -1240,6 +1240,22 @@ fn figure_modal(
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_max_width((screen.width() * 0.85).max(340.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Figure · page {}", figure.page))
+                        .size(theme::FONT_H2)
+                        .strong(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, "✕")
+                        .on_hover_text("Close (Esc)")
+                        .clicked()
+                    {
+                        open = false;
+                    }
+                });
+            });
+            ui.separator();
             if let Some(texture) = texture {
                 let size = texture.size_vec2();
                 let max_height = (screen.height() * 0.5).max(180.0);
@@ -1392,6 +1408,15 @@ fn figure_modal(
                 }
             }
         });
+
+    if let Some(response) = response
+        && ctx.input(|input| input.pointer.any_click())
+        && ctx
+            .pointer_interact_pos()
+            .is_some_and(|pos| !response.response.rect.contains(pos))
+    {
+        open = false;
+    }
 
     if cancel {
         detail.figure_editing = false;
