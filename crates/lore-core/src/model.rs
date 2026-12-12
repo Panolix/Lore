@@ -450,6 +450,58 @@ pub fn infer_grades_from_category(text: &str) -> Vec<u8> {
     }
 }
 
+/// Guess a material type from a file name or title. Returns a value from
+/// `MATERIAL_TYPE_SUGGESTIONS`; unknown titles fall back to `book` at ingest.
+pub fn infer_material_type(text: &str) -> Option<String> {
+    let lower = text.to_lowercase().replace(['_', '-'], " ");
+    let groups: &[(&str, &[&str])] = &[
+        ("curriculum", &["curriculum", "lehrplan", "rahmenplan"]),
+        (
+            "lesson plan",
+            &["lesson plan", "unterrichtsplan", "stundenplan"],
+        ),
+        (
+            "worksheet",
+            &[
+                "worksheet",
+                "arbeitsblatt",
+                "arbeitsblätter",
+                "arbeitsblaetter",
+            ],
+        ),
+        ("workbook", &["workbook", "arbeitsheft", "arbeitsbuch"]),
+        (
+            "exam",
+            &["exam", "klausur", "prüfung", "pruefung", "abitur", "test"],
+        ),
+        ("handout", &["handout", "merkblatt", "infoblatt"]),
+        (
+            "presentation",
+            &[
+                "presentation",
+                "präsentation",
+                "praesentation",
+                "slides",
+                "folien",
+            ],
+        ),
+        ("map", &["map", "karte", "atlas"]),
+        ("guide", &["guide", "leitfaden"]),
+        (
+            "administration",
+            &["administration", "verwaltung", "formular"],
+        ),
+        ("textbook", &["textbook", "lehrbuch", "schulbuch"]),
+        ("book", &["book", "buch"]),
+    ];
+    for (material_type, terms) in groups {
+        if terms.iter().any(|term| contains_term(&lower, term)) {
+            return Some((*material_type).to_string());
+        }
+    }
+    None
+}
+
 /// Guess a school subject from a title or file name. Only unambiguous subject
 /// words count; unknown material keeps an empty subject instead of inventing one.
 pub fn infer_subject(text: &str) -> Option<String> {
@@ -685,6 +737,30 @@ mod tests {
         assert!(infer_grades_from_category("Mathematik Band 2").is_empty());
         assert!(infer_grades_from_category("Geschichte 1945").is_empty());
         assert_eq!(infer_grades_from_category("Entdecken 9/10"), vec![9, 10]);
+    }
+
+    #[test]
+    fn infers_material_types_from_names() {
+        assert_eq!(
+            infer_material_type("Geschichte_Arbeitsblatt_9.pdf").as_deref(),
+            Some("worksheet")
+        );
+        assert_eq!(
+            infer_material_type("Englisch Klausur 10").as_deref(),
+            Some("exam")
+        );
+        assert_eq!(
+            infer_material_type("Lehrplan Geschichte").as_deref(),
+            Some("curriculum")
+        );
+        assert_eq!(
+            infer_material_type("Mathematik Arbeitsheft 6").as_deref(),
+            Some("workbook")
+        );
+        assert_eq!(
+            infer_material_type("Entdecken und Verstehen").as_deref(),
+            None
+        );
     }
 
     #[test]

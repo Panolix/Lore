@@ -87,8 +87,8 @@ pub use media_description::{
 };
 pub use model::{
     Book, BookStatus, MATERIAL_TYPE_SUGGESTIONS, Stage, StageStatus, format_grades,
-    format_grades_label, infer_grades_from_category, infer_grades_from_title, infer_subject,
-    normalize_grades, normalize_language, parse_grades, sanitize_tag, sanitize_tags,
+    format_grades_label, infer_grades_from_category, infer_grades_from_title, infer_material_type,
+    infer_subject, normalize_grades, normalize_language, parse_grades, sanitize_tag, sanitize_tags,
 };
 pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,

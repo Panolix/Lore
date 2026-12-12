@@ -705,7 +705,7 @@ impl LoreApp {
             upload_open: false,
             upload_subject: String::new(),
             upload_grade: String::new(),
-            upload_type: "book".to_string(),
+            upload_type: String::new(),
             upload_language: String::new(),
             upload_title: String::new(),
             upload_pages: String::new(),
@@ -1363,7 +1363,7 @@ impl LoreApp {
             path,
             subject,
             grades,
-            "book".to_string(),
+            String::new(),
             String::new(),
             None,
             None,
@@ -1680,8 +1680,8 @@ impl LoreApp {
                     ui.set_width(520.0);
                     ui.label(
                         RichText::new(
-                            "Pick files or a folder. Lore extracts the text, page order, figures and tables, \
-                             then infers subject and grade from the names. Nothing else is required.",
+                            "Pick files or a folder. Lore extracts the text, page order, figures and tables. \
+                             Subject, grade and title are inferred from the names when left blank.",
                         )
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_MUTED),
@@ -1703,12 +1703,12 @@ impl LoreApp {
 
                     ui.add_space(12.0);
                     egui::CollapsingHeader::new(
-                        RichText::new("Optional details")
+                        RichText::new("Subject, grade and title")
                             .size(theme::FONT_SMALL)
                             .color(theme::TEXT_SOFT),
                     )
                     .id_salt("upload-details")
-                    .default_open(false)
+                    .default_open(true)
                     .show(ui, |ui| {
                         if !areas.is_empty() {
                             ui.label(
@@ -1769,6 +1769,18 @@ impl LoreApp {
                                 ui.end_row();
 
                                 ui.label(
+                                    RichText::new("Title")
+                                        .size(theme::FONT_CAPTION)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.upload_title)
+                                        .hint_text("defaults to the file name")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.end_row();
+
+                                ui.label(
                                     RichText::new("Type")
                                         .size(theme::FONT_CAPTION)
                                         .color(theme::TEXT_MUTED),
@@ -1786,18 +1798,6 @@ impl LoreApp {
                                         .color(theme::TEXT_MUTED),
                                 );
                                 widgets::language_input(ui, &mut self.upload_language);
-                                ui.end_row();
-
-                                ui.label(
-                                    RichText::new("Title")
-                                        .size(theme::FONT_CAPTION)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.upload_title)
-                                        .hint_text("defaults to the file name")
-                                        .desired_width(f32::INFINITY),
-                                );
                                 ui.end_row();
 
                                 ui.label(
@@ -1856,7 +1856,7 @@ impl LoreApp {
         };
         let subject = self.upload_subject.trim().to_string();
         let material_type = if self.upload_type.trim().is_empty() {
-            "book".to_string()
+            String::new()
         } else {
             self.upload_type.trim().to_lowercase()
         };

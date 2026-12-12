@@ -56,7 +56,7 @@ impl IngestRequest {
             grade: None,
             grades: Vec::new(),
             language: "de".to_string(),
-            material_type: "book".to_string(),
+            material_type: String::new(),
             tags: Vec::new(),
             dpi: 140,
             ocr_dpi: 300,
@@ -259,11 +259,18 @@ pub fn ingest(
         .or_else(|| existing.as_ref().and_then(|book| book.grade));
     let material_type = {
         let requested = request.material_type.trim().to_lowercase();
-        if requested.is_empty() || (requested == "book" && existing.is_some()) {
+        if requested.is_empty() {
             existing
                 .as_ref()
                 .map(|book| book.material_type.clone())
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| lore_core::infer_material_type(&title))
                 .unwrap_or_else(|| "book".to_string())
+        } else if requested == "book" && existing.is_some() {
+            existing
+                .as_ref()
+                .map(|book| book.material_type.clone())
+                .unwrap_or(requested)
         } else {
             requested
         }
