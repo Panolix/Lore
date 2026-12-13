@@ -31,6 +31,8 @@ original source or interprets a map without access to its visual content.
 ## Implemented in v1.0
 
 - Native Rust desktop app with compact sidebar, Library, page reader, Search and Review.
+- One-page vision repair from the page reader or `lore rescue --book <slug> --page N`,
+  safe because it writes `rescue.json` instead of overwriting extracted blocks.
 - PDF extraction with Docling when installed, PyMuPDF/Tesseract alternative and
   saved per-book extractor choice. Text, page images, available figure crops,
   block geometry, table text, printed labels and editable chapter structure.
@@ -84,7 +86,7 @@ release candidate only.
 | Component | Requirement |
 |---|---|
 | Rust | 1.92+ (CI and current local build use 1.99.1), edition 2024 |
-| Python | 3.11+ (PyMuPDF 2.1 requires it), `python -m pip install -r sidecar/requirements.txt` |
+| Python | 3.11+ (PyMuPDF 2.2 requires it), `python -m pip install -r sidecar/requirements.txt` |
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data. Windows packaged build 5.5.3; `LORE_TESSERACT` can point at a user-local/current install |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
 | Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
@@ -201,7 +203,10 @@ chunks, readable Markdown, sources/images, and optional reviews/summaries/tags.
 corrupt it. Sync the master files and rescan on another machine.
 
 `lore export`/`import` use complete file checksums and staged replacement.
-Exports use bundle schema 2 for typed source positions; current imports still
+`lore backup` copies the master files (everything except the disposable
+`.lore/` cache) into a new folder with a `manifest.sha256`; the Settings → Vault
+screen has the same action. Backups refuse to start while a job or stage is
+running. Exports use bundle schema 2 for typed source positions; current imports still
 accept legacy schema-1 PDF bundles. Image exclusion also removes embedded pixels
 from native Docling JSON, while retaining text/table/provenance structure.
 Handled failures restore original master folders; imports are not power-loss

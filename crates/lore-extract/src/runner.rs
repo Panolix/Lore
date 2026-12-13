@@ -368,9 +368,7 @@ impl ExtractProcess {
         loop {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                 self.canceled = true;
-                self.finished = true;
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                self.terminate();
                 return None;
             }
             match self.rx.recv_timeout(Duration::from_millis(250)) {
@@ -386,9 +384,7 @@ impl ExtractProcess {
                 Err(RecvTimeoutError::Timeout) => {
                     if last.elapsed() >= Duration::from_secs(180) {
                         self.timed_out = true;
-                        let _ = self.child.kill();
-                        let _ = self.child.wait();
-                        self.finished = true;
+                        self.terminate();
                         return None;
                     }
                 }
@@ -399,6 +395,16 @@ impl ExtractProcess {
 
     pub fn timed_out(&self) -> bool {
         self.timed_out
+    }
+
+    /// Stop the child and every process that inherited its Job Object. Dropping
+    /// the guard first avoids waiting for a process that has already been killed
+    /// by the job close.
+    fn terminate(&mut self) {
+        self._job = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.finished = true;
     }
 
     pub fn canceled(&self) -> bool {
@@ -418,8 +424,7 @@ impl ExtractProcess {
 impl Drop for ExtractProcess {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.terminate();
         }
     }
 }

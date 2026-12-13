@@ -16,6 +16,7 @@ param(
     [string]$Target = (Join-Path $env:LOCALAPPDATA 'Lore\docling-venv'),
     [bool]$Cuda = $true,
     [string]$TorchIndex = 'https://download.pytorch.org/whl/cu130',
+    [string]$DoclingVersion = '2.158.0',
     [switch]$Persist
 )
 
@@ -52,7 +53,7 @@ if ($Cuda) {
 }
 
 Write-Host 'Installing Docling (this downloads several hundred MB)...'
-& $venvPython -m pip install docling
+& $venvPython -m pip install "docling==$DoclingVersion"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install Docling.' }
 
 $probe = & $venvPython -c "import docling, torch; print('docling', docling.__version__, 'torch', torch.__version__, 'cuda', torch.cuda.is_available())"

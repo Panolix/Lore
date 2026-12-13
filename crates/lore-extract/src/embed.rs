@@ -5,7 +5,9 @@ use lore_core::{
     Book, CoreError, ModelSpec, Result, Stage, StageStatus, Store, Vault, write_stage_manifest,
 };
 use lore_infer::{LlamaServer, Router};
+use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Debug, Clone, Copy)]
 pub struct EmbedOutcome {
     pub chunks: usize,
     pub dim: u32,
@@ -48,6 +50,22 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
     model_id: &str,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<EmbedOutcome> {
+    embed_book_with_cancel(server, store, vault, book, model_id, None, progress)
+}
+
+/// Same as [`embed_book`], but stops between batches when `cancel` is set.
+pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
+    server: &C,
+    store: &Store,
+    vault: &Vault,
+    book: &Book,
+    model_id: &str,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<EmbedOutcome> {
+    if cancelled(cancel) {
+        return Err(CoreError::msg("Canceled by user"));
+    }
     let chunks = store.chunks(book.id)?;
     if chunks.is_empty() {
         return Ok(EmbedOutcome { chunks: 0, dim: 0 });
@@ -87,6 +105,9 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
         let total_batches = missing_indices.len().div_ceil(batch_size);
 
         for (batch_idx, batch_indices) in missing_indices.chunks(batch_size).enumerate() {
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
             let texts: Vec<String> = batch_indices
                 .iter()
                 .map(|&idx| {
@@ -101,6 +122,9 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
                 .collect();
 
             let embeddings = server.embed_documents(&texts)?;
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
             if embeddings.len() != batch_indices.len() {
                 return Err(CoreError::msg("embedding count mismatch"));
             }
@@ -131,6 +155,10 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
         return Err(CoreError::msg("model returned empty embeddings"));
     }
 
+    if cancelled(cancel) {
+        return Err(CoreError::msg("Canceled by user"));
+    }
+
     let count = if missing_indices.is_empty() && existing.len() == finalized.len() {
         progress(1.0, &format!("{reused}/{} chunks up to date", chunks.len()));
         finalized.len()
@@ -150,6 +178,10 @@ pub fn embed_book<C: EmbeddingClient + ?Sized>(
     Ok(EmbedOutcome { chunks: count, dim })
 }
 
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +196,49 @@ mod tests {
             self.calls.borrow_mut().push(texts.to_vec());
             Ok(texts.iter().map(|_| vec![1.0, 2.0, 3.0]).collect())
         }
+    }
+
+    #[test]
+    fn embedding_cancel_returns_before_calling_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new("b", "Book", None, "English", Some(7), "en", "sha");
+        let book_id = store.upsert_book(&book).unwrap();
+        let stored = store.get_book(book_id).unwrap().unwrap();
+        let chunk = Chunk {
+            chunk_id: "c1".into(),
+            chapter: Some("Ch 1".into()),
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 5,
+            text_hash: content_hash("passage"),
+            text: "passage".into(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        store.replace_chunks(book_id, &[chunk]).unwrap();
+
+        let embedder = FakeEmbedder {
+            calls: std::cell::RefCell::new(Vec::new()),
+        };
+        let cancel = AtomicBool::new(true);
+        let error = embed_book_with_cancel(
+            &embedder,
+            &store,
+            &vault,
+            &stored,
+            "m1",
+            Some(&cancel),
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Canceled by user"));
+        assert!(embedder.calls.borrow().is_empty());
     }
 
     #[test]

@@ -67,7 +67,7 @@ target/debug/lore.exe --vault "$root/vault" export "$root/bundle" --include-imag
 target/debug/lore.exe --vault "$root/imported" import "$root/bundle"
 ```
 
-On the existing Docling 2.149.0 environment the synthetic samples produced
+On the Docling 2.149.0 environment used for this check the synthetic samples produced
 434 DOCX chars/3 sections, 161 PPTX chars/2 slides and 184 PNG OCR chars/1 image.
 All three preserved a raster figure; the PNG also produced a preview. Searches
 found exercises 1/2/3 with section/slide/image citations; a bundle roundtrip and

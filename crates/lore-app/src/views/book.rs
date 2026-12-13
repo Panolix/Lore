@@ -106,6 +106,9 @@ impl LoreApp {
         if let Some(force) = detail.request_summaries.take() {
             self.start_summaries(book.clone(), force);
         }
+        if let Some(page) = detail.request_rescue.take() {
+            self.start_page_rescue(book.clone(), page);
+        }
         if let Some(id) = detail.summary_approve.take() {
             self.start_summary_approve_write(book.clone(), id);
         }
@@ -389,6 +392,11 @@ fn text_tab(
         .map(|(position, _)| *position)
         .unwrap_or(1);
     let printed = detail.printed_pages.get(&page).cloned();
+    let image_path = vault
+        .book_dir(&book.slug)
+        .join("pages")
+        .join(format!("page-{page:04}.png"));
+    let has_page_image = image_path.is_file();
 
     ui.horizontal(|ui| {
         ui.label(detail.source_format.position_name());
@@ -430,15 +438,14 @@ fn text_tab(
             {
                 *copy = Some(text.clone());
             }
+            if has_page_image && widgets::ghost_button(ui, "Repair page with vision").clicked() {
+                detail.request_rescue = Some(page);
+            }
         });
     });
 
     ui.add_space(theme::SPACE_SM);
-    let image_path = vault
-        .book_dir(&book.slug)
-        .join("pages")
-        .join(format!("page-{page:04}.png"));
-    if image_path.is_file() {
+    if has_page_image {
         egui::CollapsingHeader::new(
             RichText::new("Source image")
                 .size(theme::FONT_CAPTION)

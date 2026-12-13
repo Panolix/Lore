@@ -52,7 +52,7 @@ try {
 Lore $Version - portable Windows build
 
 Requirements
-  1. Python 3.11+ on PATH (PyMuPDF 2.1 requires 3.11+).
+  1. Python 3.11+ on PATH (PyMuPDF 2.2 requires 3.11+).
   2. python -m pip install -r sidecar\requirements.txt
   3. Optional but recommended: install Docling and its OCR environment:
        powershell -ExecutionPolicy Bypass -File scripts\install-docling.ps1 -Persist

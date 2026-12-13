@@ -95,6 +95,12 @@ pub enum PipelineEvent {
         book_id: i64,
         event: ExtractEvent,
     },
+    /// The source hash already belongs to a finished book. Emitted before the
+    /// pipeline returns that book's id so callers can explain the no-op.
+    AlreadyPresent {
+        book_id: i64,
+        title: String,
+    },
     Finished {
         book_id: i64,
         pages: u32,
@@ -140,8 +146,14 @@ pub fn ingest(
             "Word has no stable physical pages; import the whole document and cite sections",
         ));
     }
+    if cancelled(&request.cancel) {
+        return Err(CoreError::msg("Canceled by user"));
+    }
     let source_file = lore_core::source_filename(&request.source)?;
     let sha = sha256_file(&request.source)?;
+    if cancelled(&request.cancel) {
+        return Err(CoreError::msg("Canceled by user"));
+    }
     let existing = store.find_by_sha(&sha)?;
     // book.json is authoritative, including edits made outside Lore.
     let saved_extractor = match &existing {
@@ -214,6 +226,10 @@ pub fn ingest(
                     )?;
                 }
             }
+            emit(PipelineEvent::AlreadyPresent {
+                book_id: book.id,
+                title: book.title.clone(),
+            });
             return Ok(book.id);
         }
     }
@@ -300,6 +316,9 @@ pub fn ingest(
 
     let source = book_dir.join(&source_file);
     copy_source_verified(&request.source, &source, &sha)?;
+    if cancelled(&request.cancel) {
+        return Err(CoreError::msg("Canceled by user"));
+    }
 
     let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
         .with_material_type(material_type.clone())
@@ -558,6 +577,17 @@ pub fn ingest(
         }
         figure.reviewed |= previous.reviewed;
     }
+    if cancelled(&cancel) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Figures,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
+    }
     if restored > 0
         && let Err(error) = write_figures(&book_dir.join("figures.json"), &figures)
     {
@@ -635,6 +665,17 @@ pub fn ingest(
     }
 
     // --------------------------------------------------------------- chunk
+    if cancelled(&cancel) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
+    }
     let _ = store.set_job_progress(job_id, 0.9, Some("chunking"));
     if let Err(error) = store.begin_stage(book_id, Stage::Chunk) {
         return fail(
@@ -679,6 +720,18 @@ pub fn ingest(
                 ),
             },
         });
+    }
+
+    if cancelled(&cancel) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Chunk,
+            &book_dir,
+            "Canceled by user".to_string(),
+        );
     }
 
     if let Err(error) = write_chunks(&book_dir.join("chunks.jsonl"), &chunks) {
@@ -1333,9 +1386,14 @@ mod tests {
         let sidecar = Sidecar::discover();
         let mut request = IngestRequest::new(&source);
         request.extractor = Some("pymupdf".into());
-        let mut no_events = |_| panic!("idempotent ingest must not start extraction");
+        let mut only_already = |event| {
+            assert!(
+                matches!(event, PipelineEvent::AlreadyPresent { .. }),
+                "idempotent ingest must not start extraction"
+            );
+        };
         assert_eq!(
-            ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap(),
+            ingest(&vault, &store, &sidecar, &request, &mut only_already).unwrap(),
             id
         );
         assert_eq!(
@@ -1345,7 +1403,7 @@ mod tests {
 
         request.extractor = None;
         request.subject = "English".into();
-        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        ingest(&vault, &store, &sidecar, &request, &mut only_already).unwrap();
         assert_eq!(
             read_book_file(&vault.book_dir("test"))
                 .unwrap()
@@ -1359,14 +1417,14 @@ mod tests {
         file.extractor = Some(Extractor::Auto);
         lore_core::write_json_atomic(&vault.book_dir("test").join("book.json"), &file).unwrap();
         request.subject.clear();
-        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        ingest(&vault, &store, &sidecar, &request, &mut only_already).unwrap();
         assert_eq!(
             store.get_book(id).unwrap().unwrap().extractor,
             Some(Extractor::Auto)
         );
 
         request.extractor = Some("vault".into());
-        ingest(&vault, &store, &sidecar, &request, &mut no_events).unwrap();
+        ingest(&vault, &store, &sidecar, &request, &mut only_already).unwrap();
         assert_eq!(
             read_book_file(&vault.book_dir("test"))
                 .unwrap()

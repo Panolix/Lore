@@ -3,9 +3,9 @@ name = "lore-extract"
 version = "1.0.0"
 description = "Lore extraction sidecar: PDF to Markdown, page images and per-page stats"
 requires-python = ">=3.11"
-dependencies = ["pymupdf==2.1"]
+dependencies = ["pymupdf==2.2"]
 
 [project.optional-dependencies]
 # High-quality layout/tables. Heavy (PyTorch + model weights); install with
 # scripts/install-docling.ps1 so it lives in its own environment.
-docling = ["docling>=2.149"]
+docling = ["docling==2.158.0"]

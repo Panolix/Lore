@@ -1,7 +1,8 @@
 # Dependency and distribution audit
 
-Audited **10 November 2026** against the RustSec advisory database. The locked
-workspace had **zero vulnerabilities** and six unmaintained-crate warnings, all
+Audited **10 November 2026**, refreshed **13 December 2026** after the
+`serde-saphyr` migration, against the RustSec advisory database. The locked
+workspace has **zero vulnerabilities** and five unmaintained-crate warnings, all
 transitive. CI's audit job runs the `cargo audit` CLI and blocks on vulnerabilities;
 unmaintained advisories are warnings.
 
@@ -10,22 +11,23 @@ unmaintained advisories are warnings.
 | Crate | Advisory | Path | Reachability | Decision |
 |---|---|---|---|---|
 | `ttf-parser 0.25.1` | RUSTSEC-2026-0192 | `eframe → egui → epaint → ab_glyph`; Linux also via `winit → sctk-adwaita` | UI font parsing of bundled fonts, not document fonts | Track eframe 0.35; no runtime exploit path found |
-| `unsafe-libyaml 0.2.11` | RUSTSEC-2024-0449 | `serde_yaml 0.9.34+deprecated` | Parses local curriculum YAML | Replace/migrate when the curriculum format changes; no current CVE |
 | `zbus_names 4.3.5` | RUSTSEC-2026-0371 | `accesskit_unix → atspi → zbus` | Linux/BSD accessibility only; absent from Windows binary | Accepted for the Windows build; revisit before Linux distribution |
 | `zvariant 5.15.1` | RUSTSEC-2026-0370 | same Linux accessibility path | Linux/BSD runtime only | Same as above |
 | `zvariant_derive 5.15.1` | RUSTSEC-2026-0372 | same Linux path | Build-time proc macro | Same as above |
 | `paste 1.0.15` | RUSTSEC-2024-0436 | `metal 0.32 → paste` | macOS build-time only; absent from Windows/Linux binaries | Accepted for the Windows build |
 
-No direct workspace dependency has an active advisory. The lockfile already has
+No direct workspace dependency has an active advisory. Curriculum YAML is parsed
+and written with `serde-saphyr` (safe Rust), which replaced `serde_yaml` and its
+`unsafe-libyaml` dependency. The lockfile already has
 fixed versions of the recent `bytes`, `quick-xml`, `rmcp`, `rustls`, `tokio`,
 `libsqlite3-sys`, `memmap2`, `event-listener` and `webbrowser` advisories.
 
 ## Distribution-sensitive dependencies
 
-- **PyMuPDF 2.1** (Python sidecar) is the only AGPL/commercial runtime dependency.
+- **PyMuPDF 2.2** (Python sidecar) is the only AGPL/commercial runtime dependency.
   The license decision remains open: AGPL distribution, a commercial license,
   replacement, or a Docling-only packaging path. See [`LICENSING.md`](LICENSING.md).
-- PyMuPDF **2.1 requires Python 3.11+** even though older docs said 3.10+. Keep the
+- PyMuPDF **2.2 requires Python 3.11+** even though older docs said 3.10+. Keep the
   interpreter floor and pinned wheel aligned; 3.10 would resolve to a vulnerable
   older PyMuPDF.
 - Model weights and publisher material are user-supplied and keep their own terms.
@@ -38,7 +40,7 @@ fixed versions of the recent `bytes`, `quick-xml`, `rmcp`, `rustls`, `tokio`,
 cargo install cargo-audit --locked
 cargo audit
 cargo tree -i ttf-parser
-cargo tree -i unsafe-libyaml
+cargo tree -i serde-saphyr
 cargo tree -i zbus_names
 ```
 

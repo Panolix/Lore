@@ -136,9 +136,9 @@ fixture (2 materials, 3 image responses, 1 table) and fresh native Docling sampl
 (3 materials, 4 image responses, 1 table). Returned bytes/checksums/citations match
 the originals; reads preserve master files. See `MEDIA.md` and the current handoff.
 
-Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.149.0,
-docling-core 2.106.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
-ONNX Runtime 1.31.1 **without CUDAExecutionProvider**, Tesseract 5.5.3. Docling now
+Hardware/runtime probe: Ryzen 7 7800X3D, 32 GB RAM, RTX 4090; Docling 2.158.0,
+docling-core 2.110.0, PyTorch 2.14.1+cu130 with CUDA available, RapidOCR 3.10.0,
+ONNX Runtime 1.32.0 **without CUDAExecutionProvider**, Tesseract 5.5.3. Docling now
 lives in a permanent local environment at `%LOCALAPPDATA%\Lore\docling-venv`; the
 sidecar auto-discovers it and `LORE_DOCLING_PYTHON` is also saved for the user.
 The local vault opts into `rapidocr-torch`, which used CUDA end-to-end on synthetic

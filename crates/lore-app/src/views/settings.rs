@@ -13,6 +13,7 @@ impl LoreApp {
         let mut reveal_cache = false;
         let mut export_bundle = false;
         let mut import_bundle = false;
+        let mut backup_vault = false;
         let mut reprobe = false;
         let mut rebuild = false;
         let mut rescan = false;
@@ -119,6 +120,38 @@ impl LoreApp {
                                                     }
                                                     if widgets::secondary_button(ui, "Import bundle…").clicked() {
                                                         import_bundle = true;
+                                                    }
+                                                });
+                                            });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(ui, "Vault backup");
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Copy books, catalog, curricula, evaluation sets and configuration to a new folder, with a SHA-256 manifest. The disposable .lore cache is left out.",
+                                                    )
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(theme::SPACE_MD);
+                                                ui.horizontal(|ui| {
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        "Back up vault…",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        backup_vault = true;
+                                                    }
+                                                    if self.vault_work.pending.is_some() {
+                                                        ui.spinner();
+                                                        ui.label(
+                                                            RichText::new(&self.vault_work.message)
+                                                                .size(theme::FONT_MICRO)
+                                                                .color(theme::TEXT_MUTED),
+                                                        );
                                                     }
                                                 });
                                             });
@@ -724,6 +757,13 @@ impl LoreApp {
         }
         if import_bundle {
             self.pick_and_import_bundle();
+        }
+        if backup_vault
+            && let Some(parent) = rfd::FileDialog::new()
+                .set_title("Choose a folder for the vault backup")
+                .pick_folder()
+        {
+            self.start_vault_backup(parent);
         }
         if reveal_vault {
             crate::app::reveal(self.vault.root());

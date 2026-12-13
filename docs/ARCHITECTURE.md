@@ -304,7 +304,7 @@ not probe the GPU.
 The Python sidecar speaks JSONL on stdout and writes files; it holds no state.
 
 ```
-{"event":"start","pages":312,"backend":"pymupdf","tool":"pymupdf 2.1"}
+{"event":"start","pages":312,"backend":"pymupdf","tool":"pymupdf 2.2"}
 {"event":"progress","page":17,"total":312}
 {"event":"warn","page":88,"code":"no_text","message":"..."}
 {"event":"warn","page":null,"code":"margins","message":"..."}

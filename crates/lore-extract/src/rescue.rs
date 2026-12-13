@@ -21,15 +21,43 @@ pub struct RescueOutcome {
 pub fn rescue_book<C: ModelClient + ?Sized>(
     client: &C,
     vault: &Vault,
-    _store: &Store,
+    store: &Store,
     book: &Book,
     model: &str,
     threshold: f64,
     force: bool,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<RescueOutcome> {
+    rescue_book_pages(
+        client, vault, store, book, model, threshold, force, None, progress,
+    )
+}
+
+/// Same as [`rescue_book`], but `pages` overrides the low-confidence candidate
+/// list. This is the single-page repair path used by the Book reader and
+/// `lore rescue --page`.
+#[allow(clippy::too_many_arguments)]
+pub fn rescue_book_pages<C: ModelClient + ?Sized>(
+    client: &C,
+    vault: &Vault,
+    _store: &Store,
+    book: &Book,
+    model: &str,
+    threshold: f64,
+    force: bool,
+    pages: Option<&[u32]>,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<RescueOutcome> {
     let dir = vault.book_dir(&book.slug);
-    let candidates = lore_core::rescue_candidate_pages(&dir, threshold)?;
+    let candidates = match pages {
+        Some(pages) => {
+            let mut pages = pages.to_vec();
+            pages.sort_unstable();
+            pages.dedup();
+            pages
+        }
+        None => lore_core::rescue_candidate_pages(&dir, threshold)?,
+    };
     if candidates.is_empty() {
         return Ok(RescueOutcome::default());
     }
@@ -289,5 +317,26 @@ mod tests {
         .unwrap();
         assert_eq!(again.written, 0);
         assert_eq!(again.skipped, 1);
+
+        // An explicit page overrides the low-confidence candidate filter.
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":8,"ocr_confidence":99.0,"chars":900}]}"#,
+        )
+        .unwrap();
+        let explicit = rescue_book_pages(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            true,
+            Some(&[8]),
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(explicit.candidates, 1);
+        assert_eq!(explicit.written, 1);
     }
 }

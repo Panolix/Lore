@@ -132,6 +132,8 @@ pub(crate) struct Detail {
     pub summaries: Vec<lore_core::SummaryRow>,
     pub request_caption: Option<bool>,
     pub request_summaries: Option<bool>,
+    /// Page number requested for a one-page vision rescue.
+    pub request_rescue: Option<u32>,
     pub figure_editing: bool,
     pub figure_draft: String,
     pub summary_editing: Option<String>,
@@ -356,11 +358,18 @@ enum UiEvent {
         run: u64,
         book_id: i64,
     },
+    AlreadyPresent {
+        run: u64,
+        title: String,
+    },
     Failed {
         run: u64,
         message: String,
     },
     Canceled {
+        run: u64,
+    },
+    ModelJobCanceled {
         run: u64,
     },
     ModelJob {
@@ -1264,6 +1273,17 @@ impl LoreApp {
                     finished_ingest = true;
                     ctx.request_repaint();
                 }
+                UiEvent::AlreadyPresent { run, title } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.message =
+                            widgets::truncate(&format!("Already in vault · {title}"), 160);
+                    }
+                    self.set_toast(
+                        format!("Already in vault as {title} — no re-extraction"),
+                        false,
+                    );
+                    ctx.request_repaint();
+                }
                 UiEvent::Failed { run, message } => {
                     self.cancel_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
@@ -1279,7 +1299,17 @@ impl LoreApp {
                         job.state = JobState::Canceled;
                         job.message = "Canceled by user".to_string();
                     }
-                    self.set_toast("Extraction canceled", false);
+                    self.set_toast("Canceled", false);
+                    reload = true;
+                }
+                UiEvent::ModelJobCanceled { run } => {
+                    self.cancel_jobs.remove(&run);
+                    self.semantic_tag_jobs.remove(&run);
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
+                        job.state = JobState::Canceled;
+                        job.message = "Canceled by user".to_string();
+                    }
+                    self.set_toast("Canceled", false);
                     reload = true;
                 }
                 UiEvent::ModelJob {
@@ -1303,6 +1333,7 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::ModelJobDone { run, message } => {
+                    self.cancel_jobs.remove(&run);
                     if self.semantic_tag_jobs.remove(&run).is_some() {
                         self.suggestion_items = None;
                         self.suggestion_all = true;
@@ -1327,6 +1358,7 @@ impl LoreApp {
                     ctx.request_repaint();
                 }
                 UiEvent::ModelJobFailed { run, message } => {
+                    self.cancel_jobs.remove(&run);
                     self.semantic_tag_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Failed;
@@ -1546,6 +1578,9 @@ impl LoreApp {
                             UiEvent::StageFinished { run, message }
                         }
                         PipelineEvent::Extract { event, .. } => UiEvent::Extract { run, event },
+                        PipelineEvent::AlreadyPresent { title, .. } => {
+                            UiEvent::AlreadyPresent { run, title }
+                        }
                         PipelineEvent::Finished { .. } => UiEvent::StageFinished {
                             run,
                             message: "indexed".to_string(),
@@ -1596,12 +1631,24 @@ impl LoreApp {
                                 &options,
                             ) {
                                 Ok(server) => {
-                                    match lore_extract::embed_book(
+                                    if cancel_for_thread.load(Ordering::Relaxed) {
+                                        let _ = store.finish_stage(
+                                            book_id,
+                                            lore_core::Stage::Embed,
+                                            lore_core::StageStatus::Failed,
+                                            Some("Canceled by user"),
+                                            None,
+                                        );
+                                        let _ = tx.send(UiEvent::Canceled { run });
+                                        return;
+                                    }
+                                    match lore_extract::embed_book_with_cancel(
                                         &server,
                                         &store,
                                         &vault,
                                         &book,
                                         &spec.id,
+                                        Some(&cancel_for_thread),
                                         &mut |progress, message| {
                                             let _ = tx.send(UiEvent::ModelJob {
                                                 run,
@@ -1614,13 +1661,24 @@ impl LoreApp {
                                             note = format!("{} passages indexed", outcome.chunks);
                                         }
                                         Err(error) => {
+                                            let canceled =
+                                                cancel_for_thread.load(Ordering::Relaxed);
+                                            let message = if canceled {
+                                                "Canceled by user"
+                                            } else {
+                                                "embedding failed"
+                                            };
                                             let _ = store.finish_stage(
                                                 book_id,
                                                 lore_core::Stage::Embed,
                                                 lore_core::StageStatus::Failed,
-                                                Some(&error.to_string()),
+                                                Some(message),
                                                 None,
                                             );
+                                            if canceled {
+                                                let _ = tx.send(UiEvent::Canceled { run });
+                                                return;
+                                            }
                                             note = format!("embedding skipped: {error}");
                                         }
                                     }
@@ -2404,6 +2462,47 @@ impl LoreApp {
         });
     }
 
+    /// Copy the human-owned vault files into a new timestamped folder next to
+    /// the chosen parent. Refuses to run while any job or stage is active so the
+    /// manifest describes one consistent snapshot.
+    pub(crate) fn start_vault_backup(&mut self, parent: PathBuf) {
+        if self.vault_work.pending.is_some()
+            || self.catalog_work.pending.is_some()
+            || self.jobs.iter().any(|job| job.state == JobState::Running)
+            || !self.deleting_models.is_empty()
+            || !self.semantic_tag_jobs.is_empty()
+        {
+            self.set_toast("Wait for current work to finish before backing up", true);
+            return;
+        }
+        let destination = parent.join(lore_core::backup_folder_name());
+        self.submit_vault("Backing up vault…", move |vault, store, ctx| {
+            if store
+                .has_running_work()
+                .map_err(|error| error.to_string())?
+            {
+                return Err("a job or stage is still running; wait for it to finish".to_string());
+            }
+            ctx.progress(None, format!("copying to {}", destination.display()));
+            let report =
+                lore_core::backup_vault(vault, &destination).map_err(|error| error.to_string())?;
+            Ok(VaultOutcome {
+                changed: report.files,
+                failed: 0,
+                message: format!(
+                    "Backup: {} file(s) · {} · {}",
+                    report.files,
+                    lore_core::models::human_bytes(report.bytes),
+                    report.out.display()
+                ),
+                reload: false,
+                review_dirty: false,
+                catalog_dirty: false,
+                search_dirty: false,
+            })
+        });
+    }
+
     pub(crate) fn submit_vault<F>(&mut self, message: impl Into<String>, task: F) -> Option<u64>
     where
         F: FnOnce(&Vault, &Store, &mut TaskContext<'_>) -> Result<VaultOutcome, String>
@@ -2583,6 +2682,8 @@ impl LoreApp {
 
         let run = self.next_run;
         self.next_run += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_jobs.insert(run, cancel.clone());
         self.jobs.push(JobView {
             run,
             title,
@@ -2598,21 +2699,29 @@ impl LoreApp {
         let db = self.vault.db_path();
         let models_dir = self.models_dir.clone();
         let model_path = spec.path(&models_dir);
+        let cancel_for_thread = cancel.clone();
 
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
+                if cancel_for_thread.load(Ordering::Relaxed) {
+                    return Err("Canceled by user".to_string());
+                }
                 let store = Store::open(&db).map_err(|error| error.to_string())?;
                 let server =
                     lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
                         .map_err(|error| error.to_string())?;
+                if cancel_for_thread.load(Ordering::Relaxed) {
+                    return Err("Canceled by user".to_string());
+                }
 
-                let outcome = lore_extract::enrich::caption_book(
+                let outcome = lore_extract::caption_book_with_cancel(
                     &server,
                     &vault,
                     &store,
                     &book,
                     &spec.id,
                     force,
+                    Some(&cancel_for_thread),
                     &mut |progress, message| {
                         let _ = tx.send(UiEvent::ModelJob {
                             run,
@@ -2631,7 +2740,11 @@ impl LoreApp {
                     let _ = tx.send(UiEvent::ModelJobDone { run, message });
                 }
                 Err(message) => {
-                    let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                    if cancel_for_thread.load(Ordering::Relaxed) {
+                        let _ = tx.send(UiEvent::ModelJobCanceled { run });
+                    } else {
+                        let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                    }
                 }
             }
         });
@@ -2946,6 +3059,8 @@ impl LoreApp {
 
         let run = self.next_run;
         self.next_run += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_jobs.insert(run, cancel.clone());
         self.jobs.push(JobView {
             run,
             title,
@@ -2962,21 +3077,29 @@ impl LoreApp {
         let models_dir = self.models_dir.clone();
         let model_path = spec.path(&models_dir);
         let options = server_options(spec, lore_infer::Mode::Chat, &models_dir);
+        let cancel_for_thread = cancel.clone();
 
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
+                if cancel_for_thread.load(Ordering::Relaxed) {
+                    return Err("Canceled by user".to_string());
+                }
                 let store = Store::open(&db).map_err(|error| error.to_string())?;
                 let server =
                     lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
                         .map_err(|error| error.to_string())?;
+                if cancel_for_thread.load(Ordering::Relaxed) {
+                    return Err("Canceled by user".to_string());
+                }
 
-                let outcome = lore_extract::enrich::summarize_book(
+                let outcome = lore_extract::summarize_book_with_cancel(
                     &server,
                     &vault,
                     &store,
                     &book,
                     &spec.id,
                     force,
+                    Some(&cancel_for_thread),
                     &mut |progress, message| {
                         let _ = tx.send(UiEvent::ModelJob {
                             run,
@@ -3002,10 +3125,169 @@ impl LoreApp {
                     let _ = tx.send(UiEvent::ModelJobDone { run, message });
                 }
                 Err(message) => {
+                    if cancel_for_thread.load(Ordering::Relaxed) {
+                        let _ = tx.send(UiEvent::ModelJobCanceled { run });
+                    } else {
+                        let _ = tx.send(UiEvent::ModelJobFailed { run, message });
+                    }
+                }
+            }
+        });
+    }
+
+    /// Repair one page with the helper vision model, rebuild chunks and refresh
+    /// the changed vectors. This is the safe alternative to re-extracting a
+    /// single page, which would invalidate block-level corrections.
+    pub(crate) fn start_page_rescue(&mut self, book: Book, page: u32) {
+        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+            self.set_toast("Wait for current model work to finish", true);
+            return;
+        }
+        let image = self
+            .vault
+            .book_dir(&book.slug)
+            .join("pages")
+            .join(format!("page-{page:04}.png"));
+        if !image.is_file() {
+            self.set_toast(format!("No page image for page {page}"), true);
+            return;
+        }
+        let title = format!("Repair page {page} · {}", book.title);
+        if self
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Running && job.title == title)
+        {
+            self.set_toast("That page is already being repaired", false);
+            return;
+        }
+        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
+            self.set_toast("Selected helper model is not in the catalog", true);
+            return;
+        };
+        if !spec.installed(&self.models_dir) {
+            self.set_toast(
+                format!("{} is not downloaded. Open Models.", spec.label),
+                true,
+            );
+            return;
+        }
+        if spec.mmproj_path(&self.models_dir).is_none() {
+            self.set_toast(format!("{} has no vision projector", spec.id), true);
+            return;
+        }
+        let Some(binary) = lore_infer::default_llama_server() else {
+            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+            return;
+        };
+
+        let run = self.next_run;
+        self.next_run += 1;
+        self.jobs.push(JobView {
+            run,
+            title,
+            progress: 0.0,
+            page: 0,
+            total: 0,
+            state: JobState::Running,
+            message: format!("loading {}", spec.label),
+        });
+
+        let tx = self.tx.clone();
+        let vault = self.vault.clone();
+        let db = self.vault.db_path();
+        let models_dir = self.models_dir.clone();
+        let helper_id = spec.id.clone();
+        let helper_path = spec.path(&models_dir);
+        let embedding_id = self.vault_config.embedding_model.clone();
+
+        std::thread::spawn(move || {
+            let result: std::result::Result<String, String> = (|| {
+                let store = Store::open(&db).map_err(|error| error.to_string())?;
+                let Some(helper) = models::by_id(&helper_id) else {
+                    return Err("helper model left the catalog".to_string());
+                };
+                let options = server_options(helper, lore_infer::Mode::Chat, &models_dir);
+                let server =
+                    lore_infer::LlamaServer::start_with_options(&binary, &helper_path, &options)
+                        .map_err(|error| error.to_string())?;
+                let _ = tx.send(UiEvent::ModelJob {
+                    run,
+                    progress: 0.1,
+                    message: format!("transcribing page {page}"),
+                });
+                let outcome = lore_extract::rescue_book_pages(
+                    &server,
+                    &vault,
+                    &store,
+                    &book,
+                    &helper_id,
+                    50.0,
+                    true,
+                    Some(&[page]),
+                    &mut |done, total, message| {
+                        let _ = tx.send(UiEvent::ModelJob {
+                            run,
+                            progress: 0.1 + 0.4 * ((done + 1) as f32 / total.max(1) as f32),
+                            message: message.to_string(),
+                        });
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                if outcome.written == 0 {
+                    return Ok(format!("page {page}: no usable text was found"));
+                }
+                let chunks = lore_extract::rechunk(&vault, &store, book.id)
+                    .map_err(|error| error.to_string())?;
+                let mut note = format!("page {page} repaired · {chunks} units");
+                if let Some(embed) =
+                    models::by_id(&embedding_id).filter(|spec| spec.installed(&models_dir))
+                {
+                    let _ = tx.send(UiEvent::ModelJob {
+                        run,
+                        progress: 0.6,
+                        message: format!("refreshing vectors with {}", embed.label),
+                    });
+                    let options = server_options(embed, lore_infer::Mode::Embedding, &models_dir);
+                    if let Ok(embed_server) = lore_infer::LlamaServer::start_with_options(
+                        &binary,
+                        &embed.path(&models_dir),
+                        &options,
+                    ) {
+                        match lore_extract::embed_book(
+                            &embed_server,
+                            &store,
+                            &vault,
+                            &book,
+                            &embed.id,
+                            &mut |progress, message| {
+                                let _ = tx.send(UiEvent::ModelJob {
+                                    run,
+                                    progress: 0.6 + 0.35 * progress,
+                                    message: message.to_string(),
+                                });
+                            },
+                        ) {
+                            Ok(vectors) => note.push_str(&format!(" · {} vectors", vectors.chunks)),
+                            Err(error) => note.push_str(&format!(" · vectors skipped: {error}")),
+                        }
+                    } else {
+                        note.push_str(" · vectors skipped");
+                    }
+                }
+                Ok(note)
+            })();
+
+            match result {
+                Ok(message) => {
+                    let _ = tx.send(UiEvent::ModelJobDone { run, message });
+                }
+                Err(message) => {
                     let _ = tx.send(UiEvent::ModelJobFailed { run, message });
                 }
             }
         });
+        self.set_toast("Repairing one page with the helper model", false);
     }
 
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {

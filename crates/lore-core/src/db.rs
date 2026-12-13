@@ -1328,6 +1328,19 @@ impl Store {
         Ok(())
     }
 
+    /// True while any ingest job or stage run is still marked running. GUI model
+    /// jobs do not use `jobs`, but they do create a `stage_runs` row.
+    pub fn has_running_work(&self) -> Result<bool> {
+        let running: i64 = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM jobs WHERE status = 'running')
+              + (SELECT COUNT(*) FROM stage_runs WHERE status = 'running')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(running > 0)
+    }
+
     /// Recover state left behind by a crash: running jobs, running stages and books
     /// stuck in `working`. The book status is recomputed from its completed stages.
     pub fn recover_interrupted_jobs(&self) -> Result<usize> {
@@ -3253,6 +3266,25 @@ mod tests {
         assert_eq!(stages[0].stage, Stage::Extract);
         assert_eq!(stages[0].status, StageStatus::Done);
         assert_eq!(stages[0].tool.as_deref(), Some("pymupdf 1.26"));
+    }
+
+    #[test]
+    fn running_work_covers_jobs_and_stage_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        assert!(!store.has_running_work().unwrap());
+
+        let job = store.begin_job(id, "ingest").unwrap();
+        assert!(store.has_running_work().unwrap());
+        store.end_job(job, "done", None).unwrap();
+        assert!(!store.has_running_work().unwrap());
+
+        store.begin_stage(id, Stage::Caption).unwrap();
+        assert!(store.has_running_work().unwrap());
+        store
+            .finish_stage(id, Stage::Caption, StageStatus::Done, None, None)
+            .unwrap();
+        assert!(!store.has_running_work().unwrap());
     }
 
     #[test]

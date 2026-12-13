@@ -90,9 +90,9 @@ that `llama-server --version` runs.
 
 ### Current extraction runtime and OCR tuning
 
-The existing environment is `%TEMP%\docling-venv\Scripts\python.exe`:
-Docling **2.149.0**, docling-core **2.106.0**, PyTorch **2.14.1+cu130**,
-RapidOCR **3.10.0**, ONNX Runtime **1.31.1**. CUDA is available to PyTorch and
+The existing environment is `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`:
+Docling **2.158.0**, docling-core **2.110.0**, PyTorch **2.14.1+cu130**,
+RapidOCR **3.10.0**, ONNX Runtime **1.32.0**. CUDA is available to PyTorch and
 identifies the RTX 4090. ONNX Runtime exposes only `AzureExecutionProvider` and
 `CPUExecutionProvider`; **CUDAExecutionProvider is absent**. This provider name
 does not mean Lore uses an Azure/cloud service. RapidOCR recognition was CPU-side

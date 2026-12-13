@@ -207,6 +207,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
             .map_err(|error| format!("summaries.json: {error}"))?,
         request_caption: None,
         request_summaries: None,
+        request_rescue: None,
         figure_editing: false,
         figure_draft: String::new(),
         summary_editing: None,

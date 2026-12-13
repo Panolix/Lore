@@ -43,7 +43,9 @@ CUDA available, RTX 4090 24 GB, RapidOCR 3.10.0, ONNX Runtime 1.31.1 without
 `CUDAExecutionProvider`. Tesseract 5.5.3 is the current packaged Windows build
 (5.5.4 is source-only). The synthetic fixture was three dense 1600 × 2200
 pages with alternating English/German text, including umlauts, tables and
-numbered items. Warm timings exclude the first model load.
+numbered items. Warm timings exclude the first model load. These numbers are
+kept as the measured baseline; the current environment has since moved to
+Docling 2.158.0 / docling-core 2.110.0 / ONNX Runtime 1.32.0.
 
 | Backend | Warm time per page | Relative | Peak VRAM |
 |---|---:|---:|---:|

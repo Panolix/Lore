@@ -240,6 +240,16 @@ enum Command {
         force: bool,
     },
 
+    /// Copy the master files (everything except `.lore/`) into a new folder
+    /// with a SHA-256 manifest.
+    Backup {
+        /// Destination folder. Omit to create `<vault>/backups/Lore-backup-…`.
+        out: Option<PathBuf>,
+        /// Proceed even if a job or stage is still marked running.
+        #[arg(long)]
+        force: bool,
+    },
+
     /// List or recover an interrupted bundle import.
     ImportRecover {
         /// Recovery folder from `.lore/import`; omit to list.
@@ -349,6 +359,9 @@ enum Command {
         /// Only this book slug; defaults to every ready book.
         #[arg(long)]
         book: Option<String>,
+        /// Transcribe exactly this page instead of low-confidence candidates.
+        #[arg(long, requires = "book")]
+        page: Option<u32>,
         /// Treat pages below this OCR confidence as candidates.
         #[arg(long, default_value_t = 50.0)]
         threshold: f64,
@@ -1306,6 +1319,30 @@ async fn real_main() -> CliResult {
             );
         }
 
+        Command::Backup { out, force } => {
+            let vault = open_vault(&cli.vault)?;
+            let store = Store::open(vault.db_path())?;
+            if !force && store.has_running_work()? {
+                return Err("a job or stage is still running; wait for it or pass --force".into());
+            }
+            let destination = match out {
+                Some(path) => path,
+                None => {
+                    let parent = vault.root().join("backups");
+                    std::fs::create_dir_all(&parent)?;
+                    parent.join(lore_core::backup_folder_name())
+                }
+            };
+            let report = lore_core::backup_vault(&vault, &destination)?;
+            println!(
+                "backup  {} file(s) · {} · {}",
+                report.files,
+                lore_core::models::human_bytes(report.bytes),
+                report.out.display()
+            );
+            println!("manifest {}", report.manifest.display());
+        }
+
         Command::ImportRecover {
             staging,
             restore,
@@ -1967,6 +2004,7 @@ async fn real_main() -> CliResult {
 
         Command::Rescue {
             book,
+            page,
             threshold,
             force,
         } => {
@@ -2012,9 +2050,10 @@ async fn real_main() -> CliResult {
                 router: &router,
                 spec,
             };
+            let only_page = page.map(|page| vec![page]);
             for book in books {
                 let started = std::time::Instant::now();
-                let outcome = lore_extract::rescue_book(
+                let outcome = lore_extract::rescue_book_pages(
                     &helper,
                     &vault,
                     &store,
@@ -2022,6 +2061,7 @@ async fn real_main() -> CliResult {
                     &spec.id,
                     threshold,
                     force,
+                    only_page.as_deref(),
                     &mut |done, total, message| {
                         eprintln!("  {message} ({}/{total})", done + 1);
                     },
@@ -3239,6 +3279,9 @@ fn report(event: PipelineEvent) {
             ExtractEvent::Error { message } => eprintln!("\n  error: {message}"),
         },
         PipelineEvent::Finished { .. } => {}
+        PipelineEvent::AlreadyPresent { title, .. } => {
+            eprintln!("  already in vault: {title} (no re-extraction)")
+        }
         PipelineEvent::Failed { message, .. } => eprintln!("  failed: {message}"),
     }
 }

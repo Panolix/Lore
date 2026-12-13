@@ -8,12 +8,15 @@ pub mod rescue;
 pub mod runner;
 pub mod semantic_tags;
 
-pub use embed::{EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book};
+pub use embed::{
+    EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book, embed_book_with_cancel,
+};
 pub use enrich::{
-    CaptionOutcome, ModelClient, RouterHelper, SummaryOutcome, caption_book, summarize_book,
-    synthesize_topics,
+    CaptionOutcome, ModelClient, RouterHelper, SummaryOutcome, caption_book,
+    caption_book_with_cancel, describe_media_book, describe_media_book_with_cancel, summarize_book,
+    summarize_book_with_cancel, synthesize_topics,
 };
 pub use event::ExtractEvent;
 pub use pipeline::{IngestRequest, PipelineEvent, ingest, rechunk};
-pub use rescue::{RescueOutcome, rescue_book};
+pub use rescue::{RescueOutcome, rescue_book, rescue_book_pages};
 pub use runner::{ExtractOptions, ExtractProcess, Probe, Sidecar, SidecarError};

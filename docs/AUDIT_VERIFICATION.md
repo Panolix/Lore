@@ -63,8 +63,9 @@ certify classroom/model quality. No real vault OCR ran and no new Lore GGUF mode
 were downloaded; the real vault helper/vision selection is Qwen3-VL 8B.
 
 CI now treats the vulnerability audit as blocking; the latest push run was green on
-Windows, Linux and audit. The six unmaintained transitive crates and distribution-
-sensitive PyMuPDF decision are recorded in `DEPENDENCIES.md`. Native smoke covered
+Windows, Linux and audit. The five remaining unmaintained transitive crates and
+distribution-sensitive PyMuPDF decision are recorded in `DEPENDENCIES.md`;
+curriculum YAML moved to `serde-saphyr` to remove `unsafe-libyaml`. Native smoke covered
 WGPU/Glow startup, Settings rescan, Search media thumbnails and a real Review
 recovery retry.
 

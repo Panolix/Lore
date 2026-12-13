@@ -8,6 +8,7 @@ use lore_core::{
     write_media_descriptions, write_stage_manifest, write_summaries,
 };
 use lore_infer::{LlamaServer, Router};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The two model calls enrichment needs, shared by a single-model server and
 /// the router.
@@ -103,6 +104,22 @@ pub fn caption_book<C: ModelClient + ?Sized>(
     force: bool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<CaptionOutcome> {
+    caption_book_with_cancel(server, vault, store, book, model_id, force, None, progress)
+}
+
+/// Same as [`caption_book`], but stops before the next figure when `cancel` is
+/// set. Captions already written stay on disk.
+#[allow(clippy::too_many_arguments)]
+pub fn caption_book_with_cancel<C: ModelClient + ?Sized>(
+    server: &C,
+    vault: &Vault,
+    store: &Store,
+    book: &Book,
+    model_id: &str,
+    force: bool,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<CaptionOutcome> {
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path)?;
 
@@ -126,39 +143,61 @@ pub fn caption_book<C: ModelClient + ?Sized>(
     }
 
     store.begin_stage(book.id, Stage::Caption)?;
-    let mut written = 0usize;
 
-    for index in 0..figures.len() {
-        if !needs_caption(&figures[index], force) {
-            continue;
+    let result: Result<usize> = (|| {
+        let mut written = 0usize;
+        for index in 0..figures.len() {
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
+            if !needs_caption(&figures[index], force) {
+                continue;
+            }
+
+            let figure = &figures[index];
+            let image = vault.book_dir(&book.slug).join(&figure.path);
+            let bytes = std::fs::read(&image)
+                .map_err(|error| CoreError::msg(format!("{}: {error}", image.display())))?;
+            let caption =
+                server.describe_image(&bytes, "image/png", &caption_prompt(book, figure), 180)?;
+            let figure_id = figure.figure_id.clone();
+
+            if caption.is_empty() {
+                continue;
+            }
+
+            figures[index].caption = Some(caption.clone());
+            figures[index].ai_generated = true;
+            figures[index].reviewed = false;
+            store.set_figure_caption(&figure_id, &caption, true)?;
+            // Persist after every caption: a later failure must not leave the
+            // database ahead of figures.json.
+            write_figures(&path, &figures)?;
+
+            written += 1;
+            progress(
+                written as f32 / todo as f32,
+                &format!("figure {written}/{todo} · {figure_id}"),
+            );
         }
+        Ok(written)
+    })();
 
-        let figure = &figures[index];
-        let image = vault.book_dir(&book.slug).join(&figure.path);
-        let bytes = std::fs::read(&image)
-            .map_err(|error| CoreError::msg(format!("{}: {error}", image.display())))?;
-        let caption =
-            server.describe_image(&bytes, "image/png", &caption_prompt(book, figure), 180)?;
-        let figure_id = figure.figure_id.clone();
-
-        if caption.is_empty() {
-            continue;
+    let written = match result {
+        Ok(written) => written,
+        Err(error) => {
+            let message = job_error_message(cancel, error);
+            let _ = store.finish_stage(
+                book.id,
+                Stage::Caption,
+                StageStatus::Failed,
+                Some(&message),
+                Some(model_id),
+            );
+            write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
+            return Err(CoreError::msg(message));
         }
-
-        figures[index].caption = Some(caption.clone());
-        figures[index].ai_generated = true;
-        figures[index].reviewed = false;
-        store.set_figure_caption(&figure_id, &caption, true)?;
-        // Persist after every caption: a later failure must not leave the
-        // database ahead of figures.json.
-        write_figures(&path, &figures)?;
-
-        written += 1;
-        progress(
-            written as f32 / todo as f32,
-            &format!("figure {written}/{todo} · {figure_id}"),
-        );
-    }
+    };
 
     let message = format!("{written} caption(s) · {model_id}");
     store.finish_stage(
@@ -186,6 +225,24 @@ pub fn describe_media_book<C: ModelClient + ?Sized>(
     book: &Book,
     model_id: &str,
     request: &MediaDescriptionRequest,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<MediaDescriptionOutcome> {
+    describe_media_book_with_cancel(
+        server, vault, store, book, model_id, request, None, progress,
+    )
+}
+
+/// Same as [`describe_media_book`], but stops before the next image when
+/// `cancel` is set. Descriptions already written stay on disk.
+#[allow(clippy::too_many_arguments)]
+pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
+    server: &C,
+    vault: &Vault,
+    store: &Store,
+    book: &Book,
+    model_id: &str,
+    request: &MediaDescriptionRequest,
+    cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<MediaDescriptionOutcome> {
     let path = description_path(&vault.book_dir(&book.slug));
@@ -218,42 +275,68 @@ pub fn describe_media_book<C: ModelClient + ?Sized>(
     }
 
     store.begin_stage(book.id, Stage::Caption)?;
-    let mut written = 0usize;
-    for asset in selected {
-        if !media_needs_description(&rows, &asset, request.force) {
-            continue;
+    let result: Result<usize> = (|| {
+        let mut written = 0usize;
+        for asset in selected {
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
+            if !media_needs_description(&rows, &asset, request.force) {
+                continue;
+            }
+            let source = vault.book_dir(&book.slug).join(&asset.path);
+            let bytes = std::fs::read(&source)
+                .map_err(|error| CoreError::msg(format!("{}: {error}", source.display())))?;
+            let mime = if asset.path.to_ascii_lowercase().ends_with(".jpg")
+                || asset.path.to_ascii_lowercase().ends_with(".jpeg")
+            {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            let description = server.describe_image(
+                &bytes,
+                mime,
+                &media_description_prompt(book, &asset),
+                220,
+            )?;
+            if description.is_empty() {
+                continue;
+            }
+            let source_hash = lore_core::sha256_file(&source)?;
+            upsert_media_description(
+                &mut rows,
+                MediaDescription {
+                    media_id: asset.media_id.clone(),
+                    text: description,
+                    ai_generated: true,
+                    reviewed: false,
+                    model: Some(model_id.to_string()),
+                    source_hash,
+                    ..Default::default()
+                },
+            )?;
+            draw_progress(&mut written, todo, &asset.media_id, progress);
+            write_media_descriptions(&path, &rows)?;
         }
-        let source = vault.book_dir(&book.slug).join(&asset.path);
-        let bytes = std::fs::read(&source)
-            .map_err(|error| CoreError::msg(format!("{}: {error}", source.display())))?;
-        let mime = if asset.path.to_ascii_lowercase().ends_with(".jpg")
-            || asset.path.to_ascii_lowercase().ends_with(".jpeg")
-        {
-            "image/jpeg"
-        } else {
-            "image/png"
-        };
-        let description =
-            server.describe_image(&bytes, mime, &media_description_prompt(book, &asset), 220)?;
-        if description.is_empty() {
-            continue;
+        Ok(written)
+    })();
+
+    let written = match result {
+        Ok(written) => written,
+        Err(error) => {
+            let message = job_error_message(cancel, error);
+            let _ = store.finish_stage(
+                book.id,
+                Stage::Caption,
+                StageStatus::Failed,
+                Some(&message),
+                Some(model_id),
+            );
+            write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
+            return Err(CoreError::msg(message));
         }
-        let source_hash = lore_core::sha256_file(&source)?;
-        upsert_media_description(
-            &mut rows,
-            MediaDescription {
-                media_id: asset.media_id.clone(),
-                text: description,
-                ai_generated: true,
-                reviewed: false,
-                model: Some(model_id.to_string()),
-                source_hash,
-                ..Default::default()
-            },
-        )?;
-        draw_progress(&mut written, todo, &asset.media_id, progress);
-        write_media_descriptions(&path, &rows)?;
-    }
+    };
 
     let message = format!("{written} media description(s) · {model_id}");
     store.finish_stage(
@@ -305,6 +388,22 @@ pub fn summarize_book<C: ModelClient + ?Sized>(
     force: bool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<SummaryOutcome> {
+    summarize_book_with_cancel(server, vault, store, book, model_id, force, None, progress)
+}
+
+/// Same as [`summarize_book`], but stops between sections/chapters when `cancel`
+/// is set. Sections generated before the stop are written to disk.
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_book_with_cancel<C: ModelClient + ?Sized>(
+    server: &C,
+    vault: &Vault,
+    store: &Store,
+    book: &Book,
+    model_id: &str,
+    force: bool,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<SummaryOutcome> {
     let path = vault.book_dir(&book.slug).join("summaries.json");
     if !force && path.is_file() {
         return Ok(SummaryOutcome {
@@ -314,16 +413,19 @@ pub fn summarize_book<C: ModelClient + ?Sized>(
     }
 
     // A regeneration keeps every summary a human reviewed, even with --force.
+    // Existing rows also seed partial writes so a cancel does not discard work
+    // from an earlier pass that has not been regenerated yet.
+    let existing_rows = lore_core::read_summaries(&path).unwrap_or_default();
     let preserved: std::collections::HashMap<String, SummaryRow> = if force {
-        lore_core::read_summaries(&path)
-            .unwrap_or_default()
-            .into_iter()
+        existing_rows
+            .iter()
             .filter(|row| row.reviewed)
-            .map(|row| (row.id.clone(), row))
+            .map(|row| (row.id.clone(), row.clone()))
             .collect()
     } else {
         std::collections::HashMap::new()
     };
+    let mut partial_rows = existing_rows;
 
     let chunks = store.chunks(book.id)?;
     if chunks.is_empty() {
@@ -335,51 +437,78 @@ pub fn summarize_book<C: ModelClient + ?Sized>(
 
     store.begin_stage(book.id, Stage::Summarize)?;
 
-    let sources = section_sources(&chunks);
-    let mut section_rows = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
-        progress(
-            (index as f32 / sources.len().max(1) as f32) * 0.55,
-            &format!("section {}/{} · {}", index + 1, sources.len(), source.title),
-        );
-        if let Some(row) = preserved.get(&source.id) {
+    let result: Result<(usize, usize)> = (|| {
+        let sources = section_sources(&chunks);
+        let mut section_rows = Vec::new();
+        for (index, source) in sources.iter().enumerate() {
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
+            progress(
+                (index as f32 / sources.len().max(1) as f32) * 0.55,
+                &format!("section {}/{} · {}", index + 1, sources.len(), source.title),
+            );
+            let row = if let Some(row) = preserved.get(&source.id) {
+                row.clone()
+            } else {
+                let text = summarize_source(server, book, source)?;
+                summary_row(source, text, model_id)
+            };
             section_rows.push(row.clone());
-            continue;
+            upsert_summary_rows(&mut partial_rows, std::slice::from_ref(&row));
+            write_summaries(&path, &partial_rows)?;
         }
-        let text = summarize_source(server, book, source)?;
-        section_rows.push(summary_row(source, text, model_id));
-    }
 
-    // Persist the section half before the chapter pass, so a failure later
-    // still leaves the reviewed and newly generated sections on disk.
-    write_summaries(&path, &section_rows)?;
-
-    let chapter_sources = chapter_sources(&sources, &section_rows);
-    let mut chapter_rows = Vec::new();
-    for (index, source) in chapter_sources.iter().enumerate() {
-        progress(
-            0.55 + (index as f32 / chapter_sources.len().max(1) as f32) * 0.4,
-            &format!(
-                "chapter {}/{} · {}",
-                index + 1,
-                chapter_sources.len(),
-                source.title
-            ),
-        );
-        if let Some(row) = preserved.get(&source.id) {
+        let chapter_sources = chapter_sources(&sources, &section_rows);
+        let mut chapter_rows = Vec::new();
+        for (index, source) in chapter_sources.iter().enumerate() {
+            if cancelled(cancel) {
+                return Err(CoreError::msg("Canceled by user"));
+            }
+            progress(
+                0.55 + (index as f32 / chapter_sources.len().max(1) as f32) * 0.4,
+                &format!(
+                    "chapter {}/{} · {}",
+                    index + 1,
+                    chapter_sources.len(),
+                    source.title
+                ),
+            );
+            let row = if let Some(row) = preserved.get(&source.id) {
+                row.clone()
+            } else {
+                let text = summarize_source(server, book, source)?;
+                summary_row(source, text, model_id)
+            };
             chapter_rows.push(row.clone());
-            continue;
+            upsert_summary_rows(&mut partial_rows, std::slice::from_ref(&row));
+            write_summaries(&path, &partial_rows)?;
         }
-        let text = summarize_source(server, book, source)?;
-        chapter_rows.push(summary_row(source, text, model_id));
-    }
 
-    attach_parents(&mut section_rows, &chapter_rows, &sources);
-    let chapter_count = chapter_rows.len();
-    let section_count = section_rows.len();
-    let mut rows = chapter_rows;
-    rows.extend(section_rows);
-    write_summaries(&path, &rows)?;
+        attach_parents(&mut section_rows, &chapter_rows, &sources);
+        let chapter_count = chapter_rows.len();
+        let section_count = section_rows.len();
+        let mut rows = chapter_rows;
+        rows.extend(section_rows);
+        write_summaries(&path, &rows)?;
+        Ok((chapter_count, section_count))
+    })();
+
+    let (chapter_count, section_count) = match result {
+        Ok(counts) => counts,
+        Err(error) => {
+            let message = job_error_message(cancel, error);
+            let _ = store.finish_stage(
+                book.id,
+                Stage::Summarize,
+                StageStatus::Failed,
+                Some(&message),
+                Some(model_id),
+            );
+            write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
+            return Err(CoreError::msg(message));
+        }
+    };
 
     let message = format!("{chapter_count} chapter(s) · {section_count} section(s) · {model_id}");
     store.finish_stage(
@@ -397,6 +526,28 @@ pub fn summarize_book<C: ModelClient + ?Sized>(
         sections: section_count,
         skipped: false,
     })
+}
+
+fn upsert_summary_rows(base: &mut Vec<SummaryRow>, incoming: &[SummaryRow]) {
+    for row in incoming {
+        if let Some(existing) = base.iter_mut().find(|existing| existing.id == row.id) {
+            *existing = row.clone();
+        } else {
+            base.push(row.clone());
+        }
+    }
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn job_error_message(cancel: Option<&AtomicBool>, error: CoreError) -> String {
+    if cancelled(cancel) {
+        "Canceled by user".to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 /// Write a cross-book overview for each catalog topic that has at least one
@@ -789,5 +940,167 @@ mod tests {
         assert!(prompt.contains("framed artwork"));
         assert!(!prompt.contains("Unrelated page text"));
         assert!(!prompt.contains("Nearby source text"));
+    }
+
+    #[test]
+    fn caption_cancel_marks_the_stage_failed_before_any_model_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new(
+            "history7",
+            "History 7",
+            None,
+            "History",
+            Some(7),
+            "en",
+            "sha",
+        );
+        book.id = store.upsert_book(&book).unwrap();
+        let root = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(root.join("figures")).unwrap();
+        std::fs::write(root.join("figures/map.png"), b"fixture pixels").unwrap();
+        lore_core::write_figures(
+            &root.join("figures.json"),
+            &[lore_core::FigureRow {
+                figure_id: "p0001-f01".into(),
+                page: 1,
+                path: "figures/map.png".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+
+        let cancel = AtomicBool::new(true);
+        let error = caption_book_with_cancel(
+            &FakeVision,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            false,
+            Some(&cancel),
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Canceled by user"));
+        let stage = store
+            .stages(book.id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.stage == Stage::Caption)
+            .unwrap();
+        assert_eq!(stage.status, StageStatus::Failed);
+        assert!(
+            read_figures(&root.join("figures.json")).unwrap()[0]
+                .caption
+                .is_none()
+        );
+    }
+
+    struct CancelAfterOne {
+        cancel: std::sync::Arc<AtomicBool>,
+        calls: std::cell::Cell<usize>,
+    }
+
+    impl ModelClient for CancelAfterOne {
+        fn describe_image(
+            &self,
+            _image: &[u8],
+            _mime: &str,
+            _prompt: &str,
+            _max_tokens: u32,
+        ) -> Result<String> {
+            Ok("unused".into())
+        }
+
+        fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
+            let calls = self.calls.get();
+            self.calls.set(calls + 1);
+            if calls == 0 {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok("A generated section summary.".into())
+        }
+    }
+
+    #[test]
+    fn summary_cancel_keeps_completed_sections_and_marks_the_stage_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "history7",
+            "History 7",
+            None,
+            "History",
+            Some(7),
+            "en",
+            "sha",
+        );
+        let book_id = store.upsert_book(&book).unwrap();
+        let mut stored = store.get_book(book_id).unwrap().unwrap();
+        stored.id = book_id;
+        let make_chunk = |id: &str, section: &str, text: &str| lore_core::Chunk {
+            chunk_id: id.into(),
+            chapter: Some("Chapter 1".into()),
+            section: Some(section.into()),
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 12,
+            text_hash: lore_core::content_hash(text),
+            text: text.into(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        store
+            .replace_chunks(
+                book_id,
+                &[
+                    make_chunk(
+                        "c1",
+                        "Section 1",
+                        "The first section explains the causes of the revolution.",
+                    ),
+                    make_chunk(
+                        "c2",
+                        "Section 2",
+                        "The second section explains the consequences in Europe.",
+                    ),
+                ],
+            )
+            .unwrap();
+
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let client = CancelAfterOne {
+            cancel: std::sync::Arc::clone(&cancel),
+            calls: std::cell::Cell::new(0),
+        };
+        let error = summarize_book_with_cancel(
+            &client,
+            &vault,
+            &store,
+            &stored,
+            "fake-vision",
+            false,
+            Some(&cancel),
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Canceled by user"));
+        let rows = lore_core::read_summaries(&vault.book_dir(&stored.slug).join("summaries.json"))
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "A generated section summary.");
+        let stage = store
+            .stages(book_id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.stage == Stage::Summarize)
+            .unwrap();
+        assert_eq!(stage.status, StageStatus::Failed);
     }
 }

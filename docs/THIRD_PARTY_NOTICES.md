@@ -5,7 +5,7 @@ and dependencies that need separate notices or a distribution decision.
 
 ## PyMuPDF / MuPDF
 
-The Python sidecar uses **PyMuPDF 2.1** (`pymupdf`), which is licensed under
+The Python sidecar uses **PyMuPDF 2.2** (`pymupdf`), which is licensed under
 **AGPL-3.0 or the Artifex commercial license**. A distributed application that
 includes or depends on PyMuPDF may carry AGPL obligations. **Do not redistribute
 a Lore binary or portable package containing or requiring PyMuPDF until that
@@ -32,5 +32,5 @@ or redistributed with Lore.
 ## Rust and Python dependencies
 
 The Rust dependency audit is documented in `docs/DEPENDENCIES.md`. The Python
-sidecar has one pinned required dependency (`pymupdf==2.1`); Docling and its
+sidecar has one pinned required dependency (`pymupdf==2.2`); Docling and its
 model/runtime dependencies are installed separately and retain their own terms.

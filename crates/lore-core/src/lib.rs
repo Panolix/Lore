@@ -1,6 +1,7 @@
 //! Lore domain: vault layout, SQLite state, configuration and machine profile.
 
 pub mod assist;
+pub mod backup;
 pub mod bookfile;
 pub mod catalog;
 pub mod chunk;
@@ -34,6 +35,7 @@ pub use assist::{
     mark as mark_proposal, metadata_prompt, new_metadata_proposal, parse_json_reply,
     proposals_path, read_proposals, recover_proposal, write_proposals,
 };
+pub use backup::{BackupReport, backup_folder_name, backup_vault};
 pub use bookfile::{
     BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
     read_book_file, sync_book_files_once, sync_book_tags_once, write_book_file,

@@ -164,7 +164,7 @@ pub fn load_curriculum(path: &Path) -> Result<Curriculum> {
     let curriculum: Curriculum = if extension == "json" {
         serde_json::from_str(&text)?
     } else {
-        serde_yaml::from_str(&text).map_err(|error| crate::CoreError::msg(error.to_string()))?
+        serde_saphyr::from_str(&text).map_err(|error| crate::CoreError::msg(error.to_string()))?
     };
     Ok(curriculum)
 }
@@ -177,7 +177,7 @@ pub fn save_curriculum(path: &Path, curriculum: &Curriculum) -> Result<()> {
     {
         serde_json::to_string_pretty(curriculum)?
     } else {
-        serde_yaml::to_string(curriculum)
+        serde_saphyr::to_string(curriculum)
             .map_err(|error| crate::CoreError::msg(error.to_string()))?
     };
     crate::fsutil::write_text_atomic(path, &text)
