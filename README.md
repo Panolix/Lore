@@ -28,7 +28,7 @@ original source or interprets a map without access to its visual content.
 - [`docs/RELEASE.md`](docs/RELEASE.md): private release-candidate packaging and public-release checklist.
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
 
-## Implemented in v1.0
+## Implemented
 
 - Native Rust desktop app with compact sidebar, Library, page reader, Search and Review.
 - One-page vision repair from the page reader or `lore rescue --book <slug> --page N`,

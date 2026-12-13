@@ -90,9 +90,9 @@ that `llama-server --version` runs.
 
 ### Current extraction runtime and OCR tuning
 
-The existing environment is `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`:
-Docling **2.158.0**, docling-core **2.110.0**, PyTorch **2.14.1+cu130**,
-RapidOCR **3.10.0**, ONNX Runtime **1.32.0**. CUDA is available to PyTorch and
+The original benchmark environment was `%TEMP%\docling-venv\Scripts\python.exe`:
+Docling **2.149.0**, docling-core **2.106.0**, PyTorch **2.14.1+cu130**,
+RapidOCR **3.10.0**, ONNX Runtime **1.31.1**. CUDA is available to PyTorch and
 identifies the RTX 4090. ONNX Runtime exposes only `AzureExecutionProvider` and
 `CPUExecutionProvider`; **CUDAExecutionProvider is absent**. This provider name
 does not mean Lore uses an Azure/cloud service. RapidOCR recognition was CPU-side
@@ -113,7 +113,9 @@ Validate private material and the full extraction route before preferring a
 backend.
 
 The permanent Docling environment is now
-`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`. `LORE_DOCLING_PYTHON` is
+`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`, upgraded to Docling
+**2.158.0**, docling-core **2.110.0** and ONNX Runtime **1.32.0**; PyTorch remains
+**2.14.1+cu130** with CUDA available. `LORE_DOCLING_PYTHON` is
 saved for the user, and `docling_backend.py` auto-discovers the same stable path.
 The previous temporary `%TEMP%` environment is no longer the runtime source.
 

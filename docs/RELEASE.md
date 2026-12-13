@@ -39,7 +39,9 @@ llama.cpp, model weights, Tesseract, a vault or publisher material.
    git tag -a v1.0.0 -m "Lore 1.0.0"
    git push origin v1.0.0
    ```
-   CI runs macOS only for tags/manual dispatch.
+   CI runs macOS only for tags/manual dispatch. `v*` tags also build the
+   private Windows portable zip and Inno Setup installer and attach them to the
+   GitHub Release.
 5. Optionally attach the zip to a **private** GitHub release after the tag and
    artifact checks pass. Do not make the release public.
 
