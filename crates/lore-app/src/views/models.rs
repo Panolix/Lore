@@ -186,28 +186,28 @@ impl LoreApp {
                     }
                 });
 
-                if lore_core::runtime::supported() {
-                    self.runtime_section(ui);
-                }
-
-                ui.checkbox(
-                    &mut self.show_optional_models,
-                    t(
-                        lang,
-                        "Optionale und nicht validierte Modelle anzeigen",
-                        "Show optional and unvalidated models",
-                    ),
-                )
-                .on_hover_text(t(
-                    lang,
-                    "Große oder ungetestete Alternativen bleiben ausgeblendet. Empfohlene und installierte Modelle sind immer sichtbar.",
-                    "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
-                ));
-                ui.add_space(4.0);
-
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if lore_core::runtime::supported() {
+                            self.runtime_section(ui);
+                        }
+
+                        ui.checkbox(
+                            &mut self.show_optional_models,
+                            t(
+                                lang,
+                                "Optionale und nicht validierte Modelle anzeigen",
+                                "Show optional and unvalidated models",
+                            ),
+                        )
+                        .on_hover_text(t(
+                            lang,
+                            "Große oder ungetestete Alternativen bleiben ausgeblendet. Empfohlene und installierte Modelle sind immer sichtbar.",
+                            "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
+                        ));
+                        ui.add_space(4.0);
+
                         for role in ModelRole::ALL {
                             if role == ModelRole::Ocr && !self.show_optional_models {
                                 continue;

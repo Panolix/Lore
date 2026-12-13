@@ -510,7 +510,9 @@ pub fn content(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Screen title, optional one-line subtitle, actions on the right.
+/// Screen title, optional subtitle on its own line, actions on the right of the
+/// title row. The subtitle gets the full width below the actions, so a long
+/// description can never slide under the buttons.
 pub fn page_header(
     ui: &mut Ui,
     title: &str,
@@ -518,21 +520,19 @@ pub fn page_header(
     actions: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong());
-            if let Some(subtitle) = subtitle {
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(subtitle)
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                );
-            }
-        });
+        ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions(ui)
         });
     });
+    if let Some(subtitle) = subtitle {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(subtitle)
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+        );
+    }
 }
 
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
