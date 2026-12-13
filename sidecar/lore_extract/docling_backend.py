@@ -201,6 +201,11 @@ def collect(
         if tessdata:
             command.extend(["--tessdata", str(tessdata)])
 
+        win_kwargs = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW")
+            else {}
+        )
         process = subprocess.Popen(
             command,
             cwd=str(sidecar_dir()),
@@ -210,6 +215,7 @@ def collect(
             text=True,
             encoding="utf-8",
             errors="replace",
+            **win_kwargs,
         )
         tail: list[str] = []
         assert process.stderr is not None

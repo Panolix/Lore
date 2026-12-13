@@ -259,9 +259,6 @@ impl Sidecar {
             command.arg("--no-figures");
         }
 
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATE_NO_WINDOW);
-
         let mut child = command.spawn()?;
         let job = lore_infer::attach_job_object(&child);
         let stdout = child
@@ -306,6 +303,8 @@ impl Sidecar {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.python);
         command.args(&self.python_args).current_dir(&self.dir);
+        #[cfg(target_os = "windows")]
+        command.creation_flags(CREATE_NO_WINDOW);
         command
     }
 }

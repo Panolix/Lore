@@ -24,6 +24,7 @@ try {
 
     $packArgs = @{ Version = $Version; OutDir = $OutDir }
     if ($SkipBuild) { $packArgs.SkipBuild = $true }
+    $global:LASTEXITCODE = 0
     & "$PSScriptRoot\package-windows.ps1" @packArgs
     if ($LASTEXITCODE -ne 0) { throw "portable packaging failed" }
 
@@ -33,6 +34,7 @@ try {
         $iscc = $cmd.Source
     } else {
         foreach ($candidate in @(
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
             "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
         )) {

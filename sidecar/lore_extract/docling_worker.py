@@ -651,6 +651,11 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
         return 0
     with tempfile.TemporaryDirectory(prefix="lore-soffice-") as tmp:
         tmp_path = Path(tmp)
+        win_kwargs = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW")
+            else {}
+        )
         proc = subprocess.run(
             [
                 soffice,
@@ -667,6 +672,7 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
             text=True,
             timeout=120,
             check=False,
+            **win_kwargs,
         )
         pdf_path = tmp_path / f"{source.stem}.pdf"
         if proc.returncode != 0 or not pdf_path.is_file():

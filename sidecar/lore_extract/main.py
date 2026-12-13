@@ -161,6 +161,15 @@ def tessdata_dirs(tesseract: str) -> list[Path]:
     return unique
 
 
+def _no_window_kwargs() -> dict[str, int]:
+    """Suppress transient console windows when spawning helpers from Windows GUI apps."""
+    if os.name == "nt":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flag:
+            return {"creationflags": flag}
+    return {}
+
+
 def tessdata_languages(tesseract: str, tessdata: Path | None) -> set[str]:
     command = [tesseract]
     if tessdata is not None:
@@ -175,6 +184,7 @@ def tessdata_languages(tesseract: str, tessdata: Path | None) -> set[str]:
             errors="replace",
             timeout=30,
             check=False,
+            **_no_window_kwargs(),
         )
     except Exception:  # noqa: BLE001
         return set()
@@ -797,6 +807,7 @@ def tesseract_ocr_blocks(
                 errors="replace",
                 timeout=240,
                 check=False,
+                **_no_window_kwargs(),
             )
 
         proc = run(language)
