@@ -563,6 +563,8 @@ pub struct LoreApp {
     pub(crate) images: ImageCache,
     pub(crate) models_dir: PathBuf,
     pub(crate) downloads: HashMap<String, Arc<ModelDownload>>,
+    /// llama.cpp runtime downloads, keyed by runtime id.
+    pub(crate) runtime_downloads: HashMap<String, Arc<ModelDownload>>,
     pub(crate) cancel_jobs: HashMap<u64, Arc<AtomicBool>>,
     /// Model ids to activate as soon as their download finishes.
     pub(crate) select_after_download: HashSet<String>,
@@ -572,6 +574,9 @@ pub struct LoreApp {
     deleting_models: HashSet<String>,
     pub(crate) confirm_delete: Option<i64>,
     pub(crate) confirm_model_delete: Option<String>,
+    pub(crate) confirm_runtime_delete: Option<String>,
+    /// Offer to install llama.cpp when an operation needs it.
+    pub(crate) runtime_prompt: bool,
     pub(crate) confirm_orphan_cleanup: bool,
     pub(crate) show_optional_models: bool,
     pub(crate) merge_topic: Option<String>,
@@ -730,6 +735,7 @@ impl LoreApp {
             images: ImageCache::default(),
             models_dir,
             downloads: HashMap::new(),
+            runtime_downloads: HashMap::new(),
             cancel_jobs: HashMap::new(),
             select_after_download: HashSet::new(),
             search_worker: SearchWorker::new(cc.egui_ctx.clone()),
@@ -737,6 +743,8 @@ impl LoreApp {
             deleting_models: HashSet::new(),
             confirm_delete: None,
             confirm_model_delete: None,
+            confirm_runtime_delete: None,
+            runtime_prompt: false,
             confirm_orphan_cleanup: false,
             show_optional_models: false,
             merge_topic: None,
@@ -1668,7 +1676,7 @@ impl LoreApp {
                         return;
                     }
                     let mut note = if lore_infer::default_llama_server().is_none() {
-                        "keyword index only · llama-server not found".to_string()
+                        "keyword index only · no llama.cpp runtime".to_string()
                     } else if models::by_id(&embedding_model)
                         .is_none_or(|spec| !spec.installed(&models_dir))
                     {
@@ -2519,8 +2527,7 @@ impl LoreApp {
             );
             return;
         };
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
         let Some(book) = self.books.iter().find(|book| book.id == book_id).cloned() else {
@@ -2857,8 +2864,7 @@ impl LoreApp {
             self.set_toast(format!("{} has no vision projector", spec.id), true);
             return;
         }
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
         let options = server_options(spec, lore_infer::Mode::Chat, &self.models_dir);
@@ -2952,8 +2958,7 @@ impl LoreApp {
             );
             return;
         }
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
         let missing: Vec<Book> = self
@@ -3067,8 +3072,7 @@ impl LoreApp {
             );
             return;
         }
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
 
@@ -3153,8 +3157,9 @@ impl LoreApp {
                 let prompt = lore_core::metadata_prompt(&prompt_book, &sample);
                 let preset =
                     models::write_presets(&models_dir).map_err(|error| error.to_string())?;
-                let binary = lore_infer::default_llama_server()
-                    .ok_or_else(|| "llama-server not found".to_string())?;
+                let binary = lore_infer::default_llama_server().ok_or_else(|| {
+                    "llama-server not found; install a runtime in Models".to_string()
+                })?;
                 let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
                     .map_err(|error| error.to_string())?;
                 let _ = tx.send(UiEvent::ModelJob {
@@ -3235,8 +3240,7 @@ impl LoreApp {
             );
             return;
         }
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
 
@@ -3359,8 +3363,7 @@ impl LoreApp {
             self.set_toast(format!("{} has no vision projector", spec.id), true);
             return;
         }
-        let Some(binary) = lore_infer::default_llama_server() else {
-            self.set_toast("llama-server not found. Run scripts/fetch-llama.ps1.", true);
+        let Some(binary) = self.require_llama_server() else {
             return;
         };
 
@@ -3559,6 +3562,125 @@ impl LoreApp {
                 _ => {}
             }
         }
+    }
+
+    /// Download and verify one llama.cpp runtime, then make it active when no
+    /// other runtime is selected. The search worker is stopped first by the
+    /// caller only for deletion; a fresh install never touches a running one.
+    pub(crate) fn start_runtime_download(
+        &mut self,
+        spec: &'static lore_core::runtime::RuntimeSpec,
+    ) {
+        if self.runtime_downloads.contains_key(&spec.id) {
+            return;
+        }
+        let download = Arc::new(ModelDownload::default());
+        download
+            .received
+            .store(lore_core::runtime::partial_bytes(spec), Ordering::Relaxed);
+        download.total.store(spec.total_bytes(), Ordering::Relaxed);
+        self.runtime_downloads
+            .insert(spec.id.clone(), download.clone());
+
+        std::thread::spawn(move || {
+            let result = lore_core::runtime::install_with_cancel(
+                spec,
+                &mut |received, total| {
+                    download.received.store(received, Ordering::Relaxed);
+                    download.total.store(total, Ordering::Relaxed);
+                },
+                &download.cancel,
+            );
+
+            let state = if download.is_cancelled() {
+                DownloadState::Cancelled
+            } else {
+                match result {
+                    Ok(_) => DownloadState::Done,
+                    Err(error) => DownloadState::Failed(error.to_string()),
+                }
+            };
+            if let Ok(mut current) = download.state.lock() {
+                *current = state;
+            }
+        });
+    }
+
+    fn reap_runtime_downloads(&mut self) {
+        let ids: Vec<String> = self.runtime_downloads.keys().cloned().collect();
+
+        for id in ids {
+            let state = self
+                .runtime_downloads
+                .get(&id)
+                .map(|download| download.state());
+            match state {
+                Some(DownloadState::Done) => {
+                    self.runtime_downloads.remove(&id);
+                    let Some(spec) = lore_core::runtime::by_id(&id) else {
+                        continue;
+                    };
+                    let activated = lore_core::runtime::activate(spec).is_ok();
+                    self.reset_model_servers();
+                    self.set_toast(
+                        if activated {
+                            format!("{} installed · now used for semantic search", spec.label)
+                        } else {
+                            format!("{} installed · choose Use to switch to it", spec.label)
+                        },
+                        false,
+                    );
+                }
+                Some(DownloadState::Cancelled) => {
+                    self.runtime_downloads.remove(&id);
+                    self.set_toast(
+                        "Runtime download cancelled · partial file kept for resume",
+                        false,
+                    );
+                }
+                Some(DownloadState::Failed(error)) => {
+                    self.runtime_downloads.remove(&id);
+                    self.set_toast(error, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn use_runtime(&mut self, spec: &lore_core::runtime::RuntimeSpec) {
+        match lore_core::runtime::activate(spec) {
+            Ok(()) => {
+                self.reset_model_servers();
+                self.set_toast(format!("{} selected for llama.cpp", spec.label), false);
+            }
+            Err(error) => self.set_toast(error.to_string(), true),
+        }
+    }
+
+    pub(crate) fn delete_runtime(&mut self, spec: &lore_core::runtime::RuntimeSpec) {
+        if self.jobs.iter().any(|job| job.state == JobState::Running) {
+            self.set_toast("Wait for running jobs before deleting a runtime", true);
+            return;
+        }
+        // The interactive router keeps the binary mapped; stop it first.
+        self.search_worker.reset();
+        match lore_core::runtime::remove(spec) {
+            Ok(()) => {
+                self.reset_model_servers();
+                self.set_toast(format!("{} deleted", spec.label), false);
+            }
+            Err(error) => self.set_toast(format!("Could not delete {}: {error}", spec.label), true),
+        }
+    }
+
+    /// Resolve llama-server for a user-initiated operation. When none is
+    /// installed, open the Models prompt instead of a dead-end toast.
+    pub(crate) fn require_llama_server(&mut self) -> Option<PathBuf> {
+        let path = lore_infer::default_llama_server();
+        if path.is_none() {
+            self.runtime_prompt = true;
+        }
+        path
     }
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
@@ -4970,6 +5092,164 @@ impl LoreApp {
         }
     }
 
+    fn confirm_runtime_delete_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
+        let Some(id) = self.confirm_runtime_delete.clone() else {
+            return;
+        };
+        let Some(spec) = lore_core::runtime::by_id(&id) else {
+            self.confirm_runtime_delete = None;
+            return;
+        };
+        let bytes = lore_core::runtime::disk_bytes(spec);
+
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancel = false;
+
+        widgets::dialog(
+            ctx,
+            "confirm-delete-runtime",
+            t(
+                lang,
+                "llama.cpp-Runtime löschen",
+                "Delete llama.cpp runtime",
+            ),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
+                ui.label(
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => {
+                            format!("„{}“ vom Datenträger löschen?", spec.label)
+                        }
+                        i18n::UiLanguage::En => format!("Delete “{}” from disk?", spec.label),
+                    })
+                    .size(theme::FONT_BODY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Dadurch werden {} frei. Semantische Suche und Hilfsmodelle sind erst wieder verfügbar, wenn eine Runtime installiert ist.",
+                            models::human_bytes(bytes)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "This frees {}. Semantic search and helper models stay unavailable until a runtime is installed again.",
+                            models::human_bytes(bytes)
+                        ),
+                    })
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                widgets::modal_actions(ui, |ui| {
+                    if widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked() {
+                        confirmed = true;
+                    }
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            },
+        );
+
+        if confirmed {
+            self.delete_runtime(spec);
+            self.confirm_runtime_delete = None;
+        } else if cancel || !open {
+            self.confirm_runtime_delete = None;
+        }
+    }
+
+    /// Explain why a model operation needs llama.cpp and offer the one-click
+    /// install instead of a toast that points at a script.
+    fn runtime_prompt_dialog(&mut self, ctx: &egui::Context) {
+        if !self.runtime_prompt {
+            return;
+        }
+        if !lore_core::runtime::supported() {
+            self.runtime_prompt = false;
+            return;
+        }
+        let lang = self.ui_language;
+        if lore_core::runtime::resolve(&self.machine).is_some() {
+            self.runtime_prompt = false;
+            return;
+        }
+
+        let recommended = lore_core::runtime::recommended(&self.machine);
+        let bytes = recommended.total_bytes();
+        let downloading = self.runtime_downloads.contains_key(&recommended.id);
+        let mut open = true;
+        let mut install = false;
+        let mut models = false;
+        let mut cancel = false;
+
+        widgets::dialog(
+            ctx,
+            "runtime-missing",
+            t(lang, "llama.cpp installieren", "Install llama.cpp"),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Semantische Suche, Reranking und die Hilfsmodelle laufen über llama.cpp. Lore kann die passende Runtime einmalig herunterladen und prüfen; danach ist keine manuelle Installation mehr nötig.",
+                        "Semantic search, reranking and helper models run through llama.cpp. Lore can download and verify the matching runtime once; no manual installation is needed afterwards.",
+                    ))
+                    .size(theme::FONT_BODY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        recommended.label,
+                        models::human_bytes(bytes)
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                widgets::modal_actions(ui, |ui| {
+                    if !downloading
+                        && widgets::primary_button(
+                            ui,
+                            format!(
+                                "{} · {}",
+                                t(lang, "Installieren", "Install"),
+                                models::human_bytes(bytes)
+                            ),
+                        )
+                        .clicked()
+                    {
+                        install = true;
+                    }
+                    if widgets::secondary_button(ui, t(lang, "Modelle öffnen", "Open Models"))
+                        .clicked()
+                    {
+                        models = true;
+                    }
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            },
+        );
+
+        if install {
+            self.start_runtime_download(recommended);
+            self.runtime_prompt = false;
+            self.screen = Screen::Models;
+        } else if models {
+            self.runtime_prompt = false;
+            self.screen = Screen::Models;
+        } else if cancel || !open {
+            self.runtime_prompt = false;
+        }
+    }
+
     fn confirm_orphan_cleanup_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_orphan_cleanup {
             return;
@@ -5282,6 +5562,7 @@ impl eframe::App for LoreApp {
         self.poll_events(ctx);
         self.poll_catalog();
         self.reap_downloads();
+        self.reap_runtime_downloads();
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
 
@@ -5304,6 +5585,8 @@ impl eframe::App for LoreApp {
         self.import_confirm_dialog(ctx);
         self.confirm_dialog(ctx);
         self.confirm_model_delete_dialog(ctx);
+        self.confirm_runtime_delete_dialog(ctx);
+        self.runtime_prompt_dialog(ctx);
         self.confirm_orphan_cleanup_dialog(ctx);
         self.semantic_tags_dialog(ctx);
         self.draw_toast(ctx);
@@ -5317,6 +5600,7 @@ impl eframe::App for LoreApp {
             || !self.deleting_models.is_empty()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
             || !self.downloads.is_empty()
+            || !self.runtime_downloads.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(200));
         }

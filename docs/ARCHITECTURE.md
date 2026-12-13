@@ -282,6 +282,14 @@ Lore uses one URL instead of one process per model. Per-model presets carry
 context size, KV cache type, pooling, batch sizes, prefixes, speculative
 decoding and reasoning settings. See `docs/MODELS.md`.
 
+`crates/lore-core/assets/runtimes.json` pins the tested llama.cpp release: tag,
+Windows x64 assets, SHA-256 and backend (CUDA 13, CUDA 12, CPU). The Models
+screen downloads, verifies and extracts a runtime under
+`%LOCALAPPDATA%\Lore\runtimes\llama\<id>`. The `active` file in that folder
+selects one; `lore-infer::default_llama_server` resolves it before the
+development `tools/llama` copy. `scripts/fetch-llama.ps1` remains for portable
+builds and CI.
+
 ## Hardware profile
 
 `machine.toml` is the single place to change machines:
@@ -296,8 +304,8 @@ cpu_threads = 16
 llama_cpp_build = "CUDA 12"
 ```
 
-`lore doctor` checks `llama-server --version`, the profile and the vault. It does
-not probe the GPU.
+`lore doctor` checks the resolved `llama-server --version`, the profile and the
+vault. It does not probe the GPU.
 
 ## Sidecar contract
 

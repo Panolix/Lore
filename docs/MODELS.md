@@ -212,18 +212,39 @@ repository filename. Ambiguous old `mmproj-F16.gguf` files are not auto-assigned
 deleted or treated as the projector for multiple unrelated models. Obtain the
 verified model-specific projector before using a legacy vision installation.
 
-## Fetching llama.cpp
+## llama.cpp runtime
+
+The desktop app installs llama.cpp itself: **Models → llama.cpp runtime →
+Download**. `crates/lore-core/assets/runtimes.json` pins one tested release
+(tag, asset names, SHA-256 per asset) for CUDA 13, CUDA 12 and CPU. The entry
+matching `machine.toml` (`llama_cpp_build`) is offered first; CPU remains a
+deliberate fallback.
+
+Downloads are resumable (`.part` files under
+`%LOCALAPPDATA%\Lore\runtimes\llama\.cache`), verified against the catalog
+SHA-256 and extracted into `%LOCALAPPDATA%\Lore\runtimes\llama\<id>`. A new
+runtime is only switched in after `llama-server.exe` exists and the install
+marker is written. The `active` file in that folder records the selected
+runtime; installing another runtime makes it active, and **Use** switches back
+without deleting anything.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1
-powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1 -CudaVersion 13
-powershell -ExecutionPolicy Bypass -File scripts/fetch-llama.ps1 -Backend cpu
+lore runtime list
+lore runtime install                       # this machine's backend
+lore runtime install --id llama-b13171-cpu # explicit fallback
+lore runtime use llama-b13171-cuda12
+lore runtime remove llama-b13171-cpu
 ```
 
-The script reads the asset names from the selected release instead of guessing
-them, downloads the CUDA zip and the matching CUDA runtime zip into the same
-folder, and accepts an `-ExpectedSha256` table. Start with the CUDA 12 build for
-older drivers; compare CUDA 13 on your own machine.
+`scripts/fetch-llama.ps1` remains for portable/CLI-only setups and CI: it
+writes to `tools/llama`, which `lore-infer` still searches after the per-user
+runtime folder. `LORE_LLAMA_SERVER` overrides both. `LORE_RUNTIMES_DIR` moves
+the per-user folder (tests and portable installs).
+
+Update policy: add a new pinned entry to `runtimes.json`; do not remove an entry
+while users may still have it installed, and never track `latest`. Old and new
+runtimes can coexist, and the Models screen shows both until the old one is
+deleted. A runtime update never requires rebuilding Lore.
 
 ## Model check
 

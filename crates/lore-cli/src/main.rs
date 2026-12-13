@@ -322,6 +322,12 @@ enum Command {
         command: ModelsCommand,
     },
 
+    /// Install, list or select the llama.cpp runtime.
+    Runtime {
+        #[command(subcommand)]
+        command: RuntimeCommand,
+    },
+
     /// Embed chunks with the selected embedding model.
     Embed {
         /// Only this book slug.
@@ -575,6 +581,21 @@ enum ModelsCommand {
     Verify { id: String },
     /// Print the models folder.
     Dir,
+}
+
+#[derive(Subcommand)]
+enum RuntimeCommand {
+    /// Show the pinned llama.cpp builds and whether they are installed.
+    List,
+    /// Download, verify and install a runtime; defaults to this machine's backend.
+    Install {
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Make an installed runtime the one Lore starts.
+    Use { id: String },
+    /// Delete an installed runtime.
+    Remove { id: String },
 }
 
 fn main() -> CliResult {
@@ -2884,6 +2905,98 @@ async fn real_main() -> CliResult {
 
                 ModelsCommand::Dir => {
                     println!("{}", models_dir.display());
+                }
+            }
+        }
+
+        Command::Runtime { command } => {
+            let vault = open_vault(&cli.vault)?;
+            let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
+            let root = lore_core::runtime::runtime_root();
+
+            match command {
+                RuntimeCommand::List => {
+                    let active = lore_core::runtime::active_id();
+                    let recommended = lore_core::runtime::recommended(&machine).id.clone();
+                    println!("runtimes     {}", root.display());
+                    println!("machine      {} · {}", machine.gpu, machine.llama_cpp_build);
+                    println!("active       {}", active.as_deref().unwrap_or("none"));
+                    for spec in lore_core::runtime::catalog() {
+                        let installed = lore_core::runtime::is_installed(spec);
+                        let mark = if active.as_deref() == Some(spec.id.as_str()) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        let note = if spec.id == recommended {
+                            "recommended"
+                        } else {
+                            ""
+                        };
+                        println!(
+                            "{mark} {:<22} {:<8} {:<13} {}",
+                            spec.id,
+                            spec.backend.label(),
+                            if installed {
+                                format!(
+                                    "{} on disk",
+                                    models::human_bytes(lore_core::runtime::disk_bytes(spec))
+                                )
+                            } else {
+                                format!("{} to download", models::human_bytes(spec.total_bytes()))
+                            },
+                            note
+                        );
+                    }
+                }
+
+                RuntimeCommand::Install { id } => {
+                    let spec = match id {
+                        Some(id) => lore_core::runtime::by_id(&id).ok_or_else(|| {
+                            format!("unknown runtime '{id}'; run: lore runtime list")
+                        })?,
+                        None => lore_core::runtime::recommended(&machine),
+                    };
+                    eprintln!(
+                        "downloading {} · {}",
+                        spec.label,
+                        models::human_bytes(spec.total_bytes())
+                    );
+                    let mut last = 0u64;
+                    let path = lore_core::runtime::install_with_cancel(
+                        spec,
+                        &mut |received, total| {
+                            if received == total
+                                || received.saturating_sub(last) >= 32 * 1024 * 1024
+                            {
+                                eprintln!(
+                                    "  {:>5.1}%  {:.0} / {:.0} MB",
+                                    received as f64 * 100.0 / total.max(1) as f64,
+                                    received as f64 / 1e6,
+                                    total as f64 / 1e6
+                                );
+                                last = received;
+                            }
+                        },
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )?;
+                    lore_core::runtime::activate(spec)?;
+                    println!("installed    {}", path.display());
+                    println!("active       {}", spec.id);
+                }
+
+                RuntimeCommand::Use { id } => {
+                    let spec = lore_core::runtime::by_id(&id)
+                        .ok_or_else(|| format!("unknown runtime '{id}'; run: lore runtime list"))?;
+                    lore_core::runtime::activate(spec)?;
+                    println!("active       {}", spec.id);
+                }
+
+                RuntimeCommand::Remove { id } => {
+                    let spec = lore_core::runtime::by_id(&id)
+                        .ok_or_else(|| format!("unknown runtime '{id}'; run: lore runtime list"))?;
+                    lore_core::runtime::remove(spec)?;
+                    println!("removed      {}", spec.id);
                 }
             }
         }

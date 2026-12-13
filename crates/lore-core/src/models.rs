@@ -658,7 +658,7 @@ fn partial_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{extension}.part"))
 }
 
-fn download_file(
+pub(crate) fn download_file(
     url: &str,
     destination: &Path,
     expected_mb: u64,

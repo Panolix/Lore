@@ -89,7 +89,7 @@ release candidate only.
 | Python | 3.11+ (PyMuPDF 2.2 requires it), `python -m pip install -r sidecar/requirements.txt` |
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data. Windows packaged build 5.5.3; `LORE_TESSERACT` can point at a user-local/current install |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
-| Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp |
+| Models | Optional for hybrid retrieval/enrichment; local GGUF through llama.cpp. The app installs the llama.cpp runtime from **Models → llama.cpp runtime** |
 | Workstation | Ryzen 7 7800X3D, 32 GB RAM, RTX 4090 24 GB; quality-first CPU/GPU placement and model choices |
 
 The sidecar is discovered automatically. `LORE_PYTHON` overrides its interpreter;

@@ -507,6 +507,18 @@ impl LoreApp {
                                                 );
                                                 kv(
                                                     ui,
+                                                    "llama.cpp",
+                                                    match lore_core::runtime::resolve(&self.machine) {
+                                                        Some(spec) => spec.label.as_str(),
+                                                        None => t(
+                                                            lang,
+                                                            "nicht installiert",
+                                                            "not installed",
+                                                        ),
+                                                    },
+                                                );
+                                                kv(
+                                                    ui,
                                                     t(lang, "Gewichtung", "Ranking"),
                                                     t(
                                                         lang,

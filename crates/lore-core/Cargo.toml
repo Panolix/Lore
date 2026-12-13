@@ -18,6 +18,7 @@ thiserror.workspace = true
 ureq.workspace = true
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -61,7 +61,8 @@ Requirements
   5. Optional local models are not bundled:
        lore models list
        lore models pull <id>
-  6. llama.cpp is not bundled:
+  6. llama.cpp is installed from the app: Models → llama.cpp runtime →
+     Download. Portable/CLI-only setups can still run:
        powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
 
 Quick start

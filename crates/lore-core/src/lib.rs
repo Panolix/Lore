@@ -24,6 +24,7 @@ pub mod rerank;
 pub mod rescan;
 pub mod rescue;
 pub mod revision;
+pub mod runtime;
 pub mod source;
 pub mod structure;
 pub mod summaries;

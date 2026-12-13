@@ -16,7 +16,9 @@ pub enum InferError {
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")]
+    #[error(
+        "llama-server not found. Install a llama.cpp runtime in Models or set LORE_LLAMA_SERVER"
+    )]
     ServerNotFound,
 
     #[error("{0}")]
@@ -925,6 +927,13 @@ pub fn default_llama_server() -> Option<PathBuf> {
         }
     }
 
+    // Runtimes installed from the Models screen (lore-core::runtime).
+    if let Some(root) = user_runtime_root()
+        && let Some(path) = runtime_server_in(&root, name)
+    {
+        return Some(path);
+    }
+
     if let Ok(exe) = std::env::current_exe() {
         let mut cursor = exe.parent().map(Path::to_path_buf);
         for _ in 0..4 {
@@ -941,6 +950,151 @@ pub fn default_llama_server() -> Option<PathBuf> {
     // untrusted folder must not execute that folder's binaries. Development
     // builds still find `tools/llama` through the executable's parents.
     None
+}
+
+/// `%LOCALAPPDATA%\Lore\runtimes\llama`, or `LORE_RUNTIMES_DIR` for tests and
+/// portable setups. Kept in sync with `lore_core::runtime::runtime_root`.
+fn user_runtime_root() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("LORE_RUNTIMES_DIR") {
+        return Some(PathBuf::from(explicit));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return Some(
+                PathBuf::from(local)
+                    .join("Lore")
+                    .join("runtimes")
+                    .join("llama"),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Lore")
+                .join("runtimes")
+                .join("llama")
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        return std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("lore")
+                .join("runtimes")
+                .join("llama")
+        });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// The `active` pointer wins; otherwise prefer the newest CUDA build, then
+/// CUDA 12, then CPU. Ignored folders (`*.partial`, `*.old`) never qualify.
+fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
+    if let Ok(text) = std::fs::read_to_string(root.join("active")) {
+        let id = text.trim();
+        if !id.is_empty() {
+            let candidate = root.join(id).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let mut best: Option<(u8, u32, PathBuf)> = None;
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if id.starts_with('.') || id.contains(".partial") || id.ends_with(".old") {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let tag = id
+            .split('b')
+            .nth(1)
+            .and_then(|rest| {
+                rest.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or(0);
+        let key = (backend_rank(&id), u32::MAX - tag, candidate);
+        if best
+            .as_ref()
+            .is_none_or(|current| key.0 < current.0 || (key.0 == current.0 && key.1 < current.1))
+        {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, path)| path)
+}
+
+fn backend_rank(id: &str) -> u8 {
+    if id.contains("cuda13") || id.contains("cuda-13") {
+        0
+    } else if id.contains("cuda12") || id.contains("cuda-12") {
+        1
+    } else if id.contains("cpu") {
+        2
+    } else {
+        3
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    fn server_file() -> &'static str {
+        if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        }
+    }
+
+    #[test]
+    fn scan_prefers_the_best_backend_and_respects_the_active_pointer() {
+        let root = std::env::temp_dir().join(format!("lore-runtime-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for id in [
+            "llama-b100-cpu",
+            "llama-b200-cuda12",
+            "llama-b199-cuda13",
+            "llama-b300-cuda13.partial",
+        ] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join(server_file()), b"stub").unwrap();
+        }
+
+        assert_eq!(
+            runtime_server_in(&root, server_file()).unwrap(),
+            root.join("llama-b199-cuda13").join(server_file())
+        );
+
+        std::fs::write(root.join("active"), "llama-b100-cpu").unwrap();
+        assert_eq!(
+            runtime_server_in(&root, server_file()).unwrap(),
+            root.join("llama-b100-cpu").join(server_file())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

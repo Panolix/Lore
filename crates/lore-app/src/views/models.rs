@@ -186,7 +186,9 @@ impl LoreApp {
                     }
                 });
 
-                ui.add_space(12.0);
+                if lore_core::runtime::supported() {
+                    self.runtime_section(ui);
+                }
 
                 ui.checkbox(
                     &mut self.show_optional_models,
@@ -260,6 +262,221 @@ impl LoreApp {
 
         if setup_recommended {
             self.setup_recommended();
+        }
+    }
+
+    fn runtime_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
+        ui.add_space(12.0);
+
+        let active_runtime = lore_core::runtime::resolve(&self.machine);
+        let recommended_runtime = lore_core::runtime::recommended(&self.machine);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(t(lang, "llama.cpp-Runtime", "llama.cpp runtime"))
+                    .size(theme::FONT_H2)
+                    .strong(),
+            );
+            match active_runtime {
+                Some(spec) => {
+                    widgets::badge(
+                        ui,
+                        &spec.label,
+                        theme::GREEN,
+                        theme::tint(theme::GREEN, 0x20),
+                    );
+                }
+                None => {
+                    widgets::badge(
+                        ui,
+                        t(lang, "nicht installiert", "not installed"),
+                        theme::AMBER,
+                        theme::tint(theme::AMBER, 0x20),
+                    );
+                }
+            }
+        });
+        ui.label(
+            RichText::new(t(
+                lang,
+                "Der Server hinter semantischer Suche, Reranking und den Hilfsmodellen. Einmal herunterladen; Updates kommen ohne neues Lore-Release.",
+                "The server behind semantic search, reranking and helper models. Download once; updates ship without a new Lore release.",
+            ))
+            .size(theme::FONT_SMALL)
+            .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+
+        for spec in lore_core::runtime::catalog() {
+            let is_active = active_runtime.is_some_and(|active| active.id == spec.id);
+            self.runtime_card(ui, spec, is_active, spec.id == recommended_runtime.id);
+        }
+
+        ui.add_space(14.0);
+    }
+
+    fn runtime_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        spec: &'static lore_core::runtime::RuntimeSpec,
+        active: bool,
+        recommended: bool,
+    ) {
+        let lang = self.ui_language;
+        let installed = lore_core::runtime::is_installed(spec);
+        let partial = lore_core::runtime::partial_bytes(spec);
+        let download = self.runtime_downloads.get(&spec.id).cloned();
+
+        let mut use_clicked = false;
+        let mut download_clicked = false;
+        let mut delete_clicked = false;
+
+        widgets::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
+                if recommended {
+                    widgets::badge(
+                        ui,
+                        t(lang, "empfohlen", "recommended"),
+                        theme::ACCENT,
+                        theme::ACCENT_SOFT,
+                    );
+                }
+                if installed {
+                    widgets::badge(
+                        ui,
+                        t(lang, "installiert", "installed"),
+                        theme::GREEN,
+                        theme::tint(theme::GREEN, 0x20),
+                    );
+                }
+                if active {
+                    widgets::badge(
+                        ui,
+                        t(lang, "aktiv", "in use"),
+                        theme::TEXT,
+                        theme::PANEL_ELEVATED,
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let size = if installed {
+                        match lang {
+                            i18n::UiLanguage::De => {
+                                format!(
+                                    "{} belegt",
+                                    models::human_bytes(lore_core::runtime::disk_bytes(spec))
+                                )
+                            }
+                            i18n::UiLanguage::En => {
+                                format!(
+                                    "{} on disk",
+                                    models::human_bytes(lore_core::runtime::disk_bytes(spec))
+                                )
+                            }
+                        }
+                    } else {
+                        models::human_bytes(spec.total_bytes())
+                    };
+                    ui.label(
+                        RichText::new(size)
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                });
+            });
+
+            if !spec.notes.is_empty() {
+                ui.label(
+                    RichText::new(&spec.notes)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+
+            ui.add_space(6.0);
+
+            if installed {
+                ui.horizontal(|ui| {
+                    if active {
+                        ui.label(
+                            RichText::new(t(
+                                lang,
+                                "Für diese Maschine ausgewählt",
+                                "Selected for this machine",
+                            ))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::GREEN),
+                        );
+                    } else if widgets::primary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
+                        use_clicked = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked() {
+                            delete_clicked = true;
+                        }
+                    });
+                });
+            } else if let Some(download) = &download {
+                widgets::progress_bar(ui, download.fraction(), theme::ACCENT);
+                ui.add_space(theme::SPACE_XS);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.1} / {:.1} MB",
+                            download.received_mb(),
+                            download.total_mb()
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if widgets::ghost_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
+                        download.cancel();
+                    }
+                });
+            } else if partial > 0 {
+                ui.horizontal(|ui| {
+                    if widgets::secondary_button(
+                        ui,
+                        format!(
+                            "{} · {:.0} / {:.0} MB",
+                            t(lang, "Fortsetzen", "Resume"),
+                            partial as f64 / 1e6,
+                            spec.total_bytes() as f64 / 1e6
+                        ),
+                    )
+                    .clicked()
+                    {
+                        download_clicked = true;
+                    }
+                    ui.label(
+                        RichText::new(t(lang, "Teildownload vorhanden", "partial download kept"))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+            } else if widgets::secondary_button(
+                ui,
+                format!(
+                    "{} · {}",
+                    t(lang, "Herunterladen", "Download"),
+                    models::human_bytes(spec.total_bytes())
+                ),
+            )
+            .clicked()
+            {
+                download_clicked = true;
+            }
+        });
+
+        if use_clicked {
+            self.use_runtime(spec);
+        }
+        if download_clicked {
+            self.start_runtime_download(spec);
+        }
+        if delete_clicked {
+            self.confirm_runtime_delete = Some(spec.id.clone());
         }
     }
 
