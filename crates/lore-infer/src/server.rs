@@ -47,6 +47,9 @@ pub struct ServerOptions {
     pub spec_type: Option<String>,
     pub spec_draft_n_max: Option<u32>,
     pub reasoning: Option<String>,
+    pub flash_attn: Option<String>,
+    pub image_min_tokens: Option<u32>,
+    pub image_max_tokens: Option<u32>,
     pub mmproj: Option<PathBuf>,
 }
 
@@ -65,6 +68,9 @@ impl ServerOptions {
             spec_type: None,
             spec_draft_n_max: None,
             reasoning: None,
+            flash_attn: None,
+            image_min_tokens: None,
+            image_max_tokens: None,
             mmproj: None,
         }
     }
@@ -397,6 +403,19 @@ impl LlamaServer {
         }
         if let Some(reasoning) = &options.reasoning {
             command.arg("--reasoning").arg(reasoning);
+        }
+        if let Some(flash_attn) = &options.flash_attn {
+            command.arg("--flash-attn").arg(flash_attn);
+        }
+        if let Some(min_tokens) = options.image_min_tokens {
+            command
+                .arg("--image-min-tokens")
+                .arg(min_tokens.to_string());
+        }
+        if let Some(max_tokens) = options.image_max_tokens {
+            command
+                .arg("--image-max-tokens")
+                .arg(max_tokens.to_string());
         }
         if let Some(spec_type) = &options.spec_type {
             command.arg("--spec-type").arg(spec_type);

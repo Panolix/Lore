@@ -3139,6 +3139,9 @@ fn server_options(
     options.spec_type = spec.server.spec_type.clone();
     options.spec_draft_n_max = spec.server.spec_draft_n_max;
     options.reasoning = spec.server.reasoning.clone();
+    options.flash_attn = spec.server.flash_attn.clone();
+    options.image_min_tokens = spec.server.image_min_tokens;
+    options.image_max_tokens = spec.server.image_max_tokens;
     options.mmproj = spec.mmproj_path(models_dir);
     options
 }

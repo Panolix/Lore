@@ -248,7 +248,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
                 .collect(),
             units: Vec::new(),
             fix: Some(
-                "Re-OCR at 300 dpi with the right language pack, or correct the blocks. Pages below 50% confidence are excluded from the search index."
+                "Inspect the page in Library → Pages and use Repair page with vision on text pages, or re-extract at 300 dpi with the right language pack. Pages below 50% confidence are excluded from the search index."
                     .into(),
             ),
         });

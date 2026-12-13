@@ -12,6 +12,7 @@ pub const BORDER_SOFT: Color32 = Color32::from_rgb(0x33, 0x36, 0x3c);
 pub const TEXT: Color32 = Color32::from_rgb(0xf5, 0xf6, 0xf7);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa3, 0xa7, 0xae);
 pub const TEXT_SOFT: Color32 = Color32::from_rgb(0x7c, 0x81, 0x88);
+pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x4a, 0xa3, 0xc4);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x6b, 0xbb, 0xd8);
@@ -63,6 +64,10 @@ pub const SPACE_XXL: f32 = 32.0;
 pub const MEASURE: f32 = 720.0;
 /// Centred page column on wide displays.
 pub const CONTENT_MAX: f32 = 1080.0;
+/// Canonical modal width tiers so every dialog shares balanced proportions.
+pub const DIALOG_COMPACT: f32 = 420.0;
+pub const DIALOG_FORM: f32 = 520.0;
+pub const DIALOG_WIDE: f32 = 560.0;
 
 /// Two radii: controls and surfaces. Anything larger than LARGE is a window.
 pub const RADIUS_SM: u8 = 7;

@@ -7,26 +7,30 @@ use egui::{
 use lore_core::{Book, FigureRow, Stage, StageStatus};
 
 use crate::app::{DetailAction, DetailTab, LoreApp};
+use crate::i18n::{self, t};
 use crate::images::ImageCache;
 use crate::theme;
 use crate::widgets::{self, badge, stage_colors, status_colors};
 
 impl LoreApp {
     pub(crate) fn book_detail(&mut self, ui: &mut Ui, ctx: &egui::Context, book_id: i64) {
+        let lang = self.ui_language;
         let Some(book) = self.books.iter().find(|book| book.id == book_id).cloned() else {
             return;
         };
         let Some(mut detail) = self.detail.take() else {
-            if widgets::ghost_button(ui, "Back to library").clicked() {
+            if widgets::ghost_button(ui, t(lang, "Zurück zur Bibliothek", "Back to library"))
+                .clicked()
+            {
                 self.selected = None;
             }
             if self.detail_pending.is_some() {
                 ui.spinner();
-                ui.label("Loading material…");
+                ui.label(t(lang, "Lade Material…", "Loading material…"));
             }
             if let Some(error) = &self.detail_error {
                 ui.colored_label(theme::RED, error);
-                if widgets::secondary_button(ui, "Retry").clicked() {
+                if widgets::secondary_button(ui, t(lang, "Erneut versuchen", "Retry")).clicked() {
                     self.select(book_id);
                 }
             }
@@ -40,24 +44,23 @@ impl LoreApp {
         let mut action = DetailAction::None;
         let mut copy: Option<String> = None;
 
-        header(ui, &book, &mut detail, &mut action);
-        ui.add_space(14.0);
-        stage_strip(ui, &detail);
-        ui.add_space(12.0);
+        header(ui, &book, &mut detail, &mut action, lang);
+        ui.add_space(theme::SPACE_MD);
+        stage_strip(ui, &detail, lang);
+        ui.add_space(theme::SPACE_MD);
 
         ui.horizontal(|ui| {
-            let reader_label = match detail.source_format {
-                lore_core::SourceFormat::Docx => "Sections",
-                lore_core::SourceFormat::Pptx => "Slides",
-                lore_core::SourceFormat::Image => "Image",
-                lore_core::SourceFormat::Pdf => "Pages",
-            };
+            let reader_label = i18n::reader_tab_label(lang, detail.source_format);
             if widgets::tab(ui, reader_label, detail.tab == DetailTab::Text).clicked() {
                 detail.tab = DetailTab::Text;
             }
             if widgets::tab(
                 ui,
-                &format!("Figures  {}", detail.figures.len()),
+                &format!(
+                    "{}  {}",
+                    t(lang, "Abbildungen", "Figures"),
+                    detail.figures.len()
+                ),
                 detail.tab == DetailTab::Figures,
             )
             .clicked()
@@ -66,14 +69,24 @@ impl LoreApp {
             }
             if widgets::tab(
                 ui,
-                &format!("Summaries  {}", detail.summaries.len()),
+                &format!(
+                    "{}  {}",
+                    t(lang, "Zusammenfassungen", "Summaries"),
+                    detail.summaries.len()
+                ),
                 detail.tab == DetailTab::Summaries,
             )
             .clicked()
             {
                 detail.tab = DetailTab::Summaries;
             }
-            if widgets::tab(ui, "Structure", detail.tab == DetailTab::Structure).clicked() {
+            if widgets::tab(
+                ui,
+                t(lang, "Struktur", "Structure"),
+                detail.tab == DetailTab::Structure,
+            )
+            .clicked()
+            {
                 detail.tab = DetailTab::Structure;
             }
         });
@@ -88,15 +101,26 @@ impl LoreApp {
             Layout::top_down(Align::Min),
             |ui| match detail.tab {
                 DetailTab::Text => {
-                    let vault = &self.vault;
-                    let images = &mut self.images;
-                    text_tab(ui, ctx, &book, vault, images, &mut detail, &mut copy);
+                    text_tab(
+                        ui,
+                        ctx,
+                        &book,
+                        (&self.vault, &mut self.images, lang),
+                        &mut detail,
+                        &mut copy,
+                    );
                 }
-                DetailTab::Figures => {
-                    figures_tab(ui, ctx, &self.vault, &mut self.images, &book, &mut detail)
-                }
-                DetailTab::Summaries => summaries_tab(ui, &mut detail),
-                DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count),
+                DetailTab::Figures => figures_tab(
+                    ui,
+                    ctx,
+                    &self.vault,
+                    &mut self.images,
+                    &book,
+                    &mut detail,
+                    lang,
+                ),
+                DetailTab::Summaries => summaries_tab(ui, &mut detail, lang),
+                DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count, lang),
             },
         );
 
@@ -115,7 +139,14 @@ impl LoreApp {
         if let Some(id) = detail.summary_save.take() {
             let text = detail.summary_draft.trim().to_string();
             if text.is_empty() {
-                self.set_toast("Summary cannot be empty", true);
+                self.set_toast(
+                    t(
+                        lang,
+                        "Zusammenfassung darf nicht leer sein",
+                        "Summary cannot be empty",
+                    ),
+                    true,
+                );
             } else {
                 detail.summary_editing = None;
                 self.start_summary_save_write(book.clone(), id, text);
@@ -148,7 +179,14 @@ impl LoreApp {
                     self.detail = Some(detail);
                     self.reload();
                     self.select(book.id);
-                    self.set_toast(format!("Structure saved · {count} units"), false);
+                    self.set_toast(
+                        format!(
+                            "{} · {}",
+                            t(lang, "Struktur gespeichert", "Structure saved"),
+                            i18n::count_units(lang, count)
+                        ),
+                        false,
+                    );
                 }
                 Err(error) => {
                     self.detail = Some(detail);
@@ -160,7 +198,10 @@ impl LoreApp {
 
         if let Some(text) = copy {
             ctx.copy_text(text);
-            self.set_toast("Copied to clipboard", false);
+            self.set_toast(
+                t(lang, "In Zwischenablage kopiert", "Copied to clipboard"),
+                false,
+            );
         }
 
         self.detail = Some(detail);
@@ -182,87 +223,80 @@ impl LoreApp {
     }
 }
 
-fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mut DetailAction) {
+fn header(
+    ui: &mut Ui,
+    book: &Book,
+    detail: &mut crate::app::Detail,
+    action: &mut DetailAction,
+    lang: i18n::UiLanguage,
+) {
+    // Row 1: Breadcrumb on the left, primary secondary + overflow actions on the right.
     ui.horizontal(|ui| {
-        if widgets::ghost_button(ui, "←  Library")
-            .on_hover_text("Back to Library")
+        if widgets::ghost_button(ui, t(lang, "← Bibliothek", "← Library"))
+            .on_hover_text(t(lang, "Zurück zur Bibliothek (Esc)", "Back to Library (Esc)"))
             .clicked()
         {
             *action = DetailAction::Back;
         }
-        ui.add_space(theme::SPACE_XS);
-
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(&book.title)
-                    .size(theme::FONT_DISPLAY)
-                    .strong(),
-            );
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(widgets::book_meta_line(book))
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.label(
-                    RichText::new("·")
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
-                );
-                let (fg, _) = status_colors(book.status);
-                ui.label(
-                    RichText::new(book.status.label())
-                        .size(theme::FONT_CAPTION)
-                        .color(fg),
-                );
-                let added: String = book.added_at.chars().take(10).collect();
-                if !added.is_empty() {
-                    ui.label(
-                        RichText::new(format!("· added {added}"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
-                }
-            });
-        });
-
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            ui.menu_button(
-                RichText::new("•••")
-                    .size(theme::FONT_BODY)
-                    .color(theme::TEXT_MUTED),
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            widgets::overflow_menu(
+                ui,
+                ("book-actions", book.id),
+                t(lang, "Weitere Aktionen", "More actions"),
                 |ui| {
-                    ui.set_min_width(190.0);
-                    if ui.button("Edit details").clicked() {
+                    if ui
+                        .button(t(lang, "Details bearbeiten", "Edit details"))
+                        .clicked()
+                    {
                         detail.extractor = book.extractor;
                         detail.editing = true;
                         ui.close();
                     }
-                    ui.menu_button("Suggestions", |ui| {
-                        if ui.button("Suggest metadata").clicked() {
+                    ui.menu_button(t(lang, "Vorschläge", "Suggestions"), |ui| {
+                        if ui
+                            .button(t(lang, "Metadaten vorschlagen", "Suggest metadata"))
+                            .clicked()
+                        {
                             *action = DetailAction::AssistMetadata;
                             ui.close();
                         }
-                        if ui.button("Tags from headings").clicked() {
+                        if ui
+                            .button(t(lang, "Tags aus Überschriften", "Tags from headings"))
+                            .clicked()
+                        {
                             *action = DetailAction::SuggestTags;
                             ui.close();
                         }
-                        if ui.button("Curriculum tags (model)").clicked() {
+                        if ui
+                            .button(t(lang, "Lehrplan-Tags (Modell)", "Curriculum tags (model)"))
+                            .clicked()
+                        {
                             *action = DetailAction::SuggestSemanticTags;
                             ui.close();
                         }
-                    });                    if ui.button("Open folder").clicked() {
+                    });
+                    if ui.button(t(lang, "Ordner öffnen", "Open folder")).clicked() {
                         *action = DetailAction::OpenFolder;
                         ui.close();
                     }
-                    if ui.button("Export bundle…").clicked() {
+                    if ui
+                        .button(t(lang, "Paket exportieren…", "Export bundle…"))
+                        .clicked()
+                    {
                         *action = DetailAction::Export;
                         ui.close();
                     }
                     if ui
-                        .button("Re-extract with current settings")
-                        .on_hover_text("Uses the saved book extractor, or the vault default, with current languages and DPI")
+                        .button(t(
+                            lang,
+                            "Mit aktuellen Einstellungen neu extrahieren",
+                            "Re-extract with current settings",
+                        ))
+                        .on_hover_text(t(
+                            lang,
+                            "Nutzt den gewählten Extraktor (oder die Tresorvorgabe) samt aktueller Sprache und DPI",
+                            "Uses the saved book extractor, or the vault default, with current languages and DPI",
+                        ))
                         .clicked()
                     {
                         *action = DetailAction::Reextract;
@@ -270,23 +304,90 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                     }
                     ui.separator();
                     if ui
-                        .button(RichText::new("Delete material").color(theme::RED))
+                        .button(
+                            RichText::new(t(lang, "Material löschen", "Delete material"))
+                                .color(theme::RED),
+                        )
                         .clicked()
                     {
                         *action = DetailAction::Delete;
                         ui.close();
                     }
                 },
-            )
-            .response
-            .on_hover_text("More actions");
+            );
+            if widgets::secondary_button(ui, t(lang, "Details bearbeiten", "Edit details")).clicked()
+            {
+                detail.extractor = book.extractor;
+                detail.editing = true;
+            }
         });
     });
 
-    if !book.tags.is_empty() {
+    ui.add_space(theme::SPACE_SM);
+
+    // Row 2: Flush-left display title + clean status/metadata strip.
+    ui.label(
+        RichText::new(&book.title)
+            .size(theme::FONT_DISPLAY)
+            .strong(),
+    );
+    ui.add_space(theme::SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        let (fg, bg) = status_colors(book.status);
+        widgets::pill(ui, i18n::status_label(lang, book.status), fg, bg);
+
+        let mut meta_parts: Vec<String> = Vec::new();
+        let meta = i18n::book_meta_line(lang, book);
+        if !meta.is_empty() {
+            meta_parts.push(meta);
+        }
+        if book.page_count > 0 {
+            meta_parts.push(format!(
+                "{} {} · {}",
+                book.page_count,
+                if book.page_count == 1 {
+                    i18n::position_name(lang, detail.source_format)
+                } else {
+                    i18n::position_plural(lang, detail.source_format)
+                },
+                i18n::count_passages(lang, book.chunk_count)
+            ));
+        }
+        let added: String = book.added_at.chars().take(10).collect();
+        if !added.is_empty() {
+            meta_parts.push(format!("{} {added}", t(lang, "hinzugefügt", "added")));
+        }
+        ui.label(
+            RichText::new(meta_parts.join("  ·  "))
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+        );
+    });
+
+    // Skip tags that merely repeat title, subject, or already-shown grades.
+    let title_lower = book.title.trim().to_lowercase();
+    let subject_lower = book.subject.trim().to_lowercase();
+    let grade_tags: Vec<String> = book
+        .effective_grades()
+        .into_iter()
+        .map(|g| format!("grade {g}"))
+        .collect();
+    let visible_tags: Vec<&String> = book
+        .tags
+        .iter()
+        .filter(|tag| {
+            let t = tag.trim().to_lowercase();
+            !t.is_empty()
+                && t != title_lower
+                && t != subject_lower
+                && !grade_tags.iter().any(|g| g == &t)
+        })
+        .collect();
+
+    if !visible_tags.is_empty() {
         ui.add_space(theme::SPACE_SM);
         ui.horizontal_wrapped(|ui| {
-            for tag in book.tags.iter().take(4) {
+            for tag in visible_tags.iter().take(4) {
                 badge(
                     ui,
                     &widgets::truncate(tag, 28),
@@ -294,8 +395,8 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
                     theme::PANEL_ELEVATED,
                 );
             }
-            if book.tags.len() > 4 {
-                let hidden = &book.tags[4..];
+            if visible_tags.len() > 4 {
+                let hidden: Vec<&str> = visible_tags[4..].iter().map(|s| s.as_str()).collect();
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("+{} more", hidden.len()))
@@ -310,64 +411,69 @@ fn header(ui: &mut Ui, book: &Book, detail: &mut crate::app::Detail, action: &mu
     }
 }
 
-fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail) {
-    // One quiet line of pipeline state. The old version boxed each stage with
-    // a second pill, which turned metadata into a control panel.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-        for stage in Stage::ALL.iter() {
-            let status = detail
-                .stages
-                .iter()
-                .find(|run| run.stage == *stage)
-                .map(|run| run.status)
-                .unwrap_or(StageStatus::Pending);
-            let (fg, _) = stage_colors(status);
+fn stage_strip(ui: &mut Ui, detail: &crate::app::Detail, lang: i18n::UiLanguage) {
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(theme::RADIUS_SM)
+        .inner_margin(egui::Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                for stage in Stage::ALL.iter() {
+                    let status = detail
+                        .stages
+                        .iter()
+                        .find(|run| run.stage == *stage)
+                        .map(|run| run.status)
+                        .unwrap_or(StageStatus::Pending);
+                    let (fg, _) = stage_colors(status);
 
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 3.0, fg);
-            let label = ui.label(
-                RichText::new(stage.label())
-                    .size(theme::FONT_CAPTION)
-                    .color(if status == StageStatus::Pending {
-                        theme::TEXT_SOFT
-                    } else {
-                        theme::TEXT_MUTED
-                    }),
-            );
-            response.union(label).on_hover_text(format!(
-                "{} · {}{}",
-                stage.label(),
-                status.as_str(),
-                match stage {
-                    Stage::Extract => ": text and page structure from the source file",
-                    Stage::Figures => ": image crops found inside the source",
-                    Stage::Caption =>
-                        ": optional AI descriptions of figures, used by search and review",
-                    Stage::Chunk => ": searchable passages built from the extracted text",
-                    Stage::Summarize => ": optional chapter and section summaries",
-                    Stage::Embed => ": optional semantic search vectors",
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.0, fg);
+                    let label = ui.label(
+                        RichText::new(i18n::stage_label(lang, *stage))
+                            .size(theme::FONT_CAPTION)
+                            .color(if status == StageStatus::Pending {
+                                theme::TEXT_SOFT
+                            } else {
+                                theme::TEXT_MUTED
+                            }),
+                    );
+                    response.union(label).on_hover_text(format!(
+                        "{} · {}{}",
+                        i18n::stage_label(lang, *stage),
+                        i18n::stage_status_label(lang, status),
+                        i18n::stage_desc(lang, *stage)
+                    ));
+                    ui.add_space(theme::SPACE_MD);
                 }
-            ));
-            ui.add_space(theme::SPACE_MD);
-        }
-    });
+            });
+        });
 }
 
 fn text_tab(
     ui: &mut Ui,
     ctx: &egui::Context,
     book: &Book,
-    vault: &lore_core::Vault,
-    images: &mut ImageCache,
+    (vault, images, lang): (&lore_core::Vault, &mut ImageCache, i18n::UiLanguage),
     detail: &mut crate::app::Detail,
     copy: &mut Option<String>,
 ) {
     if detail.pages.is_empty() {
         widgets::empty_state(
             ui,
-            "No extracted pages yet",
-            "Add the material again, or check the extraction log in Jobs.",
+            t(
+                lang,
+                "Noch keine extrahierten Seiten",
+                "No extracted pages yet",
+            ),
+            t(
+                lang,
+                "Füge das Material erneut hinzu oder prüfe das Protokoll unter Aufträge.",
+                "Add the material again, or check the extraction log in Jobs.",
+            ),
         );
         return;
     }
@@ -399,8 +505,8 @@ fn text_tab(
     let has_page_image = image_path.is_file();
 
     ui.horizontal(|ui| {
-        ui.label(detail.source_format.position_name());
-        if widgets::ghost_button(ui, "‹ Prev").clicked() && index > 0 {
+        ui.label(i18n::position_name(lang, detail.source_format));
+        if widgets::ghost_button(ui, t(lang, "‹ Zurück", "‹ Prev")).clicked() && index > 0 {
             detail.page = detail.pages[index - 1].0;
         }
         let mut value = detail.page as i32;
@@ -419,26 +525,51 @@ fn text_tab(
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
         );
-        if widgets::ghost_button(ui, "Next ›").clicked() && index + 1 < detail.pages.len() {
+        if widgets::ghost_button(ui, t(lang, "Weiter ›", "Next ›")).clicked()
+            && index + 1 < detail.pages.len()
+        {
             detail.page = detail.pages[index + 1].0;
         }
         if let Some(printed) = &printed {
             ui.label(
-                RichText::new(format!("printed page {printed}"))
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(format!(
+                    "{} {printed}",
+                    t(lang, "gedruckte Seite", "printed page")
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_MUTED),
             );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::secondary_button(
                 ui,
-                format!("Copy {}", detail.source_format.position_name()),
+                match lang {
+                    i18n::UiLanguage::De => {
+                        format!(
+                            "{} kopieren",
+                            i18n::position_name(lang, detail.source_format)
+                        )
+                    }
+                    i18n::UiLanguage::En => {
+                        format!("Copy {}", i18n::position_name(lang, detail.source_format))
+                    }
+                },
             )
             .clicked()
             {
                 *copy = Some(text.clone());
             }
-            if has_page_image && widgets::ghost_button(ui, "Repair page with vision").clicked() {
+            if has_page_image
+                && widgets::ghost_button(
+                    ui,
+                    t(
+                        lang,
+                        "Seite per Vision reparieren",
+                        "Repair page with vision",
+                    ),
+                )
+                .clicked()
+            {
                 detail.request_rescue = Some(page);
             }
         });
@@ -447,30 +578,43 @@ fn text_tab(
     ui.add_space(theme::SPACE_SM);
     if has_page_image {
         egui::CollapsingHeader::new(
-            RichText::new("Source image")
+            RichText::new(t(lang, "Quellbild", "Source image"))
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
         )
         .id_salt("book-page-image")
         .show(ui, |ui| {
-            if let Some(texture) = images.get(ctx, &image_path, 1600) {
-                let width = ui.available_width().min(720.0);
-                let height = width * texture.size_vec2().y / texture.size_vec2().x;
-                ui.add(
-                    egui::Image::new(&texture)
-                        .max_size(Vec2::new(width, height))
-                        .corner_radius(6),
-                );
-            } else {
-                ui.label(
-                    RichText::new("Page image could not be read")
+            widgets::media_frame(ui, |ui| {
+                if let Some(texture) = images.get(ctx, &image_path, 1600) {
+                    let size = texture.size_vec2();
+                    let max_h = (ui.available_height() * 0.45).clamp(160.0, 420.0);
+                    let max_w = ui.available_width().min(720.0);
+                    let scale = (max_w / size.x.max(1.0)).min(max_h / size.y.max(1.0));
+                    ui.add(
+                        egui::Image::new(&texture)
+                            .max_size(Vec2::new(size.x * scale, size.y * scale))
+                            .corner_radius(6),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(t(
+                            lang,
+                            "Seitenbild konnte nicht gelesen werden",
+                            "Page image could not be read",
+                        ))
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_SOFT),
-                );
-            }
-            if widgets::ghost_button(ui, "Open full size").clicked() {
-                crate::app::reveal(&image_path);
-            }
+                    );
+                }
+            });
+            ui.add_space(theme::SPACE_XS);
+            ui.horizontal(|ui| {
+                if widgets::ghost_button(ui, t(lang, "In Originalgröße öffnen", "Open full size"))
+                    .clicked()
+                {
+                    crate::app::reveal(&image_path);
+                }
+            });
         });
         ui.add_space(theme::SPACE_SM);
     }
@@ -492,17 +636,21 @@ fn text_tab(
                     if text.trim().is_empty() {
                         widgets::empty_state(
                             ui,
-                            "No OCR text on this page",
-                            "The page image is the source; this may be a photo, a blank page or a cover.",
+                            t(lang, "Kein OCR-Text auf dieser Seite", "No OCR text on this page"),
+                            t(
+                                lang,
+                                "Das Seitenbild enthält keinen erkannten Text – vermutlich ein Foto, ein Deckblatt oder eine Leerseite.",
+                                "The page image is the source; this may be a photo, a blank page or a cover.",
+                            ),
                         );
                     } else {
-                        render_preview(ui, &text);
+                        render_preview(ui, &text, lang);
                     }
                 });
         });
 }
 
-fn render_preview(ui: &mut Ui, text: &str) {
+fn render_preview(ui: &mut Ui, text: &str, lang: i18n::UiLanguage) {
     for line in text.lines() {
         let line = line.trim_end();
         if line.is_empty() {
@@ -515,7 +663,7 @@ fn render_preview(ui: &mut Ui, text: &str) {
         {
             ui.add_space(8.0);
             ui.label(
-                RichText::new(format!("Page {}", page.trim()))
+                RichText::new(format!("{} {}", t(lang, "Seite", "Page"), page.trim()))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
@@ -550,12 +698,17 @@ fn render_preview(ui: &mut Ui, text: &str) {
     }
 }
 
-fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) {
+fn structure_tab(
+    ui: &mut Ui,
+    detail: &mut crate::app::Detail,
+    page_count: u32,
+    lang: i18n::UiLanguage,
+) {
     ui.horizontal(|ui| {
-        if widgets::primary_button(ui, "Save structure").clicked() {
+        if widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure")).clicked() {
             detail.structure_save = true;
         }
-        if widgets::ghost_button(ui, "Add chapter").clicked() {
+        if widgets::ghost_button(ui, t(lang, "Kapitel hinzufügen", "Add chapter")).clicked() {
             detail.structure.chapters.push(lore_core::ChapterBoundary {
                 start_page: 1,
                 title: String::new(),
@@ -563,9 +716,17 @@ fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) 
         }
         ui.label(
             RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
-                "Page numbers are scan positions, not the printed page."
+                t(
+                    lang,
+                    "Seitenzahlen sind Scan-Positionen, nicht die gedruckte Buchseite.",
+                    "Page numbers are scan positions, not the printed page.",
+                )
             } else {
-                "Positions refer to source sections, slides or images, not printed PDF pages."
+                t(
+                    lang,
+                    "Positionen beziehen sich auf Abschnitte, Folien oder Bilder der Quelldatei.",
+                    "Positions refer to source sections, slides or images, not printed PDF pages.",
+                )
             })
             .size(theme::FONT_CAPTION)
             .color(theme::TEXT_SOFT),
@@ -576,8 +737,16 @@ fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) 
     if detail.structure.chapters.is_empty() {
         widgets::empty_state(
             ui,
-            "No chapter boundaries",
-            "Add the first page of each unit, then save; chunks are rebuilt immediately.",
+            t(
+                lang,
+                "Keine Kapitelgrenzen festgelegt",
+                "No chapter boundaries",
+            ),
+            t(
+                lang,
+                "Lege die Startseite jedes Kapitels fest und speichere; Passagen werden sofort neu gebildet.",
+                "Add the first page of each unit, then save; chunks are rebuilt immediately.",
+            ),
         );
         return;
     }
@@ -600,12 +769,13 @@ fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) 
                             .range(1..=page_count.max(1))
                             .speed(1.0),
                     );
+                    let title_width = (ui.available_width() - 96.0).max(200.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut chapter.title)
-                            .hint_text("Unit 1 · Australia")
-                            .desired_width(420.0),
+                            .hint_text(t(lang, "Kapitel 1 · Beispiel", "Unit 1 · Australia"))
+                            .desired_width(title_width),
                     );
-                    if widgets::ghost_button(ui, "Remove").clicked() {
+                    if widgets::ghost_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
                         remove = Some(index);
                     }
                 });
@@ -617,21 +787,29 @@ fn structure_tab(ui: &mut Ui, detail: &mut crate::app::Detail, page_count: u32) 
     }
 }
 
-fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
+fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail, lang: i18n::UiLanguage) {
     let has_summaries = !detail.summaries.is_empty();
     ui.horizontal(|ui| {
         let label = if has_summaries {
-            "Regenerate summaries"
+            t(
+                lang,
+                "Zusammenfassungen neu erzeugen",
+                "Regenerate summaries",
+            )
         } else {
-            "Write summaries"
+            t(lang, "Zusammenfassungen erstellen", "Write summaries")
         };
         if widgets::secondary_button(ui, label).clicked() {
             detail.request_summaries = Some(has_summaries);
         }
         ui.label(
-            RichText::new("Runs the local summarizer in the background.")
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(t(
+                lang,
+                "Startet die lokale Zusammenfassung im Hintergrund.",
+                "Runs the local summarizer in the background.",
+            ))
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_SOFT),
         );
     });
     ui.add_space(8.0);
@@ -639,8 +817,12 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
     if detail.summaries.is_empty() {
         widgets::empty_state(
             ui,
-            "No summaries yet",
-            "Write chapter and section summaries with the button above.",
+            t(lang, "Noch keine Zusammenfassungen", "No summaries yet"),
+            t(
+                lang,
+                "Erstelle Kapitel- und Abschnittszusammenfassungen über den Button oben.",
+                "Write chapter and section summaries with the button above.",
+            ),
         );
         return;
     }
@@ -663,7 +845,7 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for chapter in &chapters {
-                summary_card(ui, detail, chapter);
+                summary_card(ui, detail, chapter, lang);
                 let children: Vec<&lore_core::SummaryRow> = sections
                     .iter()
                     .filter(|row| row.parent.as_deref() == Some(chapter.id.as_str()))
@@ -672,19 +854,24 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail) {
                     children.len() == 1 && children[0].text.trim() == chapter.text.trim();
                 if !duplicate {
                     for section in children {
-                        summary_card(ui, detail, section);
+                        summary_card(ui, detail, section, lang);
                     }
                 }
                 ui.add_space(10.0);
             }
 
             for section in sections.iter().filter(|row| row.parent.is_none()) {
-                summary_card(ui, detail, section);
+                summary_card(ui, detail, section, lang);
             }
         });
 }
 
-fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::SummaryRow) {
+fn summary_card(
+    ui: &mut Ui,
+    detail: &mut crate::app::Detail,
+    row: &lore_core::SummaryRow,
+    lang: i18n::UiLanguage,
+) {
     let chapter = row.level == "chapter";
     let title_size = if chapter { 14.0 } else { 12.5 };
     let text_size = if chapter {
@@ -706,9 +893,13 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if chapter { "CHAPTER" } else { "SECTION" })
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
+                    RichText::new(if chapter {
+                        t(lang, "KAPITEL", "CHAPTER")
+                    } else {
+                        t(lang, "ABSCHNITT", "SECTION")
+                    })
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
                 );
                 ui.label(
                     RichText::new(&row.title)
@@ -720,9 +911,9 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                     if row.ai_generated {
                         ui.label(
                             RichText::new(if row.reviewed {
-                                "AI · reviewed"
+                                t(lang, "KI · geprüft", "AI · reviewed")
                             } else {
-                                "AI · review"
+                                t(lang, "KI · offen", "AI · review")
                             })
                             .size(theme::FONT_MICRO)
                             .color(if row.reviewed {
@@ -734,7 +925,7 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                     }
                     if !row.pages.is_empty() {
                         ui.label(
-                            RichText::new(format!("p. {}", row.pages))
+                            RichText::new(format!("{} {}", t(lang, "S.", "p."), row.pages))
                                 .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -750,10 +941,10 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                 );
                 ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, "Save").clicked() {
+                    if widgets::primary_button(ui, t(lang, "Speichern", "Save")).clicked() {
                         detail.summary_save = Some(row.id.clone());
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         detail.summary_editing = None;
                     }
                 });
@@ -769,7 +960,7 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                 {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("AI draft: {draft}"))
+                        RichText::new(format!("{}: {draft}", t(lang, "KI-Entwurf", "AI draft")))
                             .size(theme::FONT_CAPTION)
                             .line_height(Some(theme::FONT_CAPTION * 1.4))
                             .color(theme::TEXT_SOFT),
@@ -777,47 +968,62 @@ fn summary_card(ui: &mut Ui, detail: &mut crate::app::Detail, row: &lore_core::S
                 }
                 ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
-                    if !row.reviewed && widgets::primary_button(ui, "Approve").clicked() {
+                    if !row.reviewed
+                        && widgets::primary_button(ui, t(lang, "Freigeben", "Approve")).clicked()
+                    {
                         detail.summary_approve = Some(row.id.clone());
                     }
-                    if widgets::secondary_button(ui, "Edit").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Bearbeiten", "Edit")).clicked() {
                         detail.summary_editing = Some(row.id.clone());
                         detail.summary_draft = row.text.clone();
                     }
                     if row.ai_draft.is_some()
-                        && widgets::ghost_button(ui, "Restore AI draft").clicked()
+                        && widgets::ghost_button(
+                            ui,
+                            t(lang, "KI-Entwurf wiederherstellen", "Restore AI draft"),
+                        )
+                        .clicked()
                     {
                         detail.summary_restore = Some(row.id.clone());
                     }
                 });
                 if !row.revisions.is_empty() {
-                    egui::CollapsingHeader::new(format!("History ({})", row.revisions.len()))
-                        .id_salt(("summary-history", &row.id))
-                        .show(ui, |ui| {
-                            for (index, revision) in row.revisions.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} · {}",
-                                            revision.at.chars().take(16).collect::<String>(),
-                                            if revision.ai_generated { "AI" } else { "edit" }
-                                        ))
-                                        .size(theme::FONT_MICRO)
-                                        .color(theme::TEXT_SOFT),
-                                    );
-                                    if widgets::ghost_button(ui, "Restore").clicked() {
-                                        detail.summary_restore_revision =
-                                            Some((row.id.clone(), index));
-                                    }
-                                });
+                    egui::CollapsingHeader::new(format!(
+                        "{} ({})",
+                        t(lang, "Verlauf", "History"),
+                        row.revisions.len()
+                    ))
+                    .id_salt(("summary-history", &row.id))
+                    .show(ui, |ui| {
+                        for (index, revision) in row.revisions.iter().enumerate() {
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(&revision.text)
-                                        .size(theme::FONT_CAPTION)
-                                        .line_height(Some(theme::FONT_CAPTION * 1.4))
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        revision.at.chars().take(16).collect::<String>(),
+                                        if revision.ai_generated {
+                                            t(lang, "KI", "AI")
+                                        } else {
+                                            t(lang, "bearbeitet", "edit")
+                                        }
+                                    ))
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_SOFT),
                                 );
-                            }
-                        });
+                                if widgets::ghost_button(ui, t(lang, "Wiederherstellen", "Restore"))
+                                    .clicked()
+                                {
+                                    detail.summary_restore_revision = Some((row.id.clone(), index));
+                                }
+                            });
+                            ui.label(
+                                RichText::new(&revision.text)
+                                    .size(theme::FONT_CAPTION)
+                                    .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        }
+                    });
                 }
             }
         });
@@ -830,12 +1036,17 @@ fn figures_tab(
     images: &mut ImageCache,
     book: &Book,
     detail: &mut crate::app::Detail,
+    lang: i18n::UiLanguage,
 ) {
     if detail.figures.is_empty() {
         widgets::empty_state(
             ui,
-            "No figures found",
-            "Figures are cropped from embedded raster images. Vector diagrams are not captured yet.",
+            t(lang, "Keine Abbildungen gefunden", "No figures found"),
+            t(
+                lang,
+                "Abbildungen stammen aus eingebetteten Rasterbildern. Vektorgrafiken werden noch nicht erfasst.",
+                "Figures are cropped from embedded raster images. Vector diagrams are not captured yet.",
+            ),
         );
         return;
     }
@@ -846,18 +1057,19 @@ fn figures_tab(
     let any_missing = detail.figures.iter().any(|figure| figure.caption.is_none());
     ui.horizontal_wrapped(|ui| {
         let label = if any_missing {
-            "Describe figures"
+            t(lang, "Abbildungen beschreiben", "Describe figures")
         } else {
-            "Regenerate descriptions"
+            t(lang, "Beschreibungen neu erzeugen", "Regenerate descriptions")
         };
         if widgets::secondary_button(ui, label).clicked() {
             detail.request_caption = Some(!any_missing);
         }
         ui.label(
-            RichText::new(
-                "Optional: generates a short, searchable description of each image. \
-                 Run this if you want figures included in search and review.",
-            )
+            RichText::new(t(
+                lang,
+                "Optional: erzeugt kurze, durchsuchbare Bildbeschreibungen für Suche und Prüfung.",
+                "Optional: generates a short, searchable description of each image. Run this if you want figures included in search and review.",
+            ))
             .size(theme::FONT_CAPTION)
             .color(theme::TEXT_SOFT),
         );
@@ -885,7 +1097,7 @@ fn figures_tab(
                             continue;
                         };
                         let path = base.join(&figure.path);
-                        if figure_card(ui, ctx, images, &path, figure, detail.source_format) {
+                        if figure_card(ui, ctx, images, &path, figure, detail.source_format, lang) {
                             open = Some(figure.figure_id.clone());
                         }
                         ui.add_space(gap);
@@ -908,6 +1120,7 @@ fn figure_card(
     path: &Path,
     figure: &FigureRow,
     format: lore_core::SourceFormat,
+    lang: i18n::UiLanguage,
 ) -> bool {
     let texture = images.get(ctx, path, 420);
     let slot = Vec2::new(240.0, 128.0);
@@ -932,11 +1145,11 @@ fn figure_card(
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(6), theme::PANEL_ELEVATED);
                     let label = if !path.is_file() {
-                        "crop not on disk"
+                        t(lang, "Bilddatei fehlt", "crop not on disk")
                     } else if images.failed(path, 420) {
-                        "preview unavailable"
+                        t(lang, "Vorschau nicht verfügbar", "preview unavailable")
                     } else {
-                        "loading preview…"
+                        t(lang, "Vorschau lädt…", "loading preview…")
                     };
                     ui.painter().text(
                         rect.center(),
@@ -951,9 +1164,9 @@ fn figure_card(
                 if let Some(caption) = &figure.caption {
                     let prefix = if figure.ai_generated {
                         if figure.reviewed {
-                            "AI · reviewed · "
+                            t(lang, "KI · geprüft · ", "AI · reviewed · ")
                         } else {
-                            "AI · "
+                            t(lang, "KI · ", "AI · ")
                         }
                     } else {
                         ""
@@ -972,7 +1185,7 @@ fn figure_card(
                 ui.label(
                     RichText::new(format!(
                         "{} {} · {}×{}",
-                        format.position_name(),
+                        i18n::position_name(lang, format),
                         figure.page,
                         figure.width,
                         figure.height
@@ -985,11 +1198,15 @@ fn figure_card(
         .response;
 
     let response = response.interact(Sense::click());
-    if response.hovered() {
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    if hover_t > 0.01 {
+        let hover_stroke = theme::lerp_color(theme::BORDER, theme::ACCENT, hover_t * 0.75);
         ui.painter().rect_stroke(
             response.rect,
             CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0_f32, theme::BORDER_SOFT),
+            Stroke::new(1.0_f32, hover_stroke),
             StrokeKind::Inside,
         );
     }
@@ -1005,17 +1222,31 @@ fn fit(actual: Vec2, slot: Vec2) -> Vec2 {
     actual * (slot.x / actual.x).min(slot.y / actual.y)
 }
 
+#[allow(dead_code)]
 fn extractor_selector(ui: &mut Ui, extractor: &mut Option<lore_core::Extractor>) {
+    extractor_selector_localized(ui, extractor, i18n::UiLanguage::En);
+}
+
+fn extractor_selector_localized(
+    ui: &mut Ui,
+    extractor: &mut Option<lore_core::Extractor>,
+    lang: i18n::UiLanguage,
+) {
+    let vault_default = t(lang, "Tresorvorgabe nutzen", "Use vault default");
     egui::ComboBox::from_id_salt("book-extractor")
         .selected_text(
             extractor
-                .map(lore_core::Extractor::label)
-                .unwrap_or("Use vault default"),
+                .map(|ext| i18n::extractor_choice_label(lang, ext))
+                .unwrap_or(vault_default),
         )
         .show_ui(ui, |ui| {
-            ui.selectable_value(extractor, None, "Use vault default");
+            ui.selectable_value(extractor, None, vault_default);
             for value in lore_core::Extractor::ALL {
-                ui.selectable_value(extractor, Some(value), value.label());
+                ui.selectable_value(
+                    extractor,
+                    Some(value),
+                    i18n::extractor_choice_label(lang, value),
+                );
             }
         });
 }
@@ -1029,24 +1260,26 @@ fn metadata_modal(
     if !detail.editing {
         return false;
     }
+    let lang = app.ui_language;
 
     let mut open = true;
     let mut save = false;
     let mut cancel = false;
 
-    egui::Window::new("Material metadata")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_width(360.0);
+    widgets::dialog(
+        ctx,
+        "metadata-modal",
+        t(lang, "Material-Metadaten", "Material metadata"),
+        theme::DIALOG_FORM,
+        false,
+        &mut open,
+        |ui| {
             egui::Grid::new("meta-grid")
                 .num_columns(2)
-                .spacing([10.0, 7.0])
+                .spacing([theme::SPACE_MD, 9.0])
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("Title")
+                        RichText::new(t(lang, "Titel", "Title"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
@@ -1056,7 +1289,7 @@ fn metadata_modal(
                     ui.end_row();
 
                     ui.label(
-                        RichText::new("Subject")
+                        RichText::new(t(lang, "Fach", "Subject"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
@@ -1067,63 +1300,81 @@ fn metadata_modal(
                     ui.end_row();
 
                     ui.label(
-                        RichText::new("Grade")
+                        RichText::new(t(lang, "Klassenstufe", "Grade"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut detail.grade)
                             .hint_text("9, 9/10 or 5-7")
-                            .desired_width(90.0),
+                            .desired_width(140.0),
                     );
                     ui.end_row();
 
                     ui.label(
-                        RichText::new("Material type")
+                        RichText::new(t(lang, "Materialart", "Material type"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut detail.material_type)
-                            .hint_text("book, worksheet, guide…")
+                            .hint_text(t(
+                                lang,
+                                "book, worksheet, guide…",
+                                "book, worksheet, guide…",
+                            ))
                             .desired_width(f32::INFINITY),
                     );
                     ui.end_row();
 
                     ui.label(
-                        RichText::new("Language")
+                        RichText::new(t(lang, "Sprache", "Language"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
-                    widgets::language_input(ui, &mut detail.language);
+                    widgets::language_input_localized(ui, &mut detail.language, lang);
                     ui.end_row();
 
                     ui.label(
-                        RichText::new("Extractor")
+                        RichText::new(t(lang, "Extraktor", "Extractor"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
                     if detail.source_format == lore_core::SourceFormat::Pdf {
-                        extractor_selector(ui, &mut detail.extractor);
+                        extractor_selector_localized(ui, &mut detail.extractor, lang);
                     } else {
-                        ui.label("Docling (required for Office/image materials)");
+                        ui.label(
+                            RichText::new(t(
+                                lang,
+                                "Docling (für Office- und Bildmaterial erforderlich)",
+                                "Docling (required for Office/image materials)",
+                            ))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                        );
                     }
                     ui.end_row();
                 });
 
             ui.add_space(theme::SPACE_SM);
             ui.label(
-                RichText::new(format!(
-                    "Vault default: {}. Applies on the next re-extract; saving does not run OCR.",
-                    app.vault_config.extractor,
-                ))
+                RichText::new(match lang {
+                    i18n::UiLanguage::De => format!(
+                        "Tresorvorgabe: {}. Gilt bei der nächsten Neuextraktion; Speichern startet keine OCR.",
+                        app.vault_config.extractor,
+                    ),
+                    i18n::UiLanguage::En => format!(
+                        "Vault default: {}. Applies on the next re-extract; saving does not run OCR.",
+                        app.vault_config.extractor,
+                    ),
+                })
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_SOFT),
             );
             if !detail.tags.is_empty() {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Auto tags")
+                    RichText::new(t(lang, "Automatische Tags", "Auto tags"))
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_MUTED),
                 );
@@ -1135,14 +1386,15 @@ fn metadata_modal(
             }
 
             widgets::modal_actions(ui, |ui| {
-                if widgets::primary_button(ui, "Save").clicked() {
+                if widgets::primary_button(ui, t(lang, "Speichern", "Save")).clicked() {
                     save = true;
                 }
-                if widgets::secondary_button(ui, "Cancel").clicked() {
+                if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                     cancel = true;
                 }
             });
-        });
+        },
+    );
 
     if cancel {
         open = false;
@@ -1196,7 +1448,7 @@ fn metadata_modal(
             });
         match result {
             Ok(()) => {
-                app.set_toast("Metadata saved", false);
+                app.set_toast(t(lang, "Metadaten gespeichert", "Metadata saved"), false);
                 return true;
             }
             Err(error) => app.set_toast(error.to_string(), true),
@@ -1212,6 +1464,7 @@ fn figure_modal(
     book: &Book,
     detail: &mut crate::app::Detail,
 ) {
+    let lang = app.ui_language;
     let Some(figure_id) = detail.open_figure.clone() else {
         return;
     };
@@ -1237,83 +1490,110 @@ fn figure_modal(
     let mut restore_revision: Option<usize> = None;
 
     let screen = ctx.content_rect();
-    let response = egui::Window::new(&figure.figure_id)
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(720.0)
-        .max_width((screen.width() * 0.9).max(360.0))
-        .max_height((screen.height() * 0.9).max(320.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_max_width((screen.width() * 0.85).max(340.0));
+    let preview_width = (screen.width() * 0.78).clamp(520.0, 860.0);
+    let modal_title = match lang {
+        i18n::UiLanguage::De => format!("Abbildung · Seite {}", figure.page),
+        i18n::UiLanguage::En => format!("Figure · page {}", figure.page),
+    };
+    widgets::dialog(
+        ctx,
+        ("figure-preview", &figure.figure_id),
+        &modal_title,
+        preview_width,
+        true,
+        &mut open,
+        |ui| {
+            widgets::media_frame(ui, |ui| {
+                if let Some(texture) = texture {
+                    let size = texture.size_vec2();
+                    let max_height = (screen.height() * 0.52).max(200.0);
+                    let scale = (ui.available_width() / size.x)
+                        .min(max_height / size.y)
+                        .clamp(0.05, 1.0);
+                    ui.add(
+                        egui::Image::new(egui::load::SizedTexture::new(texture.id(), size * scale))
+                            .corner_radius(4),
+                    );
+                } else if !path.is_file() {
+                    widgets::empty_state(
+                        ui,
+                        t(lang, "Bilddatei fehlt", "Crop not on disk"),
+                        t(
+                            lang,
+                            "Diese Abbildung wurde verzeichnet, aber die Datei fehlt. Extrahiere das Material neu, um Ausschnitte wiederherzustellen.",
+                            "The extraction recorded this figure, but its image file is missing. Re-extract the material to rebuild the crops.",
+                        ),
+                    );
+                } else if app.images.failed(&path, 1400) {
+                    widgets::empty_state(
+                        ui,
+                        t(lang, "Vorschau nicht verfügbar", "Preview unavailable"),
+                        t(
+                            lang,
+                            "Die Bilddatei ist vorhanden, konnte aber nicht dekodiert werden.",
+                            "The crop exists but could not be decoded. The file may be corrupt; re-extract the material to rebuild it.",
+                        ),
+                    );
+                } else {
+                    widgets::empty_state(
+                        ui,
+                        t(lang, "Vorschau lädt…", "Loading preview…"),
+                        t(
+                            lang,
+                            "Der Bildausschnitt wird dekodiert.",
+                            "The crop is being decoded.",
+                        ),
+                    );
+                }
+            });
+
+            ui.add_space(theme::SPACE_SM);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Figure · page {}", figure.page))
-                        .size(theme::FONT_H2)
-                        .strong(),
-                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {} · {}×{} px",
+                            t(lang, "Seite", "page"),
+                            figure.page,
+                            figure.width,
+                            figure.height
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.add(egui::Label::new(
+                        RichText::new(&figure.path)
+                            .monospace()
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    ));
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, "✕")
-                        .on_hover_text("Close (Esc)")
-                        .clicked()
+                    if path.is_file()
+                        && widgets::ghost_button(ui, t(lang, "Bild öffnen", "Open image")).clicked()
                     {
-                        open = false;
+                        crate::app::reveal(&path);
                     }
                 });
             });
-            ui.separator();
-            if let Some(texture) = texture {
-                let size = texture.size_vec2();
-                let max_height = (screen.height() * 0.5).max(180.0);
-                let scale = (ui.available_width() / size.x)
-                    .min(max_height / size.y)
-                    .clamp(0.05, 1.0);
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                    texture.id(),
-                    size * scale,
-                )));
-            } else if !path.is_file() {
-                widgets::empty_state(
-                    ui,
-                    "Crop not on disk",
-                    "The extraction recorded this figure, but its image file is missing. Re-extract the material to rebuild the crops.",
-                );
-            } else if app.images.failed(&path, 1400) {
-                widgets::empty_state(
-                    ui,
-                    "Preview unavailable",
-                    "The crop exists but could not be decoded. The file may be corrupt; re-extract the material to rebuild it.",
-                );
-            } else {
-                widgets::empty_state(ui, "Loading preview…", "The crop is being decoded.");
-            }
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!(
-                    "page {} · {}×{} px",
-                    figure.page, figure.width, figure.height
-                ))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_MUTED),
-            );
-            ui.add(egui::Label::new(
-                RichText::new(&figure.path)
-                    .monospace()
-                    .size(theme::FONT_MICRO)
-                    .color(theme::TEXT_SOFT),
-            ));
-
-            ui.add_space(6.0);
+            ui.add_space(theme::SPACE_SM);
             match &figure.caption {
                 Some(caption) => {
                     if figure.ai_generated {
                         ui.label(
                             RichText::new(if figure.reviewed {
-                                "AI description · reviewed"
+                                t(
+                                    lang,
+                                    "KI-Beschreibung · geprüft",
+                                    "AI description · reviewed",
+                                )
                             } else {
-                                "AI description · needs review"
+                                t(
+                                    lang,
+                                    "KI-Beschreibung · Prüfung offen",
+                                    "AI description · needs review",
+                                )
                             })
                             .size(theme::FONT_MICRO)
                             .color(if figure.reviewed {
@@ -1322,6 +1602,7 @@ fn figure_modal(
                                 theme::TEXT_SOFT
                             }),
                         );
+                        ui.add_space(theme::SPACE_XS);
                     }
 
                     if detail.figure_editing {
@@ -1330,12 +1611,13 @@ fn figure_modal(
                                 .desired_rows(4)
                                 .desired_width(f32::INFINITY),
                         );
-                        ui.add_space(theme::SPACE_XS);
-                        ui.horizontal(|ui| {
-                            if widgets::primary_button(ui, "Save").clicked() {
+                        widgets::modal_actions(ui, |ui| {
+                            if widgets::primary_button(ui, t(lang, "Speichern", "Save")).clicked() {
                                 save = true;
                             }
-                            if widgets::secondary_button(ui, "Cancel").clicked() {
+                            if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel"))
+                                .clicked()
+                            {
                                 cancel = true;
                             }
                         });
@@ -1348,32 +1630,22 @@ fn figure_modal(
                         if let Some(draft) = &figure.ai_draft
                             && figure.caption.as_deref() != Some(draft.as_str())
                         {
-                            ui.add_space(4.0);
+                            ui.add_space(theme::SPACE_XS);
                             ui.label(
-                                RichText::new(format!("AI draft: {draft}"))
-                                    .size(theme::FONT_CAPTION)
-                                    .line_height(Some(theme::FONT_CAPTION * 1.4))
-                                    .color(theme::TEXT_SOFT),
+                                RichText::new(format!(
+                                    "{}: {draft}",
+                                    t(lang, "KI-Entwurf", "AI draft")
+                                ))
+                                .size(theme::FONT_CAPTION)
+                                .line_height(Some(theme::FONT_CAPTION * 1.4))
+                                .color(theme::TEXT_SOFT),
                             );
                         }
-                        ui.add_space(theme::SPACE_XS);
-                        ui.horizontal(|ui| {
-                            if !figure.reviewed && widgets::primary_button(ui, "Approve").clicked()
-                            {
-                                approve = true;
-                            }
-                            if widgets::secondary_button(ui, "Edit").clicked() {
-                                start_edit = true;
-                            }
-                            if figure.ai_draft.is_some()
-                                && widgets::ghost_button(ui, "Restore AI draft").clicked()
-                            {
-                                restore = true;
-                            }
-                        });
                         if !figure.revisions.is_empty() {
+                            ui.add_space(theme::SPACE_XS);
                             egui::CollapsingHeader::new(format!(
-                                "History ({})",
+                                "{} ({})",
+                                t(lang, "Verlauf", "History"),
                                 figure.revisions.len()
                             ))
                             .id_salt(("figure-history", &figure.figure_id))
@@ -1384,12 +1656,21 @@ fn figure_modal(
                                             RichText::new(format!(
                                                 "{} · {}",
                                                 revision.at.chars().take(16).collect::<String>(),
-                                                if revision.ai_generated { "AI" } else { "edit" }
+                                                if revision.ai_generated {
+                                                    t(lang, "KI", "AI")
+                                                } else {
+                                                    t(lang, "bearbeitet", "edit")
+                                                }
                                             ))
                                             .size(theme::FONT_MICRO)
                                             .color(theme::TEXT_SOFT),
                                         );
-                                        if widgets::ghost_button(ui, "Restore").clicked() {
+                                        if widgets::ghost_button(
+                                            ui,
+                                            t(lang, "Wiederherstellen", "Restore"),
+                                        )
+                                        .clicked()
+                                        {
                                             restore_revision = Some(index);
                                         }
                                     });
@@ -1402,28 +1683,44 @@ fn figure_modal(
                                 }
                             });
                         }
+                        widgets::modal_actions(ui, |ui| {
+                            if !figure.reviewed
+                                && widgets::primary_button(ui, t(lang, "Freigeben", "Approve"))
+                                    .clicked()
+                            {
+                                approve = true;
+                            }
+                            if widgets::secondary_button(ui, t(lang, "Bearbeiten", "Edit"))
+                                .clicked()
+                            {
+                                start_edit = true;
+                            }
+                            if figure.ai_draft.is_some()
+                                && widgets::ghost_button(
+                                    ui,
+                                    t(lang, "KI-Entwurf wiederherstellen", "Restore AI draft"),
+                                )
+                                .clicked()
+                            {
+                                restore = true;
+                            }
+                        });
                     }
                 }
                 None => {
                     ui.label(
-                        RichText::new(
+                        RichText::new(t(
+                            lang,
+                            "Noch keine Beschreibung – nutze „Abbildungen beschreiben“ im Tab Abbildungen.",
                             "No description yet — use Describe figures in the Figures tab.",
-                        )
+                        ))
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_SOFT),
                     );
                 }
             }
-        });
-
-    if let Some(response) = response
-        && ctx.input(|input| input.pointer.any_click())
-        && ctx
-            .pointer_interact_pos()
-            .is_some_and(|pos| !response.response.rect.contains(pos))
-    {
-        open = false;
-    }
+        },
+    );
 
     if cancel {
         detail.figure_editing = false;
@@ -1438,7 +1735,14 @@ fn figure_modal(
     if save {
         let text = detail.figure_draft.trim().to_string();
         if text.is_empty() {
-            app.set_toast("Description cannot be empty", true);
+            app.set_toast(
+                t(
+                    lang,
+                    "Beschreibung darf nicht leer sein",
+                    "Description cannot be empty",
+                ),
+                true,
+            );
         } else {
             detail.figure_editing = false;
             app.start_figure_save_write(book.clone(), figure.figure_id.clone(), text);

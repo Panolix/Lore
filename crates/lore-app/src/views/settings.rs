@@ -1,11 +1,13 @@
 use egui::{Align, Color32, Layout, RichText, ScrollArea, Vec2};
 
 use crate::app::{LoreApp, SettingsSection};
+use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn settings_view(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let mut dirty = false;
         let mut change_vault = false;
         let mut switch_vault_to: Option<std::path::PathBuf> = None;
@@ -15,6 +17,7 @@ impl LoreApp {
         let mut import_bundle = false;
         let mut backup_vault = false;
         let mut reprobe = false;
+        let mut build_vectors = false;
         let mut rebuild = false;
         let mut rescan = false;
         let mut import_curriculum = false;
@@ -34,8 +37,8 @@ impl LoreApp {
                 widgets::content(ui, |ui| {
                     widgets::page_header(
                         ui,
-                        "Settings",
-                        Some("Stored in lore.toml"),
+                        t(lang, "Einstellungen", "Settings"),
+                        Some(t(lang, "Gespeichert in lore.toml", "Stored in lore.toml")),
                         |_ui| {},
                     );
                     ui.add_space(theme::SPACE_MD);
@@ -44,10 +47,10 @@ impl LoreApp {
                         for candidate in SettingsSection::ALL {
                             if widgets::tab(
                                 ui,
-                                candidate.label(),
+                                candidate.label_in(lang),
                                 self.settings_section == candidate,
                             )
-                            .on_hover_text(candidate.hint())
+                            .on_hover_text(candidate.hint_in(lang))
                             .clicked()
                             {
                                 self.settings_section = candidate;
@@ -69,7 +72,10 @@ impl LoreApp {
                                         SettingsSection::Vault => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Vault location");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Tresor-Speicherort", "Vault location"),
+                                                );
                                                 ui.add(egui::Label::new(
                                                     RichText::new(
                                                         self.vault.root().display().to_string(),
@@ -80,23 +86,38 @@ impl LoreApp {
                                                 ));
                                                 ui.add_space(6.0);
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Markdown, JSON and images are the master copy. \
-                                                         .lore/ holds the SQLite cache and the search index; \
-                                                         deleting it costs time, never data.",
-                                                    )
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Markdown, JSON und Bilder bilden den Originalbestand. .lore/ enthält nur SQLite-Cache und Suchindex; ein Löschen kostet Zeit, aber keine Daten.",
+                                                        "Markdown, JSON and images are the master copy. .lore/ holds the SQLite cache and the search index; deleting it costs time, never data.",
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
                                                 ui.add_space(theme::SPACE_MD);
                                                 ui.horizontal(|ui| {
-                                                    if widgets::primary_button(ui, "Change vault…").clicked() {
+                                                    if widgets::primary_button(
+                                                        ui,
+                                                        t(lang, "Tresor wechseln…", "Change vault…"),
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         change_vault = true;
                                                     }
-                                                    if widgets::secondary_button(ui, "Open folder").clicked() {
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        t(lang, "Ordner öffnen", "Open folder"),
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         reveal_vault = true;
                                                     }
-                                                    if widgets::ghost_button(ui, "Open cache").clicked() {
+                                                    if widgets::ghost_button(
+                                                        ui,
+                                                        t(lang, "Cache öffnen", "Open cache"),
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         reveal_cache = true;
                                                     }
                                                 });
@@ -105,20 +126,35 @@ impl LoreApp {
                                             ui.add_space(10.0);
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Portable bundles");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Portables Export-Paket", "Portable bundles"),
+                                                );
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Exportiere ein Fach, eine Klassenstufe oder ein einzelnes Material in einen portablen Ordner – oder importiere ein Lore-Paket.",
                                                         "Export a subject, grade, or book into a portable folder, or import an existing Lore bundle into this vault.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
                                                 ui.add_space(theme::SPACE_MD);
                                                 ui.horizontal(|ui| {
-                                                    if widgets::secondary_button(ui, "Export bundle…").clicked() {
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        t(lang, "Paket exportieren…", "Export bundle…"),
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         export_bundle = true;
                                                     }
-                                                    if widgets::secondary_button(ui, "Import bundle…").clicked() {
+                                                    if widgets::secondary_button(
+                                                        ui,
+                                                        t(lang, "Paket importieren…", "Import bundle…"),
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         import_bundle = true;
                                                     }
                                                 });
@@ -127,11 +163,16 @@ impl LoreApp {
                                             ui.add_space(10.0);
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Vault backup");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Tresor-Sicherung", "Vault backup"),
+                                                );
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Kopiert Bücher, Katalog, Lehrpläne, Auswertungen und Konfiguration samt SHA-256-Manifest in einen neuen Ordner. Der Cache (.lore) wird ausgelassen.",
                                                         "Copy books, catalog, curricula, evaluation sets and configuration to a new folder, with a SHA-256 manifest. The disposable .lore cache is left out.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
@@ -139,7 +180,7 @@ impl LoreApp {
                                                 ui.horizontal(|ui| {
                                                     if widgets::secondary_button(
                                                         ui,
-                                                        "Back up vault…",
+                                                        t(lang, "Tresor sichern…", "Back up vault…"),
                                                     )
                                                     .clicked()
                                                     {
@@ -167,7 +208,10 @@ impl LoreApp {
                                                 ui.add_space(10.0);
                                                 widgets::card(ui, |ui| {
                                                     ui.set_width(ui.available_width());
-                                                    widgets::section_label(ui, "Recent vaults");
+                                                    widgets::section_label(
+                                                        ui,
+                                                        t(lang, "Zuletzt genutzte Tresore", "Recent vaults"),
+                                                    );
                                                     for recent in others {
                                                         ui.horizontal(|ui| {
                                                             let name = recent
@@ -190,8 +234,11 @@ impl LoreApp {
                                                             ui.with_layout(
                                                                 Layout::right_to_left(Align::Center),
                                                                 |ui| {
-                                                                    if widgets::ghost_button(ui, "Open")
-                                                                        .clicked()
+                                                                    if widgets::ghost_button(
+                                                                        ui,
+                                                                        t(lang, "Öffnen", "Open"),
+                                                                    )
+                                                                    .clicked()
                                                                     {
                                                                         switch_vault_to =
                                                                             Some(recent.clone());
@@ -208,24 +255,24 @@ impl LoreApp {
                                         SettingsSection::Extraction => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "PDF extraction");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "PDF-Extraktion", "PDF extraction"),
+                                                );
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Gilt für neu hinzugefügte Materialien. Bestehende Materialien behalten ihre aktuelle Ausgabe.",
                                                         "Applies to the next material you add. Existing materials keep their current output.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
                                                 ui.add_space(16.0);
 
-                                                let extractor_label = |value: &str| match value {
-                                                    "docling" => "Docling (layout)",
-                                                    "pymupdf" => "PyMuPDF + Tesseract",
-                                                    _ => "Auto",
-                                                };
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Extractor")
+                                                        RichText::new(t(lang, "Extraktor", "Extractor"))
                                                             .size(theme::FONT_BODY),
                                                     );
                                                     ui.with_layout(
@@ -234,7 +281,8 @@ impl LoreApp {
                                                             egui::ComboBox::from_id_salt(
                                                                 "vault-extractor",
                                                             )
-                                                            .selected_text(extractor_label(
+                                                            .selected_text(i18n::vault_extractor_label(
+                                                                lang,
                                                                 &self.vault_config.extractor,
                                                             ))
                                                             .show_ui(ui, |ui| {
@@ -247,7 +295,7 @@ impl LoreApp {
                                                                                 .vault_config
                                                                                 .extractor,
                                                                             value.to_string(),
-                                                                            extractor_label(value),
+                                                                            i18n::vault_extractor_label(lang, value),
                                                                         )
                                                                         .changed()
                                                                     {
@@ -259,24 +307,19 @@ impl LoreApp {
                                                     );
                                                 });
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Auto uses Docling when it is installed. Docling keeps table rows; \
-                                                         PyMuPDF + Tesseract is faster and better for dictionaries.",
-                                                    )
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Automatisch nutzt Docling, sofern installiert. Docling erhält Tabellenzeilen; PyMuPDF + Tesseract ist schneller und bei Wörterbüchern oft besser.",
+                                                        "Auto uses Docling when it is installed. Docling keeps table rows; PyMuPDF + Tesseract is faster and better for dictionaries.",
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
 
                                                 ui.add_space(14.0);
-                                                let ocr_label = |value: &str| match value {
-                                                    "rapidocr" => "RapidOCR (ONNX)",
-                                                    "rapidocr-torch" => "RapidOCR (CUDA Torch)",
-                                                    "tesseract" => "Tesseract",
-                                                    _ => "Auto (Docling default)",
-                                                };
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Docling OCR")
+                                                        RichText::new("Docling-OCR")
                                                             .size(theme::FONT_BODY),
                                                     );
                                                     ui.with_layout(
@@ -285,7 +328,8 @@ impl LoreApp {
                                                             egui::ComboBox::from_id_salt(
                                                                 "vault-docling-ocr",
                                                             )
-                                                            .selected_text(ocr_label(
+                                                            .selected_text(i18n::docling_ocr_label(
+                                                                lang,
                                                                 &self.vault_config.docling_ocr,
                                                             ))
                                                             .show_ui(ui, |ui| {
@@ -298,7 +342,7 @@ impl LoreApp {
                                                                                 .vault_config
                                                                                 .docling_ocr,
                                                                             value.to_string(),
-                                                                            ocr_label(value),
+                                                                            i18n::docling_ocr_label(lang, value),
                                                                         )
                                                                         .changed()
                                                                     {
@@ -310,11 +354,11 @@ impl LoreApp {
                                                     );
                                                 });
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Auto keeps Docling's current choice. CUDA Torch uses the RTX 4090 \
-                                                         when the extraction device resolves to CUDA; validate OCR quality \
-                                                         on your own English/German material before making it the default.",
-                                                    )
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Auto behält Doclings Standardwahl bei. CUDA Torch nutzt die RTX 4090 bei aktivem CUDA; OCR-Qualität am besten vorab an eigenem Material prüfen.",
+                                                        "Auto keeps Docling's current choice. CUDA Torch uses the RTX 4090 when the extraction device resolves to CUDA; validate OCR quality on your own English/German material before making it the default.",
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
@@ -322,8 +366,12 @@ impl LoreApp {
                                                 ui.add_space(14.0);
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Page image DPI")
-                                                            .size(theme::FONT_BODY),
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "Seitenbild-DPI",
+                                                            "Page image DPI",
+                                                        ))
+                                                        .size(theme::FONT_BODY),
                                                     );
                                                     ui.with_layout(
                                                         Layout::right_to_left(Align::Center),
@@ -352,9 +400,11 @@ impl LoreApp {
                                                     dirty = true;
                                                 }
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Higher is sharper for the page inspector, larger on disk.",
-                                                    )
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Nur für Vorschaubilder (Seitenansicht & Vision-Reparatur); OCR läuft separat mit 300 DPI. Höher ist schärfer, benötigt aber mehr Speicherplatz.",
+                                                        "Preview images only (page inspector & vision repair); OCR already runs at 300 DPI. Higher is sharper, larger on disk.",
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
@@ -363,17 +413,23 @@ impl LoreApp {
                                                 if ui
                                                     .checkbox(
                                                         &mut self.vault_config.page_images,
-                                                        RichText::new("Render page images")
-                                                            .size(theme::FONT_BODY),
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "Seitenbilder erzeugen",
+                                                            "Render page images",
+                                                        ))
+                                                        .size(theme::FONT_BODY),
                                                     )
                                                     .changed()
                                                 {
                                                     dirty = true;
                                                 }
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Erforderlich für Vorschaubilder, Seitenansicht und Vision-Reparatur.",
                                                         "Needed for thumbnails and the page inspector.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
@@ -382,17 +438,23 @@ impl LoreApp {
                                                 if ui
                                                     .checkbox(
                                                         &mut self.vault_config.figures,
-                                                        RichText::new("Crop embedded figures")
-                                                            .size(theme::FONT_BODY),
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "Eingebettete Abbildungen zuschneiden",
+                                                            "Crop embedded figures",
+                                                        ))
+                                                        .size(theme::FONT_BODY),
                                                     )
                                                     .changed()
                                                 {
                                                     dirty = true;
                                                 }
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Nur Rasterbilder; Vektorgrafiken werden derzeit übersprungen.",
                                                         "Raster images only. Vector diagrams are skipped for now.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
@@ -400,7 +462,12 @@ impl LoreApp {
                                                 ui.add_space(14.0);
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "Default language: {}",
+                                                        "{}: {}",
+                                                        t(
+                                                            lang,
+                                                            "Standardsprache für Materialien",
+                                                            "Default language",
+                                                        ),
                                                         self.vault_config.language
                                                     ))
                                                     .size(theme::FONT_CAPTION)
@@ -409,58 +476,109 @@ impl LoreApp {
                                             });
                                         }
 
-
                                         SettingsSection::Index => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Search index");
-                                                kv(ui, "Materials", &stats.total.to_string());
-                                                kv(ui, "Passages", &stats.chunks.to_string());
-                                                kv(ui, "Figures", &stats.figures.to_string());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Suchindex", "Search index"),
+                                                );
+                                                kv(ui, t(lang, "Materialien", "Materials"), &stats.total.to_string());
+                                                kv(ui, t(lang, "Passagen", "Passages"), &stats.chunks.to_string());
+                                                kv(ui, t(lang, "Abbildungen", "Figures"), &stats.figures.to_string());
                                                 kv(
                                                     ui,
-                                                    "Search vectors",
-                                                    &stats.embeddings.to_string(),
+                                                    t(lang, "Suchvektoren", "Search vectors"),
+                                                    &format!(
+                                                        "{} / {} {}",
+                                                        self.search_embedding_count,
+                                                        stats.chunks,
+                                                        t(lang, "Passagen", "passages")
+                                                    ),
                                                 );
                                                 kv(
                                                     ui,
-                                                    "Keyword index",
+                                                    t(lang, "Stichwortindex", "Keyword index"),
                                                     if self.store.fts_enabled() {
-                                                        "available"
+                                                        t(lang, "verfügbar", "available")
                                                     } else {
-                                                        "unavailable"
+                                                        t(lang, "nicht verfügbar", "unavailable")
                                                     },
                                                 );
-                                                kv(ui, "Ranking", "Keyword and title weighted");
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Gewichtung", "Ranking"),
+                                                    t(
+                                                        lang,
+                                                        "Stichworte und Titel gewichtet",
+                                                        "Keyword and title weighted",
+                                                    ),
+                                                );
                                                 ui.add_space(14.0);
                                                 let vault_busy = self.vault_write_busy();
+                                                let need_vectors = stats.chunks > 0
+                                                    && self.search_embedding_count == 0;
                                                 ui.add_enabled_ui(!vault_busy, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        if widgets::primary_button(
-                                                            ui,
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.add_enabled_ui(
+                                                            !self.books.is_empty(),
+                                                            |ui| {
+                                                                let btn = t(
+                                                                    lang,
+                                                                    "Suchvektoren erstellen",
+                                                                    "Build search vectors",
+                                                                );
+                                                                let clicked = if need_vectors {
+                                                                    widgets::primary_button(ui, btn)
+                                                                        .clicked()
+                                                                } else {
+                                                                    widgets::secondary_button(ui, btn)
+                                                                        .clicked()
+                                                                };
+                                                                if clicked {
+                                                                    build_vectors = true;
+                                                                }
+                                                            },
+                                                        );
+                                                        let rebuild_lbl = t(
+                                                            lang,
+                                                            "Stichwortindex neu aufbauen",
                                                             "Rebuild keyword index",
-                                                        )
-                                                        .clicked()
-                                                        {
+                                                        );
+                                                        let rebuild_clicked = if need_vectors {
+                                                            widgets::secondary_button(ui, rebuild_lbl)
+                                                                .clicked()
+                                                        } else {
+                                                            widgets::primary_button(ui, rebuild_lbl)
+                                                                .clicked()
+                                                        };
+                                                        if rebuild_clicked {
                                                             rebuild = true;
                                                         }
                                                         if widgets::secondary_button(
                                                             ui,
-                                                            "Rescan vault",
+                                                            t(
+                                                                lang,
+                                                                "Tresor neu einlesen",
+                                                                "Rescan vault",
+                                                            ),
                                                         )
                                                         .clicked()
                                                         {
                                                             rescan = true;
                                                         }
-                                                        ui.label(
-                                                            RichText::new(
-                                                                "Derived from the extracted passages",
-                                                            )
-                                                            .size(theme::FONT_CAPTION)
-                                                            .color(theme::TEXT_SOFT),
-                                                        );
                                                     });
                                                 });
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Suchvektoren aktivieren die semantische und hybride Suche (benötigt das gewählte Embedding-Modell unter Modelle). Der Stichwortindex baut SQLite-FTS aus vorhandenen Passagen neu auf.",
+                                                        "Search vectors power semantic/hybrid ranking (requires the selected embedding model in Models). Keyword index rebuilds SQLite FTS from extracted passages.",
+                                                    ))
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
                                                 if vault_busy {
                                                     ui.label(
                                                         RichText::new(&self.vault_work.message)
@@ -473,11 +591,16 @@ impl LoreApp {
                                             ui.add_space(10.0);
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Curriculum");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Lehrplan", "Curriculum"),
+                                                );
                                                 ui.label(
-                                                    RichText::new(
-                                                        "Import the Saxon curriculum for a subject and grade once. Tag suggestions match headings against it; you approve each tag.",
-                                                    )
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Importiere einen Lehrplan einmalig als YAML oder JSON (z. B. den sächsischen Lehrplan je Fach und Klassenstufe). Vorschläge gleichen Überschriften damit ab; jedes Tag wird manuell bestätigt.",
+                                                        "Import a curriculum YAML or JSON for a subject and grade once (e.g. Saxon curriculum). Tag suggestions match headings against it; you approve each tag.",
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
@@ -486,9 +609,13 @@ impl LoreApp {
                                                     .unwrap_or_default();
                                                 if files.is_empty() {
                                                     ui.label(
-                                                        RichText::new("No curricula stored yet")
-                                                            .size(theme::FONT_CAPTION)
-                                                            .color(theme::TEXT_SOFT),
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "Noch keine Lehrpläne gespeichert",
+                                                            "No curricula stored yet",
+                                                        ))
+                                                        .size(theme::FONT_CAPTION)
+                                                        .color(theme::TEXT_SOFT),
                                                     );
                                                 }
                                                 for path in files.iter().take(8) {
@@ -497,10 +624,10 @@ impl LoreApp {
                                                     {
                                                         ui.label(
                                                             RichText::new(format!(
-                                                                "{} · {} · grade {}",
+                                                                "{} · {} · {}",
                                                                 curriculum.id,
                                                                 curriculum.subject,
-                                                                curriculum.grade
+                                                                i18n::grade_label(lang, curriculum.grade)
                                                             ))
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT),
@@ -510,7 +637,11 @@ impl LoreApp {
                                                 ui.add_space(8.0);
                                                 if widgets::secondary_button(
                                                     ui,
-                                                    "Import curriculum…",
+                                                    t(
+                                                        lang,
+                                                        "Lehrplan importieren (YAML/JSON)…",
+                                                        "Import curriculum…",
+                                                    ),
                                                 )
                                                 .clicked()
                                                 {
@@ -522,11 +653,49 @@ impl LoreApp {
                                         SettingsSection::Interface => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Interface scale");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Sprache / Language", "Language / Sprache"),
+                                                );
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Sprache der Programmoberfläche. Wird sofort übernommen.",
+                                                        "Interface language for the desktop app. Applies immediately.",
+                                                    ))
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(12.0);
+                                                ui.horizontal(|ui| {
+                                                    for candidate in lore_core::UiLanguage::ALL {
+                                                        if widgets::chip(
+                                                            ui,
+                                                            self.ui_language == candidate,
+                                                            candidate.label(),
+                                                        )
+                                                        .clicked()
+                                                            && self.ui_language != candidate
+                                                        {
+                                                            self.set_ui_language(candidate);
+                                                        }
+                                                    }
+                                                });
+                                            });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Darstellungsgröße", "Interface scale"),
+                                                );
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Skaliert die gesamte Oberfläche einschließlich Tabellen und Grafiken. Praktisch auf hochauflösenden Monitoren.",
                                                         "Scales the whole app, including tables and custom painting. Useful on high-DPI displays.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_SMALL)
                                                     .color(theme::TEXT_MUTED),
                                                 );
@@ -534,7 +703,7 @@ impl LoreApp {
 
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Scale")
+                                                        RichText::new(t(lang, "Skalierung", "Scale"))
                                                             .size(theme::FONT_BODY),
                                                     );
                                                     ui.with_layout(
@@ -567,26 +736,30 @@ impl LoreApp {
                                                 }
 
                                                 ui.add_space(14.0);
-                                                kv(ui, "Typeface", "Inter (bundled)");
-                                                kv(ui, "Code", "Bundled monospace");
-                                                kv(ui, "Palette", "Lore dark");
+                                                kv(ui, t(lang, "Schriftart", "Typeface"), t(lang, "Inter (integriert)", "Inter (bundled)"));
+                                                kv(ui, "Code", t(lang, "Integrierte Festbreitenschrift", "Bundled monospace"));
+                                                kv(ui, t(lang, "Farbschema", "Palette"), t(lang, "Lore Dunkel", "Lore dark"));
                                             });
 
                                             ui.add_space(10.0);
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Keyboard");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Tastenkürzel", "Keyboard"),
+                                                );
                                                 for (keys, action) in [
-                                                    (format!("{}K", crate::app::mod_key()), "Search"),
-                                                    (format!("{}O", crate::app::mod_key()), "Add a material"),
-                                                    (format!("{}1", crate::app::mod_key()), "Library"),
-                                                    (format!("{}2", crate::app::mod_key()), "Jobs"),
-                                                    (format!("{}3", crate::app::mod_key()), "Settings"),
-                                                    (format!("{}4", crate::app::mod_key()), "Models"),
-                                                    (format!("{}5", crate::app::mod_key()), "Catalog"),
-                                                    (format!("{}6", crate::app::mod_key()), "Review"),
-                                                    ("↑ / ↓".to_string(), "Previous or next material"),
-                                                    ("Esc".to_string(), "Close panel or dialog"),
+                                                    (format!("{}K", crate::app::mod_key()), t(lang, "Suche", "Search")),
+                                                    (format!("{}O", crate::app::mod_key()), t(lang, "Material hinzufügen", "Add a material")),
+                                                    (format!("{}1", crate::app::mod_key()), t(lang, "Bibliothek", "Library")),
+                                                    (format!("{}2", crate::app::mod_key()), t(lang, "Aufträge", "Jobs")),
+                                                    (format!("{}3", crate::app::mod_key()), t(lang, "Einstellungen", "Settings")),
+                                                    (format!("{}4", crate::app::mod_key()), t(lang, "Modelle", "Models")),
+                                                    (format!("{}5", crate::app::mod_key()), t(lang, "Katalog", "Catalog")),
+                                                    (format!("{}6", crate::app::mod_key()), t(lang, "Prüfung", "Review")),
+                                                    ("↑ / ↓".to_string(), t(lang, "Vorheriges oder nächstes Material", "Previous or next material")),
+                                                    ("← / →".to_string(), t(lang, "Vorherige oder nächste Seite", "Previous or next page")),
+                                                    ("Esc".to_string(), t(lang, "Ansicht oder Dialog schließen", "Close panel or dialog")),
                                                 ] {
                                                     ui.horizontal(|ui| {
                                                         ui.label(
@@ -698,7 +871,10 @@ impl LoreApp {
 
         if dirty {
             match self.vault_config.save(&self.vault.config_path()) {
-                Ok(()) => self.set_toast("Settings saved", false),
+                Ok(()) => self.set_toast(
+                    t(lang, "Einstellungen gespeichert", "Settings saved"),
+                    false,
+                ),
                 Err(error) => self.set_toast(error.to_string(), true),
             }
         }
@@ -708,6 +884,9 @@ impl LoreApp {
             self.sidecar_probe = crate::app::probe_summary(&self.sidecar);
         }
 
+        if build_vectors {
+            self.build_search_index();
+        }
         if rebuild {
             self.rebuild_index();
         }
@@ -717,26 +896,49 @@ impl LoreApp {
 
         if import_curriculum
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Choose a curriculum YAML or JSON")
-                .add_filter("Curriculum", &["yaml", "yml", "json"])
+                .set_title(t(
+                    lang,
+                    "Lehrplan als YAML oder JSON wählen",
+                    "Choose a curriculum YAML or JSON",
+                ))
+                .add_filter(t(lang, "Lehrplan", "Curriculum"), &["yaml", "yml", "json"])
                 .pick_file()
         {
             match lore_core::load_curriculum(&path) {
                 Ok(curriculum) => {
-                    let target = lore_core::curriculum_dir(&self.vault)
-                        .join(format!("{}.yaml", curriculum.id));
-                    match lore_core::save_curriculum(&target, &curriculum) {
-                        Ok(()) => {
-                            self.reload();
-                            self.set_toast(
-                                format!(
-                                    "Imported {} · {} · grade {}",
-                                    curriculum.id, curriculum.subject, curriculum.grade
-                                ),
-                                false,
-                            );
+                    let unsafe_id = curriculum.id.contains('/')
+                        || curriculum.id.contains('\\')
+                        || curriculum.id.contains("..");
+                    if unsafe_id {
+                        self.set_toast(
+                            t(
+                                lang,
+                                "Ungültige Lehrplan-ID (keine Pfadtrennzeichen erlaubt)",
+                                "Invalid curriculum ID (cannot contain path separators)",
+                            ),
+                            true,
+                        );
+                    } else if let Err(error) = lore_core::taxonomy::validate(&curriculum) {
+                        self.set_toast(error.to_string(), true);
+                    } else {
+                        let target = lore_core::curriculum_dir(&self.vault)
+                            .join(format!("{}.yaml", curriculum.id));
+                        match lore_core::save_curriculum(&target, &curriculum) {
+                            Ok(()) => {
+                                self.reload();
+                                self.set_toast(
+                                    format!(
+                                        "{} {} · {} · {}",
+                                        t(lang, "Importiert:", "Imported"),
+                                        curriculum.id,
+                                        curriculum.subject,
+                                        i18n::grade_label(lang, curriculum.grade)
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(error) => self.set_toast(error.to_string(), true),
                         }
-                        Err(error) => self.set_toast(error.to_string(), true),
                     }
                 }
                 Err(error) => self.set_toast(error.to_string(), true),
@@ -747,7 +949,7 @@ impl LoreApp {
             self.switch_vault(root);
         } else if change_vault
             && let Some(root) = rfd::FileDialog::new()
-                .set_title("Choose a vault folder")
+                .set_title(t(lang, "Tresor-Ordner wählen", "Choose a vault folder"))
                 .pick_folder()
         {
             self.switch_vault(root);
@@ -760,7 +962,11 @@ impl LoreApp {
         }
         if backup_vault
             && let Some(parent) = rfd::FileDialog::new()
-                .set_title("Choose a folder for the vault backup")
+                .set_title(t(
+                    lang,
+                    "Zielordner für die Tresor-Sicherung wählen",
+                    "Choose a folder for the vault backup",
+                ))
                 .pick_folder()
         {
             self.start_vault_backup(parent);

@@ -4,6 +4,7 @@ use egui::{Align, Layout, RichText, ScrollArea, Vec2};
 use lore_core::Book;
 
 use crate::app::{LoreApp, SortBy};
+use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
 
@@ -28,33 +29,44 @@ impl LoreApp {
     }
 
     fn library_home(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
         let mut add = false;
         let mut export = false;
 
         let stats = self.stats.clone();
-        let category = library_category_label(self.library_subject.as_deref(), self.library_grade);
+        let category =
+            library_category_label(lang, self.library_subject.as_deref(), self.library_grade);
         let subtitle = match category {
             Some(category) => format!(
                 "{category} · {} · {}",
-                crate::app::plural(stats.total, "material"),
-                crate::app::plural(stats.chunks, "passage"),
+                i18n::count_materials(lang, stats.total),
+                i18n::count_passages(lang, stats.chunks),
             ),
             None => format!(
                 "{} · {} · {}",
-                crate::app::plural(stats.total, "material"),
-                crate::app::plural(stats.chunks, "passage"),
-                crate::app::plural(stats.figures, "figure"),
+                i18n::count_materials(lang, stats.total),
+                i18n::count_passages(lang, stats.chunks),
+                i18n::count_figures(lang, stats.figures),
             ),
         };
 
-        widgets::page_header(ui, "Library", Some(&subtitle), |ui| {
-            if widgets::primary_button(ui, "Add material").clicked() {
-                add = true;
-            }
-            if widgets::secondary_button(ui, "Export for AI").clicked() {
-                export = true;
-            }
-        });
+        widgets::page_header(
+            ui,
+            t(lang, "Bibliothek", "Library"),
+            Some(&subtitle),
+            |ui| {
+                if widgets::primary_button(ui, t(lang, "Material hinzufügen", "Add material"))
+                    .clicked()
+                {
+                    add = true;
+                }
+                if widgets::secondary_button(ui, t(lang, "Für KI exportieren", "Export for AI"))
+                    .clicked()
+                {
+                    export = true;
+                }
+            },
+        );
 
         ui.add_space(theme::SPACE_LG);
 
@@ -97,67 +109,80 @@ impl LoreApp {
     }
 
     fn library_categories(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
         let categories = library_categories(&self.books);
         let total = self.books.len();
 
         ui.label(
-            RichText::new("CATEGORIES")
+            RichText::new(t(lang, "KATEGORIEN", "CATEGORIES"))
                 .size(theme::FONT_MICRO)
-                .color(theme::TEXT_SOFT),
+                .color(theme::TEXT_SOFT)
+                .extra_letter_spacing(theme::TRACKING),
         );
         ui.add_space(6.0);
 
-        if ui
-            .selectable_label(
-                self.library_subject.is_none() && self.library_grade.is_none(),
-                format!("All materials ({total})"),
-            )
-            .clicked()
-        {
-            self.library_subject = None;
-            self.library_grade = None;
-        }
-
-        for category in categories {
-            let selected_subject = self.library_subject.as_deref() == Some(&category.subject);
-            let selected = selected_subject && self.library_grade.is_none();
-            if ui
-                .selectable_label(
-                    selected,
-                    format!("{} ({})", category.subject, category.count),
+        ScrollArea::vertical()
+            .id_salt("library-categories")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if widgets::category_row(
+                    ui,
+                    t(lang, "Alle Materialien", "All materials"),
+                    total,
+                    0.0,
+                    self.library_subject.is_none() && self.library_grade.is_none(),
                 )
                 .clicked()
-            {
-                self.library_subject = Some(category.subject.clone());
-                self.library_grade = None;
-            }
-
-            if selected_subject {
-                for (grade, count) in &category.grades {
-                    let selected_grade = self.library_grade == Some(*grade);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        if ui
-                            .selectable_label(selected_grade, format!("Grade {grade} ({count})"))
-                            .clicked()
-                        {
-                            self.library_grade = Some(*grade);
-                        }
-                    });
+                {
+                    self.library_subject = None;
+                    self.library_grade = None;
                 }
-            }
-        }
+                ui.add_space(2.0);
 
-        if self.library_subject.is_some() || self.library_grade.is_some() {
-            ui.add_space(8.0);
-            if ui.small_button("Clear category").clicked() {
-                self.library_subject = None;
-                self.library_grade = None;
-            }
-        }
+                for category in categories {
+                    let selected_subject =
+                        self.library_subject.as_deref() == Some(&category.subject);
+                    let selected = selected_subject && self.library_grade.is_none();
+                    if widgets::category_row(ui, &category.subject, category.count, 0.0, selected)
+                        .clicked()
+                    {
+                        self.library_subject = Some(category.subject.clone());
+                        self.library_grade = None;
+                    }
+
+                    if selected_subject {
+                        for (grade, count) in &category.grades {
+                            let selected_grade = self.library_grade == Some(*grade);
+                            if widgets::category_row(
+                                ui,
+                                &i18n::grade_label(lang, *grade),
+                                *count,
+                                14.0,
+                                selected_grade,
+                            )
+                            .clicked()
+                            {
+                                self.library_grade = Some(*grade);
+                            }
+                        }
+                    }
+                    ui.add_space(2.0);
+                }
+
+                if self.library_subject.is_some() || self.library_grade.is_some() {
+                    ui.add_space(theme::SPACE_SM);
+                    if widgets::ghost_button(ui, t(lang, "Filter aufheben", "Clear category"))
+                        .clicked()
+                    {
+                        self.library_subject = None;
+                        self.library_grade = None;
+                    }
+                }
+            });
     }
 
     fn library_materials(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
         let mut open = None;
         let needle = self.filter.trim().to_lowercase();
 
@@ -167,10 +192,14 @@ impl LoreApp {
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.add_sized(
-                    [300.0, 28.0],
+                    [300.0, 30.0],
                     egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Search in this category")
-                        .margin(Vec2::new(10.0, 4.0)),
+                        .hint_text(t(
+                            lang,
+                            "In dieser Kategorie suchen",
+                            "Search in this category",
+                        ))
+                        .margin(Vec2::new(10.0, 6.0)),
                 );
 
                 let total = self.books.len();
@@ -189,10 +218,12 @@ impl LoreApp {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::ComboBox::from_id_salt("sort-books")
-                        .selected_text(RichText::new(self.sort_by.label()).size(theme::FONT_SMALL))
+                        .selected_text(
+                            RichText::new(self.sort_by.label_in(lang)).size(theme::FONT_SMALL),
+                        )
                         .show_ui(ui, |ui| {
                             for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                                ui.selectable_value(&mut self.sort_by, sort, sort.label());
+                                ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
                             }
                         });
                     if !needle.is_empty()
@@ -200,9 +231,12 @@ impl LoreApp {
                         || self.library_grade.is_some()
                     {
                         ui.label(
-                            RichText::new(format!("{matching} of {total}"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_SOFT),
+                            RichText::new(match lang {
+                                i18n::UiLanguage::De => format!("{matching} von {total}"),
+                                i18n::UiLanguage::En => format!("{matching} of {total}"),
+                            })
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
                         );
                     }
                 });
@@ -239,9 +273,13 @@ impl LoreApp {
         if visible.is_empty() {
             ui.add_space(theme::SPACE_XL);
             ui.label(
-                RichText::new("No materials match this category/search.")
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(t(
+                    lang,
+                    "Keine Materialien entsprechen dieser Kategorie oder Suche.",
+                    "No materials match this category/search.",
+                ))
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
             );
             return;
         }
@@ -276,7 +314,7 @@ impl LoreApp {
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(column_width);
-                                        widgets::book_card(ui, book, false)
+                                        widgets::book_card_localized(ui, book, false, lang)
                                     },
                                 )
                                 .inner;
@@ -295,20 +333,30 @@ impl LoreApp {
     }
 
     fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool) {
+        let lang = self.ui_language;
         ui.add_space(theme::SPACE_XXL);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Nothing in the library yet").size(theme::FONT_TITLE));
+            ui.label(
+                RichText::new(t(
+                    lang,
+                    "Noch nichts in der Bibliothek",
+                    "Nothing in the library yet",
+                ))
+                .size(theme::FONT_TITLE),
+            );
             ui.add_space(theme::SPACE_SM);
             ui.label(
-                RichText::new(
-                    "Drop PDF, Word, PowerPoint or image files here — or a whole folder. \
-                     Everything runs locally on your machine.",
-                )
+                RichText::new(t(
+                    lang,
+                    "Ziehe PDF-, Word-, PowerPoint- oder Bilddateien hierher – oder einen ganzen Ordner. Alles läuft lokal auf deinem Rechner.",
+                    "Drop PDF, Word, PowerPoint or image files here — or a whole folder. Everything runs locally on your machine.",
+                ))
                 .size(theme::FONT_SMALL)
                 .color(theme::TEXT_MUTED),
             );
             ui.add_space(theme::SPACE_LG);
-            if widgets::primary_button(ui, "Add material").clicked() {
+            if widgets::primary_button(ui, t(lang, "Material hinzufügen", "Add material")).clicked()
+            {
                 *add = true;
             }
         });
@@ -322,9 +370,15 @@ struct LibraryCategory {
     grades: Vec<(u8, usize)>,
 }
 
-fn library_category_label(subject: Option<&str>, grade: Option<u8>) -> Option<String> {
+fn library_category_label(
+    lang: i18n::UiLanguage,
+    subject: Option<&str>,
+    grade: Option<u8>,
+) -> Option<String> {
     match (subject, grade) {
-        (Some(subject), Some(grade)) => Some(format!("{subject} · Grade {grade}")),
+        (Some(subject), Some(grade)) => {
+            Some(format!("{subject} · {}", i18n::grade_label(lang, grade)))
+        }
         (Some(subject), None) => Some(subject.to_string()),
         _ => None,
     }

@@ -16,6 +16,7 @@ use lore_extract::{ExtractEvent, IngestRequest, PipelineEvent, Sidecar, ingest};
 use crate::catalog_worker::{
     CatalogEvent, CatalogOperation, CatalogState, CatalogWorker, SynthesisRequest,
 };
+use crate::i18n::{self, t};
 use crate::images::ImageCache;
 use crate::inspection_worker::{
     InspectionWorker, Output as InspectionOutput, Task as InspectionTask,
@@ -37,10 +38,17 @@ pub(crate) enum SortBy {
 
 impl SortBy {
     pub(crate) fn label(self) -> &'static str {
-        match self {
-            SortBy::Recent => "Recently added",
-            SortBy::Title => "Title",
-            SortBy::Subject => "Subject",
+        self.label_in(lore_core::UiLanguage::En)
+    }
+
+    pub(crate) fn label_in(self, lang: lore_core::UiLanguage) -> &'static str {
+        match (lang, self) {
+            (lore_core::UiLanguage::De, SortBy::Recent) => "Zuletzt hinzugefügt",
+            (lore_core::UiLanguage::De, SortBy::Title) => "Titel",
+            (lore_core::UiLanguage::De, SortBy::Subject) => "Fach",
+            (lore_core::UiLanguage::En, SortBy::Recent) => "Recently added",
+            (lore_core::UiLanguage::En, SortBy::Title) => "Title",
+            (lore_core::UiLanguage::En, SortBy::Subject) => "Subject",
         }
     }
 }
@@ -410,23 +418,43 @@ impl SettingsSection {
         SettingsSection::About,
     ];
 
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            SettingsSection::Vault => "Vault",
-            SettingsSection::Extraction => "Extraction",
-            SettingsSection::Index => "Index",
-            SettingsSection::Interface => "Interface",
-            SettingsSection::About => "About",
+    pub(crate) fn label_in(self, lang: lore_core::UiLanguage) -> &'static str {
+        match (lang, self) {
+            (lore_core::UiLanguage::De, SettingsSection::Vault) => "Tresor",
+            (lore_core::UiLanguage::De, SettingsSection::Extraction) => "Extraktion",
+            (lore_core::UiLanguage::De, SettingsSection::Index) => "Suchindex",
+            (lore_core::UiLanguage::De, SettingsSection::Interface) => "Oberfläche",
+            (lore_core::UiLanguage::De, SettingsSection::About) => "Über",
+            (lore_core::UiLanguage::En, SettingsSection::Vault) => "Vault",
+            (lore_core::UiLanguage::En, SettingsSection::Extraction) => "Extraction",
+            (lore_core::UiLanguage::En, SettingsSection::Index) => "Index",
+            (lore_core::UiLanguage::En, SettingsSection::Interface) => "Interface",
+            (lore_core::UiLanguage::En, SettingsSection::About) => "About",
         }
     }
 
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            SettingsSection::Vault => "Location and storage",
-            SettingsSection::Extraction => "What gets pulled from PDFs",
-            SettingsSection::Index => "Search and rebuild",
-            SettingsSection::Interface => "Size and legibility",
-            SettingsSection::About => "Build information",
+    pub(crate) fn hint_in(self, lang: lore_core::UiLanguage) -> &'static str {
+        match (lang, self) {
+            (lore_core::UiLanguage::De, SettingsSection::Vault) => {
+                "Speicherort, Pakete und Sicherung"
+            }
+            (lore_core::UiLanguage::De, SettingsSection::Extraction) => {
+                "Auslesen aus PDFs und Dokumenten"
+            }
+            (lore_core::UiLanguage::De, SettingsSection::Index) => "Suche, Vektoren und Lehrpläne",
+            (lore_core::UiLanguage::De, SettingsSection::Interface) => {
+                "Sprache, Skalierung und Tastenkürzel"
+            }
+            (lore_core::UiLanguage::De, SettingsSection::About) => "System- und Versionsinfos",
+            (lore_core::UiLanguage::En, SettingsSection::Vault) => "Location and storage",
+            (lore_core::UiLanguage::En, SettingsSection::Extraction) => {
+                "What gets pulled from PDFs"
+            }
+            (lore_core::UiLanguage::En, SettingsSection::Index) => "Search and rebuild",
+            (lore_core::UiLanguage::En, SettingsSection::Interface) => {
+                "Language, size and shortcuts"
+            }
+            (lore_core::UiLanguage::En, SettingsSection::About) => "Build information",
         }
     }
 }
@@ -466,6 +494,9 @@ fn server_options(
     options.spec_type = spec.server.spec_type.clone();
     options.spec_draft_n_max = spec.server.spec_draft_n_max;
     options.reasoning = spec.server.reasoning.clone();
+    options.flash_attn = spec.server.flash_attn.clone();
+    options.image_min_tokens = spec.server.image_min_tokens;
+    options.image_max_tokens = spec.server.image_max_tokens;
     options.mmproj = spec.mmproj_path(models_dir);
     options
 }
@@ -477,6 +508,7 @@ pub struct LoreApp {
     pub(crate) machine: MachineProfile,
     pub(crate) ui_scale: f32,
     saved_ui_scale: f32,
+    pub(crate) ui_language: lore_core::UiLanguage,
     pub(crate) show_sidebar: bool,
     pub(crate) tools_open: bool,
     pub(crate) fatal_error: Option<String>,
@@ -491,6 +523,7 @@ pub struct LoreApp {
     pub(crate) selected: Option<i64>,
     pub(crate) detail: Option<Detail>,
     pub(crate) detail_pending: Option<u64>,
+    pub(crate) pending_detail_page: Option<(i64, u32)>,
     pub(crate) detail_error: Option<String>,
     inspection_worker: InspectionWorker,
     pub(crate) screen: Screen,
@@ -647,6 +680,7 @@ impl LoreApp {
             machine,
             ui_scale: config.ui_scale,
             saved_ui_scale: config.ui_scale,
+            ui_language: config.ui_language,
             show_sidebar: true,
             tools_open: false,
             fatal_error,
@@ -660,6 +694,7 @@ impl LoreApp {
             selected: None,
             detail: None,
             detail_pending: None,
+            pending_detail_page: None,
             detail_error: None,
             inspection_worker: InspectionWorker::new(cc.egui_ctx.clone()),
             screen: Screen::Library,
@@ -910,6 +945,28 @@ impl LoreApp {
         }
     }
 
+    pub(crate) fn open_book_at_page(&mut self, book_id: i64, page: Option<u32>) {
+        if !self.books.iter().any(|book| book.id == book_id) {
+            return;
+        }
+        self.screen = Screen::Library;
+        self.pending_detail_page = page.map(|p| (book_id, p));
+        if let Some(detail) = &mut self.detail
+            && detail.book_id == book_id
+        {
+            self.selected = Some(book_id);
+            detail.tab = DetailTab::Text;
+            if let Some(page) = page
+                && detail.pages.iter().any(|(position, _)| *position == page)
+            {
+                detail.page = page;
+                self.pending_detail_page = None;
+            }
+            return;
+        }
+        self.select(book_id);
+    }
+
     pub(crate) fn request_review(&mut self) {
         if self.review_pending.is_some() {
             return;
@@ -957,7 +1014,18 @@ impl LoreApp {
             }
             *pending = None;
             match event.result {
-                Ok(InspectionOutput::Detail(detail)) if self.selected == Some(detail.book_id) => {
+                Ok(InspectionOutput::Detail(mut detail))
+                    if self.selected == Some(detail.book_id) =>
+                {
+                    if let Some((target_id, page)) = self.pending_detail_page
+                        && target_id == detail.book_id
+                    {
+                        self.pending_detail_page = None;
+                        detail.tab = DetailTab::Text;
+                        if detail.pages.iter().any(|(position, _)| *position == page) {
+                            detail.page = page;
+                        }
+                    }
                     self.detail = Some(*detail);
                     #[cfg(debug_assertions)]
                     {
@@ -1757,50 +1825,63 @@ impl LoreApp {
         let mut choose_files = false;
         let mut choose_folder = false;
 
-        egui::Window::new("Add material")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_width(470.0);
+        let lang = self.ui_language;
+        widgets::dialog(
+            ctx,
+            "add-material-modal",
+            t(lang, "Material hinzufügen", "Add material"),
+            theme::DIALOG_FORM,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(
-                        "Choose files or a folder. On the next screen you can set subject, \
-                         grade and each title before anything is processed.",
-                    )
+                    RichText::new(t(
+                        lang,
+                        "Wähle Dateien oder einen Ordner. Im nächsten Schritt kannst du Fach, Klasse und Titel vorab anpassen.",
+                        "Choose files or a folder. On the next screen you can set subject, grade and each title before anything is processed.",
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(12.0);
+                ui.add_space(theme::SPACE_MD);
                 ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, "Add files…").clicked() {
+                    if widgets::primary_button(ui, t(lang, "Dateien wählen…", "Add files…"))
+                        .clicked()
+                    {
                         choose_files = true;
                     }
-                    if widgets::secondary_button(ui, "Add folder…").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Ordner wählen…", "Add folder…"))
+                        .clicked()
+                    {
                         choose_folder = true;
                     }
                     ui.label(
-                        RichText::new("PDF · DOCX · PPTX · images")
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(t(
+                            lang,
+                            "PDF · DOCX · PPTX · Bilder",
+                            "PDF · DOCX · PPTX · images",
+                        ))
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
                     );
                 });
-                ui.add_space(8.0);
+                ui.add_space(theme::SPACE_SM);
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
+                        lang,
+                        "Es wird noch nichts verarbeitet, bevor du im nächsten Schritt auf Verarbeiten klickst.",
                         "Nothing is processed until you press Process on the next screen.",
-                    )
+                    ))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
                 );
-                ui.add_space(8.0);
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if cancel || !open {
             self.upload_open = false;
@@ -1812,7 +1893,11 @@ impl LoreApp {
 
         let paths = if choose_folder {
             let Some(folder) = rfd::FileDialog::new()
-                .set_title("Add a folder of materials")
+                .set_title(t(
+                    lang,
+                    "Ordner mit Materialien wählen",
+                    "Add a folder of materials",
+                ))
                 .pick_folder()
             else {
                 return;
@@ -1820,14 +1905,24 @@ impl LoreApp {
             let mut paths = collect_folder_sources(&folder);
             paths.sort();
             if paths.is_empty() {
-                self.set_toast("No supported materials found in that folder", true);
+                self.set_toast(
+                    t(
+                        lang,
+                        "Keine unterstützten Materialien in diesem Ordner gefunden",
+                        "No supported materials found in that folder",
+                    ),
+                    true,
+                );
                 return;
             }
             paths
         } else {
             let Some(paths) = rfd::FileDialog::new()
-                .set_title("Add material(s)")
-                .add_filter("Teaching materials", lore_core::SOURCE_EXTENSIONS)
+                .set_title(t(lang, "Material(ien) hinzufügen", "Add material(s)"))
+                .add_filter(
+                    t(lang, "Lehrmaterialien", "Teaching materials"),
+                    lore_core::SOURCE_EXTENSIONS,
+                )
                 .pick_files()
             else {
                 return;
@@ -1873,117 +1968,142 @@ impl LoreApp {
             areas
         };
 
-        egui::Window::new("Review and process")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(560.0)
-            .max_height((ctx.content_rect().height() * 0.85).max(360.0))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_width(540.0);
+        let lang = self.ui_language;
+        widgets::dialog(
+            ctx,
+            "review-process-modal",
+            t(lang, "Prüfen und verarbeiten", "Review and process"),
+            theme::DIALOG_WIDE,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(
-                        "Set the subject, grade and titles you want. Leave any field blank to \
-                         infer it from the file or folder name.",
-                    )
+                    RichText::new(t(
+                        lang,
+                        "Lege Fach, Klassenstufe und Titel fest. Leere Felder werden automatisch aus dem Datei- oder Ordnernamen erkannt.",
+                        "Set the subject, grade and titles you want. Leave any field blank to infer it from the file or folder name.",
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(8.0);
+                ui.add_space(theme::SPACE_SM);
 
                 if !areas.is_empty() {
                     ui.label(
-                        RichText::new("Existing areas")
+                        RichText::new(t(lang, "Vorhandene Bereiche", "Existing areas"))
                             .size(theme::FONT_MICRO)
                             .color(theme::TEXT_SOFT),
                     );
+                    ui.add_space(theme::SPACE_XS);
                     ui.horizontal_wrapped(|ui| {
                         for (subject, grades) in &areas {
                             let label = if grades.is_empty() {
                                 subject.clone()
                             } else {
-                                format!("{subject} · {}", lore_core::format_grades_label(grades))
+                                format!("{subject} · {}", i18n::grades_display(lang, grades))
                             };
                             let grade_text = lore_core::format_grades(grades);
-                            if ui
-                                .selectable_label(
-                                    self.upload_subject == *subject
-                                        && self.upload_grade == grade_text,
-                                    label,
-                                )
-                                .clicked()
+                            if widgets::chip(
+                                ui,
+                                self.upload_subject == *subject && self.upload_grade == grade_text,
+                                label,
+                            )
+                            .clicked()
                             {
                                 self.upload_subject = subject.clone();
                                 self.upload_grade = grade_text;
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(theme::SPACE_SM);
                 }
 
                 egui::Grid::new("upload-review-grid")
                     .num_columns(2)
-                    .spacing([12.0, 9.0])
+                    .spacing([theme::SPACE_MD, 9.0])
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("Subject")
+                            RichText::new(t(lang, "Fach", "Subject"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.upload_subject)
-                                .hint_text("inferred from the file or folder name")
+                                .hint_text(t(
+                                    lang,
+                                    "wird aus Datei-/Ordnernamen erkannt",
+                                    "inferred from the file or folder name",
+                                ))
                                 .desired_width(f32::INFINITY),
                         );
                         ui.end_row();
 
                         ui.label(
-                            RichText::new("Grade")
+                            RichText::new(t(lang, "Klassenstufe", "Grade"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.upload_grade)
-                                .hint_text("9, 9/10 or 5-7")
+                                .hint_text(t(lang, "9, 9/10 oder 5-7", "9, 9/10 or 5-7"))
                                 .desired_width(180.0),
                         );
                         ui.end_row();
 
                         ui.label(
-                            RichText::new("Type")
+                            RichText::new(t(lang, "Art", "Type"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.upload_type)
-                                .hint_text("inferred, or leave blank for book")
+                                .hint_text(t(
+                                    lang,
+                                    "automatisch oder leer für Buch",
+                                    "inferred, or leave blank for book",
+                                ))
                                 .desired_width(f32::INFINITY),
                         );
                         ui.end_row();
 
                         ui.label(
-                            RichText::new("Language")
+                            RichText::new(t(lang, "Sprache", "Language"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
-                        widgets::language_input(ui, &mut self.upload_language);
+                        widgets::language_input_localized(ui, &mut self.upload_language, lang);
                         ui.end_row();
 
                         ui.label(
-                            RichText::new("Pages")
+                            RichText::new(t(lang, "Seiten", "Pages"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.upload_all_pages, true, "All pages");
-                            ui.selectable_value(&mut self.upload_all_pages, false, "Page range");
+                            if widgets::chip(
+                                ui,
+                                self.upload_all_pages,
+                                t(lang, "Alle Seiten", "All pages"),
+                            )
+                            .clicked()
+                            {
+                                self.upload_all_pages = true;
+                            }
+                            if widgets::chip(
+                                ui,
+                                !self.upload_all_pages,
+                                t(lang, "Seitenbereich", "Page range"),
+                            )
+                            .clicked()
+                            {
+                                self.upload_all_pages = false;
+                            }
                         });
                         ui.end_row();
 
                         if !self.upload_all_pages {
                             ui.label(
-                                RichText::new("Range")
+                                RichText::new(t(lang, "Bereich", "Range"))
                                     .size(theme::FONT_CAPTION)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -1996,54 +2116,63 @@ impl LoreApp {
                         }
                     });
 
-                ui.add_space(10.0);
+                ui.add_space(theme::SPACE_MD);
                 ui.label(
                     RichText::new(format!(
-                        "{} file(s) · edit a title or leave it as the file name",
-                        self.pending_uploads.len()
+                        "{} · {}",
+                        i18n::count_files(lang, self.pending_uploads.len()),
+                        t(
+                            lang,
+                            "Titel bearbeiten oder Dateinamen übernehmen",
+                            "edit a title or leave it as the file name",
+                        )
                     ))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
                 );
-                ui.add_space(4.0);
+                ui.add_space(theme::SPACE_XS);
                 egui::ScrollArea::vertical()
                     .id_salt("upload-review-files")
                     .max_height(180.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (index, path) in self.pending_uploads.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let name = path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("file");
-                                ui.label(
-                                    RichText::new(widgets::truncate(name, 34))
-                                        .size(theme::FONT_MICRO)
-                                        .color(theme::TEXT_MUTED),
-                                )
-                                .on_hover_text(name);
-                                if let Some(title) = self.pending_titles.get_mut(index) {
-                                    ui.add(
-                                        egui::TextEdit::singleline(title)
-                                            .hint_text("title")
-                                            .desired_width(240.0),
-                                    );
+                        egui::Grid::new("upload-review-files-grid")
+                            .num_columns(2)
+                            .spacing([theme::SPACE_SM, 6.0])
+                            .show(ui, |ui| {
+                                for (index, path) in self.pending_uploads.iter().enumerate() {
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or("file");
+                                    ui.label(
+                                        RichText::new(widgets::truncate(name, 30))
+                                            .size(theme::FONT_MICRO)
+                                            .color(theme::TEXT_MUTED),
+                                    )
+                                    .on_hover_text(name);
+                                    if let Some(title) = self.pending_titles.get_mut(index) {
+                                        ui.add(
+                                            egui::TextEdit::singleline(title)
+                                                .hint_text(t(lang, "Titel", "title"))
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                    }
+                                    ui.end_row();
                                 }
                             });
-                        }
                     });
 
-                ui.add_space(8.0);
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::primary_button(ui, "Process").clicked() {
+                    if widgets::primary_button(ui, t(lang, "Verarbeiten", "Process")).clicked() {
                         process = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if cancel || !open {
             self.upload_review_open = false;
@@ -2272,40 +2401,94 @@ impl LoreApp {
     }
 
     fn semantic_tags_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let Some(mut draft) = self.semantic_tag_draft.take() else {
             return;
         };
         let mut open = true;
         let mut start = false;
         let mut cancel = false;
-        egui::Window::new("Find semantic curriculum tags")
-            .open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(520.0);
-                ui.label("Use the selected embedding model on current passages and curriculum concepts. Runs on your configured GPU; no tags are approved automatically.");
-                ui.add_space(8.0);
+        widgets::dialog(
+            ctx,
+            "semantic-tags-modal",
+            t(
+                lang,
+                "Semantische Lehrplan-Tags finden",
+                "Find semantic curriculum tags",
+            ),
+            theme::DIALOG_FORM,
+            false,
+            &mut open,
+            |ui| {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Nutzt das gewählte Embedding-Modell für vorhandene Passagen und Lehrplanbegriffe. Läuft auf der konfigurierten GPU; Tags werden nie automatisch freigegeben.",
+                        "Use the selected embedding model on current passages and curriculum concepts. Runs on your configured GPU; no tags are approved automatically.",
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(theme::SPACE_SM);
                 egui::ComboBox::from_id_salt("semantic-tag-curriculum")
-                    .selected_text(draft.selected.map(|i| draft.choices[i].1.as_str()).unwrap_or("Choose a curriculum"))
-                    .show_ui(ui, |ui| { for (i, (_, label)) in draft.choices.iter().enumerate() { ui.selectable_value(&mut draft.selected, Some(i), label); } });
-                ui.add_space(8.0);
-                ui.label("Suggestions include model provenance, similarity and cited evidence. Review them in Review → All matches. Existing decisions are preserved.");
-                ui.add(egui::Slider::new(&mut draft.minimum_similarity, 0.0..=1.0).text("Similarity floor"));
-                ui.label("Default: retain the best-ranked candidates. Raise the floor only after checking your material; cosine is not a probability.");
+                    .selected_text(
+                        draft
+                            .selected
+                            .map(|i| draft.choices[i].1.as_str())
+                            .unwrap_or(t(lang, "Lehrplan wählen", "Choose a curriculum")),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (i, (_, label)) in draft.choices.iter().enumerate() {
+                            ui.selectable_value(&mut draft.selected, Some(i), label);
+                        }
+                    });
+                ui.add_space(theme::SPACE_SM);
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Vorschläge enthalten Modellherkunft, Ähnlichkeitswert und zitierte Textstellen. Prüfung unter Prüfung → Alle Treffer.",
+                        "Suggestions include model provenance, similarity and cited evidence. Review them in Review → All matches. Existing decisions are preserved.",
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(theme::SPACE_SM);
+                ui.add(
+                    egui::Slider::new(&mut draft.minimum_similarity, 0.0..=1.0).text(t(
+                        lang,
+                        "Mindestähnlichkeit",
+                        "Similarity floor",
+                    )),
+                );
+                ui.add_space(theme::SPACE_XS);
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Standardwert 0,0 behält die bestplatzierten Kandidaten; den Schwellenwert erst nach Test an eigenem Material anheben.",
+                        "Default: retain the best-ranked candidates. Raise the floor only after checking your material; cosine is not a probability.",
+                    ))
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
+                );
                 widgets::modal_actions(ui, |ui| {
                     if ui
                         .add_enabled_ui(draft.selected.is_some(), |ui| {
-                            widgets::primary_button(ui, "Generate candidates")
+                            widgets::primary_button(
+                                ui,
+                                t(lang, "Kandidaten suchen", "Generate candidates"),
+                            )
                         })
                         .inner
                         .clicked()
                     {
                         start = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
         if start {
             if let Some(index) = draft.selected {
                 self.start_semantic_tags(
@@ -3465,21 +3648,90 @@ impl LoreApp {
                     consumed = true;
                 }
             }
-            if !consumed && self.confirm_delete.is_some() {
-                self.confirm_delete = None;
-            } else if !consumed {
+            if !consumed && self.review_confirmation.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.merge_topic.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.confirm_orphan_cleanup {
+                self.confirm_orphan_cleanup = false;
+                consumed = true;
+            }
+            if !consumed && self.confirm_model_delete.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.confirm_delete.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.import_confirm.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.semantic_tag_draft.take().is_some() {
+                consumed = true;
+            }
+            if !consumed && self.export_open {
+                self.export_open = false;
+                consumed = true;
+            }
+            if !consumed && self.upload_review_open {
+                self.upload_review_open = false;
+                self.pending_uploads.clear();
+                self.pending_titles.clear();
+                consumed = true;
+            }
+            if !consumed && self.upload_open {
+                self.upload_open = false;
+                consumed = true;
+            }
+            if !consumed {
                 self.selected = None;
                 self.detail = None;
             }
         }
 
-        if self.screen == Screen::Library && !ctx.wants_keyboard_input() {
-            let (up, down) = ctx.input(|input| {
+        let no_modal_open = self.confirm_delete.is_none()
+            && self.confirm_model_delete.is_none()
+            && !self.confirm_orphan_cleanup
+            && self.merge_topic.is_none()
+            && !self.export_open
+            && self.import_confirm.is_none()
+            && !self.upload_open
+            && !self.upload_review_open
+            && self.semantic_tag_draft.is_none()
+            && self.review_editing.is_none()
+            && self.review_confirmation.is_none()
+            && self
+                .detail
+                .as_ref()
+                .is_none_or(|d| !d.editing && d.open_figure.is_none());
+
+        if self.screen == Screen::Library && !ctx.wants_keyboard_input() && no_modal_open {
+            let (up, down, left, right) = ctx.input(|input| {
                 (
                     input.key_pressed(Key::ArrowUp),
                     input.key_pressed(Key::ArrowDown),
+                    input.key_pressed(Key::ArrowLeft),
+                    input.key_pressed(Key::ArrowRight),
                 )
             });
+            if (left || right)
+                && let Some(detail) = &mut self.detail
+                && detail.tab == DetailTab::Text
+                && !detail.pages.is_empty()
+            {
+                let index = detail
+                    .pages
+                    .iter()
+                    .position(|(page, _)| *page == detail.page)
+                    .unwrap_or(0);
+                if left && index > 0 {
+                    detail.page = detail.pages[index - 1].0;
+                }
+                if right && index + 1 < detail.pages.len() {
+                    detail.page = detail.pages[index + 1].0;
+                }
+            }
             if down {
                 self.cycle_selection(1);
             }
@@ -3554,29 +3806,42 @@ impl LoreApp {
 
     // -------------------------------------------------------------- chrome
 
+    pub(crate) fn set_ui_language(&mut self, language: lore_core::UiLanguage) {
+        self.ui_language = language;
+        let mut config = AppConfig::load();
+        config.ui_language = language;
+        if let Err(error) = config.save() {
+            self.set_toast(error.to_string(), true);
+        }
+    }
+
     fn sidebar(&mut self, ctx: &egui::Context) {
-        let target_width = if self.show_sidebar { 200.0 } else { 48.0 };
-        let width =
-            ctx.animate_value_with_time(egui::Id::new("lore-sidebar-width"), target_width, 0.14);
-        let expanded = width > 135.0;
-        let margin = if expanded { 8 } else { 6 };
+        let lang = self.ui_language;
+        let expanded = self.show_sidebar;
+        let width = if expanded { 214.0 } else { 58.0 };
+        let margin = if expanded { 10 } else { 8 };
         egui::SidePanel::left("nav")
             .exact_width(width)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_APP)
-                    .inner_margin(egui::Margin::symmetric(margin, 12)),
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .inner_margin(egui::Margin::symmetric(margin, 14)),
             )
             .show(ctx, |ui| {
                 if expanded {
                     ui.horizontal(|ui| {
                         if let Some(icon) = &self.brand_icon {
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                icon.id(),
-                                Vec2::splat(22.0),
-                            )));
+                            ui.add(
+                                egui::Image::new(egui::load::SizedTexture::new(
+                                    icon.id(),
+                                    Vec2::splat(28.0),
+                                ))
+                                .corner_radius(6),
+                            );
                         }
+                        ui.add_space(2.0);
                         ui.label(
                             RichText::new("Lore")
                                 .size(theme::FONT_TITLE)
@@ -3585,31 +3850,34 @@ impl LoreApp {
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if widgets::icon_button(ui, "«")
-                                .on_hover_text("Collapse sidebar  Ctrl+B")
+                                .on_hover_text(t(
+                                    lang,
+                                    "Seitenleiste einklappen  Strg+B",
+                                    "Collapse sidebar  Ctrl+B",
+                                ))
                                 .clicked()
                             {
                                 self.show_sidebar = false;
                             }
                         });
                     });
-                    let vault_label = self
-                        .vault
-                        .root()
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("vault");
-                    ui.label(
-                        RichText::new(widgets::truncate(vault_label, 24))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    )
-                    .on_hover_text(self.vault.root().display().to_string());
 
-                    ui.add_space(theme::SPACE_XL);
-                    widgets::section_label(ui, "Workspace");
+                    ui.add_space(theme::SPACE_MD);
+                    let (rule, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0, theme::BORDER);
+                    ui.add_space(theme::SPACE_MD);
+
+                    widgets::section_label(ui, t(lang, "Arbeitsbereich", "Workspace"));
                     for (icon, screen, label) in [
-                        (Icon::Library, Screen::Library, "Library"),
-                        (Icon::Search, Screen::Search, "Search"),
+                        (
+                            Icon::Library,
+                            Screen::Library,
+                            t(lang, "Bibliothek", "Library"),
+                        ),
+                        (Icon::Search, Screen::Search, t(lang, "Suche", "Search")),
                     ] {
                         if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
                             self.navigate(screen);
@@ -3620,7 +3888,7 @@ impl LoreApp {
                     ui.add_space(theme::SPACE_MD);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("TOOLS")
+                            RichText::new(t(lang, "WERKZEUGE", "TOOLS"))
                                 .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_SOFT)
                                 .extra_letter_spacing(theme::TRACKING),
@@ -3628,7 +3896,11 @@ impl LoreApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let glyph = if self.tools_open { "−" } else { "+" };
                             if widgets::icon_button(ui, glyph)
-                                .on_hover_text("Show or hide tools")
+                                .on_hover_text(t(
+                                    lang,
+                                    "Werkzeuge ein- oder ausblenden",
+                                    "Show or hide tools",
+                                ))
                                 .clicked()
                             {
                                 self.tools_open = !self.tools_open;
@@ -3638,11 +3910,15 @@ impl LoreApp {
                     ui.add_space(theme::SPACE_XS);
                     if self.tools_open {
                         for (icon, screen, label) in [
-                            (Icon::Review, Screen::Review, "Review"),
-                            (Icon::Catalog, Screen::Catalog, "Catalog"),
-                            (Icon::Health, Screen::Health, "Health"),
-                            (Icon::Models, Screen::Models, "Models"),
-                            (Icon::Jobs, Screen::Jobs, "Jobs"),
+                            (Icon::Review, Screen::Review, t(lang, "Prüfung", "Review")),
+                            (
+                                Icon::Catalog,
+                                Screen::Catalog,
+                                t(lang, "Katalog", "Catalog"),
+                            ),
+                            (Icon::Health, Screen::Health, t(lang, "Qualität", "Health")),
+                            (Icon::Models, Screen::Models, t(lang, "Modelle", "Models")),
+                            (Icon::Jobs, Screen::Jobs, t(lang, "Aufträge", "Jobs")),
                         ] {
                             if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
                                 self.navigate(screen);
@@ -3652,11 +3928,11 @@ impl LoreApp {
                     }
 
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        ui.add_space(theme::SPACE_SM);
+                        ui.add_space(theme::SPACE_XS);
                         if widgets::nav_item(
                             ui,
                             Icon::Settings,
-                            "Settings",
+                            t(lang, "Einstellungen", "Settings"),
                             self.screen == Screen::Settings,
                         )
                         .clicked()
@@ -3665,26 +3941,46 @@ impl LoreApp {
                         }
                         ui.add_space(theme::SPACE_SM);
                         ui.horizontal(|ui| {
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
                                     "{} · v{}",
                                     widgets::truncate(&self.machine.llama_cpp_build, 18),
                                     env!("CARGO_PKG_VERSION")
                                 ))
-                                .size(theme::FONT_CAPTION)
+                                .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_SOFT),
-                            );
+                            )
+                            .on_hover_text(format!(
+                                "{}: {}",
+                                t(lang, "Tresor", "Vault"),
+                                self.vault.root().display()
+                            ));
                         });
                     });
                 } else {
                     ui.vertical_centered(|ui| {
                         if let Some(icon) = &self.brand_icon {
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                icon.id(),
-                                Vec2::splat(22.0),
-                            )));
-                            ui.add_space(theme::SPACE_XS);
+                            let resp = ui
+                                .add(
+                                    egui::Image::new(egui::load::SizedTexture::new(
+                                        icon.id(),
+                                        Vec2::splat(28.0),
+                                    ))
+                                    .corner_radius(6)
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(t(
+                                    lang,
+                                    "Seitenleiste ausklappen  Strg+B",
+                                    "Expand sidebar  Ctrl+B",
+                                ));
+                            if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.show_sidebar = true;
+                            }
                         } else {
                             ui.label(
                                 RichText::new("L")
@@ -3693,33 +3989,79 @@ impl LoreApp {
                                     .color(theme::TEXT),
                             );
                         }
+                        ui.add_space(theme::SPACE_SM);
                         if widgets::icon_button(ui, "»")
-                            .on_hover_text("Expand sidebar  Ctrl+B")
+                            .on_hover_text(t(
+                                lang,
+                                "Seitenleiste ausklappen  Strg+B",
+                                "Expand sidebar  Ctrl+B",
+                            ))
                             .clicked()
                         {
                             self.show_sidebar = true;
                         }
                     });
-                    ui.add_space(theme::SPACE_MD);
+                    ui.add_space(theme::SPACE_SM);
+                    let (rule, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0, theme::BORDER);
+                    ui.add_space(theme::SPACE_SM);
+
                     for (icon, screen, label) in [
-                        (Icon::Library, Screen::Library, "Library"),
-                        (Icon::Search, Screen::Search, "Search"),
-                        (Icon::Review, Screen::Review, "Review"),
-                        (Icon::Catalog, Screen::Catalog, "Catalog"),
-                        (Icon::Health, Screen::Health, "Health"),
-                        (Icon::Models, Screen::Models, "Models"),
-                        (Icon::Jobs, Screen::Jobs, "Jobs"),
+                        (
+                            Icon::Library,
+                            Screen::Library,
+                            t(lang, "Bibliothek", "Library"),
+                        ),
+                        (Icon::Search, Screen::Search, t(lang, "Suche", "Search")),
                     ] {
                         if widgets::nav_icon(ui, icon, label, self.screen == screen).clicked() {
                             self.navigate(screen);
                         }
                         ui.add_space(2.0);
                     }
+
+                    ui.add_space(theme::SPACE_SM);
+                    ui.vertical_centered(|ui| {
+                        let glyph = if self.tools_open { "−" } else { "+" };
+                        if widgets::icon_button(ui, glyph)
+                            .on_hover_text(t(
+                                lang,
+                                "Werkzeuge ein- oder ausblenden",
+                                "Show or hide tools",
+                            ))
+                            .clicked()
+                        {
+                            self.tools_open = !self.tools_open;
+                        }
+                    });
+                    if self.tools_open {
+                        ui.add_space(theme::SPACE_XS);
+                        for (icon, screen, label) in [
+                            (Icon::Review, Screen::Review, t(lang, "Prüfung", "Review")),
+                            (
+                                Icon::Catalog,
+                                Screen::Catalog,
+                                t(lang, "Katalog", "Catalog"),
+                            ),
+                            (Icon::Health, Screen::Health, t(lang, "Qualität", "Health")),
+                            (Icon::Models, Screen::Models, t(lang, "Modelle", "Models")),
+                            (Icon::Jobs, Screen::Jobs, t(lang, "Aufträge", "Jobs")),
+                        ] {
+                            if widgets::nav_icon(ui, icon, label, self.screen == screen).clicked() {
+                                self.navigate(screen);
+                            }
+                            ui.add_space(2.0);
+                        }
+                    }
+
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         if widgets::nav_icon(
                             ui,
                             Icon::Settings,
-                            "Settings",
+                            t(lang, "Einstellungen", "Settings"),
                             self.screen == Screen::Settings,
                         )
                         .clicked()
@@ -3754,6 +4096,7 @@ impl LoreApp {
     /// A single quiet line at the bottom. It earns its space only by reporting
     /// work in flight and the size of the library.
     fn status_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let stats = self.stats.clone();
 
         let running = self
@@ -3762,16 +4105,37 @@ impl LoreApp {
             .find(|job| job.state == JobState::Running)
             .map(|job| {
                 if job.total > 0 {
-                    format!("{} · {}/{} pages", job.title, job.page, job.total)
+                    match lang {
+                        i18n::UiLanguage::De => {
+                            format!("{} · {}/{} Seiten", job.title, job.page, job.total)
+                        }
+                        i18n::UiLanguage::En => {
+                            format!("{} · {}/{} pages", job.title, job.page, job.total)
+                        }
+                    }
                 } else {
                     job.title.clone()
                 }
             });
 
         let interactive = if !self.deleting_models.is_empty() {
-            Some("Deleting model · waiting for search cleanup if needed".to_string())
+            Some(
+                t(
+                    lang,
+                    "Modell wird gelöscht · warte auf Bereinigung aktiver Suchen",
+                    "Deleting model · waiting for search cleanup if needed",
+                )
+                .to_string(),
+            )
         } else if self.search.pending.is_some() {
-            Some("Searching · model loading runs in the background".to_string())
+            Some(
+                t(
+                    lang,
+                    "Suche läuft · Modell wird bei Bedarf im Hintergrund geladen",
+                    "Searching · model loading runs in the background",
+                )
+                .to_string(),
+            )
         } else if self.catalog_work.pending.is_some() {
             Some(self.catalog_work.message.clone())
         } else if self.vault_work.pending.is_some() {
@@ -3781,10 +4145,19 @@ impl LoreApp {
         };
         let left = running.or(interactive).or_else(|| {
             if stats.failed > 0 {
-                Some(format!(
-                    "{} materials · {} need attention",
-                    stats.total, stats.failed
-                ))
+                Some(match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} · {} mit Hinweisen/Fehlern",
+                        i18n::count_materials(lang, stats.total),
+                        stats.failed
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!(
+                            "{} materials · {} need attention",
+                            stats.total, stats.failed
+                        )
+                    }
+                })
             } else {
                 None
             }
@@ -3926,17 +4299,21 @@ impl LoreApp {
             self.export_grade,
         );
 
-        egui::Window::new("Export bundle")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_width(540.0);
+        let lang = self.ui_language;
+        widgets::dialog(
+            ctx,
+            "export-bundle-modal",
+            t(lang, "Paket exportieren", "Export bundle"),
+            theme::DIALOG_WIDE,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
+                        lang,
+                        "Exportiert einen portablen Ordner (Manifest, book.json, Passagen mit Quellenverweisen, Tags sowie optional Bilder, Vektoren und Quelldateien). Ideal für KI-Assistenten.",
                         "Exports a portable folder (manifest, book.json, units with citations, tags, and optional images/vectors/sources). Works standalone or with AI agents.",
-                    )
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
@@ -3947,7 +4324,7 @@ impl LoreApp {
                     .spacing([theme::SPACE_MD, theme::SPACE_SM])
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("Save in")
+                            RichText::new(t(lang, "Speichern in", "Save in"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -3956,20 +4333,29 @@ impl LoreApp {
                                 .export_dir
                                 .as_ref()
                                 .map(|path| short_path(path))
-                                .unwrap_or_else(|| "Choose folder…".to_string());
+                                .unwrap_or_else(|| {
+                                    t(lang, "Ordner wählen…", "Choose folder…").to_string()
+                                });
                             if widgets::secondary_button(ui, label)
                                 .on_hover_text(
                                     self.export_dir
                                         .as_ref()
                                         .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| "Pick destination folder".to_string()),
+                                        .unwrap_or_else(|| {
+                                            t(lang, "Zielordner wählen", "Pick destination folder")
+                                                .to_string()
+                                        }),
                                 )
                                 .clicked()
                             {
                                 choose = true;
                             }
                             if self.last_export_dir.is_some()
-                                && widgets::ghost_button(ui, "Open last").clicked()
+                                && widgets::ghost_button(
+                                    ui,
+                                    t(lang, "Letzten öffnen", "Open last"),
+                                )
+                                .clicked()
                             {
                                 reveal_last = true;
                             }
@@ -3977,14 +4363,18 @@ impl LoreApp {
                         ui.end_row();
 
                         ui.label(
-                            RichText::new("Folder name")
+                            RichText::new(t(lang, "Ordnername", "Folder name"))
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                         );
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.export_name)
-                                    .hint_text("leave blank to export directly into chosen folder")
+                                    .hint_text(t(
+                                        lang,
+                                        "leer lassen, um direkt in den gewählten Ordner zu exportieren",
+                                        "leave blank to export directly into chosen folder",
+                                    ))
                                     .desired_width(f32::INFINITY),
                             )
                             .changed()
@@ -4001,14 +4391,19 @@ impl LoreApp {
                 if let Some(target) = &preview_target {
                     ui.add_space(theme::SPACE_XS);
                     ui.label(
-                        RichText::new(format!("Output path: {}", target.display()))
-                            .monospace()
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(format!(
+                            "{}: {}",
+                            t(lang, "Zielpfad", "Output path"),
+                            target.display()
+                        ))
+                        .monospace()
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
                     );
                 }
 
                 ui.add_space(theme::SPACE_SM);
+                let all_materials = t(lang, "Alle Materialien", "All materials");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Material").size(theme::FONT_SMALL));
                     let selected_book_label = self
@@ -4021,12 +4416,12 @@ impl LoreApp {
                                 .map(|(s, title)| format!("{title} ({s})"))
                                 .unwrap_or_else(|| slug.to_string())
                         })
-                        .unwrap_or_else(|| "All materials".to_string());
+                        .unwrap_or_else(|| all_materials.to_string());
                     egui::ComboBox::from_id_salt("export-book")
                         .selected_text(widgets::truncate(&selected_book_label, 42))
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.export_book.is_none(), "All materials")
+                                .selectable_label(self.export_book.is_none(), all_materials)
                                 .clicked()
                             {
                                 self.export_book = None;
@@ -4047,18 +4442,18 @@ impl LoreApp {
                         });
                 });
 
+                let all_subjects = t(lang, "Alle Fächer", "All subjects");
+                let all_grades = t(lang, "Alle Klassen", "All grades");
                 ui.add_space(theme::SPACE_XS);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Category").size(theme::FONT_SMALL));
+                    ui.label(
+                        RichText::new(t(lang, "Kategorie", "Category")).size(theme::FONT_SMALL),
+                    );
                     egui::ComboBox::from_id_salt("export-subject")
-                        .selected_text(
-                            self.export_subject
-                                .as_deref()
-                                .unwrap_or("All subjects"),
-                        )
+                        .selected_text(self.export_subject.as_deref().unwrap_or(all_subjects))
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.export_subject.is_none(), "All subjects")
+                                .selectable_label(self.export_subject.is_none(), all_subjects)
                                 .clicked()
                             {
                                 self.export_subject = None;
@@ -4082,12 +4477,12 @@ impl LoreApp {
                     egui::ComboBox::from_id_salt("export-grade")
                         .selected_text(
                             self.export_grade
-                                .map(|grade| format!("Grade {grade}"))
-                                .unwrap_or_else(|| "All grades".to_string()),
+                                .map(|grade| i18n::grade_label(lang, grade))
+                                .unwrap_or_else(|| all_grades.to_string()),
                         )
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.export_grade.is_none(), "All grades")
+                                .selectable_label(self.export_grade.is_none(), all_grades)
                                 .clicked()
                             {
                                 self.export_grade = None;
@@ -4097,7 +4492,7 @@ impl LoreApp {
                                 if ui
                                     .selectable_label(
                                         self.export_grade == Some(*grade),
-                                        format!("Grade {grade}"),
+                                        i18n::grade_label(lang, *grade),
                                     )
                                     .clicked()
                                 {
@@ -4108,42 +4503,82 @@ impl LoreApp {
                         });
                 });
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
+                        lang,
+                        "Eine Kategorie exportiert nur ihre Materialien. Ein gewähltes Material überschreibt die Kategorie.",
                         "A category exports only its materials. A selected material overrides the category.",
-                    )
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_SOFT),
                 );
 
                 ui.add_space(theme::SPACE_XS);
                 egui::CollapsingHeader::new(
-                    RichText::new("Advanced export options")
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_SOFT),
+                    RichText::new(t(
+                        lang,
+                        "Erweiterte Exportoptionen",
+                        "Advanced export options",
+                    ))
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_SOFT),
                 )
                 .id_salt("export-advanced")
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Harness").size(theme::FONT_SMALL));
+                        ui.label(
+                            RichText::new(t(lang, "Zielsystem", "Harness")).size(theme::FONT_SMALL),
+                        );
                         egui::ComboBox::from_id_salt("export-target")
                             .selected_text(match self.export_target {
                                 1 => "opencode",
                                 2 => "Claude Desktop",
-                                _ => "generic",
+                                _ => t(lang, "allgemein", "generic"),
                             })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.export_target, 0, "generic");
+                                ui.selectable_value(
+                                    &mut self.export_target,
+                                    0,
+                                    t(lang, "allgemein", "generic"),
+                                );
                                 ui.selectable_value(&mut self.export_target, 1, "opencode");
                                 ui.selectable_value(&mut self.export_target, 2, "Claude Desktop");
                             });
                     });
 
                     ui.add_space(theme::SPACE_SM);
-                    ui.checkbox(&mut self.export_exclude_ai, "Exclude AI captions and summaries");
-                    ui.checkbox(&mut self.export_images, "Include page images and figure crops");
-                    ui.checkbox(&mut self.export_embeddings, "Include stored vectors");
-                    ui.checkbox(&mut self.export_source, "Include original source files");
+                    ui.checkbox(
+                        &mut self.export_exclude_ai,
+                        t(
+                            lang,
+                            "KI-Bildtexte und Zusammenfassungen ausschließen",
+                            "Exclude AI captions and summaries",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.export_images,
+                        t(
+                            lang,
+                            "Seitenbilder und Abbildungen einschließen",
+                            "Include page images and figure crops",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.export_embeddings,
+                        t(
+                            lang,
+                            "Gespeicherte Vektoren einschließen",
+                            "Include stored vectors",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.export_source,
+                        t(
+                            lang,
+                            "Originaldateien (PDF/Office) einschließen",
+                            "Include original source files",
+                        ),
+                    );
                 });
 
                 let folder_conflict = preview_target
@@ -4152,33 +4587,44 @@ impl LoreApp {
                 if self.export_dir.is_none() {
                     ui.add_space(theme::SPACE_XS);
                     ui.label(
-                        RichText::new("Choose a destination folder first.")
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::AMBER),
+                        RichText::new(t(
+                            lang,
+                            "Bitte zuerst einen Zielordner wählen.",
+                            "Choose a destination folder first.",
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::AMBER),
                     );
                 } else if folder_conflict {
                     ui.add_space(theme::SPACE_XS);
                     ui.label(
-                        RichText::new("That folder already contains files — change the folder name to avoid overwriting.")
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::AMBER),
+                        RichText::new(t(
+                            lang,
+                            "Dieser Ordner enthält bereits Dateien – bitte einen anderen Ordnernamen wählen.",
+                            "That folder already contains files — change the folder name to avoid overwriting.",
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::AMBER),
                     );
                 }
 
                 widgets::modal_actions(ui, |ui| {
                     let ready = self.export_dir.is_some() && !folder_conflict;
                     if ui
-                        .add_enabled_ui(ready, |ui| widgets::primary_button(ui, "Export"))
+                        .add_enabled_ui(ready, |ui| {
+                            widgets::primary_button(ui, t(lang, "Exportieren", "Export"))
+                        })
                         .inner
                         .clicked()
                     {
                         run = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if !self.export_name_custom
             && scope_before
@@ -4278,6 +4724,7 @@ impl LoreApp {
     }
 
     fn import_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let Some((bundle_dir, manifest, collisions)) = self.import_confirm.take() else {
             return;
         };
@@ -4286,19 +4733,31 @@ impl LoreApp {
         let mut overwrite = false;
         let mut cancel = false;
 
-        egui::Window::new("Overwrite existing materials?")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
+        widgets::dialog(
+            ctx,
+            "import-confirm-modal",
+            t(
+                lang,
+                "Vorhandene Materialien überschreiben?",
+                "Overwrite existing materials?",
+            ),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "This bundle contains {} material(s), and {} already exist in the current vault:",
-                        manifest.books,
-                        collisions.len()
-                    ))
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Dieses Paket enthält {}, und {} davon existieren bereits im aktuellen Tresor:",
+                            i18n::count_materials(lang, manifest.books),
+                            collisions.len()
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "This bundle contains {} material(s), and {} already exist in the current vault:",
+                            manifest.books,
+                            collisions.len()
+                        ),
+                    })
                     .size(theme::FONT_BODY),
                 );
                 ui.add_space(theme::SPACE_XS);
@@ -4312,28 +4771,41 @@ impl LoreApp {
                 }
                 if collisions.len() > 6 {
                     ui.label(
-                        RichText::new(format!("… and {} more", collisions.len() - 6))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(match lang {
+                            i18n::UiLanguage::De => {
+                                format!("… und {} weitere", collisions.len() - 6)
+                            }
+                            i18n::UiLanguage::En => format!("… and {} more", collisions.len() - 6),
+                        })
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
                     );
                 }
                 ui.add_space(theme::SPACE_SM);
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
+                        lang,
+                        "Beim Fortfahren werden diese Materialordner durch das Paket ersetzt und der Such-Cache neu aufgebaut.",
                         "Continuing replaces those material folders from the bundle and rebuilds the search cache.",
-                    )
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::danger_button(ui, "Overwrite & import").clicked() {
+                    if widgets::danger_button(
+                        ui,
+                        t(lang, "Überschreiben & importieren", "Overwrite & import"),
+                    )
+                    .clicked()
+                    {
                         overwrite = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if overwrite {
             self.start_import_bundle(bundle_dir, true, manifest.books);
@@ -4343,6 +4815,7 @@ impl LoreApp {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let Some(id) = self.confirm_delete else {
             return;
         };
@@ -4355,35 +4828,43 @@ impl LoreApp {
         let mut confirmed = false;
         let mut cancel = false;
 
-        egui::Window::new("Remove material")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(360.0);
+        widgets::dialog(
+            ctx,
+            "confirm-remove-material",
+            t(lang, "Material entfernen", "Remove material"),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(format!("Remove “{}” from the vault?", book.title))
-                        .size(theme::FONT_BODY),
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => {
+                            format!("„{}“ aus dem Tresor entfernen?", book.title)
+                        }
+                        i18n::UiLanguage::En => format!("Remove “{}” from the vault?", book.title),
+                    })
+                    .size(theme::FONT_BODY),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(
-                        "This deletes the extracted files and the search index for this material. \
-                         The original file outside the vault is untouched.",
-                    )
+                    RichText::new(t(
+                        lang,
+                        "Dadurch werden die extrahierten Dateien und der Suchindex für dieses Material gelöscht. Deine Originaldatei außerhalb des Tresors bleibt unberührt.",
+                        "This deletes the extracted files and the search index for this material. The original file outside the vault is untouched.",
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::danger_button(ui, "Remove").clicked() {
+                    if widgets::danger_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
                         confirmed = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if confirmed {
             self.delete_book(id);
@@ -4394,6 +4875,7 @@ impl LoreApp {
     }
 
     fn confirm_model_delete_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let Some(id) = self.confirm_model_delete.clone() else {
             return;
         };
@@ -4407,35 +4889,48 @@ impl LoreApp {
         let mut confirmed = false;
         let mut cancel = false;
 
-        egui::Window::new("Delete model")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(380.0);
+        widgets::dialog(
+            ctx,
+            "confirm-delete-model",
+            t(lang, "Modell löschen", "Delete model"),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(format!("Delete “{}” from disk?", spec.label))
-                        .size(theme::FONT_BODY),
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => {
+                            format!("„{}“ vom Datenträger löschen?", spec.label)
+                        }
+                        i18n::UiLanguage::En => format!("Delete “{}” from disk?", spec.label),
+                    })
+                    .size(theme::FONT_BODY),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!(
-                        "This frees {}. Download it again from this screen whenever you need it.",
-                        lore_core::models::human_bytes(bytes)
-                    ))
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Dadurch werden {} frei. Du kannst es hier jederzeit erneut herunterladen.",
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "This frees {}. Download it again from this screen whenever you need it.",
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                    })
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::danger_button(ui, "Delete").clicked() {
+                    if widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked() {
                         confirmed = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if confirmed {
             if self.downloads.contains_key(&spec.id) {
@@ -4490,32 +4985,53 @@ impl LoreApp {
         let mut confirmed = false;
         let mut cancel = false;
 
-        egui::Window::new("Remove unused model files")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
+        let lang = self.ui_language;
+        widgets::dialog(
+            ctx,
+            "confirm-orphan-cleanup",
+            t(
+                lang,
+                "Ungenutzte Modelldateien entfernen",
+                "Remove unused model files",
+            ),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "Delete {} file(s) that no Lore catalog entry uses?",
-                        orphans.len()
-                    ))
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{} nicht mehr vom Katalog genutzte Datei(en) löschen?",
+                            orphans.len()
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Delete {} file(s) that no Lore catalog entry uses?",
+                            orphans.len()
+                        ),
+                    })
                     .size(theme::FONT_BODY),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!(
-                        "This frees {}. These are leftovers from older downloads or models added by hand; Lore will not use them.",
-                        lore_core::models::human_bytes(bytes)
-                    ))
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Dadurch werden {} frei. Es handelt sich um Reste älterer Downloads oder manuell abgelegter Dateien.",
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "This frees {}. These are leftovers from older downloads or models added by hand; Lore will not use them.",
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                    })
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(6.0);
                 for (path, size) in orphans.iter().take(8) {
-                    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file");
                     ui.label(
                         RichText::new(format!(
                             "{}  {}",
@@ -4529,21 +5045,27 @@ impl LoreApp {
                 }
                 if orphans.len() > 8 {
                     ui.label(
-                        RichText::new(format!("…and {} more", orphans.len() - 8))
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(match lang {
+                            i18n::UiLanguage::De => format!("… und {} weitere", orphans.len() - 8),
+                            i18n::UiLanguage::En => format!("…and {} more", orphans.len() - 8),
+                        })
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
                     );
                 }
                 ui.add_space(6.0);
                 widgets::modal_actions(ui, |ui| {
-                    if widgets::danger_button(ui, "Delete files").clicked() {
+                    if widgets::danger_button(ui, t(lang, "Dateien löschen", "Delete files"))
+                        .clicked()
+                    {
                         confirmed = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if confirmed {
             let mut freed = 0u64;
@@ -4697,26 +5219,54 @@ impl LoreApp {
 impl eframe::App for LoreApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(message) = &self.fatal_error {
+            let lang = self.ui_language;
             let message = message.clone();
             let root = self.vault.root().to_path_buf();
             let mut recover = None;
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.heading("Lore could not open its state");
+                    ui.heading(t(
+                        lang,
+                        "Lore konnte seinen Zustand nicht öffnen",
+                        "Lore could not open its state",
+                    ));
                     ui.add_space(12.0);
                     ui.label(RichText::new(message).size(theme::FONT_BODY));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(
+                        RichText::new(t(
+                            lang,
+                            "Deine Bücher und JSON-Dateien bleiben unberührt. Korrigiere den Ordner- oder Datenbankpfad und starte Lore erneut.",
                             "Your books and their JSON files are untouched. Fix the folder or database path, then restart Lore.",
-                        )
+                        ))
                         .size(theme::FONT_SMALL)
                         .color(theme::TEXT_MUTED),
                     );
                     ui.add_space(12.0);
-                    if widgets::secondary_button(ui, "Retry this vault").clicked() && root.is_dir() { recover = Some(root.clone()); }
-                    if widgets::primary_button(ui, "Choose another vault…").clicked() { recover = rfd::FileDialog::new().set_title("Choose an existing vault folder").pick_folder(); }
+                    if widgets::secondary_button(
+                        ui,
+                        t(lang, "Diesen Tresor erneut öffnen", "Retry this vault"),
+                    )
+                    .clicked()
+                        && root.is_dir()
+                    {
+                        recover = Some(root.clone());
+                    }
+                    if widgets::primary_button(
+                        ui,
+                        t(lang, "Anderen Tresor wählen…", "Choose another vault…"),
+                    )
+                    .clicked()
+                    {
+                        recover = rfd::FileDialog::new()
+                            .set_title(t(
+                                lang,
+                                "Vorhandenen Tresor-Ordner wählen",
+                                "Choose an existing vault folder",
+                            ))
+                            .pick_folder();
+                    }
                 });
             });
             if let Some(root) = recover {

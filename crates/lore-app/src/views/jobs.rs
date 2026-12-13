@@ -1,11 +1,13 @@
 use egui::{Align, Layout, RichText, ScrollArea};
 
 use crate::app::{JobState, LoreApp};
+use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn jobs_view(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let mut cancel_run = None;
         egui::CentralPanel::default()
             .frame(
@@ -24,28 +26,54 @@ impl LoreApp {
                         .filter(|job| job.state == JobState::Running)
                         .count();
                     let subtitle = if running > 0 {
-                        format!("{running} running · one job at a time")
+                        match lang {
+                            i18n::UiLanguage::De => format!("{running} aktiv · nacheinander"),
+                            i18n::UiLanguage::En => format!("{running} running · one job at a time"),
+                        }
                     } else {
-                        "Extraction, indexing, captioning and summaries run one job at a time."
-                            .to_string()
+                        t(
+                            lang,
+                            "Extraktion, Indexierung, Bildtexte und Zusammenfassungen laufen nacheinander.",
+                            "Extraction, indexing, captioning and summaries run one job at a time.",
+                        )
+                        .to_string()
                     };
 
-                    widgets::page_header(ui, "Jobs", Some(&subtitle), |ui| {
-                        if !self.jobs.is_empty()
-                            && widgets::ghost_button(ui, "Clear finished").clicked()
-                        {
-                            self.jobs.retain(|job| job.state == JobState::Running);
-                        }
-                    });
+                    widgets::page_header(
+                        ui,
+                        t(lang, "Aufträge", "Jobs"),
+                        Some(&subtitle),
+                        |ui| {
+                            if !self.jobs.is_empty()
+                                && widgets::ghost_button(
+                                    ui,
+                                    t(lang, "Beendete leeren", "Clear finished"),
+                                )
+                                .clicked()
+                            {
+                                self.jobs.retain(|job| job.state == JobState::Running);
+                            }
+                        },
+                    );
 
                     ui.add_space(theme::SPACE_LG);
 
                     if self.jobs.is_empty() {
-                        let body = format!(
-                            "Add a material with {}O or drag a supported document/image into the window.",
-                            crate::app::mod_key()
+                        let body = match lang {
+                            i18n::UiLanguage::De => format!(
+                                "Material über {}O hinzufügen oder unterstütztes Dokument bzw. Bild ins Fenster ziehen.",
+                                crate::app::mod_key()
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "Add a material with {}O or drag a supported document/image into the window.",
+                                crate::app::mod_key()
+                            ),
+                        };
+                        widgets::empty_state(
+                            ui,
+                            t(lang, "Noch keine Aufträge", "No jobs yet"),
+                            &body,
                         );
-                        widgets::empty_state(ui, "No jobs yet", &body);
                         return;
                     }
 
@@ -67,22 +95,22 @@ impl LoreApp {
                                             |ui| {
                                                 let (label, fg, bg) = match job.state {
                                                     JobState::Running => (
-                                                        "RUNNING",
+                                                        t(lang, "LÄUFT", "RUNNING"),
                                                         theme::ACCENT,
                                                         theme::ACCENT_SOFT,
                                                     ),
                                                     JobState::Done => (
-                                                        "DONE",
+                                                        t(lang, "FERTIG", "DONE"),
                                                         theme::GREEN,
                                                         theme::tint(theme::GREEN, 0x20),
                                                     ),
                                                     JobState::Failed => (
-                                                        "FAILED",
+                                                        t(lang, "FEHLER", "FAILED"),
                                                         theme::RED,
                                                         theme::tint(theme::RED, 0x24),
                                                     ),
                                                     JobState::Canceled => (
-                                                        "CANCELED",
+                                                        t(lang, "ABGEBROCHEN", "CANCELED"),
                                                         theme::TEXT_MUTED,
                                                         theme::tint(theme::TEXT_MUTED, 0x1f),
                                                     ),
@@ -90,7 +118,11 @@ impl LoreApp {
                                                 widgets::pill(ui, label, fg, bg);
                                                 if job.state == JobState::Running
                                                     && self.cancel_jobs.contains_key(&job.run)
-                                                    && widgets::ghost_button(ui, "Cancel").clicked()
+                                                    && widgets::ghost_button(
+                                                        ui,
+                                                        t(lang, "Abbrechen", "Cancel"),
+                                                    )
+                                                    .clicked()
                                                 {
                                                     cancel_run = Some(job.run);
                                                 }
@@ -114,10 +146,14 @@ impl LoreApp {
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        RichText::new(format!(
-                                                            "{}/{} pages",
-                                                            job.page, job.total
-                                                        ))
+                                                        RichText::new(match lang {
+                                                            i18n::UiLanguage::De => {
+                                                                format!("{}/{} Seiten", job.page, job.total)
+                                                            }
+                                                            i18n::UiLanguage::En => {
+                                                                format!("{}/{} pages", job.page, job.total)
+                                                            }
+                                                        })
                                                         .size(theme::FONT_CAPTION)
                                                         .color(theme::TEXT_SOFT),
                                                     );
@@ -144,7 +180,7 @@ impl LoreApp {
             && let Some(flag) = self.cancel_jobs.get(&run)
             && !flag.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            self.set_toast("Canceling…", false);
+            self.set_toast(t(lang, "Wird abgebrochen…", "Canceling…"), false);
         }
     }
 }

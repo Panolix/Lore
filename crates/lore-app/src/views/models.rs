@@ -2,11 +2,13 @@ use egui::{Align, Layout, RichText, ScrollArea};
 use lore_core::models::{self, ModelRole, ModelSpec};
 
 use crate::app::LoreApp;
+use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn models_view(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let mut open_folder = false;
         let mut setup_recommended = false;
 
@@ -26,12 +28,19 @@ impl LoreApp {
             .map(|spec| spec.total_size_mb().saturating_mul(1_000_000))
             .sum();
         let setup_label = if missing.is_empty() {
-            "Use recommended".to_string()
+            t(lang, "Empfohlene nutzen", "Use recommended").to_string()
         } else {
-            format!(
-                "Set up · {} to download",
-                models::human_bytes(missing_bytes)
-            )
+            match lang {
+                i18n::UiLanguage::De => {
+                    format!("Einrichten · {} laden", models::human_bytes(missing_bytes))
+                }
+                i18n::UiLanguage::En => {
+                    format!(
+                        "Set up · {} to download",
+                        models::human_bytes(missing_bytes)
+                    )
+                }
+            }
         };
 
         egui::CentralPanel::default()
@@ -47,13 +56,22 @@ impl LoreApp {
                 widgets::content(ui, |ui| {
                 widgets::page_header(
                     ui,
-                    "Models",
-                    Some("Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries."),
+                    t(lang, "Modelle", "Models"),
+                    Some(t(
+                        lang,
+                        "Lokale GGUF-Modelle. Bei Bedarf geladen; Suchmodelle bleiben für schnelle Anfragen warm im Speicher.",
+                        "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
+                    )),
                     |ui| {
                         if widgets::primary_button(ui, setup_label).clicked() {
                             setup_recommended = true;
                         }
-                        if widgets::ghost_button(ui, "Open folder").clicked() {
+                        if widgets::ghost_button(
+                            ui,
+                            t(lang, "Ordner öffnen", "Open folder"),
+                        )
+                        .clicked()
+                        {
                             open_folder = true;
                         }
                     },
@@ -66,7 +84,7 @@ impl LoreApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("This machine")
+                                RichText::new(t(lang, "Dieser Rechner", "This machine"))
                                     .size(theme::FONT_H2)
                                     .strong(),
                             );
@@ -92,7 +110,7 @@ impl LoreApp {
                                     .color(theme::TEXT_MUTED),
                             );
                             ui.label(
-                                RichText::new("accelerator memory")
+                                RichText::new(t(lang, "Grafikspeicher", "accelerator memory"))
                                     .size(theme::FONT_CAPTION)
                                     .color(theme::TEXT_SOFT),
                             );
@@ -101,9 +119,13 @@ impl LoreApp {
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Recommended for this machine profile")
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(t(
+                            lang,
+                            "Empfohlen für dieses Hardwareprofil",
+                            "Recommended for this machine profile",
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
                     );
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -119,26 +141,45 @@ impl LoreApp {
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(format!(
-                            "{} on disk · {}",
-                            models::human_bytes(disk_bytes),
-                            self.models_dir.display()
-                        ))
+                        RichText::new(match lang {
+                            i18n::UiLanguage::De => format!(
+                                "{} belegt · {}",
+                                models::human_bytes(disk_bytes),
+                                self.models_dir.display()
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "{} on disk · {}",
+                                models::human_bytes(disk_bytes),
+                                self.models_dir.display()
+                            ),
+                        })
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                     );
                     if !orphans.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "{} in {} unused file(s) not used by Lore",
-                                    models::human_bytes(orphan_bytes),
-                                    orphans.len()
-                                ))
+                                RichText::new(match lang {
+                                    i18n::UiLanguage::De => format!(
+                                        "{} in {} ungenutzten Datei(en) außerhalb der Lore-Auswahl",
+                                        models::human_bytes(orphan_bytes),
+                                        orphans.len()
+                                    ),
+                                    i18n::UiLanguage::En => format!(
+                                        "{} in {} unused file(s) not used by Lore",
+                                        models::human_bytes(orphan_bytes),
+                                        orphans.len()
+                                    ),
+                                })
                                 .size(theme::FONT_MICRO)
                                 .color(theme::AMBER),
                             );
-                            if widgets::ghost_button(ui, "Review and clean…").clicked() {
+                            if widgets::ghost_button(
+                                ui,
+                                t(lang, "Prüfen & bereinigen…", "Review and clean…"),
+                            )
+                            .clicked()
+                            {
                                 self.confirm_orphan_cleanup = true;
                             }
                         });
@@ -149,11 +190,17 @@ impl LoreApp {
 
                 ui.checkbox(
                     &mut self.show_optional_models,
-                    "Show optional and unvalidated models",
+                    t(
+                        lang,
+                        "Optionale und nicht validierte Modelle anzeigen",
+                        "Show optional and unvalidated models",
+                    ),
                 )
-                .on_hover_text(
+                .on_hover_text(t(
+                    lang,
+                    "Große oder ungetestete Alternativen bleiben ausgeblendet. Empfohlene und installierte Modelle sind immer sichtbar.",
                     "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
-                );
+                ));
                 ui.add_space(4.0);
 
                 ScrollArea::vertical()
@@ -176,7 +223,7 @@ impl LoreApp {
                                 .collect();
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(role.label())
+                                    RichText::new(i18n::model_role_label(lang, role))
                                         .size(theme::FONT_H2)
                                         .strong(),
                                 );
@@ -189,7 +236,7 @@ impl LoreApp {
                                 }
                             });
                             ui.label(
-                                RichText::new(role.description())
+                                RichText::new(i18n::model_role_desc(lang, role))
                                     .size(theme::FONT_SMALL)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -217,6 +264,7 @@ impl LoreApp {
     }
 
     fn model_card(&mut self, ui: &mut egui::Ui, spec: &'static ModelSpec, recommended: bool) {
+        let lang = self.ui_language;
         let installed = spec.installed(&self.models_dir);
         let partial = spec.partial_bytes(&self.models_dir);
         let selected = models::selected(&self.vault_config, spec.role) == spec.id;
@@ -231,28 +279,46 @@ impl LoreApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
                 if recommended {
-                    widgets::badge(ui, "recommended", theme::ACCENT, theme::ACCENT_SOFT);
+                    widgets::badge(
+                        ui,
+                        t(lang, "empfohlen", "recommended"),
+                        theme::ACCENT,
+                        theme::ACCENT_SOFT,
+                    );
                 }
                 if installed {
                     widgets::badge(
                         ui,
-                        "installed",
+                        t(lang, "installiert", "installed"),
                         theme::GREEN,
                         theme::tint(theme::GREEN, 0x20),
                     );
                 }
                 if selected {
-                    widgets::badge(ui, "in use", theme::TEXT, theme::PANEL_ELEVATED);
+                    widgets::badge(
+                        ui,
+                        t(lang, "aktiv", "in use"),
+                        theme::TEXT,
+                        theme::PANEL_ELEVATED,
+                    );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if installed && widgets::danger_button(ui, "Delete").clicked() {
+                    if installed
+                        && widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked()
+                    {
                         delete_clicked = true;
                     }
                     let size = if installed {
-                        format!(
-                            "{} on disk",
-                            models::human_bytes(spec.disk_bytes(&self.models_dir))
-                        )
+                        match lang {
+                            i18n::UiLanguage::De => format!(
+                                "{} belegt",
+                                models::human_bytes(spec.disk_bytes(&self.models_dir))
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "{} on disk",
+                                models::human_bytes(spec.disk_bytes(&self.models_dir))
+                            ),
+                        }
                     } else {
                         format!("{} MB", spec.total_size_mb())
                     };
@@ -277,12 +343,18 @@ impl LoreApp {
                         .color(theme::TEXT_MUTED),
                 );
                 let need = if spec.min_memory_mb() == 0 {
-                    "runs on CPU".to_string()
+                    t(lang, "läuft auf CPU", "runs on CPU").to_string()
                 } else {
-                    format!(
-                        "typically uses ≥ {:.0} GB VRAM",
-                        spec.min_memory_mb() as f64 / 1024.0
-                    )
+                    match lang {
+                        i18n::UiLanguage::De => format!(
+                            "benötigt typischerweise ≥ {:.0} GB VRAM",
+                            spec.min_memory_mb() as f64 / 1024.0
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "typically uses ≥ {:.0} GB VRAM",
+                            spec.min_memory_mb() as f64 / 1024.0
+                        ),
+                    }
                 };
                 ui.label(
                     RichText::new(need)
@@ -291,9 +363,16 @@ impl LoreApp {
                 );
                 if let Some(mmproj) = &spec.mmproj {
                     ui.label(
-                        RichText::new(format!("includes vision projector · {} MB", mmproj.size_mb))
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(match lang {
+                            i18n::UiLanguage::De => {
+                                format!("enthält Vision-Projektor · {} MB", mmproj.size_mb)
+                            }
+                            i18n::UiLanguage::En => {
+                                format!("includes vision projector · {} MB", mmproj.size_mb)
+                            }
+                        })
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
                     );
                 }
             });
@@ -303,11 +382,15 @@ impl LoreApp {
             if installed {
                 if selected {
                     ui.label(
-                        RichText::new("Selected for this vault")
-                            .size(theme::FONT_SMALL)
-                            .color(theme::GREEN),
+                        RichText::new(t(
+                            lang,
+                            "Für diesen Tresor ausgewählt",
+                            "Selected for this vault",
+                        ))
+                        .size(theme::FONT_SMALL)
+                        .color(theme::GREEN),
                     );
-                } else if widgets::primary_button(ui, "Use").clicked() {
+                } else if widgets::primary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
                     use_clicked = true;
                 }
             } else if let Some(download) = &download {
@@ -323,7 +406,7 @@ impl LoreApp {
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_MUTED),
                     );
-                    if widgets::ghost_button(ui, "Cancel").clicked() {
+                    if widgets::ghost_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         download.cancel();
                     }
                 });
@@ -332,7 +415,8 @@ impl LoreApp {
                     if widgets::secondary_button(
                         ui,
                         format!(
-                            "Resume · {:.0} / {} MB",
+                            "{} · {:.0} / {} MB",
+                            t(lang, "Fortsetzen", "Resume"),
                             partial as f64 / 1e6,
                             spec.total_size_mb()
                         ),
@@ -342,14 +426,18 @@ impl LoreApp {
                         download_clicked = true;
                     }
                     ui.label(
-                        RichText::new("partial file kept")
+                        RichText::new(t(lang, "Teildownload vorhanden", "partial file kept"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_MUTED),
                     );
                 });
             } else if widgets::secondary_button(
                 ui,
-                format!("Download · {} MB", spec.total_size_mb()),
+                format!(
+                    "{} · {} MB",
+                    t(lang, "Herunterladen", "Download"),
+                    spec.total_size_mb()
+                ),
             )
             .clicked()
             {

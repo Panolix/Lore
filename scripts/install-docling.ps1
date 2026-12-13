@@ -41,9 +41,11 @@ $venvPython = Join-Path $Target 'Scripts\python.exe'
 & $venvPython -m pip install --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw 'Failed to upgrade pip.' }
 
+$hasCudaGpu = $false
 if ($Cuda) {
     $gpu = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if ($gpu) {
+        $hasCudaGpu = $true
         Write-Host "Installing CUDA PyTorch from $TorchIndex ..."
         & $venvPython -m pip install torch torchvision --index-url $TorchIndex
         if ($LASTEXITCODE -ne 0) { throw 'Failed to install CUDA PyTorch.' }
@@ -56,7 +58,14 @@ Write-Host 'Installing Docling (this downloads several hundred MB)...'
 & $venvPython -m pip install "docling==$DoclingVersion"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install Docling.' }
 
-$probe = & $venvPython -c "import docling, torch; print('docling', docling.__version__, 'torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+if ($hasCudaGpu) {
+    Write-Host 'Enabling onnxruntime-gpu for CUDA RapidOCR / ONNX acceleration...'
+    & $venvPython -m pip uninstall -y onnxruntime
+    & $venvPython -m pip install --upgrade onnxruntime-gpu
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to install onnxruntime-gpu.' }
+}
+
+$probe = & $venvPython -c "import docling, torch, onnxruntime as ort; print('docling', docling.__version__, 'torch', torch.__version__, 'cuda', torch.cuda.is_available(), 'ort_providers', ort.get_available_providers())"
 if ($LASTEXITCODE -ne 0) { throw 'Docling probe failed after installation.' }
 Write-Host ''
 Write-Host $probe

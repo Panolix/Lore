@@ -2,6 +2,7 @@
 
 mod app;
 mod catalog_worker;
+mod i18n;
 mod images;
 mod inspection_worker;
 mod logging;

@@ -110,6 +110,9 @@ pub struct ServerSettings {
     pub spec_type: Option<String>,
     pub spec_draft_n_max: Option<u32>,
     pub reasoning: Option<String>,
+    pub flash_attn: Option<String>,
+    pub image_min_tokens: Option<u32>,
+    pub image_max_tokens: Option<u32>,
     pub query_prefix: String,
     pub document_prefix: String,
 }
@@ -130,6 +133,9 @@ impl Default for ServerSettings {
             spec_type: None,
             spec_draft_n_max: None,
             reasoning: None,
+            flash_attn: None,
+            image_min_tokens: None,
+            image_max_tokens: None,
             query_prefix: String::new(),
             document_prefix: String::new(),
         }
@@ -549,6 +555,15 @@ pub fn render_presets(models_dir: &Path) -> String {
         if let Some(reasoning) = &settings.reasoning {
             out.push_str(&format!("reasoning = {reasoning}\n"));
         }
+        if let Some(flash_attn) = &settings.flash_attn {
+            out.push_str(&format!("flash-attn = {flash_attn}\n"));
+        }
+        if let Some(min_tokens) = settings.image_min_tokens {
+            out.push_str(&format!("image-min-tokens = {min_tokens}\n"));
+        }
+        if let Some(max_tokens) = settings.image_max_tokens {
+            out.push_str(&format!("image-max-tokens = {max_tokens}\n"));
+        }
     }
     out
 }
@@ -947,5 +962,23 @@ mod tests {
             std::fs::read(dir.path().join("mmproj-F16.gguf")).unwrap(),
             b"legacy unknown owner"
         );
+    }
+
+    #[test]
+    fn render_presets_emits_flash_attention_and_image_token_budgets() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemma = by_id("gemma-4-26b-a4b-ud-q4-xl").unwrap();
+        std::fs::write(gemma.path(dir.path()), b"weights").unwrap();
+        std::fs::write(gemma.mmproj_path(dir.path()).unwrap(), b"mmproj").unwrap();
+
+        let ini = render_presets(dir.path());
+        assert!(ini.contains("[gemma-4-26b-a4b-ud-q4-xl]\n"));
+        assert!(ini.contains("cache-type-k = q8_0\n"));
+        assert!(ini.contains("cache-type-v = q8_0\n"));
+        assert!(ini.contains("flash-attn = on\n"));
+        assert!(ini.contains("batch-size = 2048\n"));
+        assert!(ini.contains("ubatch-size = 2048\n"));
+        assert!(ini.contains("image-min-tokens = 1120\n"));
+        assert!(ini.contains("image-max-tokens = 1120\n"));
     }
 }

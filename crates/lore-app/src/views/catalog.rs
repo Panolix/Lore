@@ -1,11 +1,13 @@
-use egui::{Align, Align2, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea};
 
 use crate::app::LoreApp;
+use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn catalog_view(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let mut build = false;
         let mut open_folder = false;
         let mut merge_source: Option<String> = None;
@@ -33,16 +35,20 @@ impl LoreApp {
                 widgets::content(ui, |ui| {
                 widgets::page_header(
                     ui,
-                    "Catalog",
-                    Some("Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle."),
+                    t(lang, "Katalog", "Catalog"),
+                    Some(t(
+                        lang,
+                        "Optionaler Übersichtsindex: ordnet Kapitel buchübergreifend zu Themen. Extrahierte Texte, Abbildungen und Export-Pakete bleiben unverändert.",
+                        "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
+                    )),
                     |ui| {
-                        if widgets::ghost_button(ui, "Open folder").clicked() {
+                        if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked() {
                             open_folder = true;
                         }
                         let label = if self.catalog.is_some() {
-                            "Refresh"
+                            t(lang, "Aktualisieren", "Refresh")
                         } else {
-                            "Build"
+                            t(lang, "Erstellen", "Build")
                         };
                         if ui
                             .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
@@ -52,20 +58,27 @@ impl LoreApp {
                             build = true;
                         }
                         if self.catalog.is_some() {
-                            ui.menu_button("•••", |ui| {
-                                if ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new("Write optional AI topic summaries"),
-                                    )
-                                    .clicked()
-                                {
-                                    synthesize = true;
-                                    ui.close();
-                                }
-                            })
-                            .response
-                            .on_hover_text("Optional catalog actions");
+                            widgets::overflow_menu(
+                                ui,
+                                "catalog-actions",
+                                t(lang, "Optionale Katalogaktionen", "Optional catalog actions"),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(t(
+                                                lang,
+                                                "Optionale KI-Themenübersichten erstellen",
+                                                "Write optional AI topic summaries",
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        synthesize = true;
+                                        ui.close();
+                                    }
+                                },
+                            );
                         }
                     },
                 );
@@ -77,22 +90,45 @@ impl LoreApp {
                 let Some(catalog) = &self.catalog else {
                     widgets::empty_state(
                         ui,
-                        if busy { "Catalog work in progress" } else { "No catalog yet" },
-                        if busy { "You can keep using the other screens while it runs." } else {
-                            "Build it from the current materials and their summaries. No model is needed."
+                        if busy {
+                            t(lang, "Katalog wird erstellt", "Catalog work in progress")
+                        } else {
+                            t(lang, "Noch kein Katalog", "No catalog yet")
+                        },
+                        if busy {
+                            t(
+                                lang,
+                                "Die anderen Bereiche bleiben währenddessen normal nutzbar.",
+                                "You can keep using the other screens while it runs.",
+                            )
+                        } else {
+                            t(
+                                lang,
+                                "Erstellt den Katalog aus vorhandenen Materialien und Zusammenfassungen. Kein KI-Modell erforderlich.",
+                                "Build it from the current materials and their summaries. No model is needed.",
+                            )
                         },
                     );
                     return;
                 };
 
                 ui.label(
-                    RichText::new(format!(
-                        "Generated {} · {} materials · {} chapters · {} topics",
-                        catalog.generated_at,
-                        catalog.books.len(),
-                        catalog.chapter_count(),
-                        catalog.topics.len()
-                    ))
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Erstellt {} · {} · {} · {} Themen",
+                            catalog.generated_at,
+                            i18n::count_materials(lang, catalog.books.len()),
+                            i18n::count_chapters(lang, catalog.chapter_count()),
+                            catalog.topics.len()
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Generated {} · {} materials · {} chapters · {} topics",
+                            catalog.generated_at,
+                            catalog.books.len(),
+                            catalog.chapter_count(),
+                            catalog.topics.len()
+                        ),
+                    })
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_SOFT),
                 );
@@ -119,7 +155,7 @@ impl LoreApp {
 
                         for (subject, grades, books) in groups {
                             let subject = if subject.is_empty() {
-                                "Uncategorised".to_string()
+                                t(lang, "Nicht kategorisiert", "Uncategorised").to_string()
                             } else {
                                 let mut chars = subject.chars();
                                 match chars.next() {
@@ -132,32 +168,31 @@ impl LoreApp {
                             let label = if grades.is_empty() {
                                 subject
                             } else {
-                                format!(
-                                    "{subject} · {}",
-                                    lore_core::format_grades_label(&grades)
-                                )
+                                format!("{subject} · {}", i18n::grades_display(lang, &grades))
                             };
                             widgets::section_label(ui, &label);
 
                             for book in books {
-                                catalog_book_card(ui, book);
+                                catalog_book_card(ui, book, lang);
                                 ui.add_space(8.0);
                             }
                         }
 
                         ui.add_space(10.0);
-                        widgets::section_label(ui, "Topics");
+                        widgets::section_label(ui, t(lang, "Themen", "Topics"));
                         if catalog.topics.is_empty() {
                             ui.label(
-                                RichText::new(
+                                RichText::new(t(
+                                    lang,
+                                    "Noch keine Themen. Erstelle Zusammenfassungen in den Materialien und aktualisiere den Katalog.",
                                     "No topics yet. Summarize materials with `lore summarize`, then rebuild.",
-                                )
+                                ))
                                 .size(theme::FONT_SMALL)
                                 .color(theme::TEXT_MUTED),
                             );
                         }
                         for topic in &catalog.topics {
-                            if catalog_topic_card(ui, topic, !busy) {
+                            if catalog_topic_card(ui, topic, !busy, lang) {
                                 merge_source = Some(topic.name.clone());
                             }
                             ui.add_space(6.0);
@@ -166,7 +201,10 @@ impl LoreApp {
                         let overrides = &self.catalog_work.overrides;
                         if !overrides.merges.is_empty() {
                             ui.add_space(10.0);
-                            widgets::section_label(ui, "Manual merges");
+                            widgets::section_label(
+                                ui,
+                                t(lang, "Manuelle Zusammenführungen", "Manual merges"),
+                            );
                             for group in &overrides.merges {
                                 ui.horizontal(|ui| {
                                     let label = if group.len() > 1 {
@@ -180,7 +218,12 @@ impl LoreApp {
                                             .color(theme::TEXT_MUTED),
                                     );
                                     if ui
-                                        .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, "Undo"))
+                                        .add_enabled_ui(!busy, |ui| {
+                                            widgets::secondary_button(
+                                                ui,
+                                                t(lang, "Rückgängig", "Undo"),
+                                            )
+                                        })
                                         .inner
                                         .clicked()
                                     {
@@ -232,6 +275,7 @@ impl LoreApp {
 
     /// Ask which topic the selected one should be merged into.
     fn merge_topic_modal(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let Some(source) = self.merge_topic.clone() else {
             return;
         };
@@ -256,15 +300,23 @@ impl LoreApp {
         let mut open = true;
         let mut cancel = false;
         let mut merge = false;
-        egui::Window::new("Merge topic")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(RichText::new(format!("Merge “{source}” into")).size(theme::FONT_BODY));
-                ui.add_space(4.0);
+        widgets::dialog(
+            ctx,
+            "merge-topic-modal",
+            t(lang, "Themen zusammenführen", "Merge topic"),
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
+                ui.label(
+                    RichText::new(match lang {
+                        i18n::UiLanguage::De => format!("„{source}“ zusammenführen mit"),
+                        i18n::UiLanguage::En => format!("Merge “{source}” into"),
+                    })
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT),
+                );
+                ui.add_space(theme::SPACE_XS);
                 egui::ComboBox::from_id_salt("merge-target")
                     .selected_text(&target)
                     .show_ui(ui, |ui| {
@@ -272,12 +324,13 @@ impl LoreApp {
                             ui.selectable_value(&mut target, name.clone(), name);
                         }
                     });
-                ui.add_space(6.0);
+                ui.add_space(theme::SPACE_SM);
                 ui.label(
-                    RichText::new(
-                        "The chosen topic keeps its name and both sets of references are combined. \
-                         The old overview is dropped and can be regenerated.",
-                    )
+                    RichText::new(t(
+                        lang,
+                        "Das gewählte Zielthema behält seinen Namen und alle Verweise beider Themen. Eine vorhandene Übersicht wird entfernt und kann neu erzeugt werden.",
+                        "The chosen topic keeps its name and both sets of references are combined. The old overview is dropped and can be regenerated.",
+                    ))
                     .size(theme::FONT_CAPTION)
                     .color(theme::TEXT_MUTED),
                 );
@@ -285,18 +338,19 @@ impl LoreApp {
                     if ui
                         .add_enabled_ui(
                             !target.is_empty() && self.catalog_work.pending.is_none(),
-                            |ui| widgets::primary_button(ui, "Merge"),
+                            |ui| widgets::primary_button(ui, t(lang, "Zusammenführen", "Merge")),
                         )
                         .inner
                         .clicked()
                     {
                         merge = true;
                     }
-                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                    if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if cancel {
             open = false;
@@ -326,7 +380,7 @@ fn catalog_busy(ui: &mut egui::Ui, state: &crate::catalog_worker::CatalogState) 
     }
 }
 
-fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
+fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook, lang: i18n::UiLanguage) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1000.0));
         ui.horizontal(|ui| {
@@ -338,7 +392,7 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("{} chapter(s)", book.chapters.len()))
+                    RichText::new(i18n::count_chapters(lang, book.chapters.len()))
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_SOFT),
                 );
@@ -348,15 +402,23 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
         ui.add_space(6.0);
         if book.chapters.is_empty() {
             ui.label(
-                RichText::new("No chapters extracted yet.")
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_SOFT),
+                RichText::new(t(
+                    lang,
+                    "Noch keine Kapitel extrahiert.",
+                    "No chapters extracted yet.",
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
             );
         } else {
             egui::CollapsingHeader::new(
-                RichText::new(format!("Chapters ({})", book.chapters.len()))
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(format!(
+                    "{} ({})",
+                    t(lang, "Kapitel", "Chapters"),
+                    book.chapters.len()
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_MUTED),
             )
             .id_salt(format!("catalog-book-{}", book.slug))
             .default_open(book.chapters.len() <= 12)
@@ -372,14 +434,18 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !chapter.pages.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("p. {}", chapter.pages))
-                                        .size(theme::FONT_MICRO)
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        t(lang, "S.", "p."),
+                                        chapter.pages
+                                    ))
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_MUTED),
                                 );
                             }
                             if chapter.ai_generated {
                                 ui.label(
-                                    RichText::new("AI")
+                                    RichText::new(t(lang, "KI", "AI"))
                                         .size(theme::FONT_MICRO)
                                         .color(theme::TEXT_SOFT),
                                 );
@@ -401,27 +467,42 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook) {
     });
 }
 
-fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enabled: bool) -> bool {
+fn catalog_topic_card(
+    ui: &mut egui::Ui,
+    topic: &lore_core::CatalogTopic,
+    enabled: bool,
+    lang: i18n::UiLanguage,
+) -> bool {
     let mut merge = false;
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(&topic.name).size(theme::FONT_SMALL).strong());
             ui.label(
-                RichText::new(format!("{} reference(s)", topic.books.len()))
+                RichText::new(i18n::count_references(lang, topic.books.len()))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.menu_button("•••", |ui| {
-                        if ui.button("Combine with another topic…").clicked() {
-                            merge = true;
-                            ui.close();
-                        }
-                    })
-                    .response
-                    .on_hover_text("Topic actions");
+                    widgets::overflow_menu(
+                        ui,
+                        ("topic-actions", &topic.name),
+                        t(lang, "Themenaktionen", "Topic actions"),
+                        |ui| {
+                            if ui
+                                .button(t(
+                                    lang,
+                                    "Mit anderem Thema zusammenführen…",
+                                    "Combine with another topic…",
+                                ))
+                                .clicked()
+                            {
+                                merge = true;
+                                ui.close();
+                            }
+                        },
+                    );
                 });
             });
         });
@@ -429,8 +510,11 @@ fn catalog_topic_card(ui: &mut egui::Ui, topic: &lore_core::CatalogTopic, enable
         for reference in &topic.books {
             ui.label(
                 RichText::new(format!(
-                    "{} · {} · p. {}",
-                    reference.book_title, reference.chapter, reference.pages
+                    "{} · {} · {} {}",
+                    reference.book_title,
+                    reference.chapter,
+                    t(lang, "S.", "p."),
+                    reference.pages
                 ))
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),
@@ -480,7 +564,7 @@ mod tests {
         };
         let mut harness = Harness::new_ui_state(
             move |ui, (enabled, clicked)| {
-                if catalog_topic_card(ui, &topic, *enabled) {
+                if catalog_topic_card(ui, &topic, *enabled, i18n::UiLanguage::En) {
                     *clicked = true;
                 }
             },

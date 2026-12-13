@@ -4,6 +4,7 @@ use crate::app::{
     DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, Screen,
     SuggestionItem, SuggestionKind,
 };
+use crate::i18n::{self, t};
 use crate::review_writes;
 use crate::theme;
 use crate::vault_worker::VaultOutcome;
@@ -27,36 +28,83 @@ enum Action {
 
 impl LoreApp {
     fn review_approval_dialog(&mut self, ctx: &egui::Context) -> Option<Action> {
+        let lang = self.ui_language;
         let confirmation = self.review_confirmation.take()?;
         let count = match &confirmation {
             ReviewConfirmation::Content(items) => items.len(),
             ReviewConfirmation::Suggestions(items) => items.len(),
         };
+        let mut open = true;
         let mut approve = false;
         let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        egui::Modal::new(egui::Id::new("review-bulk-confirmation")).show(ctx, |ui| {
-            ui.set_max_width(430.0);
-            ui.heading(format!("Approve {count} items?"));
-            ui.label("Approval records these items as human-reviewed. Confirm only after checking their content and evidence.");
-            match &confirmation {
-                ReviewConfirmation::Content(items) => {
-                    let figures = items.iter().filter(|item| item.kind == ReviewKind::Figure).count();
-                    let summaries = items
-                        .iter()
-                        .filter(|item| item.kind == ReviewKind::Summary)
-                        .count();
-                    let media = count - figures - summaries;
-                    ui.label(format!(
-                        "{figures} figure captions · {summaries} summaries · {media} media descriptions"
-                    ));
-                }
-                ReviewConfirmation::Suggestions(_) => { ui.label("Embedding-only candidates are excluded and require individual review."); }
-            }
-            widgets::modal_actions(ui, |ui| {
-                approve = widgets::primary_button(ui, "Confirm approval").clicked();
-                cancel |= widgets::secondary_button(ui, "Cancel").clicked();
-            });
-        });
+        let dialog_title = match lang {
+            i18n::UiLanguage::De => format!("{count} Einträge freigeben?"),
+            i18n::UiLanguage::En => format!("Approve {count} items?"),
+        };
+        widgets::dialog(
+            ctx,
+            "review-bulk-confirmation",
+            &dialog_title,
+            theme::DIALOG_COMPACT,
+            false,
+            &mut open,
+            |ui| {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Die Freigabe markiert diese Einträge als geprüft. Erst bestätigen, wenn Inhalt und Belege kontrolliert wurden.",
+                        "Approval records these items as human-reviewed. Confirm only after checking their content and evidence.",
+                    ))
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT),
+                );
+                ui.add_space(theme::SPACE_SM);
+                let detail = match &confirmation {
+                    ReviewConfirmation::Content(items) => {
+                        let figures = items
+                            .iter()
+                            .filter(|item| item.kind == ReviewKind::Figure)
+                            .count();
+                        let summaries = items
+                            .iter()
+                            .filter(|item| item.kind == ReviewKind::Summary)
+                            .count();
+                        let media = count - figures - summaries;
+                        match lang {
+                            i18n::UiLanguage::De => format!(
+                                "{figures} Bildtexte · {summaries} Zusammenfassungen · {media} Medienbeschreibungen"
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "{figures} figure captions · {summaries} summaries · {media} media descriptions"
+                            ),
+                        }
+                    }
+                    ReviewConfirmation::Suggestions(_) => t(
+                        lang,
+                        "Reine Embedding-Kandidaten sind ausgenommen und erfordern eine Einzelprüfung.",
+                        "Embedding-only candidates are excluded and require individual review.",
+                    )
+                    .to_string(),
+                };
+                ui.label(
+                    RichText::new(detail)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+                widgets::modal_actions(ui, |ui| {
+                    approve = widgets::primary_button(
+                        ui,
+                        t(lang, "Freigabe bestätigen", "Confirm approval"),
+                    )
+                    .clicked();
+                    cancel |=
+                        widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked();
+                });
+            },
+        );
+        if !open {
+            cancel = true;
+        }
         if approve {
             Some(match confirmation {
                 ReviewConfirmation::Content(items) => Action::ApproveAll(items),
@@ -80,6 +128,7 @@ impl LoreApp {
     }
 
     pub(crate) fn review_view(&mut self, ctx: &egui::Context) {
+        let lang = self.ui_language;
         let mut action = None;
 
         if self.review_items.is_none() {
@@ -140,29 +189,38 @@ impl LoreApp {
                 widgets::content(ui, |ui| {
                     widgets::page_header(
                         ui,
-                        "Review",
+                        t(lang, "Prüfung", "Review"),
                         Some(if self.review_mode == ReviewMode::Content {
-                            "AI captions and summaries stay here until you approve them."
+                            t(
+                                lang,
+                                "KI-Bildtexte und Zusammenfassungen bleiben hier bis zur Freigabe.",
+                                "AI captions and summaries stay here until you approve them.",
+                            )
                         } else {
-                            "Tag suggestions and assistant proposals. Nothing is applied until approved."
+                            t(
+                                lang,
+                                "Tag-Vorschläge und Assistenten-Entwürfe. Nichts wird vor deiner Freigabe übernommen.",
+                                "Tag suggestions and assistant proposals. Nothing is applied until approved.",
+                            )
                         }),
                         |ui| {
                             if self.review_mode == ReviewMode::Content
                                 && !items.is_empty()
                                 && widgets::primary_button(
                                     ui,
-                                    format!("Approve all ({open})"),
+                                    format!("{} ({open})", t(lang, "Alle freigeben", "Approve all")),
                                 )
                                 .clicked()
                             {
-                                self.review_confirmation = Some(ReviewConfirmation::Content(items.clone()));
+                                self.review_confirmation =
+                                    Some(ReviewConfirmation::Content(items.clone()));
                             }
                             if widgets::secondary_button(
                                 ui,
                                 if self.review_mode == ReviewMode::Content {
-                                    "Suggestions"
+                                    t(lang, "Vorschläge", "Suggestions")
                                 } else {
-                                    "Captions & summaries"
+                                    t(lang, "Bildtexte & Zusammenfassungen", "Captions & summaries")
                                 },
                             )
                             .clicked()
@@ -173,7 +231,9 @@ impl LoreApp {
                                     ReviewMode::Content
                                 };
                             }
-                            if widgets::ghost_button(ui, "Refresh").clicked() {
+                            if widgets::ghost_button(ui, t(lang, "Aktualisieren", "Refresh"))
+                                .clicked()
+                            {
                                 action = Some(if self.review_mode == ReviewMode::Content {
                                     Action::Refresh
                                 } else {
@@ -198,18 +258,29 @@ impl LoreApp {
                         widgets::card(ui, |ui| {
                             ui.colored_label(
                                 theme::RED,
-                                "An assistant proposal was interrupted while applying.",
+                                t(
+                                    lang,
+                                    "Ein Assistenten-Vorschlag wurde beim Übernehmen unterbrochen.",
+                                    "An assistant proposal was interrupted while applying.",
+                                ),
                             );
                             for proposal in &self.incomplete_proposals {
                                 ui.label(format!("{} · {}", proposal.task, proposal.target));
                                 ui.horizontal(|ui| {
-                                    if widgets::secondary_button(ui, "Retry apply").clicked() {
+                                    if widgets::secondary_button(
+                                        ui,
+                                        t(lang, "Erneut anwenden", "Retry apply"),
+                                    )
+                                    .clicked()
+                                    {
                                         action = Some(Action::RecoverProposal(
                                             proposal.clone(),
                                             true,
                                         ));
                                     }
-                                    if widgets::ghost_button(ui, "Dismiss…").clicked() {
+                                    if widgets::ghost_button(ui, t(lang, "Verwerfen…", "Dismiss…"))
+                                        .clicked()
+                                    {
                                         action = Some(Action::RecoverProposal(
                                             proposal.clone(),
                                             false,
@@ -217,15 +288,25 @@ impl LoreApp {
                                     }
                                 });
                             }
-                            ui.label(
+                            ui.label(t(
+                                lang,
+                                "Verwerfen schließt den Protokolleintrag, macht aber Änderungen am Ziel nicht rückgängig.",
                                 "Dismiss closes the journal record; it does not undo target changes.",
-                            );
+                            ));
                         });
                         ui.add_space(theme::SPACE_SM);
                     }
-                    if self.review_pending.is_some() { ui.spinner(); ui.label("Loading review queue…"); return; }
+                    if self.review_pending.is_some() {
+                        ui.spinner();
+                        ui.label(t(lang, "Lade Prüfwarteschlange…", "Loading review queue…"));
+                        return;
+                    }
                     if !self.review_errors.is_empty() && items.is_empty() && no_suggestions {
-                        ui.label("Some files could not be read. Fix the reported files, then Refresh; this is not an empty review queue.");
+                        ui.label(t(
+                            lang,
+                            "Einige Dateien konnten nicht gelesen werden. Prüfe die gemeldeten Dateien und klicke danach auf Aktualisieren.",
+                            "Some files could not be read. Fix the reported files, then Refresh; this is not an empty review queue.",
+                        ));
                         return;
                     }
 
@@ -233,13 +314,18 @@ impl LoreApp {
                         if suggestions.is_empty() {
                             widgets::empty_state(
                                 ui,
-                                "Nothing to review",
-                                "Open a material’s menu and choose Suggest tags, Find semantic tags (model), or Suggest metadata.",
+                                t(lang, "Nichts zu prüfen", "Nothing to review"),
+                                t(
+                                    lang,
+                                    "Öffne das Menü eines Materials und wähle Tags aus Überschriften, Lehrplan-Tags (Modell) oder Metadaten vorschlagen.",
+                                    "Open a material’s menu and choose Suggest tags, Find semantic tags (model), or Suggest metadata.",
+                                ),
                             );
                             return;
                         }
 
                         ui.horizontal(|ui| {
+                            let all_books = t(lang, "Alle Materialien", "All books");
                             let current_book = self
                                 .suggestion_book
                                 .as_ref()
@@ -249,7 +335,7 @@ impl LoreApp {
                                         .find(|(candidate, _)| candidate == slug)
                                         .map(|(_, title)| title.clone())
                                 })
-                                .unwrap_or_else(|| "All books".to_string());
+                                .unwrap_or_else(|| all_books.to_string());
                             egui::ComboBox::from_id_salt("suggestion-book")
                                 .selected_text(
                                     RichText::new(widgets::truncate(&current_book, 22))
@@ -257,10 +343,7 @@ impl LoreApp {
                                 )
                                 .show_ui(ui, |ui| {
                                     if ui
-                                        .selectable_label(
-                                            self.suggestion_book.is_none(),
-                                            "All books",
-                                        )
+                                        .selectable_label(self.suggestion_book.is_none(), all_books)
                                         .clicked()
                                     {
                                         self.suggestion_book = None;
@@ -280,7 +363,7 @@ impl LoreApp {
                             ui.add_space(6.0);
                             if widgets::tab(
                                 ui,
-                                &format!("Headings ({heading_count})"),
+                                &format!("{} ({heading_count})", t(lang, "Überschriften", "Headings")),
                                 !self.suggestion_all,
                             )
                             .clicked()
@@ -289,7 +372,7 @@ impl LoreApp {
                             }
                             if widgets::tab(
                                 ui,
-                                &format!("All matches ({})", suggestions.len()),
+                                &format!("{} ({})", t(lang, "Alle Treffer", "All matches"), suggestions.len()),
                                 self.suggestion_all,
                             )
                             .clicked()
@@ -303,14 +386,22 @@ impl LoreApp {
                                     if !eligible.is_empty()
                                         && widgets::secondary_button(
                                             ui,
-                                            format!("Approve shown ({})", eligible.len()),
+                                            format!(
+                                                "{} ({})",
+                                                t(lang, "Angezeigte freigeben", "Approve shown"),
+                                                eligible.len()
+                                            ),
                                         )
                                         .clicked()
                                     {
                                         self.review_confirmation = Some(ReviewConfirmation::Suggestions(eligible));
                                     }
                                     if !visible.is_empty()
-                                        && widgets::ghost_button(ui, "Reject shown").clicked()
+                                        && widgets::ghost_button(
+                                            ui,
+                                            t(lang, "Angezeigte ablehnen", "Reject shown"),
+                                        )
+                                        .clicked()
                                     {
                                         action = Some(Action::Bulk(visible.clone(), false));
                                     }
@@ -322,8 +413,12 @@ impl LoreApp {
                         if visible.is_empty() {
                             widgets::empty_state(
                                 ui,
-                                "No heading matches",
-                                "Switch to All matches to see suggestions inferred from the text.",
+                                t(lang, "Keine Überschriften-Treffer", "No heading matches"),
+                                t(
+                                    lang,
+                                    "Wechsle zu „Alle Treffer“, um Vorschläge aus dem Text oder vom Modell zu sehen.",
+                                    "Switch to All matches to see suggestions inferred from the text.",
+                                ),
                             );
                             return;
                         }
@@ -333,7 +428,7 @@ impl LoreApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 for item in &visible {
-                                    suggestion_card(ui, item, &mut action);
+                                    suggestion_card(ui, item, &mut action, lang);
                                     ui.add_space(theme::SPACE_MD);
                                 }
                             });
@@ -343,8 +438,12 @@ impl LoreApp {
                     if items.is_empty() {
                         widgets::empty_state(
                             ui,
-                            "Nothing to review",
-                            "Generated captions and summaries appear here until they are approved.",
+                            t(lang, "Nichts zu prüfen", "Nothing to review"),
+                            t(
+                                lang,
+                                "Erzeugte Bildbeschreibungen und Zusammenfassungen erscheinen hier bis zur Freigabe.",
+                                "Generated captions and summaries appear here until they are approved.",
+                            ),
                         );
                         return;
                     }
@@ -943,23 +1042,34 @@ fn review_card(
     item: &ReviewItem,
     action: &mut Option<Action>,
 ) {
+    let lang = app.ui_language;
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
-        let (label, fg) = match item.kind {
-            ReviewKind::Figure => ("figure", theme::PURPLE),
-            ReviewKind::Summary => (item.badge.as_str(), theme::ACCENT),
-            ReviewKind::MediaDescription => (item.badge.as_str(), theme::ACCENT),
+        let label_owned = match item.kind {
+            ReviewKind::Figure => t(lang, "Abbildung", "figure").to_string(),
+            ReviewKind::Summary | ReviewKind::MediaDescription => {
+                i18n::kind_badge_label(lang, &item.badge)
+            }
+        };
+        let fg = match item.kind {
+            ReviewKind::Figure => theme::PURPLE,
+            ReviewKind::Summary | ReviewKind::MediaDescription => theme::ACCENT,
         };
 
         ui.horizontal(|ui| {
-            widgets::pill(ui, label, fg, theme::tint(fg, 0x22));
+            widgets::pill(ui, &label_owned, fg, theme::tint(fg, 0x22));
             ui.label(RichText::new(&item.title).size(theme::FONT_H2).strong());
         });
         ui.add_space(theme::SPACE_XS);
         ui.label(
-            RichText::new(format!("{} · p. {}", item.book_title, item.pages))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
+            RichText::new(format!(
+                "{} · {} {}",
+                item.book_title,
+                t(lang, "S.", "p."),
+                item.pages
+            ))
+            .size(theme::FONT_CAPTION)
+            .color(theme::TEXT_SOFT),
         );
 
         ui.add_space(theme::SPACE_MD);
@@ -995,13 +1105,13 @@ fn review_card(
         if !editing {
             ui.add_space(theme::SPACE_MD);
             ui.horizontal(|ui| {
-                if widgets::primary_button(ui, "Approve").clicked() {
+                if widgets::primary_button(ui, t(lang, "Freigeben", "Approve")).clicked() {
                     *action = Some(Action::Approve(item.clone()));
                 }
-                if widgets::secondary_button(ui, "Edit").clicked() {
+                if widgets::secondary_button(ui, t(lang, "Bearbeiten", "Edit")).clicked() {
                     *action = Some(Action::Edit(item.clone()));
                 }
-                if widgets::ghost_button(ui, "Open source").clicked() {
+                if widgets::ghost_button(ui, t(lang, "Quelle öffnen", "Open source")).clicked() {
                     *action = Some(Action::Open(item.clone()));
                 }
             });
@@ -1016,12 +1126,13 @@ fn review_body(
     editing: bool,
     action: &mut Option<Action>,
 ) {
+    let lang = app.ui_language;
     if editing {
         if let Some(draft) = &item.draft
             && draft != &item.text
         {
             ui.label(
-                RichText::new(format!("AI draft: {draft}"))
+                RichText::new(format!("{}: {draft}", t(lang, "KI-Entwurf", "AI draft")))
                     .size(theme::FONT_CAPTION)
                     .line_height(Some(theme::FONT_CAPTION * 1.4))
                     .color(theme::TEXT_SOFT),
@@ -1034,10 +1145,10 @@ fn review_body(
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Save").clicked() {
+            if widgets::primary_button(ui, t(lang, "Speichern", "Save")).clicked() {
                 *action = Some(Action::Save(item.clone(), app.review_draft.clone()));
             }
-            if widgets::secondary_button(ui, "Cancel").clicked() {
+            if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
                 *action = Some(Action::Cancel);
             }
         });
@@ -1053,25 +1164,38 @@ fn review_body(
         {
             ui.add_space(theme::SPACE_SM);
             ui.label(
-                RichText::new(format!("AI draft: {draft}"))
+                RichText::new(format!("{}: {draft}", t(lang, "KI-Entwurf", "AI draft")))
                     .size(theme::FONT_CAPTION)
                     .line_height(Some(theme::FONT_CAPTION * 1.5))
                     .color(theme::TEXT_SOFT),
             );
-            if widgets::secondary_button(ui, "Restore AI draft").clicked() {
+            if widgets::secondary_button(
+                ui,
+                t(lang, "KI-Entwurf wiederherstellen", "Restore AI draft"),
+            )
+            .clicked()
+            {
                 *action = Some(Action::Restore(item.clone()));
             }
         }
     }
 }
 
-fn suggestion_card(ui: &mut egui::Ui, item: &SuggestionItem, action: &mut Option<Action>) {
+fn suggestion_card(
+    ui: &mut egui::Ui,
+    item: &SuggestionItem,
+    action: &mut Option<Action>,
+    lang: i18n::UiLanguage,
+) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1100.0));
         ui.horizontal(|ui| {
             let (label, color) = match item.kind {
-                SuggestionKind::Tag => ("curriculum tag", theme::ACCENT),
-                SuggestionKind::Proposal => ("assistant proposal", theme::PURPLE),
+                SuggestionKind::Tag => (t(lang, "Lehrplan-Tag", "curriculum tag"), theme::ACCENT),
+                SuggestionKind::Proposal => (
+                    t(lang, "Assistentenvorschlag", "assistant proposal"),
+                    theme::PURPLE,
+                ),
             };
             widgets::badge(ui, label, color, theme::tint(color, 0x20));
             ui.label(
@@ -1087,10 +1211,10 @@ fn suggestion_card(ui: &mut egui::Ui, item: &SuggestionItem, action: &mut Option
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Approve").clicked() {
+            if widgets::primary_button(ui, t(lang, "Übernehmen", "Approve")).clicked() {
                 *action = Some(Action::ApproveSuggestion(item.clone()));
             }
-            if widgets::secondary_button(ui, "Reject").clicked() {
+            if widgets::secondary_button(ui, t(lang, "Ablehnen", "Reject")).clicked() {
                 *action = Some(Action::RejectSuggestion(item.clone()));
             }
         });

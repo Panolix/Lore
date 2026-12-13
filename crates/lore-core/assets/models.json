@@ -136,7 +136,8 @@
       "server": {
         "ngl": 99,
         "ctx": 16384,
-        "kv": "f16",
+        "kv": "q8_0",
+        "flash_attn": "on",
         "parallel": 1,
         "jinja": true,
         "reasoning": "off"
@@ -168,7 +169,8 @@
       "server": {
         "ngl": 99,
         "ctx": 32768,
-        "kv": "f16",
+        "kv": "q8_0",
+        "flash_attn": "on",
         "parallel": 1,
         "jinja": true,
         "spec_type": "draft-mtp",
@@ -202,7 +204,12 @@
       "server": {
         "ngl": 99,
         "ctx": 32768,
-        "kv": "f16",
+        "kv": "q8_0",
+        "flash_attn": "on",
+        "batch": 2048,
+        "ubatch": 2048,
+        "image_min_tokens": 1120,
+        "image_max_tokens": 1120,
         "parallel": 1,
         "jinja": true,
         "spec_type": "draft-mtp",

@@ -48,7 +48,34 @@ impl std::str::FromStr for Extractor {
     }
 }
 
-/// Per-machine settings: which vault is open and how the window is scaled.
+/// Interface language for the desktop application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiLanguage {
+    #[default]
+    De,
+    En,
+}
+
+impl UiLanguage {
+    pub const ALL: [Self; 2] = [Self::De, Self::En];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::De => "de",
+            Self::En => "en",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::De => "Deutsch",
+            Self::En => "English",
+        }
+    }
+}
+
+/// Per-machine settings: which vault is open, UI language, and how the window is scaled.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -56,6 +83,8 @@ pub struct AppConfig {
     pub recent_vaults: Vec<PathBuf>,
     /// 1.0 = 100%. Machine-local, so it does not live in the vault.
     pub ui_scale: f32,
+    /// Desktop UI language (`de` by default).
+    pub ui_language: UiLanguage,
 }
 
 impl Default for AppConfig {
@@ -64,6 +93,7 @@ impl Default for AppConfig {
             vault: None,
             recent_vaults: Vec::new(),
             ui_scale: 1.0,
+            ui_language: UiLanguage::De,
         }
     }
 }

@@ -65,6 +65,7 @@ fn paint_button(
     let probe = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), fg);
+    let is_fixed_icon = width.is_some();
     let width = width.unwrap_or(probe.size().x + 24.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -105,11 +106,16 @@ fn paint_button(
         );
     }
 
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, text_color);
-    ui.painter()
-        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    let has_vector_glyph = matches!(label, "✕" | "×" | "«" | "»" | "+" | "−" | "‹" | "›" | "•••");
+    if has_vector_glyph && is_fixed_icon {
+        paint_control_glyph(ui.painter(), rect.center(), label, text_color);
+    } else {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font, text_color);
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    }
 
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -120,14 +126,213 @@ fn paint_button(
         );
     }
 
+    let accessible_label = if matches!(label, "✕" | "×") {
+        "Close"
+    } else {
+        label
+    };
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            response.enabled(),
+            accessible_label,
+        )
     });
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
     }
+}
+
+fn paint_control_glyph(painter: &egui::Painter, center: Pos2, glyph: &str, color: Color32) {
+    let stroke = Stroke::new(1.6_f32, color);
+    match glyph {
+        "✕" | "×" => {
+            let r = 4.5_f32;
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - r, center.y - r),
+                    Pos2::new(center.x + r, center.y + r),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(center.x + r, center.y - r),
+                    Pos2::new(center.x - r, center.y + r),
+                ],
+                stroke,
+            );
+        }
+        "+" => {
+            let r = 5.0_f32;
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - r, center.y),
+                    Pos2::new(center.x + r, center.y),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(center.x, center.y - r),
+                    Pos2::new(center.x, center.y + r),
+                ],
+                stroke,
+            );
+        }
+        "−" => {
+            let r = 5.0_f32;
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - r, center.y),
+                    Pos2::new(center.x + r, center.y),
+                ],
+                stroke,
+            );
+        }
+        "«" | "»" => {
+            let dir = if glyph == "«" { -1.0_f32 } else { 1.0_f32 };
+            for offset in [-2.6_f32, 2.6_f32] {
+                let x = center.x + offset;
+                let tip = x + dir * 3.0;
+                let base = x - dir * 2.0;
+                painter.line_segment(
+                    [Pos2::new(base, center.y - 4.0), Pos2::new(tip, center.y)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [Pos2::new(tip, center.y), Pos2::new(base, center.y + 4.0)],
+                    stroke,
+                );
+            }
+        }
+        "‹" | "›" => {
+            let dir = if glyph == "‹" { -1.0_f32 } else { 1.0_f32 };
+            let tip = center.x + dir * 2.5;
+            let base = center.x - dir * 2.0;
+            painter.line_segment(
+                [Pos2::new(base, center.y - 4.5), Pos2::new(tip, center.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(tip, center.y), Pos2::new(base, center.y + 4.5)],
+                stroke,
+            );
+        }
+        "•••" => {
+            for dx in [-4.5_f32, 0.0, 4.5] {
+                painter.circle_filled(Pos2::new(center.x + dx, center.y), 1.5, color);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pixel-matched overflow menu (`•••`) sharing the exact height and hover motion
+/// of `secondary_button`, opening an `egui::Popup` menu on click.
+pub fn overflow_menu(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    tooltip: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let response = paint_button(
+        ui,
+        "•••",
+        theme::TEXT_MUTED,
+        theme::TEXT,
+        theme::BUTTON_BG,
+        theme::BUTTON_BG_HOVER,
+        Stroke::NONE,
+        30.0,
+        Some(32.0),
+    )
+    .on_hover_text(tooltip);
+
+    let popup_id = ui.make_persistent_id(id);
+    egui::Popup::menu(&response).id(popup_id).show(|ui| {
+        ui.set_min_width(196.0);
+        add_contents(ui);
+    });
+}
+
+/// Interactive category/tree row with smooth hover wash and right-aligned count.
+pub fn category_row(
+    ui: &mut Ui,
+    label: &str,
+    count: usize,
+    indent: f32,
+    selected: bool,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && !selected,
+        0.12,
+    );
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    let hover_bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    if bg.a() > 0 {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    }
+
+    let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.8));
+    let count_text = count.to_string();
+    let count_galley = ui.painter().layout_no_wrap(
+        count_text,
+        FontId::proportional(theme::FONT_MICRO),
+        theme::TEXT_SOFT,
+    );
+    let count_x = rect.right() - 10.0 - count_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(count_x, rect.center().y - count_galley.size().y * 0.5),
+        count_galley,
+        theme::TEXT_SOFT,
+    );
+
+    let text_left = rect.left() + 10.0 + indent;
+    let avail = (count_x - text_left - 8.0).max(40.0);
+    let display = truncate_to_width(label, avail, theme::FONT_SMALL);
+    ui.painter().text(
+        Pos2::new(text_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        display,
+        FontId::proportional(theme::FONT_SMALL),
+        text_color,
+    );
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    let enabled = response.enabled();
+    let accessible = format!("{label} ({count})");
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            enabled,
+            selected,
+            accessible.as_str(),
+        )
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The one primary action on a screen.
@@ -190,6 +395,11 @@ pub fn icon_button(ui: &mut Ui, glyph: &str) -> Response {
     )
 }
 
+/// Vector-rendered close button used consistently across all modals and previews.
+pub fn close_button(ui: &mut Ui) -> Response {
+    icon_button(ui, "×").on_hover_text("Close (Esc)")
+}
+
 /// Destructive actions only, and only behind a confirmation.
 pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
@@ -197,12 +407,78 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         &label.into(),
         theme::RED,
         theme::RED,
-        Color32::TRANSPARENT,
-        theme::tint(theme::RED, 0x1e),
-        Stroke::new(1.0_f32, theme::tint(theme::RED, 0x55)),
+        theme::tint(theme::RED, 0x1a),
+        theme::tint(theme::RED, 0x34),
+        Stroke::new(1.0_f32, theme::tint(theme::RED, 0x70)),
         30.0,
         None,
     )
+}
+
+/// Toggleable filter/option chip with animated selection and focus ring.
+pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
+    let label = label.into();
+    let font = FontId::proportional(theme::FONT_CAPTION);
+    let probe = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), theme::TEXT);
+    let size = Vec2::new(probe.size().x + 20.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let enabled = response.enabled();
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        enabled && response.hovered() && !selected,
+        0.12,
+    );
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+
+    let hover_bg = theme::lerp_color(theme::BUTTON_BG, theme::BUTTON_BG_HOVER, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
+    let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
+    let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.8));
+
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, text_color);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            label.as_str(),
+        )
+    });
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 // --------------------------------------------------------------- structure
@@ -269,6 +545,87 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
             ui.vertical(|ui| add(ui));
         })
         .response
+}
+
+/// Framed image/preview container so light scan crops sit cleanly on dark panels.
+pub fn media_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme::BG)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(egui::Margin::same(theme::SPACE_MD as i8))
+        .show(ui, |ui| {
+            ui.vertical_centered(add);
+        });
+}
+
+/// Unified modal shell used across every dialog and preview window: dimmed
+/// scrim backdrop, matching border/padding, uniform header with vector close button.
+pub fn dialog(
+    ctx: &egui::Context,
+    id: impl std::hash::Hash,
+    title: &str,
+    width: f32,
+    close_on_scrim: bool,
+    open: &mut bool,
+    add_body: impl FnOnce(&mut Ui),
+) {
+    let dialog_id = egui::Id::new(id);
+    let screen = ctx.content_rect();
+    egui::Area::new(dialog_id.with("scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, 0, theme::SCRIM);
+            if close_on_scrim && response.clicked() {
+                *open = false;
+            }
+        });
+
+    let clamped_width = width.min((screen.width() - 32.0).max(320.0));
+    let mut header_close = false;
+    egui::Window::new(title)
+        .id(dialog_id)
+        .order(egui::Order::Foreground)
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(theme::PANEL)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                .corner_radius(theme::RADIUS_LG)
+                .inner_margin(egui::Margin::same(20)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(clamped_width);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(title)
+                        .size(theme::FONT_H2)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if close_button(ui).clicked() {
+                        header_close = true;
+                    }
+                });
+            });
+            ui.add_space(theme::SPACE_SM);
+            let (rule, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(rule, 0, theme::BORDER);
+            ui.add_space(theme::SPACE_MD);
+
+            add_body(ui);
+        });
+
+    if header_close {
+        *open = false;
+    }
 }
 
 /// Consistent right-aligned modal footer with a hairline separator above.
@@ -507,7 +864,18 @@ pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
 // ---------------------------------------------------------------- cards
 
 /// A material card for the Library grid. Returns the click response.
+#[allow(dead_code)]
 pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Response {
+    book_card_localized(ui, book, selected, lore_core::UiLanguage::En)
+}
+
+/// Localized material card for the Library grid. Returns the click response.
+pub fn book_card_localized(
+    ui: &mut Ui,
+    book: &lore_core::Book,
+    selected: bool,
+    lang: lore_core::UiLanguage,
+) -> Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 76.0), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -566,7 +934,7 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
         theme::TEXT,
     );
 
-    let meta = book_meta_line(book);
+    let meta = crate::i18n::book_meta_line(lang, book);
     ui.painter().text(
         Pos2::new(text_left, rect.center().y + 11.0),
         Align2::LEFT_CENTER,
@@ -577,7 +945,7 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
 
     // Status lives at the right edge, dot plus word.
     let (fg, _) = status_colors(book.status);
-    let label = book.status.label().to_uppercase();
+    let label = crate::i18n::status_label(lang, book.status).to_uppercase();
     let galley = ui
         .painter()
         .layout_no_wrap(label, FontId::proportional(theme::FONT_MICRO), fg);
@@ -610,37 +978,27 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+#[allow(dead_code)]
 pub fn book_meta_line(book: &lore_core::Book) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !book.material_type.is_empty() && book.material_type != "book" {
-        parts.push(capitalize(&book.material_type));
-    }
-    if !book.subject.is_empty() {
-        parts.push(capitalize(&book.subject));
-    }
-    let grades = book.effective_grades();
-    if !grades.is_empty() {
-        parts.push(lore_core::format_grades_label(&grades));
-    }
-    if parts.is_empty() {
-        parts.push(book.language.to_uppercase());
-    }
-    parts.join(" · ")
+    crate::i18n::book_meta_line(lore_core::UiLanguage::En, book)
 }
 
 /// Language field with the common choices as one-click pills. The free-text
 /// field stays available for other languages and for OCR-style hints.
+#[allow(dead_code)]
 pub fn language_input(ui: &mut Ui, language: &mut String) {
+    language_input_localized(ui, language, lore_core::UiLanguage::En);
+}
+
+/// Localized language field with one-click pills for auto/de/en.
+pub fn language_input_localized(ui: &mut Ui, language: &mut String, lang: lore_core::UiLanguage) {
     ui.horizontal(|ui| {
         let is_auto = language.trim().is_empty() || language.trim().eq_ignore_ascii_case("auto");
-        if ui.selectable_label(is_auto, "Auto").clicked() {
+        if chip(ui, is_auto, crate::i18n::t(lang, "Auto", "Auto")).clicked() {
             language.clear();
         }
         for code in ["de", "en"] {
-            if ui
-                .selectable_label(language.eq_ignore_ascii_case(code), code)
-                .clicked()
-            {
+            if chip(ui, language.eq_ignore_ascii_case(code), code).clicked() {
                 *language = code.to_string();
             }
         }
@@ -652,6 +1010,7 @@ pub fn language_input(ui: &mut Ui, language: &mut String) {
     });
 }
 
+#[allow(dead_code)]
 pub fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {

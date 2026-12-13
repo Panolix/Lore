@@ -1,0 +1,457 @@
+pub use lore_core::UiLanguage;
+use lore_core::{
+    Book, BookStatus, Extractor, HealthIssue, SourceFormat, Stage, StageStatus, models::ModelRole,
+};
+
+/// Select between idiomatic German and English UI strings.
+#[inline]
+pub const fn t(lang: UiLanguage, de: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        UiLanguage::De => de,
+        UiLanguage::En => en,
+    }
+}
+
+pub fn count_noun(
+    lang: UiLanguage,
+    count: usize,
+    de_one: &str,
+    de_many: &str,
+    en_one: &str,
+    en_many: &str,
+) -> String {
+    match lang {
+        UiLanguage::De => {
+            if count == 1 {
+                format!("1 {de_one}")
+            } else {
+                format!("{count} {de_many}")
+            }
+        }
+        UiLanguage::En => {
+            if count == 1 {
+                format!("1 {en_one}")
+            } else {
+                format!("{count} {en_many}")
+            }
+        }
+    }
+}
+
+pub fn count_materials(lang: UiLanguage, count: usize) -> String {
+    count_noun(
+        lang,
+        count,
+        "Material",
+        "Materialien",
+        "material",
+        "materials",
+    )
+}
+
+pub fn count_passages(lang: UiLanguage, count: usize) -> String {
+    count_noun(lang, count, "Passage", "Passagen", "passage", "passages")
+}
+
+pub fn count_figures(lang: UiLanguage, count: usize) -> String {
+    count_noun(lang, count, "Abbildung", "Abbildungen", "figure", "figures")
+}
+
+pub fn count_files(lang: UiLanguage, count: usize) -> String {
+    count_noun(lang, count, "Datei", "Dateien", "file", "files")
+}
+
+pub fn count_chapters(lang: UiLanguage, count: usize) -> String {
+    count_noun(lang, count, "Kapitel", "Kapitel", "chapter", "chapters")
+}
+
+pub fn count_references(lang: UiLanguage, count: usize) -> String {
+    count_noun(
+        lang,
+        count,
+        "Verweis",
+        "Verweise",
+        "reference",
+        "references",
+    )
+}
+
+pub fn count_units(lang: UiLanguage, count: usize) -> String {
+    count_noun(lang, count, "Einheit", "Einheiten", "unit", "units")
+}
+
+pub fn grade_label(lang: UiLanguage, grade: u8) -> String {
+    match lang {
+        UiLanguage::De => format!("Klasse {grade}"),
+        UiLanguage::En => format!("Grade {grade}"),
+    }
+}
+
+pub fn grades_display(lang: UiLanguage, grades: &[u8]) -> String {
+    match grades {
+        [] => String::new(),
+        [single] => grade_label(lang, *single),
+        many => {
+            let joined = lore_core::format_grades(many);
+            match lang {
+                UiLanguage::De => format!("Klassen {joined}"),
+                UiLanguage::En => format!("Grades {joined}"),
+            }
+        }
+    }
+}
+
+pub fn position_name(lang: UiLanguage, format: SourceFormat) -> &'static str {
+    match (lang, format) {
+        (UiLanguage::De, SourceFormat::Pdf) => "Seite",
+        (UiLanguage::De, SourceFormat::Pptx) => "Folie",
+        (UiLanguage::De, SourceFormat::Docx) => "Abschnitt",
+        (UiLanguage::De, SourceFormat::Image) => "Bild",
+        (UiLanguage::En, _) => format.position_name(),
+    }
+}
+
+pub fn position_plural(lang: UiLanguage, format: SourceFormat) -> &'static str {
+    match (lang, format) {
+        (UiLanguage::De, SourceFormat::Pdf) => "Seiten",
+        (UiLanguage::De, SourceFormat::Pptx) => "Folien",
+        (UiLanguage::De, SourceFormat::Docx) => "Abschnitte",
+        (UiLanguage::De, SourceFormat::Image) => "Bilder",
+        (UiLanguage::En, _) => format.position_plural(),
+    }
+}
+
+pub fn reader_tab_label(lang: UiLanguage, format: SourceFormat) -> &'static str {
+    match (lang, format) {
+        (UiLanguage::De, SourceFormat::Docx) => "Abschnitte",
+        (UiLanguage::De, SourceFormat::Pptx) => "Folien",
+        (UiLanguage::De, SourceFormat::Image) => "Bild",
+        (UiLanguage::De, SourceFormat::Pdf) => "Seiten",
+        (UiLanguage::En, SourceFormat::Docx) => "Sections",
+        (UiLanguage::En, SourceFormat::Pptx) => "Slides",
+        (UiLanguage::En, SourceFormat::Image) => "Image",
+        (UiLanguage::En, SourceFormat::Pdf) => "Pages",
+    }
+}
+
+pub fn citation_label(
+    lang: UiLanguage,
+    format: SourceFormat,
+    pages: &str,
+    printed_pages: Option<&str>,
+) -> String {
+    match lang {
+        UiLanguage::En => format.citation_label(pages, printed_pages),
+        UiLanguage::De => {
+            let pos = position_name(lang, format);
+            let base = if pages.trim().is_empty() {
+                format!("{pos} –")
+            } else if format == SourceFormat::Pdf {
+                format!("S. {pages}")
+            } else {
+                format!("{pos} {pages}")
+            };
+            match printed_pages.map(str::trim).filter(|p| !p.is_empty()) {
+                Some(printed) if format == SourceFormat::Pdf && printed != pages.trim() => {
+                    format!("{base} (Buch S. {printed})")
+                }
+                _ => base,
+            }
+        }
+    }
+}
+
+pub fn status_label(lang: UiLanguage, status: BookStatus) -> &'static str {
+    match (lang, status) {
+        (UiLanguage::De, BookStatus::Pending) => "Wartend",
+        (UiLanguage::De, BookStatus::Working) => "Läuft",
+        (UiLanguage::De, BookStatus::Extracted) => "Extrahiert",
+        (UiLanguage::De, BookStatus::Ready) => "Bereit",
+        (UiLanguage::De, BookStatus::Failed) => "Fehler",
+        (UiLanguage::En, _) => status.label(),
+    }
+}
+
+pub fn stage_label(lang: UiLanguage, stage: Stage) -> &'static str {
+    match (lang, stage) {
+        (UiLanguage::De, Stage::Extract) => "Text",
+        (UiLanguage::De, Stage::Figures) => "Abbildungen",
+        (UiLanguage::De, Stage::Caption) => "Bildtexte",
+        (UiLanguage::De, Stage::Chunk) => "Passagen",
+        (UiLanguage::De, Stage::Summarize) => "Zusammenfassungen",
+        (UiLanguage::De, Stage::Embed) => "Suchindex",
+        (UiLanguage::En, _) => stage.label(),
+    }
+}
+
+pub fn stage_status_label(lang: UiLanguage, status: StageStatus) -> &'static str {
+    match (lang, status) {
+        (UiLanguage::De, StageStatus::Pending) => "ausstehend",
+        (UiLanguage::De, StageStatus::Running) => "läuft",
+        (UiLanguage::De, StageStatus::Done) => "fertig",
+        (UiLanguage::De, StageStatus::Failed) => "fehlgeschlagen",
+        (UiLanguage::De, StageStatus::Skipped) => "übersprungen",
+        (UiLanguage::En, _) => status.as_str(),
+    }
+}
+
+pub fn stage_desc(lang: UiLanguage, stage: Stage) -> &'static str {
+    match (lang, stage) {
+        (UiLanguage::De, Stage::Extract) => ": Text und Seitenstruktur aus der Quelldatei",
+        (UiLanguage::De, Stage::Figures) => ": aus dem Dokument ausgeschnittene Abbildungen",
+        (UiLanguage::De, Stage::Caption) => {
+            ": optionale KI-Bildbeschreibungen für Suche und Prüfung"
+        }
+        (UiLanguage::De, Stage::Chunk) => ": durchsuchbare Passagen aus dem extrahierten Text",
+        (UiLanguage::De, Stage::Summarize) => {
+            ": optionale Kapitel- und Abschnittszusammenfassungen"
+        }
+        (UiLanguage::De, Stage::Embed) => ": optionale Vektoren für die semantische Suche",
+        (UiLanguage::En, Stage::Extract) => ": text and page structure from the source file",
+        (UiLanguage::En, Stage::Figures) => ": image crops found inside the source",
+        (UiLanguage::En, Stage::Caption) => {
+            ": optional AI descriptions of figures, used by search and review"
+        }
+        (UiLanguage::En, Stage::Chunk) => ": searchable passages built from the extracted text",
+        (UiLanguage::En, Stage::Summarize) => ": optional chapter and section summaries",
+        (UiLanguage::En, Stage::Embed) => ": optional semantic search vectors",
+    }
+}
+
+pub fn extractor_choice_label(lang: UiLanguage, extractor: Extractor) -> &'static str {
+    match (lang, extractor) {
+        (UiLanguage::De, Extractor::Auto) => "Auto (Docling falls installiert)",
+        (UiLanguage::De, Extractor::Pymupdf) => "PyMuPDF + Tesseract",
+        (UiLanguage::De, Extractor::Docling) => "Docling",
+        (UiLanguage::En, _) => extractor.label(),
+    }
+}
+
+pub fn vault_extractor_label(lang: UiLanguage, value: &str) -> &'static str {
+    match (lang, value) {
+        (UiLanguage::De, "docling") => "Docling (Layoutanalyse)",
+        (UiLanguage::De, "pymupdf") => "PyMuPDF + Tesseract",
+        (UiLanguage::De, _) => "Automatisch",
+        (UiLanguage::En, "docling") => "Docling (layout)",
+        (UiLanguage::En, "pymupdf") => "PyMuPDF + Tesseract",
+        (UiLanguage::En, _) => "Auto",
+    }
+}
+
+pub fn docling_ocr_label(lang: UiLanguage, value: &str) -> &'static str {
+    match (lang, value) {
+        (UiLanguage::De, "rapidocr") => "RapidOCR (ONNX)",
+        (UiLanguage::De, "rapidocr-torch") => "RapidOCR (CUDA Torch)",
+        (UiLanguage::De, "tesseract") => "Tesseract",
+        (UiLanguage::De, _) => "Auto (Docling-Standard)",
+        (UiLanguage::En, "rapidocr") => "RapidOCR (ONNX)",
+        (UiLanguage::En, "rapidocr-torch") => "RapidOCR (CUDA Torch)",
+        (UiLanguage::En, "tesseract") => "Tesseract",
+        (UiLanguage::En, _) => "Auto (Docling default)",
+    }
+}
+
+pub fn model_role_label(lang: UiLanguage, role: ModelRole) -> &'static str {
+    match (lang, role) {
+        (UiLanguage::De, ModelRole::Embedding) => "Suche & Embeddings",
+        (UiLanguage::De, ModelRole::Reranker) => "Such-Reranker",
+        (UiLanguage::De, ModelRole::HelperVision) => "Hilfs- & Vision-Modell",
+        (UiLanguage::De, ModelRole::Ocr) => "Dokumenten-OCR",
+        (UiLanguage::En, _) => role.label(),
+    }
+}
+
+pub fn model_role_desc(lang: UiLanguage, role: ModelRole) -> &'static str {
+    match (lang, role) {
+        (UiLanguage::De, ModelRole::Embedding) => {
+            "Wandelt Passagen und Suchanfragen in Vektoren für die hybride Suche um."
+        }
+        (UiLanguage::De, ModelRole::Reranker) => {
+            "Sortiert die Top-Suchtreffer nach inhaltlicher Relevanz neu."
+        }
+        (UiLanguage::De, ModelRole::HelperVision) => {
+            "Assistentenaufgaben, Zusammenfassungen, Bildbeschreibungen, Strukturkarten und Seitenreparatur per Vision."
+        }
+        (UiLanguage::De, ModelRole::Ocr) => {
+            "Für ein künftiges OCR-Backend reserviert. Die Extraktion nutzt aktuell das unter Einstellungen → Extraktion gewählte Verfahren."
+        }
+        (UiLanguage::En, _) => role.description(),
+    }
+}
+
+pub fn kind_badge_label(lang: UiLanguage, kind: &str) -> String {
+    match (lang, kind) {
+        (UiLanguage::De, "explanation") => "Erklärung".into(),
+        (UiLanguage::De, "exercise") => "Aufgabe".into(),
+        (UiLanguage::De, "solution") => "Lösung".into(),
+        (UiLanguage::De, "summary") => "Zusammenfassung".into(),
+        (UiLanguage::De, "vocabulary") => "Wortschatz".into(),
+        (UiLanguage::De, "assessment") => "Test / Klausur".into(),
+        (UiLanguage::De, "table") => "Tabelle".into(),
+        (UiLanguage::De, "figure") => "Abbildung".into(),
+        (UiLanguage::De, "chapter summary") => "Kapitelzusammenfassung".into(),
+        (UiLanguage::De, "section summary") => "Abschnittszusammenfassung".into(),
+        (UiLanguage::De, "media description") => "Medienbeschreibung".into(),
+        (UiLanguage::En, other) => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        }
+        (_, other) => other.to_string(),
+    }
+}
+
+pub fn material_type_label(lang: UiLanguage, material_type: &str) -> String {
+    match (lang, material_type.trim().to_ascii_lowercase().as_str()) {
+        (UiLanguage::De, "book") => "Buch".into(),
+        (UiLanguage::De, "worksheet") => "Arbeitsblatt".into(),
+        (UiLanguage::De, "guide") => "Leitfaden".into(),
+        (UiLanguage::De, "curriculum") => "Lehrplan".into(),
+        (UiLanguage::De, "slides") => "Folien".into(),
+        (UiLanguage::De, _) if !material_type.is_empty() => material_type.to_string(),
+        _ => material_type.to_string(),
+    }
+}
+
+pub fn book_meta_line(lang: UiLanguage, book: &Book) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !book.material_type.is_empty() && book.material_type != "book" {
+        let label = material_type_label(lang, &book.material_type);
+        let mut chars = label.chars();
+        if let Some(first) = chars.next() {
+            parts.push(format!("{}{}", first.to_uppercase(), chars.as_str()));
+        }
+    }
+    if !book.subject.is_empty() {
+        let mut chars = book.subject.chars();
+        if let Some(first) = chars.next() {
+            parts.push(format!("{}{}", first.to_uppercase(), chars.as_str()));
+        }
+    }
+    let grades = book.effective_grades();
+    if !grades.is_empty() {
+        parts.push(grades_display(lang, &grades));
+    }
+    if parts.is_empty() {
+        parts.push(book.language.to_uppercase());
+    }
+    parts.join(" · ")
+}
+
+pub fn health_severity_label(lang: UiLanguage, severity: &str) -> &'static str {
+    match (lang, severity) {
+        (UiLanguage::De, "high") => "hoch",
+        (UiLanguage::De, "medium") => "mittel",
+        (UiLanguage::De, "low") => "niedrig",
+        (UiLanguage::En, "high") => "high",
+        (UiLanguage::En, "medium") => "medium",
+        (UiLanguage::En, "low") => "low",
+        _ => "info",
+    }
+}
+
+pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Option<String>) {
+    if lang == UiLanguage::En {
+        return (issue.message.clone(), issue.fix.clone());
+    }
+    match issue.code.as_str() {
+        "extraction_in_progress" => (
+            "Extraktion läuft noch".into(),
+            Some("Warte, bis der laufende Auftrag abgeschlossen ist, und prüfe dann erneut.".into()),
+        ),
+        "extraction_incomplete" => (
+            "Extraktion wurde noch nicht abgeschlossen".into(),
+            Some("Starte die Extraktion für dieses Material neu oder warte auf den Auftrag.".into()),
+        ),
+        "possible_spreads" => (
+            format!("{} Querformat-Seite(n) könnten Doppelseiten sein; Zuschnitt prüfen", issue.count),
+            Some("Teile Doppelseiten vor der OCR oder bestätige, dass es einzelne Querformatseiten sind.".into()),
+        ),
+        "needs_ocr" => (
+            format!("{} Position(en) haben kaum Text; eventuell Grafiken, Fotos oder Leerseiten", issue.count),
+            Some("Prüfe den Scan und die OCR-Sprache unter Bibliothek → Seiten; bei Foto- und Leerseiten ist wenig Text normal.".into()),
+        ),
+        "source_text_sparse" => (
+            format!("{} Position(en) haben kaum Text; eventuell Grafiken, Fotos oder Leerseiten", issue.count),
+            Some("Prüfe die Originaldatei und eingebettete Grafiken; wenig Text kann beabsichtigt sein.".into()),
+        ),
+        "ocr_low_confidence" => (
+            format!("{} OCR-Seite(n) liegen unter 75 % mittlerer Konfidenz", issue.count),
+            Some("Öffne die Seite unter Bibliothek → Seiten und nutze „Seite per Vision reparieren“ oder extrahiere mit 300 DPI und passendem Sprachpaket neu. Seiten unter 50 % Konfidenz bleiben vom Suchindex ausgeschlossen.".into()),
+        ),
+        "printed_pages_incomplete" => (
+            "Gedruckte Seitenzahlen wurden nicht auf allen Seiten erkannt; Verweise nutzen Scan-Seiten".into(),
+            Some("Prüfe ggf. den Seitennummern-Versatz oder die Rand-OCR.".into()),
+        ),
+        "printed_page_gaps" => (
+            format!("Gedruckte Seitenzahlen springen an {} Stelle(n); Versatz oder Seite prüfen", issue.count),
+            Some("Prüfe Seitennummern-Versatz und fehlende Seiten.".into()),
+        ),
+        "duplicate_printed_pages" => (
+            format!("{} gedruckte Seitenzahl(en) kommen mehrfach vor", issue.count),
+            Some("Prüfe, ob der Scan Doppelseiten oder wiederholte Seiten enthält.".into()),
+        ),
+        "exercise_gaps" => (
+            format!("{} Lücke(n) in der Aufgabennummerierung gefunden", issue.count),
+            Some("Prüfe die Aufgabenerkennung und die Quellseiten rund um die Lücke.".into()),
+        ),
+        "duplicate_exercise_labels" => (
+            format!("{} Aufgabennummer(n) kommen mehrfach vor; Lösungslinks nehmen den ersten Treffer", issue.count),
+            Some("Bei Büchern mit mehreren Kapiteln ist das meist normal; sonst Nummern in Struktur präzisieren.".into()),
+        ),
+        "tiny_units" => (
+            format!("{} Einheit(en) sind kürzer als 15 Wörter/Tokens", issue.count),
+            Some("Bei Bildunterschriften normal; andernfalls in Struktur mit dem nächsten Abschnitt zusammenführen.".into()),
+        ),
+        "oversized_units" => (
+            format!("{} Einheit(en) überschreiten 1.500 Tokens", issue.count),
+            Some("Füge in Struktur eindeutige Kapitelgrenzen hinzu.".into()),
+        ),
+        "truncated_units" => (
+            format!("{} Einheit(en) enden möglicherweise abgeschnitten", issue.count),
+            Some("Prüfe den Seitenübergang und korrigiere ggf. den Blockumbruch.".into()),
+        ),
+        "missing_language" => (
+            "Das Material hat noch keinen Sprachcode".into(),
+            Some("Setze die Sprache in den Materialdetails.".into()),
+        ),
+        _ => (issue.message.clone(), issue.fix.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ui_language_is_german() {
+        assert_eq!(lore_core::AppConfig::default().ui_language, UiLanguage::De);
+    }
+
+    #[test]
+    fn localized_plurals_and_health_strings_cover_both_languages() {
+        assert_eq!(count_materials(UiLanguage::De, 1), "1 Material");
+        assert_eq!(count_materials(UiLanguage::De, 3), "3 Materialien");
+        assert_eq!(count_materials(UiLanguage::En, 1), "1 material");
+        assert_eq!(count_materials(UiLanguage::En, 3), "3 materials");
+        assert_eq!(grade_label(UiLanguage::De, 9), "Klasse 9");
+        assert_eq!(grade_label(UiLanguage::En, 9), "Grade 9");
+        assert_eq!(grades_display(UiLanguage::De, &[9, 10]), "Klassen 9/10");
+        let issue = HealthIssue {
+            code: "ocr_low_confidence".into(),
+            severity: "medium".into(),
+            message: "orig".into(),
+            count: 3,
+            pages: vec![],
+            units: vec![],
+            fix: Some("orig fix".into()),
+        };
+        let (de_msg, de_fix) = health_issue_copy(UiLanguage::De, &issue);
+        assert!(de_msg.contains("75 %"));
+        assert!(de_fix.unwrap().contains("Vision reparieren"));
+        let (en_msg, _) = health_issue_copy(UiLanguage::En, &issue);
+        assert_eq!(en_msg, "orig");
+    }
+}

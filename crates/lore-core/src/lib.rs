@@ -51,7 +51,7 @@ pub use chunk::{
     Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book, content_hash,
     read_blocks, read_chunks,
 };
-pub use config::{AppConfig, Extractor, VaultConfig};
+pub use config::{AppConfig, Extractor, UiLanguage, VaultConfig};
 pub use corrections::{
     ApplyReport, Correction, CorrectionConflict, CorrectionOp, apply_corrections, load_corrections,
     new_correction, text_hash, upsert_correction, write_corrections,
