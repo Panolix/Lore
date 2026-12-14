@@ -63,7 +63,11 @@ impl MachineProfile {
         }
 
         let profile = Self::default();
-        let _ = profile.save(path);
+        // A corrupt or unreadable existing profile must be left on disk for the
+        // user to inspect instead of being replaced with defaults.
+        if !path.exists() {
+            let _ = profile.save(path);
+        }
         profile
     }
 
@@ -133,5 +137,33 @@ mod tests {
         assert!(back.llama_asset().contains("cuda-13.5"));
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn corrupt_profile_is_not_overwritten_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machine.toml");
+        let corrupt = "this is not valid toml = [";
+        std::fs::write(&path, corrupt).unwrap();
+
+        let profile = MachineProfile::load_or_create(&path);
+
+        assert_eq!(profile.memory_mb(), 21_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn missing_profile_is_written_on_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machine.toml");
+        assert!(!path.exists());
+
+        let profile = MachineProfile::load_or_create(&path);
+
+        assert!(path.is_file());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("vram_budget_mb"));
+        let loaded = MachineProfile::load_or_create(&path);
+        assert_eq!(loaded.gpu, profile.gpu);
     }
 }

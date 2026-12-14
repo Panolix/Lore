@@ -2136,6 +2136,7 @@ async fn real_main() -> CliResult {
                     },
                 )?;
                 lore_core::write_media_descriptions(&path, &rows)?;
+                store.sync_media_fts(book.id, &rows)?;
                 println!("{id} · reviewed");
                 return Ok(());
             }
@@ -2146,6 +2147,8 @@ async fn real_main() -> CliResult {
                 if !set_media_reviewed(&path, &id, approve)? {
                     return Err(format!("no media description for {id}").into());
                 }
+                let rows = read_media_descriptions(&path)?;
+                store.sync_media_fts(book.id, &rows)?;
                 println!("{} · {}", id, if approve { "reviewed" } else { "draft" });
                 return Ok(());
             }

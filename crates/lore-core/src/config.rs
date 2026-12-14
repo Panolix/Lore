@@ -255,11 +255,11 @@ fn default_embedding_model() -> String {
 }
 
 fn default_reranker_model() -> String {
-    "qwen3-reranker-4b-q4".to_string()
+    "qwen3-reranker-0.6b-q8".to_string()
 }
 
 fn default_helper_model() -> String {
-    "qwen3.8-27b-ud-q4-xl".to_string()
+    "qwen3vl-8b-instruct-q4".to_string()
 }
 
 fn default_ocr_model() -> String {
@@ -356,5 +356,14 @@ summarizer_model = "qwen3.5-9b-q4"
         assert!(is_valid_docling_ocr("rapidocr"));
         assert!(is_valid_docling_ocr("tesseract"));
         assert!(!is_valid_docling_ocr("onnxruntime"));
+    }
+
+    #[test]
+    fn default_model_ids_match_the_recommended_catalog_set() {
+        let config = VaultConfig::default();
+        let recommended = crate::models::recommended_set(21_000);
+        assert_eq!(config.embedding_model, recommended[0].id);
+        assert_eq!(config.reranker_model, recommended[1].id);
+        assert_eq!(config.helper_model, recommended[2].id);
     }
 }

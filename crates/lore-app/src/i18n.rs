@@ -409,13 +409,21 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
             format!("{} Einheit(en) überschreiten 1.500 Tokens", issue.count),
             Some("Füge in Struktur eindeutige Kapitelgrenzen hinzu.".into()),
         ),
-        "truncated_units" => (
+        "units_end_mid_sentence" => (
             format!("{} Einheit(en) enden möglicherweise abgeschnitten", issue.count),
             Some("Prüfe den Seitenübergang und korrigiere ggf. den Blockumbruch.".into()),
         ),
-        "missing_language" => (
+        "language_missing" => (
             "Das Material hat noch keinen Sprachcode".into(),
             Some("Setze die Sprache in den Materialdetails.".into()),
+        ),
+        "ocr_language_missing" => (
+            "OCR lief ohne deutsches Sprachpaket; Umlaute und ß können falsch sein".into(),
+            Some("Führe scripts/fetch-tessdata.ps1 aus und füge das Material mit --force erneut hinzu.".into()),
+        ),
+        "duplicate_unit_ids" => (
+            format!("{} doppelte Einheiten-ID(s) in chunks.jsonl", issue.count),
+            Some("Erzeuge die Einheiten neu; IDs sind inhaltsadressiert und müssen eindeutig sein.".into()),
         ),
         _ => (issue.message.clone(), issue.fix.clone()),
     }
@@ -453,5 +461,32 @@ mod tests {
         assert!(de_fix.unwrap().contains("Vision reparieren"));
         let (en_msg, _) = health_issue_copy(UiLanguage::En, &issue);
         assert_eq!(en_msg, "orig");
+
+        for code in [
+            "units_end_mid_sentence",
+            "language_missing",
+            "ocr_language_missing",
+            "duplicate_unit_ids",
+        ] {
+            let issue = HealthIssue {
+                code: code.into(),
+                severity: "low".into(),
+                message: "orig".into(),
+                count: 2,
+                pages: vec![],
+                units: vec![],
+                fix: Some("orig fix".into()),
+            };
+            let (de_msg, de_fix) = health_issue_copy(UiLanguage::De, &issue);
+            assert_ne!(de_msg, "orig", "{code} needs German message copy");
+            assert_ne!(
+                de_fix.as_deref(),
+                Some("orig fix"),
+                "{code} needs German fix copy"
+            );
+            let (en_msg, en_fix) = health_issue_copy(UiLanguage::En, &issue);
+            assert_eq!(en_msg, "orig");
+            assert_eq!(en_fix.as_deref(), Some("orig fix"));
+        }
     }
 }

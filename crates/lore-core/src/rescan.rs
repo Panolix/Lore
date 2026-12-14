@@ -187,9 +187,24 @@ pub fn rescan_with_control(
 fn chunks_from_files(book_dir: &Path, slug: &str) -> Result<Vec<crate::chunk::Chunk>> {
     let mut chunks = if book_dir.join("blocks.jsonl").is_file() {
         let mut pages = read_blocks(&book_dir.join("blocks.jsonl"))?;
+        let low_confidence =
+            crate::health::low_confidence_page_numbers(book_dir, 50.0).unwrap_or_default();
+        if !low_confidence.is_empty() {
+            for page in &mut pages {
+                if low_confidence.contains(&page.page) {
+                    page.blocks.clear();
+                }
+            }
+        }
+        let had_rescue = crate::rescue::apply_rescued_pages(book_dir, &mut pages);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         apply_corrections(&mut pages, &corrections);
-        chunk_book(slug, &pages, &ChunkOptions::default())
+        let mut options = ChunkOptions::default();
+        if had_rescue {
+            // Chapter-opener rescues can be a single short title; keep it.
+            options.min_chars = 16;
+        }
+        chunk_book(slug, &pages, &options)
     } else {
         let chunks_path = book_dir.join("chunks.jsonl");
         if chunks_path.is_file() {
@@ -282,6 +297,67 @@ mod tests {
             write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
         }
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn rescan_keeps_vision_rescued_pages_and_excludes_low_confidence_ocr() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = crate::model::Book::new(
+            "geschichte",
+            "Geschichte",
+            None,
+            "History",
+            Some(9),
+            "de",
+            "sha",
+        );
+        let book_dir = vault.book_dir(&book.slug);
+        write_book_file(&book_dir, &book, "test").unwrap();
+        std::fs::write(
+            book_dir.join("blocks.jsonl"),
+            concat!(
+                r#"{"page":8,"tier":1,"block_id":"b8","text":"Drlrl sar Joqus dr","heading":false,"level":0,"size":0.0,"bold":false,"type":"text"}"#,
+                "\n",
+                r#"{"page":9,"tier":1,"block_id":"b9","text":"Garbled low confidence OCR text","heading":false,"level":0,"size":0.0,"bold":false,"type":"text"}"#,
+                "\n",
+                r#"{"page":1,"tier":0,"block_id":"b1","text":"Ein sauberer Abschnitt mit genug Text für eine Einheit.","heading":false,"level":0,"size":0.0,"bold":false,"type":"text"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":8,"ocr_confidence":20.0,"chars":20},{"page":9,"ocr_confidence":10.0,"chars":12},{"page":1,"ocr_confidence":95.0,"chars":60}]}"#,
+        )
+        .unwrap();
+        crate::write_rescues(
+            &book_dir,
+            &[crate::RescuePage {
+                page: 8,
+                text: "1. Die Mauer – Ein Symbol der Teilung".into(),
+                model: "fake-vision".into(),
+                ai_generated: true,
+                reviewed: false,
+                created_at: "test".into(),
+            }],
+        )
+        .unwrap();
+
+        rescan(&vault, &store).unwrap();
+        let stored = store.find_by_slug("geschichte").unwrap().unwrap();
+        let chunks = store.chunks(stored.id).unwrap();
+        assert!(chunks.iter().any(|chunk| chunk.text.contains("Die Mauer")));
+        assert!(chunks.iter().all(|chunk| !chunk.text.contains("Drlrl sar")
+            && !chunk.text.contains("Garbled low confidence")));
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.block_ids.iter().any(|id| id == "rescue-p0008"))
+        );
+        let written = crate::chunk::read_chunks(&book_dir.join("chunks.jsonl")).unwrap();
+        assert!(written.iter().any(|chunk| chunk.text.contains("Die Mauer")));
     }
 
     #[test]

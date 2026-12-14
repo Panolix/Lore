@@ -261,11 +261,21 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                 .get("subject")
                 .and_then(|value| value.as_str())
                 .unwrap_or(&book.subject);
-            let grade = after
-                .get("grade")
-                .and_then(|value| value.as_u64())
-                .map(|value| value as u8)
-                .or(book.grade);
+            let grade = match after.get("grade").and_then(|value| value.as_u64()) {
+                Some(value) => {
+                    if !(1..=13).contains(&value) {
+                        return Err(crate::CoreError::msg(format!(
+                            "proposed grade {value} is outside the supported range 1-13"
+                        )));
+                    }
+                    Some(u8::try_from(value).map_err(|_| {
+                        crate::CoreError::msg(format!(
+                            "proposed grade {value} is not a valid school grade"
+                        ))
+                    })?)
+                }
+                None => book.grade,
+            };
             let language = after
                 .get("language")
                 .and_then(|value| value.as_str())
@@ -534,6 +544,26 @@ mod tests {
         assert_eq!(file.title, "English G Access 5");
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rejects_out_of_range_proposed_grades() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = crate::Book::new("book", "Original", None, "English", Some(9), "en", "test");
+        store.upsert_book(&book).unwrap();
+
+        for grade in [0u64, 14, 300] {
+            let proposal =
+                new_metadata_proposal("book", None, serde_json::json!({"grade": grade}), None);
+            let error = apply(&vault, &store, &proposal).unwrap_err();
+            assert!(
+                error.to_string().contains("grade"),
+                "unexpected error for grade {grade}: {error}"
+            );
+            assert_eq!(store.find_by_slug("book").unwrap().unwrap().grade, Some(9));
+        }
     }
 
     #[test]

@@ -216,7 +216,7 @@ pub fn apply_review(rows: &mut [SummaryRow], id: &str, text: Option<&str>) -> bo
             row.ai_generated,
         ));
         row.text = text.to_string();
-        row.ai_generated = true;
+        row.ai_generated = false;
     }
     row.reviewed = true;
     true
@@ -392,16 +392,21 @@ mod tests {
         );
         assert_eq!(rows[0].revisions.len(), 1);
         assert_eq!(rows[0].revisions[0].text, "original");
+        assert!(rows[0].revisions[0].ai_generated);
+        assert!(!rows[0].ai_generated, "a human edit is not AI-generated");
         assert!(rows[0].reviewed);
 
         assert!(restore_draft(&mut rows, "chapter-01"));
         assert_eq!(rows[0].text, "original");
         assert!(rows[0].ai_draft.is_none());
+        assert!(rows[0].ai_generated);
         assert!(!rows[0].reviewed);
         assert_eq!(rows[0].revisions.len(), 2);
+        assert!(!rows[0].revisions[1].ai_generated);
 
         assert!(restore_revision(&mut rows, "chapter-01", 1));
         assert_eq!(rows[0].text, "edited");
+        assert!(!rows[0].ai_generated);
         assert!(!rows[0].reviewed);
         assert_eq!(rows[0].revisions.len(), 3);
         assert!(!apply_review(&mut rows, "missing", None));

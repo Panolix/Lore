@@ -319,6 +319,7 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
             draw_progress(&mut written, todo, &asset.media_id, progress);
             write_media_descriptions(&path, &rows)?;
         }
+        store.sync_media_fts(book.id, &rows)?;
         Ok(written)
     })();
 
@@ -874,6 +875,13 @@ mod tests {
         assert_eq!(rows[0].text, "A labelled map of Europe in 1648.");
         assert!(!rows[0].reviewed);
         assert_eq!(rows[0].model.as_deref(), Some("fake-vision"));
+        // Generated drafts stay out of the trusted media index until reviewed.
+        assert!(
+            store
+                .search_media("Europe", &lore_core::SearchFilters::default(), 5)
+                .unwrap()
+                .is_empty()
+        );
 
         let skipped = describe_media_book(
             &FakeVision,

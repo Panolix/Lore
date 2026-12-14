@@ -97,7 +97,9 @@ pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
 pub use rescan::{RescanReport, rescan, rescan_with_control, scope_figures};
-pub use rescue::{RescuePage, read_rescues, rescue_path, upsert_rescue, write_rescues};
+pub use rescue::{
+    RescuePage, apply_rescued_pages, read_rescues, rescue_path, upsert_rescue, write_rescues,
+};
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{

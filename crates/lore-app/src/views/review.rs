@@ -547,7 +547,7 @@ impl LoreApp {
                     review_writes::review_summary_file(vault, &book, &item.ref_id, None)?
                 }
                 ReviewKind::MediaDescription => {
-                    review_writes::approve_media_description(vault, &book, &item.ref_id)?
+                    review_writes::approve_media_description(vault, store, &book, &item.ref_id)?
                 }
             }
             Ok(VaultOutcome {
@@ -602,9 +602,12 @@ impl LoreApp {
                         ReviewKind::Summary => {
                             review_writes::review_summary_file(vault, &book, &item.ref_id, None)
                         }
-                        ReviewKind::MediaDescription => {
-                            review_writes::approve_media_description(vault, &book, &item.ref_id)
-                        }
+                        ReviewKind::MediaDescription => review_writes::approve_media_description(
+                            vault,
+                            store,
+                            &book,
+                            &item.ref_id,
+                        ),
                     };
                     if result.is_ok() {
                         changed += 1;
@@ -652,7 +655,7 @@ impl LoreApp {
                     review_writes::review_summary_file(vault, &book, &item.ref_id, Some(&text))?
                 }
                 ReviewKind::MediaDescription => {
-                    review_writes::save_media_description(vault, &book, &item.ref_id, &text)?
+                    review_writes::save_media_description(vault, store, &book, &item.ref_id, &text)?
                 }
             }
             Ok(VaultOutcome {
@@ -686,7 +689,7 @@ impl LoreApp {
                     review_writes::restore_summary_file(vault, &book, &item.ref_id)?
                 }
                 ReviewKind::MediaDescription => {
-                    review_writes::restore_media_description(vault, &book, &item.ref_id)?
+                    review_writes::restore_media_description(vault, store, &book, &item.ref_id)?
                 }
             }
             Ok(VaultOutcome {

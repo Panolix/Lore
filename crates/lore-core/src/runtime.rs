@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -349,6 +349,7 @@ fn install_with_cancel_at(
     progress: &mut dyn FnMut(u64, u64),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
+    ensure_not_cancelled(cancel)?;
     if !cfg!(windows) {
         return Err(CoreError::msg(
             "the bundled runtime catalog only contains Windows x64 builds",
@@ -380,6 +381,10 @@ fn install_with_cancel_at(
         zips.push(zip);
     }
 
+    // Downloads can finish just as the user cancels; do not start extracting
+    // archives after cancellation. Verified archives stay cached for resume.
+    ensure_not_cancelled(cancel)?;
+
     let result = install_from_zips_at(root, spec, &zips);
     if result.is_ok() {
         for zip in &zips {
@@ -387,6 +392,15 @@ fn install_with_cancel_at(
         }
     }
     result
+}
+
+fn ensure_not_cancelled(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CoreError::msg(
+            "runtime installation cancelled; downloaded archives kept",
+        ));
+    }
+    Ok(())
 }
 
 pub fn install(spec: &RuntimeSpec) -> Result<PathBuf> {
@@ -435,12 +449,27 @@ fn replace_directory(staging: &Path, final_dir: &Path) -> Result<()> {
 
     // Windows cannot rename onto an existing directory. Move the old copy
     // aside first and restore it if the swap fails, so a half-updated runtime
-    // never becomes active.
-    let backup = final_dir.with_extension("old");
+    // never becomes active. Append `.old` to the full name instead of using
+    // `with_extension`, which would truncate dotted runtime ids.
+    let mut backup_name = final_dir
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    backup_name.push(".old");
+    let backup = final_dir.with_file_name(backup_name);
     if backup.exists() {
-        fs::remove_dir_all(&backup)?;
+        if backup.is_dir() {
+            fs::remove_dir_all(&backup)?;
+        } else {
+            fs::remove_file(&backup)?;
+        }
     }
-    fs::rename(final_dir, &backup)?;
+    fs::rename(final_dir, &backup).map_err(|error| {
+        CoreError::msg(format!(
+            "cannot move the existing runtime at {} aside (stop Lore's llama-server or any process using it, then retry): {error}",
+            final_dir.display()
+        ))
+    })?;
     if let Err(error) = fs::rename(staging, final_dir) {
         let _ = fs::rename(&backup, final_dir);
         let _ = fs::remove_dir_all(staging);
@@ -662,5 +691,37 @@ mod tests {
         assert!(result.is_err());
         assert!(!root.join(&cpu.id).exists());
         assert!(!root.join(format!("{}.partial", cpu.id)).exists());
+    }
+
+    #[test]
+    fn cancelled_install_stops_before_any_download_or_extraction() {
+        let root = temp_root("lore-runtime-cancel");
+        let spec = by_id("llama-b13171-cpu").unwrap();
+        let cancel = AtomicBool::new(true);
+        let error = install_with_cancel_at(root.path(), spec, &mut |_, _| {}, &cancel).unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        assert!(!root.path().join(&spec.id).exists());
+        assert!(!root.path().join(format!("{}.partial", spec.id)).exists());
+    }
+
+    #[test]
+    fn replacement_with_dotted_id_cleans_the_matching_backup() {
+        let root = temp_root("lore-runtime-dotted");
+        let mut spec = by_id("llama-b13171-cpu").unwrap().clone();
+        spec.id = "llama-1.8-cpu".into();
+        fake_install(root.path(), &spec);
+        let stale_backup = root.path().join(format!("{}.old", spec.id));
+        std::fs::create_dir_all(&stale_backup).unwrap();
+        std::fs::write(stale_backup.join("stale"), b"old").unwrap();
+        let (zip_dir, zip) = zip_with("lore-runtime-dotted-zip", &[("llama-server.exe", b"new")]);
+
+        install_from_zips_at(root.path(), &spec, &[zip]).unwrap();
+
+        assert!(!stale_backup.exists());
+        assert_eq!(
+            std::fs::read(root.path().join(&spec.id).join(server_name())).unwrap(),
+            b"new"
+        );
+        let _ = zip_dir;
     }
 }

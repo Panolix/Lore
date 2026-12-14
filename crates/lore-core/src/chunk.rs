@@ -278,9 +278,9 @@ impl<'a> Builder<'a> {
             {
                 prev.pop();
                 prev.push_str(text);
-                let len = text.chars().count();
-                self.chars = self.chars.saturating_sub(1) + len;
-                self.body_chars = self.body_chars.saturating_sub(1) + len;
+                // `len` above already counted this block; only the popped hyphen goes.
+                self.chars = self.chars.saturating_sub(1);
+                self.body_chars = self.body_chars.saturating_sub(1);
                 if let Some(id) = &block.block_id {
                     self.block_ids.push(id.clone());
                 }
@@ -292,9 +292,6 @@ impl<'a> Builder<'a> {
                 .is_some_and(|ch| ch.is_alphabetic() && ch.is_uppercase())
             {
                 prev.push_str(text);
-                let len = text.chars().count();
-                self.chars += len;
-                self.body_chars += len;
                 if let Some(id) = &block.block_id {
                     self.block_ids.push(id.clone());
                 }
@@ -1348,5 +1345,32 @@ mod tests {
         let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
         assert!(chunks[0].text.contains("Abschluss des Potsdamer Abkommens"));
         assert!(!chunks[0].text.contains("Pots-"));
+    }
+
+    #[test]
+    fn hyphenated_joins_count_characters_once() {
+        let mut builder = Builder::new("hist");
+        builder.push(&body("Pots-"), 1, None, true);
+        builder.push(&body("damer"), 1, None, true);
+        builder.push(&body("EU-"), 1, None, true);
+        builder.push(&body("Staaten"), 1, None, true);
+
+        let line_chars: usize = builder.lines.iter().map(|line| line.chars().count()).sum();
+        assert_eq!(builder.lines, vec!["Potsdamer", "EU-Staaten"]);
+        assert_eq!(builder.chars, line_chars);
+        assert_eq!(builder.body_chars, line_chars);
+        assert_eq!(builder.table_chars, 0);
+    }
+
+    #[test]
+    fn hyphenated_joins_do_not_trigger_premature_splits() {
+        let mut blocks = vec![heading("Kapitel 1", 1)];
+        for _ in 0..250 {
+            blocks.push(body("Wort-"));
+            blocks.push(body("teil"));
+        }
+        let chunks = chunk_book("de", &[page(1, blocks)], &ChunkOptions::default());
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].text.matches("Wortteil").count(), 250);
     }
 }

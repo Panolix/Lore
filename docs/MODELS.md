@@ -24,7 +24,7 @@ results and server flags. The shipped picks for the fixed machine profile
 | Role | Recommended | Supported fallback |
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
-| Reranker | Qwen3-Reranker 4B Q4_K_M | Qwen3-Reranker 0.6B Q8 |
+| Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (installed local) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
 | Document OCR | PaddleOCR-VL 1.6 Q8 | Granite-Docling 258M Q8 |
 

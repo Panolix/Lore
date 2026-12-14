@@ -1,11 +1,8 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lore_core::chunk::{
-    Block, Chunk, ChunkOptions, PageDoc, chunk_book, read_blocks, write_chunks,
-};
+use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
 use lore_core::{
     ApplyReport, Book, BookStatus, CoreError, Extractor, Result, Stage, StageStatus, Store, Vault,
     VaultConfig, apply_corrections, load_corrections, read_book_file, read_figures, scope_figures,
@@ -937,7 +934,7 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
                 }
             }
         }
-        let had_rescue = apply_rescued_pages(book_dir, &mut blocks);
+        let had_rescue = lore_core::apply_rescued_pages(book_dir, &mut blocks);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut blocks, &corrections);
         let mut options = ChunkOptions::default();
@@ -951,51 +948,6 @@ fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyRep
     }
 
     Ok((Vec::new(), ApplyReport::default()))
-}
-
-fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
-    let Ok(rescues) = lore_core::read_rescues(book_dir) else {
-        return false;
-    };
-    if rescues.is_empty() {
-        return false;
-    }
-    let by_page: HashMap<u32, &lore_core::RescuePage> =
-        rescues.iter().map(|rescue| (rescue.page, rescue)).collect();
-    for page in pages.iter_mut() {
-        if let Some(rescue) = by_page.get(&page.page) {
-            page.blocks = vec![rescue_block(rescue)];
-            page.ocr = true;
-        }
-    }
-    let existing: std::collections::HashSet<u32> = pages.iter().map(|page| page.page).collect();
-    for rescue in &rescues {
-        if existing.contains(&rescue.page) {
-            continue;
-        }
-        pages.push(PageDoc {
-            page: rescue.page,
-            printed_page: None,
-            ocr: true,
-            width: 0.0,
-            height: 0.0,
-            blocks: vec![rescue_block(rescue)],
-        });
-    }
-    pages.sort_by_key(|page| page.page);
-    true
-}
-
-fn rescue_block(rescue: &lore_core::RescuePage) -> Block {
-    Block {
-        block_id: Some(format!("rescue-p{:04}", rescue.page)),
-        text: rescue.text.clone(),
-        size: 0.0,
-        bold: false,
-        heading: false,
-        level: 0,
-        is_table: false,
-    }
 }
 
 fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [Chunk]) {

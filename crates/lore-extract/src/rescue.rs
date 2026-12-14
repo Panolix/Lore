@@ -143,11 +143,16 @@ fn rescue_prompt(book: &Book, page: u32) -> String {
 
 fn clean_rescue(text: &str) -> String {
     let text = text.trim();
-    let text = text
-        .strip_prefix("```")
-        .and_then(|rest| rest.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = if let Some(rest) = text.strip_prefix("```") {
+        match rest.split_once('\n') {
+            // A multi-line fenced block may carry a language tag on the
+            // opening fence line; drop that whole line, not just the backticks.
+            Some((_, body)) => body.strip_suffix("```").unwrap_or(body).trim(),
+            None => rest.strip_suffix("```").unwrap_or(rest).trim(),
+        }
+    } else {
+        text
+    };
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.lines() {
@@ -254,6 +259,21 @@ mod tests {
         ));
         assert!(rescue_text_ok("3. USA und Europa"));
         assert!(rescue_text_ok("1. Die Mauer – Ein Symbol der Teilung"));
+    }
+
+    #[test]
+    fn clean_rescue_strips_fence_and_language_tag() {
+        assert_eq!(
+            clean_rescue("```text\nDie Mauer\n1949 gegründet.\n```"),
+            "Die Mauer\n1949 gegründet."
+        );
+        assert_eq!(clean_rescue("```markdown\nTitel\n```"), "Titel");
+        assert_eq!(clean_rescue("```\nPlain text body\n```"), "Plain text body");
+        assert_eq!(clean_rescue("```text\r\nZeile\r\n```"), "Zeile");
+        assert_eq!(
+            clean_rescue("Kein Zaun\nZeile zwei"),
+            "Kein Zaun\nZeile zwei"
+        );
     }
 
     #[test]

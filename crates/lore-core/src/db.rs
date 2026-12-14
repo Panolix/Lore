@@ -1537,7 +1537,7 @@ impl Store {
     /// Save a human-edited caption and keep the AI draft for comparison/undo.
     pub fn set_figure_edit(&self, figure_id: &str, caption: &str, ai_draft: &str) -> Result<usize> {
         let updated = self.conn.execute(
-            "UPDATE figures SET caption = ?2, ai_draft = ?3, ai_generated = 1, reviewed = 1 WHERE figure_id = ?1",
+            "UPDATE figures SET caption = ?2, ai_draft = ?3, ai_generated = 0, reviewed = 1 WHERE figure_id = ?1",
             params![figure_id, caption, ai_draft],
         )?;
         self.sync_figure_media_fts(figure_id)?;
@@ -1577,7 +1577,24 @@ impl Store {
             )
             .optional()?;
         if let Some(book_id) = book_id {
-            self.sync_media_fts(book_id, &[])?;
+            // Figure updates do not carry the description overlay; keep already
+            // indexed approved media descriptions instead of dropping them.
+            let descriptions: Vec<crate::MediaDescription> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT media_id, description FROM media_fts
+                     WHERE book_id = ?1 AND trim(description) <> ''",
+                )?;
+                let rows = stmt.query_map(params![book_id], |row| {
+                    Ok(crate::MediaDescription {
+                        media_id: row.get(0)?,
+                        text: row.get(1)?,
+                        reviewed: true,
+                        ..Default::default()
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            self.sync_media_fts(book_id, &descriptions)?;
         }
         Ok(())
     }
@@ -3380,12 +3397,14 @@ mod tests {
         assert_eq!(figure.caption.as_deref(), Some("edited"));
         assert_eq!(figure.ai_draft.as_deref(), Some("AI text"));
         assert!(figure.reviewed);
+        assert!(!figure.ai_generated);
 
         store.restore_figure_draft("p0004-f01", "AI text").unwrap();
         let figure = store.figures(id).unwrap().remove(0);
         assert_eq!(figure.caption.as_deref(), Some("AI text"));
         assert!(figure.ai_draft.is_none());
         assert!(!figure.reviewed);
+        assert!(figure.ai_generated);
     }
 
     #[test]
@@ -4229,6 +4248,16 @@ mod tests {
         assert_eq!(karikatur.len(), 1);
         assert_eq!(karikatur[0].media_id, "page:5");
         assert_eq!(karikatur[0].position, 5);
+
+        // Updating a figure must not drop approved media descriptions from FTS.
+        store
+            .set_figure_caption("fig-source", "Neue Karte des Kongresses", false)
+            .unwrap();
+        let karikatur = store
+            .search_media("Karikatur", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(karikatur.len(), 1);
+        assert_eq!(karikatur[0].media_id, "page:5");
     }
 
     #[test]

@@ -143,7 +143,12 @@ fn collect_files(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Re
     for entry in fs::read_dir(directory).map_err(|error| CoreError::msg(error.to_string()))? {
         let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
         let path = entry.path();
-        if path.file_name().and_then(|name| name.to_str()) == Some("manifest.sha256") {
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|error| CoreError::msg(error.to_string()))?;
+        // Only the backup's own root manifest is generated metadata; a nested
+        // file with the same name belongs to the vault and must be included.
+        if relative == Path::new("manifest.sha256") {
             continue;
         }
         let metadata =
@@ -151,9 +156,6 @@ fn collect_files(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Re
         if metadata.is_dir() {
             collect_files(root, &path, entries)?;
         } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|error| CoreError::msg(error.to_string()))?;
             entries.push(relative.to_string_lossy().into_owned());
         }
     }
@@ -187,6 +189,28 @@ mod tests {
         assert!(manifest.contains("books/math6/book.json"));
         assert!(manifest.contains("curriculum/gy.yaml"));
         assert!(!manifest.contains(".lore"));
+    }
+
+    #[test]
+    fn backup_manifest_skips_only_the_root_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("books/math6/notes")).unwrap();
+        std::fs::write(root.join("manifest.sha256"), "root manifest").unwrap();
+        std::fs::write(
+            root.join("books/math6/notes/manifest.sha256"),
+            "nested manifest",
+        )
+        .unwrap();
+
+        let mut entries = Vec::new();
+        collect_files(root, root, &mut entries).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].replace('\\', "/"),
+            "books/math6/notes/manifest.sha256"
+        );
     }
 
     #[test]

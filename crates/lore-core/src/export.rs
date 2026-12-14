@@ -141,11 +141,28 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             .unwrap_or_else(|| BookFile::from_book(book, env!("CARGO_PKG_VERSION")));
         crate::fsutil::write_json_atomic(&out_dir.join("book.json"), &book_file)?;
 
-        copy_if(
-            &book_dir.join("summaries.json"),
-            &out_dir.join("summaries.json"),
-            !options.exclude_ai,
-        )?;
+        if options.exclude_ai {
+            let summaries = read_summaries(&book_dir.join("summaries.json"))?;
+            let summaries: Vec<_> = summaries
+                .into_iter()
+                .filter(|summary| !summary.ai_generated)
+                .collect();
+            if !summaries.is_empty() {
+                crate::write_summaries(&out_dir.join("summaries.json"), &summaries)?;
+                report.summaries += summaries.len();
+                *counts.entry("summaries".to_string()).or_default() += summaries.len();
+            }
+        } else {
+            copy_if(
+                &book_dir.join("summaries.json"),
+                &out_dir.join("summaries.json"),
+                true,
+            )?;
+            if let Ok(summaries) = read_summaries(&book_dir.join("summaries.json")) {
+                report.summaries += summaries.len();
+                *counts.entry("summaries".to_string()).or_default() += summaries.len();
+            }
+        }
         copy_if(
             &book_dir.join("meta.json"),
             &out_dir.join("meta.json"),
@@ -264,13 +281,6 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             exercise_labels,
         });
 
-        if !options.exclude_ai
-            && let Ok(summaries) = read_summaries(&book_dir.join("summaries.json"))
-        {
-            report.summaries += summaries.len();
-            *counts.entry("summaries".to_string()).or_default() += summaries.len();
-        }
-
         if options.include_embeddings {
             export_embeddings(store, book.id, &out_dir, &mut counts)?;
         }
@@ -329,14 +339,14 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
     // Record hashes last, so the manifest describes the finished bundle.
     let mut hashes = Vec::new();
     for path in walk_files(&options.out)? {
-        if path.file_name().and_then(|name| name.to_str()) == Some("manifest.sha256") {
-            continue;
-        }
         let relative = path
             .strip_prefix(&options.out)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        if relative == "manifest.sha256" {
+            continue;
+        }
         let hash = sha256_file(&path)?;
         hashes.push(format!("{hash}  {relative}"));
     }
@@ -1631,6 +1641,31 @@ mod tests {
             ],
         )
         .unwrap();
+        crate::write_summaries(
+            &book_dir.join("summaries.json"),
+            &[
+                SummaryRow {
+                    id: "chapter-ai".into(),
+                    level: "chapter".into(),
+                    title: "AI chapter".into(),
+                    pages: "1".into(),
+                    text: "AI summary".into(),
+                    ai_generated: true,
+                    ..Default::default()
+                },
+                SummaryRow {
+                    id: "chapter-human".into(),
+                    level: "chapter".into(),
+                    title: "Human chapter".into(),
+                    pages: "2".into(),
+                    text: "Human summary".into(),
+                    ai_generated: false,
+                    reviewed: true,
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
 
         let mut options = ExportOptions::new(base.join("bundle"));
         options.exclude_ai = true;
@@ -1644,9 +1679,39 @@ mod tests {
                 .unwrap();
         assert!(descriptions.contains("Manual description"));
         assert!(!descriptions.contains("AI description"));
-        assert!(!base.join("bundle/books/math6/summaries.json").is_file());
+        let summaries =
+            std::fs::read_to_string(base.join("bundle/books/math6/summaries.json")).unwrap();
+        assert!(summaries.contains("Human summary"));
+        assert!(!summaries.contains("AI summary"));
 
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn export_checksums_nested_manifest_files_but_skips_root_manifest() {
+        let base = tempfile::tempdir().unwrap();
+        let vault = Vault::open(base.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = sample_book();
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        write_book_file(&book_dir, &store.get_book(id).unwrap().unwrap(), "test").unwrap();
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/manifest.sha256"), b"nested").unwrap();
+
+        let out = base.path().join("bundle");
+        let mut options = ExportOptions::new(&out);
+        options.include_images = true;
+        export(&vault, &store, &options).unwrap();
+
+        let checksums = std::fs::read_to_string(out.join("manifest.sha256")).unwrap();
+        assert!(checksums.contains("  books/math6/pages/manifest.sha256"));
+        assert!(
+            checksums
+                .lines()
+                .all(|line| !line.ends_with("  manifest.sha256"))
+        );
+        verify_hashes(&out).unwrap();
     }
 
     fn rehash(bundle: &Path) {

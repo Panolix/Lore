@@ -63,7 +63,7 @@ pub(crate) fn save_figure_text(
 
     figure.ai_draft = Some(draft);
     figure.caption = Some(text.to_string());
-    figure.ai_generated = true;
+    figure.ai_generated = false;
     figure.reviewed = true;
     write_figures(&path, &figures).map_err(|error| error.to_string())
 }
@@ -172,18 +172,20 @@ pub(crate) fn restore_summary_revision(
 
 pub(crate) fn approve_media_description(
     vault: &Vault,
+    store: &Store,
     book: &Book,
     media_id: &str,
 ) -> Result<(), String> {
     let path = description_path(&vault.book_dir(&book.slug));
-    set_media_reviewed(&path, media_id, true)
-        .map_err(|error| error.to_string())?
-        .then_some(())
-        .ok_or_else(|| "media description not found".to_string())
+    if !set_media_reviewed(&path, media_id, true).map_err(|error| error.to_string())? {
+        return Err("media description not found".to_string());
+    }
+    sync_media_descriptions(store, book, &path)
 }
 
 pub(crate) fn save_media_description(
     vault: &Vault,
+    store: &Store,
     book: &Book,
     media_id: &str,
     text: &str,
@@ -196,21 +198,37 @@ pub(crate) fn save_media_description(
         .ok_or_else(|| "media description not found".to_string())?;
     let mut row = rows[index].clone();
     row.text = text.to_string();
+    row.ai_generated = false;
     row.reviewed = true;
     upsert_media_description(&mut rows, row).map_err(|error| error.to_string())?;
-    write_media_descriptions(&path, &rows).map_err(|error| error.to_string())
+    write_media_descriptions(&path, &rows).map_err(|error| error.to_string())?;
+    store
+        .sync_media_fts(book.id, &rows)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn restore_media_description(
     vault: &Vault,
+    store: &Store,
     book: &Book,
     media_id: &str,
 ) -> Result<(), String> {
     let path = description_path(&vault.book_dir(&book.slug));
-    set_media_reviewed(&path, media_id, false)
-        .map_err(|error| error.to_string())?
-        .then_some(())
-        .ok_or_else(|| "media description not found".to_string())
+    if !set_media_reviewed(&path, media_id, false).map_err(|error| error.to_string())? {
+        return Err("media description not found".to_string());
+    }
+    sync_media_descriptions(store, book, &path)
+}
+
+fn sync_media_descriptions(
+    store: &Store,
+    book: &Book,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let rows = read_media_descriptions(path).map_err(|error| error.to_string())?;
+    store
+        .sync_media_fts(book.id, &rows)
+        .map_err(|error| error.to_string())
 }
 
 /// Re-check that the queued review item still matches the file on disk.
@@ -263,10 +281,12 @@ mod tests {
     use lore_core::MediaDescription;
 
     #[test]
-    fn media_description_review_actions_update_the_overlay_only() {
+    fn media_description_review_actions_update_the_overlay_and_media_fts() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path().join("vault")).unwrap();
-        let book = Book::new("book", "Book", None, "English", Some(9), "en", "sha");
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new("book", "Book", None, "English", Some(9), "en", "sha");
+        book.id = store.upsert_book(&book).unwrap();
         std::fs::create_dir_all(vault.book_dir(&book.slug)).unwrap();
         let path = description_path(&vault.book_dir(&book.slug));
         write_media_descriptions(
@@ -281,16 +301,62 @@ mod tests {
             }],
         )
         .unwrap();
+        let search = |query: &str| {
+            store
+                .search_media(query, &lore_core::SearchFilters::default(), 5)
+                .unwrap()
+        };
+        assert!(search("draft").is_empty());
 
-        approve_media_description(&vault, &book, "page:1").unwrap();
+        approve_media_description(&vault, &store, &book, "page:1").unwrap();
         assert!(read_media_descriptions(&path).unwrap()[0].reviewed);
+        assert_eq!(search("draft").len(), 1);
 
-        save_media_description(&vault, &book, "page:1", "edited").unwrap();
+        save_media_description(&vault, &store, &book, "page:1", "edited caption").unwrap();
         let rows = read_media_descriptions(&path).unwrap();
-        assert_eq!(rows[0].text, "edited");
+        assert_eq!(rows[0].text, "edited caption");
         assert!(rows[0].reviewed);
+        assert!(!rows[0].ai_generated);
+        assert!(search("draft").is_empty());
+        assert_eq!(search("edited")[0].media_id, "page:1");
 
-        restore_media_description(&vault, &book, "page:1").unwrap();
+        restore_media_description(&vault, &store, &book, "page:1").unwrap();
         assert!(!read_media_descriptions(&path).unwrap()[0].reviewed);
+        assert!(search("edited").is_empty());
+    }
+
+    #[test]
+    fn edited_figure_caption_is_human_text_and_keeps_the_ai_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new("book", "Book", None, "English", Some(9), "en", "sha");
+        book.id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(&book_dir).unwrap();
+        let path = book_dir.join("figures.json");
+        let figure = lore_core::FigureRow {
+            figure_id: "book-p0001-f01".into(),
+            page: 1,
+            path: "figures/p0001-f01.png".into(),
+            caption: Some("AI draft caption".into()),
+            ai_generated: true,
+            ..Default::default()
+        };
+        lore_core::write_figures(&path, std::slice::from_ref(&figure)).unwrap();
+        store.replace_figures(book.id, &[figure]).unwrap();
+
+        save_figure_text(&vault, &store, &book, "book-p0001-f01", "Human caption").unwrap();
+
+        let saved = read_figures(&path).unwrap().remove(0);
+        assert_eq!(saved.caption.as_deref(), Some("Human caption"));
+        assert_eq!(saved.ai_draft.as_deref(), Some("AI draft caption"));
+        assert!(!saved.ai_generated);
+        assert!(saved.reviewed);
+        let stored = store.figures(book.id).unwrap().remove(0);
+        assert_eq!(stored.caption.as_deref(), Some("Human caption"));
+        assert_eq!(stored.ai_draft.as_deref(), Some("AI draft caption"));
+        assert!(!stored.ai_generated);
+        assert!(stored.reviewed);
     }
 }
