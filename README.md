@@ -9,24 +9,24 @@ context, and cites the material and source position. Lore is not a second lesson
 Local files are the master copy; SQLite is a rebuildable search cache. No account,
 cloud service or daemon. A knowledge base is a normal folder, not a special file type.
 
-## Current direction — 10 November 2026
+## Current direction — v1.8.2 (December 2026)
 
 **Docling extraction → complete source units/media → filtered retrieval → cited
-access for an AI agent.** Native Office/image import and cited source-media access
-are implemented. Next is realistic lesson-knowledge/visual validation and
-quality-first hardware tuning. Embeddings find similar text; tags provide
-explicit organization/filtering; summaries provide overviews. None replaces the
-original source or interprets a map without access to its visual content.
+access for an AI agent.** Native Office/image import, cited source-media access,
+reviewable enrichment and the in-app llama.cpp runtime installer are implemented.
+Next is realistic lesson-knowledge/visual validation and quality-first hardware
+tuning. Embeddings find similar text; tags provide explicit organization/filtering;
+summaries provide overviews. None replaces the original source or interprets a map
+without access to its visual content.
 
-- [`docs/PRODUCT.md`](docs/PRODUCT.md): intended workflow and necessary/useful layers.
-- [`docs/STATUS.md`](docs/STATUS.md): capabilities, limits and verification.
-- [`docs/PLAN_STATUS.md`](docs/PLAN_STATUS.md): the single active backlog.
-- [`HANDOFF.md`](HANDOFF.md): current continuation; historical sessions are archived in `docs/history/`.
+- [`docs/PRODUCT.md`](docs/PRODUCT.md): intended workflow, necessary/useful layers and subject/grade virtual categories.
+- [`docs/HISTORY.md`](docs/HISTORY.md): consolidated superseded handoffs, audits, roadmaps and measurements.
 - [`docs/MEDIA.md`](docs/MEDIA.md): original media delivery, source associations and consumer checks.
+- [`docs/MODELS.md`](docs/MODELS.md): model catalog, runtime setup and measurement notes.
 - [`docs/OCR_TUNING.md`](docs/OCR_TUNING.md): Docling OCR backend choice, GPU measurements and limits.
 - [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md): dependency audit, unmaintained crates and release-sensitive licenses.
-- [`docs/RELEASE.md`](docs/RELEASE.md): private release-candidate packaging and public-release checklist.
-- [`docs/PRODUCT.md`](docs/PRODUCT.md): the knowledge-base workflow, including subject/grade virtual categories.
+- [`docs/RELEASE.md`](docs/RELEASE.md): local private build, canonical Windows release assets and public-release checklist.
+- [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md): third-party licensing details.
 
 ## Implemented
 
@@ -55,16 +55,19 @@ original source or interprets a map without access to its visual content.
   and category-scoped bundle export or agent queries.
 - Optional reviewable tags, semantic candidates, captions, summaries and metadata proposals.
   Media-description drafts appear in the desktop Review queue with source-image previews.
-- One background vault-write worker for Review/rescan/index; interrupted proposal/import
-  recovery and cross-process catalog locking.
-- MCP search is keyword by default and accepts opt-in hybrid with the selected embedding model.
-- Reproducible Windows portable packaging script; the generated zip is a private
-  release candidate until the PyMuPDF licensing decision is resolved.
-- Background material/Review/Health inspection with explicit errors; bounded image
-  decoding and a 64 MiB texture LRU. Health inspection does not implicitly write files.
+- In-app llama.cpp runtime installer in **Models → llama.cpp runtime** (pinned CUDA 13,
+  CUDA 12 and CPU builds; resumable verified downloads; preset generation; per-user runtime folder).
+- Multi-grade books (`Book::grades`, title inference, multi-grade filters/categories)
+  and desktop screens for Library, Search, Review, Catalog, Health, Jobs, Models and Settings.
 - One background vault-write worker for Review writes/bulk review, rescan and index
   rebuild; interrupted proposals/imports have recovery paths and catalog writers
   use a cross-process lock.
+- MCP search is keyword by default and accepts opt-in hybrid with the selected embedding model.
+- Local per-user Windows Inno Setup installer and portable packaging scripts
+  (`scripts/build-installer.ps1`, `scripts/package-windows.ps1`); generated artifacts
+  remain private and not for redistribution until the PyMuPDF licensing decision is resolved.
+- Background material/Review/Health inspection with explicit errors; bounded image
+  decoding and a 64 MiB texture LRU. Health inspection does not implicitly write files.
 - Model startup uses a temporary key file, an ephemeral authenticated port and a
   Glow fallback if WGPU fails.
 - Safe remembered-vault recovery, bulk approval confirmation and individually
@@ -77,15 +80,15 @@ original source or interprets a map without access to its visual content.
 
 **Still missing:** validated required-context/visual interpretation for real lesson tasks,
 whole-slide/vector rendering, realistic multi-material knowledge/exercise validation,
-and public-release licensing/installer packaging. MCP hybrid is opt-in; keyword
-remains the default. The portable packaging script currently produces a private
-release candidate only.
+and a resolved public-distribution license path for PyMuPDF/MuPDF. MCP hybrid is
+opt-in; keyword remains the default. Current Windows artifacts are private builds
+and must not be redistributed.
 
 ## Requirements
 
 | Component | Requirement |
 |---|---|
-| Rust | 1.92+ (CI and current local build use 1.99.1), edition 2024 |
+| Rust | MSRV 1.92; CI currently uses 1.99.1, edition 2024 |
 | Python | 3.11+ (PyMuPDF 2.2 requires it), `python -m pip install -r sidecar/requirements.txt` |
 | OCR | Tesseract 5 with `deu` and `eng`; `scripts/fetch-tessdata.ps1` installs local language data. Windows packaged build 5.5.3; `LORE_TESSERACT` can point at a user-local/current install |
 | Docling | Required for Office/images; optional PDF backend. `scripts/install-docling.ps1 -Persist` |
@@ -106,6 +109,20 @@ On Ubuntu/Debian the desktop build needs X11/Wayland/GL headers, e.g.:
 sudo apt install libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev \
   libxi-dev libwayland-dev libgl1-mesa-dev pkg-config
 ```
+
+## Installation
+
+Ready-to-run installers are on the
+[Releases](https://github.com/Panolix/Lore/releases) page. Asset availability
+varies by release — check the assets list for that release before downloading.
+Windows releases ship a per-user `.exe` installer (`Lore-<version>-windows-x64-setup.exe`)
+together with `SHA256SUMS.txt`.
+
+### Windows: SmartScreen warning
+
+Windows installers are not code-signed, so SmartScreen may warn about an unknown
+publisher. Download only from this repository's Releases page and compare the
+installer's SHA-256 hash with the release's `SHA256SUMS.txt`.
 
 ## Quick start
 
@@ -150,7 +167,7 @@ docling_device = "auto"
 docling_ocr = "auto"   # auto | rapidocr | rapidocr-torch | tesseract
 ```
 
-Earlier layout/retrieval trade-offs: [`docs/EXTRACTION_BAKEOFF.md`](docs/EXTRACTION_BAKEOFF.md).
+Historical layout/retrieval trade-offs and measurements: [`docs/HISTORY.md`](docs/HISTORY.md).
 Docling remains the default by user preference; lesson/page-based tests should
 guide changes, not exact extractor-specific heading spelling.
 
@@ -203,10 +220,10 @@ chunks, readable Markdown, sources/images, and optional reviews/summaries/tags.
 corrupt it. Sync the master files and rescan on another machine.
 
 `lore export`/`import` use complete file checksums and staged replacement.
-`lore backup` copies the master files (everything except the disposable
-`.lore/` cache) into a new folder with a `manifest.sha256`; the Settings → Vault
-screen has the same action. Backups refuse to start while a job or stage is
-running. Exports use bundle schema 2 for typed source positions; current imports still
+`lore backup` copies the master files (excluding the disposable `.lore/` cache
+and the vault's `backups/` folder) into a new folder with a `manifest.sha256`;
+the Settings → Vault screen has the same action. Backups refuse to start while
+a job or stage is running. Exports use bundle schema 2 for typed source positions; current imports still
 accept legacy schema-1 PDF bundles. Image exclusion also removes embedded pixels
 from native Docling JSON, while retaining text/table/provenance structure.
 Handled failures restore original master folders; imports are not power-loss
@@ -219,7 +236,7 @@ otherwise the application config directory's `logs` folder. `LORE_LOG_DIR`
 overrides this. At most 20 application log files are retained.
 
 Model/source/preset details: [`docs/MODELS.md`](docs/MODELS.md).
-Earlier measured quality/runtime results: [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+Earlier measured quality/runtime results: [`docs/HISTORY.md`](docs/HISTORY.md).
 
 ## Development
 
@@ -243,6 +260,11 @@ known unmaintained transitive crates are tracked in
 
 ## License
 
-Source code: **MIT OR Apache-2.0**. Publisher content and model weights retain
-their own licenses. PyMuPDF/MuPDF distribution obligations are an open release
-decision; see [`docs/LICENSING.md`](docs/LICENSING.md). No installer is claimed ready.
+Source code: **MIT OR Apache-2.0**, Copyright © 2026 Panagiotis Smponias. See
+[`LICENSE`](LICENSE), [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE),
+[`NOTICE`](NOTICE), and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+Third-party license texts are bundled in [`licenses/`](licenses/). Publisher
+content and model weights retain their own licenses. Private installers/releases
+exist on this private repository, but PyMuPDF/MuPDF public-redistribution
+obligations remain an open release decision; see [`docs/LICENSING.md`](docs/LICENSING.md).
+Do not redistribute the current binaries or packages until that decision is resolved.

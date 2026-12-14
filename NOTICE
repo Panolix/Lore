@@ -1,0 +1,27 @@
+# NOTICE
+
+## Work
+
+- **Title:** Lore
+- **Author:** Panagiotis Smponias
+- **Original source:** https://github.com/Panolix/Lore
+- **License:** MIT OR Apache-2.0 (at your option) — see [LICENSE](LICENSE),
+  [LICENSE-MIT](LICENSE-MIT), and [LICENSE-APACHE](LICENSE-APACHE)
+
+Copyright © 2026 Panagiotis Smponias. All rights reserved except as expressly
+granted by the license.
+
+## Attribution
+
+When you share this work or a derivative, keep the copyright notice and this
+NOTICE intact, link back to the original source, and state what you changed.
+
+## Third-party components
+
+Lore's own source code is dual-licensed under MIT OR Apache-2.0. Third-party
+fonts, engines, models, and dependencies retain their own licenses. See
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and the license texts in
+[`licenses/`](licenses/).
+
+Publisher material, vault data, and model weights are not covered by Lore's
+source license and are not redistributed with the application.

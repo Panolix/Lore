@@ -1,39 +1,24 @@
 # Future OCR and extraction improvements
 
-This note tracks follow-up improvements identified during real-world verification
-across scanned/OCR'd PDFs (`textbook-scanner` / RapidOCR), born-digital PDFs,
-PowerPoint decks (`.pptx`), and Word documents (`.docx`).
-
-## Already shipped in `v1.2.0`
-
-- Auto-detection of scanned/hidden-OCR PDFs (`_is_scanned_ocr_pdf`) enabling
-  `force_full_page_ocr` cleanly instead of trusting noisy or hidden PDF text layers
-- Cropped PDF figure extraction (`_collect_pdf_pictures` +
-  `_render_docling_pdf_pictures`) with figure captions attached
-- Margin fallback printed-page recovery (`detect_printed_page` over PyMuPDF blocks)
-- Preserved Docling `title` and `section_header` structure while filtering TOC pages,
-  quoted excerpts, URLs, halftone cover noise (`_is_ocr_noise_block`), and
-  numbered exercise sentences mistaken for headings
-- Cross-line and cross-block hyphen healing (`Pots-\ndamer` → `Potsdamer`,
-  `Baden-\nWürttemberg` → `Baden-Württemberg`)
-- German (`du`/`ihr`) and English imperative exercise splitting, `Review Questions`
-  classification, and separating `Overview` / `Übersicht` sections from `table` chunks
-- Graceful skipping of vector/DrawingML shapes without raster pixels in
-  `save_material_media` for `.pptx` and `.docx` imports (while keeping existing
-  headless LibreOffice slide rendering in `_render_pptx_with_libreoffice`)
-
----
+This note tracks **genuinely open** follow-up work identified during real-world
+verification across scanned/OCR'd PDFs (`textbook-scanner` / RapidOCR),
+born-digital PDFs, PowerPoint decks (`.pptx`), and Word documents (`.docx`).
+Already-shipped extraction changes (including scan detection, figure/caption
+extraction, printed-page fallback, hyphen healing, exercise splitting and
+vector-shape skipping) are recorded in the versioned release notes in
+[`releases/`](releases/).
 
 ## Prioritized roadmap for next cycle
 
 ### Priority 1 — Stage 2 cropped-region VLM OCR fallback (`lore-infer` + `lore-extract`)
 
 - **Current state:** [`config.ocr_model`](../crates/lore-core/src/config.rs)
-  (`paddleocr-vl-1.6-q8`, currently pinned in [`models.json`](../crates/lore-core/assets/models.json)
-  to `minimalifestyle/paddleocr-vl-1.6-q8-gguf` + `mmproj`) is registered in the
-  catalog and recommended by `lore init`, while `llama-server` lifecycle, API key
-  handling, and GPU offload live in Rust (`lore-infer`). PDF/image extraction still
-  only runs Docling (`rapidocr`, `rapidocr-torch`, `tesseract`) or PyMuPDF + Tesseract.
+  (`paddleocr-vl-1.6-q8`, pinned in [`models.json`](../crates/lore-core/assets/models.json))
+  is a reserved catalog placeholder: OCR catalog entries are not loaded by the
+  current ingest pipeline. `llama-server` lifecycle, API key handling and GPU
+  offload live in Rust (`lore-infer`) with the in-app runtime catalog
+  (`crates/lore-core/assets/runtimes.json`). PDF/image extraction still runs
+  Docling (`rapidocr`, `rapidocr-torch`, `tesseract`) or PyMuPDF + Tesseract.
 - **Recommended design (2-stage cropped regions, not full-page prompts):**
   1. Keep Docling CUDA (`rapidocr-torch`) as fast Stage 1 layout + baseline OCR
      (`~2.5s/page`).

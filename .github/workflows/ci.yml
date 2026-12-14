@@ -114,8 +114,8 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
-  # Build the private Windows portable zip + Inno Setup installer and attach
-  # them to a GitHub Release when a `v*` tag is pushed.
+  # Build the private per-user Windows Inno Setup installer and attach it plus
+  # SHA256SUMS.txt to a GitHub Release when a `v*` tag is pushed.
   release:
     name: Windows Release
     needs: [build, audit]
@@ -148,15 +148,10 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Build portable zip and Windows installer
+      - name: Build Windows installer
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
-          $files = Get-ChildItem dist\Lore-*-windows-x64* | Where-Object { -not $_.PSIsContainer }
-          $files | ForEach-Object {
-            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
-            "$h  $($_.Name)"
-          } | Set-Content -Path dist\SHA256SUMS.txt -Encoding utf8
 
       - name: Publish GitHub Release
         env:
@@ -164,9 +159,9 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $version = $tag -replace '^v', ''
           $assets = @(
-            (Get-Item "dist\Lore-*-windows-x64-setup.exe").FullName,
-            (Get-Item "dist\Lore-*-windows-x64.zip").FullName,
+            (Get-Item "dist\Lore-$version-windows-x64-setup.exe").FullName,
             (Get-Item "dist\SHA256SUMS.txt").FullName
           )
           $notesFile = "docs/releases/$tag.md"

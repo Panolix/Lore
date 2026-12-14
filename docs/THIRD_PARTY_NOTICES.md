@@ -1,26 +1,45 @@
 # Third-party notices and release constraints
 
-Lore's own source code is **MIT OR Apache-2.0**. This file covers runtime assets
-and dependencies that need separate notices or a distribution decision.
+Lore's own source code is **MIT OR Apache-2.0**, Copyright © 2026 Panagiotis
+Smponias. This file summarizes runtime assets and dependencies that need
+separate notices or a distribution decision. The authoritative component list
+is [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md), and the bundled
+license texts live in [`../licenses/`](../licenses/).
 
 ## PyMuPDF / MuPDF
 
-The Python sidecar uses **PyMuPDF 2.2** (`pymupdf`), which is licensed under
-**AGPL-3.0 or the Artifex commercial license**. A distributed application that
-includes or depends on PyMuPDF may carry AGPL obligations. **Do not redistribute
-a Lore binary or portable package containing or requiring PyMuPDF until that
-decision is resolved.** See `docs/LICENSING.md`.
+The Python sidecar uses **PyMuPDF 2.2** (`pymupdf==2.2`), which is licensed
+under **AGPL-3.0 or the Artifex commercial license**. A distributed application
+that includes or depends on PyMuPDF may carry AGPL obligations. **Do not
+redistribute a Lore binary or package containing or requiring PyMuPDF until
+that decision is resolved.** See `docs/LICENSING.md` and
+`licenses/PyMuPDF-AGPL-NOTICE.txt`.
 
 The same applies to any MuPDF shared libraries installed alongside it.
 
 ## Fonts
 
-- `InterVariable.ttf` is licensed under the **SIL Open Font License 1.1**.
-- egui's default fonts bundle Ubuntu Light (**Ubuntu Font License 1.0**),
-  Noto Emoji (OFL), Hack (MIT) and emoji-icon-font (MIT).
+- `InterVariable.ttf` (`crates/lore-app/assets/InterVariable.ttf`) is licensed
+  under the **SIL Open Font License 1.1**; the bundled license text is
+  `licenses/Inter-OFL.txt`.
+- egui's default fonts bundle **Ubuntu Light** (Ubuntu Font Licence 1.0),
+  **Noto Emoji** (OFL 1.1), **Hack** (MIT plus Bitstream Vera terms) and
+  **emoji-icon-font** (MIT). Their license texts are bundled in
+  `licenses/egui-fonts-UFL.txt`, `licenses/egui-fonts-OFL.txt`,
+  `licenses/egui-fonts-Hack.txt`, and
+  `licenses/egui-fonts-emoji-icon-MIT.txt`.
 
-Preserve these notices and the applicable font licenses when distributing a
-binary. The source repository includes the Inter font asset under its license.
+`scripts/package-windows.ps1` copies these files into the Windows stage and the
+Inno Setup installer installs them with the app. Preserve these notices and the
+applicable font licenses when distributing a binary.
+
+## Engines
+
+`llama.cpp` / `llama-server` is **MIT** licensed (Copyright (c) 2023-2026 The
+ggml authors); its license text is `licenses/llama.cpp-LICENSE.txt`. The
+Windows runtime binaries are downloaded on demand by the in-app runtime
+installer from the pinned catalog in `crates/lore-core/assets/runtimes.json` and
+are not committed or bundled in the installer.
 
 ## Models and source material
 

@@ -352,7 +352,10 @@ See `docs/MCP.md` and `docs/MEDIA.md`.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.
 - Spreads/region cropping and richer enrichment are driven by observed failures.
-- Installers/sidecar bundles and the distribution-license decision remain open.
+- A public-distribution license decision for PyMuPDF/MuPDF remains open (private
+  per-user Windows installer packaging exists via `scripts/build-installer.ps1`).
 - Remote MCP and a second lesson-planning agent are not product requirements.
 
-`docs/PRODUCT.md` defines the lean workflow; `docs/PLAN_STATUS.md` tracks current priorities.
+`docs/PRODUCT.md` defines the lean workflow; historical handoffs, audits and
+measurements are consolidated in `docs/HISTORY.md`, and current release notes
+live in `docs/releases/`.

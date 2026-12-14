@@ -10,7 +10,8 @@
 param(
     [string]$Version = "",
     [string]$OutDir = "dist",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,7 +38,9 @@ try {
 
     Copy-Item "target\release\lore.exe" $stage
     Copy-Item "target\release\lore-app.exe" $stage
-    Copy-Item "README.md","LICENSE","LICENSE-APACHE","LICENSE-MIT" $stage
+    Copy-Item "crates\lore-app\assets\lore.ico" $stage
+    Copy-Item "README.md","LICENSE","LICENSE-APACHE","LICENSE-MIT","NOTICE","THIRD_PARTY_LICENSES.md" $stage
+    Copy-Item "licenses" (Join-Path $stage "licenses") -Recurse
     Copy-Item "docs" (Join-Path $stage "docs") -Recurse
     Copy-Item "sidecar" (Join-Path $stage "sidecar") -Recurse
     Get-ChildItem (Join-Path $stage "sidecar") -Recurse -Directory -Filter "__pycache__" |
@@ -94,14 +97,15 @@ Built:   $(Get-Date -Format o)
 "@
     Set-Content -Path (Join-Path $stage "PRIVATE-BUILD.txt") -Value $candidate -Encoding utf8
 
-    $zip = Join-Path $OutDir "Lore-$Version-windows-x64.zip"
-    if (Test-Path $zip) { Remove-Item -Force $zip }
-    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
-
-    $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
     Write-Output "staged: $stage"
-    Write-Output "zip:    $zip"
-    Write-Output "sha256: $hash"
+    if (-not $SkipZip) {
+        $zip = Join-Path $OutDir "Lore-$Version-windows-x64.zip"
+        if (Test-Path $zip) { Remove-Item -Force $zip }
+        Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+        $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+        Write-Output "zip:    $zip"
+        Write-Output "sha256: $hash"
+    }
 } finally {
     Pop-Location
 }

@@ -1,9 +1,15 @@
 [project]
 name = "lore-extract"
-version = "1.0.0"
+version = "1.8.2"
 description = "Lore extraction sidecar: PDF to Markdown, page images and per-page stats"
 requires-python = ">=3.11"
+authors = [{ name = "Panagiotis Smponias", email = "info@cityframe-photography.com" }]
+license = { text = "MIT OR Apache-2.0" }
 dependencies = ["pymupdf==2.2"]
+
+[project.urls]
+Homepage = "https://github.com/Panolix/Lore/releases"
+Repository = "https://github.com/Panolix/Lore"
 
 [project.optional-dependencies]
 # High-quality layout/tables. Heavy (PyTorch + model weights); install with

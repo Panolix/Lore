@@ -14,7 +14,7 @@ the app and can be replaced without rebuilding. The code understands four roles:
 | `embedding` | Vectors for hybrid search and tag matching |
 | `reranker` | Reorders the top search candidates |
 | `helper_vision` | Assistant tasks, summaries, captions, maps, OCR checks |
-| `ocr` | Scanned and photographed pages during ingest |
+| `ocr` | Reserved for a future OCR backend; current ingest uses Docling/Tesseract settings |
 
 Each entry records the repository, file, pinned revision, required SHA-256, source,
 licence, languages, dimension, memory estimate, release/review dates, measured
@@ -26,7 +26,7 @@ results and server flags. The shipped picks for the fixed machine profile
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (installed local) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
-| Document OCR | PaddleOCR-VL 1.6 Q8 | Granite-Docling 258M Q8 |
+| Document OCR | Reserved — PaddleOCR-VL 1.6 Q8 (not loaded by ingest) | Granite-Docling 258M Q8 (reserved) |
 
 Qwen3-Embedding 4B is the current baseline: the local full-book check is good (hybrid MRR 0.94), but
 does not prove it is the best 4090 model or that it beats 8B locally. The published
@@ -38,32 +38,18 @@ local helper/vision default: it is installed and practical on the 4090. The 27B 
 an optional quality candidate, not downloaded, and would consume most of the GPU
 budget; compare it with the 8B/external vision before promoting it.
 
-### Local vision benchmark (9 November 2026)
-
-Nine real demo-vault images were described with Qwen3-VL 8B (3.6–5.8 s each) and
-checked independently against the originals: a labelled 1648 map, a composite
-Middle Ages slide, a Byzantine ruler drawing, a Hagia Sophia drawing, a framed
-Louis XIV portrait, a text-only Jean Bodin excerpt, a satirical print, a Versailles
-view and an English body-parts worksheet.
-
-The first prompt included page-level `nearby_text`; for the text-only Bodin excerpt
-it wrongly described a Ludwig XIV portrait (1/9 critical). The prompt now omits
-unrelated page text and explicitly handles text-only regions, key labels and framed
-artwork. The rerun fixed the Bodin case and kept the map, cartoon and Versailles
-descriptions useful. Remaining errors: the 8B still calls the standing Louis XIV
-portrait seated (it now places the crown on the frame), the worksheet lists only
-part of its word bank, and the Versailles description calls the place name visible
-although it comes from the book context rather than printed text. Verdict: usable
-for **reviewable drafts**, not for unreviewed indexing. The 27B/external vision
-comparison remains open.
+Historical benchmark details (including the 9 November 2026 nine-image
+Qwen3-VL 8B review and OCR comparisons) are summarized in
+[`HISTORY.md`](HISTORY.md). In short: Qwen3-VL 8B produces usable reviewable
+drafts, not unreviewed index content, and the 27B comparison remains
+an optional quality candidate.
 
 The user's priority is **best quality**, using the RTX 4090 where it helps—not
 CPU-only inference or selecting smaller models just for speed. The semantic-tag
 pipeline uses fresh model embeddings on the configured GPU and cited review
-candidates. Its five-reference smoke verifies discovery, not global model
-superiority. Evaluate stronger/higher-precision contenders on representative
+candidates. Evaluate stronger/higher-precision contenders on representative
 held-out material before promotion; do not enable the known-worse reranker merely
-because GPU capacity is available. No model replacement/download ran in this slice.
+because GPU capacity is available.
 
 ## Machine profile
 
@@ -88,40 +74,27 @@ llama_cpp_build = "CUDA 12"   # or "CUDA 13"
 Changing machines means editing this file. `lore doctor` prints it and checks
 that `llama-server --version` runs.
 
-### Current extraction runtime and OCR tuning
+### Extraction runtime and OCR tuning
 
-The original benchmark environment was `%TEMP%\docling-venv\Scripts\python.exe`:
-Docling **2.149.0**, docling-core **2.106.0**, PyTorch **2.14.1+cu130**,
-RapidOCR **3.10.0**, ONNX Runtime **1.31.1**. CUDA is available to PyTorch and
-identifies the RTX 4090. ONNX Runtime exposes only `AzureExecutionProvider` and
-`CPUExecutionProvider`; **CUDAExecutionProvider is absent**. This provider name
-does not mean Lore uses an Azure/cloud service. RapidOCR recognition was CPU-side
-by default.
+The permanent Docling environment is
+`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe` (Docling **2.158.0**,
+docling-core **2.110.0**, PyTorch **2.14.1+cu130**, ONNX Runtime **1.32.0** with
+CUDA available to PyTorch). `LORE_DOCLING_PYTHON` can override it, and
+`docling_backend.py` auto-discovers the stable default path. The earlier
+`%TEMP%\docling-venv` environment (Docling 2.149.0) is historical and is no
+longer the runtime source.
 
-Lore now has an opt-in Docling OCR choice: `docling_ocr = "auto"` (default,
+Lore has an opt-in Docling OCR choice: `docling_ocr = "auto"` (default,
 unchanged), `"rapidocr"`, `"rapidocr-torch"` or `"tesseract"`. `lore add` accepts
 `--ocr-engine` and `--ocr-language`; **Settings → Extraction** exposes the same
 choice. See [`OCR_TUNING.md`](OCR_TUNING.md) for commands, measurements and
 limitations.
 
-On dense synthetic English/German pages, RapidOCR Torch on CUDA was ~2.4× faster
-warm than the current ONNX CPU route (~0.72 s vs ~1.73 s per page) with ~602 MiB
-peak VRAM. Text was identical on one page and had minor OCR substitutions on two
-others. An explicit ONNX `latin` recognizer scored better than the default on one
-synthetic page, but that is not real-material proof. **No default was changed.**
-Validate private material and the full extraction route before preferring a
+On the November synthetic English/German comparison, RapidOCR Torch on CUDA was
+~2.4× faster warm than the ONNX CPU route (~0.72 s vs ~1.73 s per page) with
+~602 MiB peak VRAM. This is not real-material proof and **no default was changed**;
+validate private material and the full extraction route before preferring a
 backend.
-
-The permanent Docling environment is now
-`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`, upgraded to Docling
-**2.158.0**, docling-core **2.110.0** and ONNX Runtime **1.32.0**; PyTorch remains
-**2.14.1+cu130** with CUDA available. `LORE_DOCLING_PYTHON` is
-saved for the user, and `docling_backend.py` auto-discovers the same stable path.
-The previous temporary `%TEMP%` environment is no longer the runtime source.
-
-Reference checked for this continuation: current Docling `RapidOcrOptions` and
-pipeline documentation via Context7. The installed versions above, not current
-upstream defaults, determine the APIs available on this machine.
 
 ## Router mode
 
@@ -132,7 +105,7 @@ when `--models-max` is reached.
 ```bash
 llama-server --models-dir D:\lore\models \
   --models-preset D:\lore\models\lore-presets.ini \
-  --models-max 2 --host 127.0.0.1 --port 8080 --jinja
+  --models-max 2 --host 127.0.0.1 --port 0 --jinja
 ```
 
 Lore writes `lore-presets.ini` from the installed catalog entries. Each section
@@ -141,21 +114,20 @@ projector, `n-gpu-layers`, `ctx-size`, `cache-type-k/v`, batch sizes, pooling,
 embedding/rerank mode, `spec-type`, `spec-draft-n-max` and `reasoning`.
 Requests select a model with the OpenAI-style `model` field.
 
-The installed build **12189 / `80d2c0c2c`** was checked through the native app on
-three synthetic passages: 4B embedding plus 0.6B reranking, new-process warm-up,
-router/embedding-child reuse and shutdown cleanup. Presets were written only in
-an isolated models folder using temporary hard links to existing weights. No
-quality comparison/download or helper/vision test ran. Observer timings and
-limitations are in `docs/PERFORMANCE.md`; model selections are unchanged.
+Earlier router smoke tests used llama.cpp build 12189 (`80d2c0c2c`); their
+timings are summarized in [`HISTORY.md`](HISTORY.md). The current in-app runtime
+installer pins **b13171** from `crates/lore-core/assets/runtimes.json`
+(`llama-b13171-cuda13`, `llama-b13171-cuda12`, `llama-b13171-cpu`). No
+model-quality claim is inferred from those smoke tests.
 
 Two models may be loaded at once. The batch pipeline runs stages in order so the
 router rarely needs more than two:
 
 | Mode | Loaded | Approximate VRAM |
 |---|---|---|
-| Search | Embedding 4B + reranker 4B | ~6 GB |
-| Tagging/enrichment | Embedding, then helper | 3 GB, then ~20 GB |
-| OCR ingest | PaddleOCR-VL + embedding | ~5 GB |
+| Search | Embedding 4B (+ optional 0.6B reranker; 4B candidate unvalidated) | ~4 GB |
+| Tagging/enrichment | Embedding, then helper (8B default) | ~3 GB, then ~7 GB |
+| OCR ingest | Docling/Tesseract sidecar; PaddleOCR-VL catalog entry is reserved and not loaded | — |
 
 If the helper and embedding model exceed the budget, unload the embedding model
 first; embedding similarity runs before the model re-rank.

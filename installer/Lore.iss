@@ -13,23 +13,33 @@ AppId={{8E9A5D1B-4C72-4D90-9A1F-6B2F7E3D8C10}
 AppName=Lore
 AppVersion={#AppVersion}
 AppVerName=Lore {#AppVersion}
-AppPublisher=Panolix (Private Build)
+AppPublisher=Panagiotis Smponias
+AppPublisherURL=https://github.com/Panolix/Lore
+AppSupportURL=https://github.com/Panolix/Lore/issues
+AppUpdatesURL=https://github.com/Panolix/Lore/releases
+AppComments=Local-first, privacy-focused teaching-material knowledge base for lesson-planning agents
 DefaultDirName={localappdata}\Programs\Lore
 DefaultGroupName=Lore
-AllowNoIcons=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
-LicenseFile={#StageDir}\PRIVATE-BUILD.txt
+LicenseFile={#StageDir}\LICENSE
 OutputDir={#OutputDir}
 OutputBaseFilename=Lore-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\crates\lore-app\assets\lore.ico
-UninstallDisplayIcon={app}\lore-app.exe
+UninstallDisplayIcon={app}\lore.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 ChangesEnvironment=yes
+CloseApplications=yes
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoCompany=Panagiotis Smponias
+VersionInfoCopyright=Copyright © 2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0.
+VersionInfoDescription=Lore Setup
+VersionInfoProductName=Lore
+VersionInfoProductVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -41,9 +51,11 @@ Name: "addtopath"; Description: "Add Lore CLI (lore.exe) to your user PATH"; Gro
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{group}\Quick Start Guide.lnk"
+
 [Icons]
 Name: "{group}\Lore"; Filename: "{app}\lore-app.exe"
-Name: "{group}\Quick Start Guide"; Filename: "{app}\RUN.txt"
 Name: "{group}\{cm:UninstallProgram,Lore}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Lore"; Filename: "{app}\lore-app.exe"; Tasks: desktopicon
 
@@ -54,6 +66,113 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Filename: "{app}\lore-app.exe"; Description: "{cm:LaunchProgram,Lore}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  LegacyUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9A5D1B-4C72-4D90-9A1F-6B2F7E3D8C10}_is1';
+
+procedure StopLoreProcesses;
+var
+  ResultCode: Integer;
+  PowerShellCommand: string;
+begin
+  // Close the desktop app and its child tree first.
+  Exec('taskkill.exe', '/IM lore-app.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Close only Lore-owned sidecar Python processes and llama-server instances
+  // launched from the per-user Lore runtime folder.
+  PowerShellCommand :=
+    '$root = Join-Path $env:LOCALAPPDATA ''Lore\runtimes\llama''; ' +
+    'Get-CimInstance Win32_Process | Where-Object { ' +
+    '($_.Name -in @(''python.exe'',''pythonw.exe'') -and $_.CommandLine -and $_.CommandLine -like ''*lore_extract*'') -or ' +
+    '($_.Name -eq ''llama-server.exe'' -and (($_.ExecutablePath -and $_.ExecutablePath -like ($root + ''*'')) -or ($_.CommandLine -and $_.CommandLine -like (''*'' + $root + ''*'')))) ' +
+    '} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
+  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + PowerShellCommand + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+end;
+
+function UninstallerPath(const Command: string): string;
+var
+  Trimmed: string;
+  QuotePos: Integer;
+begin
+  Trimmed := Trim(Command);
+  if (Length(Trimmed) > 0) and (Trimmed[1] = '"') then
+  begin
+    QuotePos := Pos('"', Copy(Trimmed, 2, Length(Trimmed)));
+    if QuotePos > 0 then
+      Result := Copy(Trimmed, 2, QuotePos - 1)
+    else
+      Result := '';
+  end
+  else
+  begin
+    QuotePos := Pos(' ', Trimmed);
+    if QuotePos > 0 then
+      Result := Copy(Trimmed, 1, QuotePos - 1)
+    else
+      Result := Trimmed;
+  end;
+end;
+
+function LegacyMachineInstallKeyExists: Boolean;
+begin
+  Result :=
+    RegKeyExists(HKLM64, LegacyUninstallKey) or
+    RegKeyExists(HKLM32, LegacyUninstallKey);
+end;
+
+function RemoveLegacyMachineInstall: string;
+var
+  UninstallString: string;
+  Uninstaller: string;
+  ResultCode: Integer;
+  Tries: Integer;
+begin
+  Result := '';
+  UninstallString := '';
+  if not RegQueryStringValue(HKLM64, LegacyUninstallKey, 'UninstallString', UninstallString) then
+    RegQueryStringValue(HKLM32, LegacyUninstallKey, 'UninstallString', UninstallString);
+  if UninstallString = '' then
+  begin
+    Result := 'An old all-users installation of Lore was detected. Uninstall it from Settings > Apps, then run this installer again.';
+    exit;
+  end;
+  Uninstaller := UninstallerPath(UninstallString);
+  if (Uninstaller = '') or (not FileExists(Uninstaller)) then
+  begin
+    Result := 'An old all-users installation of Lore was detected but its uninstaller could not be found. Remove it from Settings > Apps, then run this installer again.';
+    exit;
+  end;
+  // Legacy all-users installs require elevation to uninstall.
+  if not ShellExec('runas', Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Result := 'An old all-users installation of Lore must be uninstalled before installing this per-user version. Uninstall Lore from Settings > Apps, then run this installer again.';
+    exit;
+  end;
+  if ResultCode <> 0 then
+  begin
+    Result := 'The old all-users Lore uninstaller did not complete successfully. Uninstall Lore from Settings > Apps, then run this installer again.';
+    exit;
+  end;
+  for Tries := 1 to 30 do
+  begin
+    if not LegacyMachineInstallKeyExists then
+      exit;
+    Sleep(500);
+  end;
+  if LegacyMachineInstallKeyExists then
+    Result := 'The old all-users Lore installation is still registered. Uninstall Lore from Settings > Apps, then run this installer again.';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  NeedsRestart := False;
+  StopLoreProcesses;
+  if LegacyMachineInstallKeyExists then
+    Result := RemoveLegacyMachineInstall
+  else
+    Result := '';
+end;
+
 function NewUserPath(Param: string): string;
 var
   OrigPath, Target: string;

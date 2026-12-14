@@ -1,4 +1,6 @@
-# Build the private Windows portable zip and Inno Setup installer (.exe).
+# Build the per-user Windows Inno Setup installer and its SHA256SUMS.txt.
+# Portable staging still happens in dist, but no portable zip is produced or
+# published as a release asset by this script.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -SkipBuild
@@ -22,7 +24,7 @@ try {
         throw "Version '$Version' does not match Cargo.toml '$workspaceVersion'; bump the workspace version first."
     }
 
-    $packArgs = @{ Version = $Version; OutDir = $OutDir }
+    $packArgs = @{ Version = $Version; OutDir = $OutDir; SkipZip = $true }
     if ($SkipBuild) { $packArgs.SkipBuild = $true }
     $global:LASTEXITCODE = 0
     & "$PSScriptRoot\package-windows.ps1" @packArgs
@@ -53,10 +55,14 @@ try {
     & $iscc "/DAppVersion=$Version" "/DStageDir=$stage" "/DOutputDir=$outPath" "installer\Lore.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
 
-    $setup = Join-Path $OutDir "Lore-$Version-windows-x64-setup.exe"
+    $setupName = "Lore-$Version-windows-x64-setup.exe"
+    $setup = Join-Path $OutDir $setupName
     $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+    $checksumPath = Join-Path $OutDir "SHA256SUMS.txt"
+    "$hash  $setupName" | Set-Content -Path $checksumPath -Encoding ascii
     Write-Output "installer: $setup"
     Write-Output "sha256:    $hash"
+    Write-Output "checksums: $checksumPath"
 } finally {
     Pop-Location
 }
