@@ -11,7 +11,7 @@ Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion are dual-licensed as above, without additional terms or conditions.
 Publisher material and model weights are not covered by Lore's source license.
 
-## Current private-release policy (v1.8.2)
+## Current private-release policy (v1.8.3)
 
 Lore is a **private local application** owned by the user, kept on a private
 GitHub repository. Private Windows installers and builds are released on that

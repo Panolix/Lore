@@ -33,7 +33,15 @@ This single archive replaces the former standalone historical files:
   preservation, hyphenated chunk accounting, machine profile safety, default
   model alignment, human-edit provenance, grade validation, media FTS sync,
   rescue fence cleanup, German health strings, runtime cancellation/backup
-  fixes), installer/metadata/licensing standardization and local release assets.
+  fixes).
+- **14 December 2026 — v1.8.3:** installer/metadata/licensing standardization
+  and documentation cleanup: per-user Inno Setup installer with publisher/ARP
+  metadata, license page, icon, legacy all-users install migration and process
+  shutdown; canonical setup.exe + SHA256SUMS.txt release assets; copyright
+  holder/`©`, NOTICE/THIRD_PARTY_LICENSES/licenses bundling; Cargo/sidecar/exe
+  metadata; README Installation/SmartScreen notes and consolidated
+  docs/HISTORY.md archive; historical/roadmap docs condense to current open
+  work only.
 
 ## Historical handoffs
 

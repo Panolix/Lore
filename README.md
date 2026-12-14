@@ -9,7 +9,7 @@ context, and cites the material and source position. Lore is not a second lesson
 Local files are the master copy; SQLite is a rebuildable search cache. No account,
 cloud service or daemon. A knowledge base is a normal folder, not a special file type.
 
-## Current direction — v1.8.2 (December 2026)
+## Current direction — v1.8.3 (December 2026)
 
 **Docling extraction → complete source units/media → filtered retrieval → cited
 access for an AI agent.** Native Office/image import, cited source-media access,
