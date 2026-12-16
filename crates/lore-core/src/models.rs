@@ -658,7 +658,9 @@ fn partial_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{extension}.part"))
 }
 
-pub(crate) fn download_file(
+/// Download `url` to `destination` with resume support and SHA-256
+/// verification. Used for GGUF weights, runtimes and pinned setup assets.
+pub fn download_file(
     url: &str,
     destination: &Path,
     expected_mb: u64,

@@ -419,7 +419,7 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
         ),
         "ocr_language_missing" => (
             "OCR lief ohne deutsches Sprachpaket; Umlaute und ß können falsch sein".into(),
-            Some("Führe scripts/fetch-tessdata.ps1 aus und füge das Material mit --force erneut hinzu.".into()),
+            Some("Führe scripts/fetch-tessdata.ps1 (Windows) bzw. scripts/fetch-tessdata.sh (macOS/Linux) aus und füge das Material mit --force erneut hinzu.".into()),
         ),
         "duplicate_unit_ids" => (
             format!("{} doppelte Einheiten-ID(s) in chunks.jsonl", issue.count),

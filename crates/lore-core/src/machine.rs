@@ -27,16 +27,79 @@ pub struct MachineProfile {
 
 impl Default for MachineProfile {
     fn default() -> Self {
-        Self {
-            os: "windows".to_string(),
-            gpu: "NVIDIA GeForce RTX 4090".to_string(),
-            gpu_vram_mb: 24_564,
-            vram_budget_mb: 21_000,
-            ram_mb: 32_768,
-            cpu_threads: 16,
-            llama_cpp_build: "CUDA 12".to_string(),
-        }
+        platform_default()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_default() -> MachineProfile {
+    // macOS uses unified memory: the GPU can address most of system RAM. Keep
+    // a third free for macOS and the desktop and treat the Metal working set
+    // as about three quarters of installed memory.
+    let ram_mb = sysctl_number("hw.memsize")
+        .map(|bytes| bytes / (1024 * 1024))
+        .filter(|mb| *mb >= 1024)
+        .unwrap_or(16 * 1024);
+    let cpu_threads = sysctl_number("hw.ncpu")
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|threads| *threads > 0)
+        .unwrap_or(8);
+    let brand = sysctl_text("machdep.cpu.brand_string").unwrap_or_default();
+    let gpu = if brand.starts_with("Apple") {
+        format!("{brand} (Metal)")
+    } else {
+        "macOS GPU (Metal)".to_string()
+    };
+    MachineProfile {
+        os: "macos".to_string(),
+        gpu,
+        gpu_vram_mb: ram_mb.saturating_mul(3) / 4,
+        vram_budget_mb: ram_mb.saturating_mul(2) / 3,
+        ram_mb,
+        cpu_threads,
+        llama_cpp_build: "Metal".to_string(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_default() -> MachineProfile {
+    MachineProfile {
+        os: "windows".to_string(),
+        gpu: "NVIDIA GeForce RTX 4090".to_string(),
+        gpu_vram_mb: 24_564,
+        vram_budget_mb: 21_000,
+        ram_mb: 32_768,
+        cpu_threads: 16,
+        llama_cpp_build: "CUDA 12".to_string(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl(args: &[&str]) -> Option<String> {
+    let binary = if Path::new("/usr/sbin/sysctl").is_file() {
+        Path::new("/usr/sbin/sysctl")
+    } else {
+        Path::new("sysctl")
+    };
+    let output = std::process::Command::new(binary)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_number(name: &str) -> Option<u64> {
+    sysctl(&["-n", name])?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_text(name: &str) -> Option<String> {
+    sysctl(&["-n", name])
 }
 
 impl MachineProfile {
@@ -45,7 +108,18 @@ impl MachineProfile {
         if path.is_file() {
             match std::fs::read_to_string(path) {
                 Ok(text) => match toml::from_str(&text) {
-                    Ok(profile) => return profile,
+                    Ok(profile) => {
+                        // Older macOS builds wrote the Windows RTX/CUDA default
+                        // on first use. Replace only that exact untouched
+                        // default; custom profiles stay untouched.
+                        #[cfg(target_os = "macos")]
+                        if is_stale_windows_default(&profile) {
+                            let profile = Self::default();
+                            let _ = profile.save(path);
+                            return profile;
+                        }
+                        return profile;
+                    }
                     Err(error) => {
                         eprintln!(
                             "warning: {} is not valid TOML ({error}); using the built-in profile",
@@ -106,6 +180,17 @@ pub fn machine_path(vault_root: &Path) -> PathBuf {
     vault_root.join("machine.toml")
 }
 
+#[cfg(target_os = "macos")]
+fn is_stale_windows_default(profile: &MachineProfile) -> bool {
+    profile.os == "windows"
+        && profile.gpu == "NVIDIA GeForce RTX 4090"
+        && profile.gpu_vram_mb == 24_564
+        && profile.vram_budget_mb == 21_000
+        && profile.ram_mb == 32_768
+        && profile.cpu_threads == 16
+        && profile.llama_cpp_build.eq_ignore_ascii_case("CUDA 12")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,9 +198,51 @@ mod tests {
     #[test]
     fn defaults_match_the_documented_machine() {
         let profile = MachineProfile::default();
-        assert_eq!(profile.gpu_vram_mb, 24_564);
-        assert_eq!(profile.memory_mb(), 21_000);
-        assert_eq!(profile.cpu_threads, 16);
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(profile.os, "macos");
+            assert_eq!(profile.llama_cpp_build, "Metal");
+            assert!(profile.gpu.contains("Metal"));
+            assert!(profile.vram_budget_mb > 0);
+            assert!(profile.vram_budget_mb < profile.ram_mb);
+            assert!(profile.cpu_threads > 0);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(profile.os, "windows");
+            assert_eq!(profile.gpu_vram_mb, 24_564);
+            assert_eq!(profile.memory_mb(), 21_000);
+            assert_eq!(profile.cpu_threads, 16);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stale_windows_default_is_migrated_on_macos_only_when_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machine.toml");
+        let windows_default = r#"
+os = "windows"
+gpu = "NVIDIA GeForce RTX 4090"
+gpu_vram_mb = 24564
+vram_budget_mb = 21000
+ram_mb = 32768
+cpu_threads = 16
+llama_cpp_build = "CUDA 12"
+"#;
+        std::fs::write(&path, windows_default).unwrap();
+        let migrated = MachineProfile::load_or_create(&path);
+        assert_eq!(migrated.os, "macos");
+        assert_eq!(migrated.llama_cpp_build, "Metal");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("os = \"macos\""));
+        assert!(saved.contains("Metal"));
+
+        let custom = windows_default.replace("32768", "65536");
+        std::fs::write(&path, &custom).unwrap();
+        let kept = MachineProfile::load_or_create(&path);
+        assert_eq!(kept.ram_mb, 65_536);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
     }
 
     #[test]
@@ -148,7 +275,7 @@ mod tests {
 
         let profile = MachineProfile::load_or_create(&path);
 
-        assert_eq!(profile.memory_mb(), 21_000);
+        assert_eq!(profile.memory_mb(), MachineProfile::default().memory_mb());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
     }
 

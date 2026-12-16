@@ -9,6 +9,11 @@ use crate::widgets;
 impl LoreApp {
     pub(crate) fn models_view(&mut self, ctx: &egui::Context) {
         let lang = self.ui_language;
+        let machine_os = if self.machine.os.eq_ignore_ascii_case("macos") {
+            "macOS".to_string()
+        } else {
+            self.machine.os.clone()
+        };
         let mut open_folder = false;
         let mut setup_recommended = false;
 
@@ -92,7 +97,7 @@ impl LoreApp {
                             ui.label(
                                 RichText::new(format!(
                                     "{} · {}",
-                                    self.machine.os, self.machine.llama_cpp_build
+                                    machine_os, self.machine.llama_cpp_build
                                 ))
                                 .size(theme::FONT_SMALL)
                                 .color(theme::TEXT_MUTED),
@@ -324,6 +329,7 @@ impl LoreApp {
     ) {
         let lang = self.ui_language;
         let installed = lore_core::runtime::is_installed(spec);
+        let bundled = lore_core::runtime::is_bundled(spec);
         let partial = lore_core::runtime::partial_bytes(spec);
         let download = self.runtime_downloads.get(&spec.id).cloned();
 
@@ -412,7 +418,9 @@ impl LoreApp {
                         use_clicked = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked() {
+                        if !bundled
+                            && widgets::danger_button(ui, t(lang, "Löschen", "Delete")).clicked()
+                        {
                             delete_clicked = true;
                         }
                     });

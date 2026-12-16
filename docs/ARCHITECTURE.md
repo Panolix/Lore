@@ -23,9 +23,12 @@ to the consumer.
 4. **AI is optional, local, labelled and editable.** Models propose captions,
    summaries and tags; a human approves them.
 5. **No daemon, no cloud.** The desktop app owns its child processes. On Windows
-   a job object kills the router even if Lore is force-killed.
-6. **One fixed machine profile.** `machine.toml` records the GPU, VRAM budget,
-   CPU threads and llama.cpp build. There is no hardware-detection tier ladder.
+   a job object and on macOS/Linux a process group terminates the child tree
+   when its guard is dropped.
+6. **One fixed machine profile.** `machine.toml` records the GPU, unified or
+   dedicated memory budget, CPU threads and llama.cpp build. Defaults are
+   platform-aware (macOS reads `hw.memsize`/`hw.ncpu` once for the Metal
+   budget); there is no hardware-detection tier ladder.
 
 ## Vault layout
 
@@ -283,16 +286,20 @@ context size, KV cache type, pooling, batch sizes, prefixes, speculative
 decoding and reasoning settings. See `docs/MODELS.md`.
 
 `crates/lore-core/assets/runtimes.json` pins the tested llama.cpp release: tag,
-Windows x64 assets, SHA-256 and backend (CUDA 13, CUDA 12, CPU). The Models
+platform-specific assets, SHA-256 and backend. Windows x64 offers CUDA 13,
+CUDA 12 and CPU zips; macOS arm64 and x64 use Metal build tarballs. The Models
 screen downloads, verifies and extracts a runtime under
-`%LOCALAPPDATA%\Lore\runtimes\llama\<id>`. The `active` file in that folder
-selects one; `lore-infer::default_llama_server` resolves it before the
-development `tools/llama` copy. `scripts/fetch-llama.ps1` remains for portable
-builds and CI.
+`%LOCALAPPDATA%\Lore\runtimes\llama\<id>` on Windows or
+`~/Library/Application Support/Lore/runtimes/llama/<id>` on macOS, preserving
+archive modes and dylib symlinks and promoting the archive's top-level folder.
+The `active` file in that folder selects one; `lore-infer::default_llama_server`
+resolves it before the development `tools/llama` copy.
+`scripts/fetch-llama.ps1` remains for portable Windows builds; `LORE_LLAMA_SERVER`
+overrides either path.
 
 ## Hardware profile
 
-`machine.toml` is the single place to change machines. Example profile:
+`machine.toml` is the single place to change machines. Example Windows profile:
 
 ```toml
 os = "windows"
@@ -304,8 +311,22 @@ cpu_threads = 16
 llama_cpp_build = "CUDA 12"
 ```
 
+Example macOS profile generated on first use:
+
+```toml
+os = "macos"
+gpu = "Apple M1 Pro (Metal)"
+gpu_vram_mb = 12288
+vram_budget_mb = 10922
+ram_mb = 16384
+cpu_threads = 10
+llama_cpp_build = "Metal"
+```
+
 `lore doctor` checks the resolved `llama-server --version`, the profile and the
-vault. It does not probe the GPU.
+vault. On macOS it also reports the Metal device from `--list-devices`.
+An untouched Windows-default profile written by an older build is migrated on
+first use.
 
 ## Sidecar contract
 
@@ -323,6 +344,16 @@ The Python sidecar speaks JSONL on stdout and writes files; it holds no state.
 A hung sidecar is killed after 180 seconds without an event; extraction limits
 page count, figure count and DPI. The sidecar is discovered from the install
 directory or `LORE_SIDECAR`; release builds do not search the current directory.
+
+On macOS the `.app` bundle is self-contained: `Contents/Resources/python`
+(standalone Python with pinned PyMuPDF and Docling), `Contents/Resources/tesseract`
+(relocatable Tesseract binary/dylibs), `Contents/sidecar/tessdata` (Apache-2.0
+language data) and `Contents/MacOS/tools/llama` (Metal runtime) are discovered
+automatically by the sidecar runner and `lore-infer`. The target Mac only
+downloads GGUF model weights from **Models** (and Docling's own model cache on
+first Office/image import). Source runs and Windows keep using user-installed
+Python/PyMuPDF/Tesseract/Docling; `scripts/setup-macos.sh`, `fetch-tessdata.sh`,
+`install-docling.sh` and `lore-extract::setup` remain for those setups.
 
 Docling runs in a subprocess (`lore_extract.docling_worker`) so a missing model
 or a crash cannot take the sidecar down. It converts in batches of 8 pages and

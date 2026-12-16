@@ -20,7 +20,9 @@ pub enum SidecarError {
     #[error("sidecar not found: no folder containing lore_extract/main.py (set LORE_SIDECAR)")]
     NotFound,
 
-    #[error("python interpreter not found; set LORE_PYTHON or create sidecar/.venv")]
+    #[error(
+        "no Python 3.11+ interpreter with PyMuPDF found; run the setup script, set LORE_PYTHON or create sidecar/.venv"
+    )]
     PythonNotFound,
 
     #[error("could not start sidecar: {0}")]
@@ -89,6 +91,7 @@ pub struct Probe {
     /// True when Docling is importable by the sidecar or LORE_DOCLING_PYTHON.
     pub docling: bool,
     pub docling_version: Option<String>,
+    pub docling_python: Option<String>,
     /// Resolved default extractor: `docling` or `pymupdf`.
     pub extractor: Option<String>,
 }
@@ -110,6 +113,8 @@ struct ProbePayload {
     docling: bool,
     #[serde(default)]
     docling_version: Option<String>,
+    #[serde(default)]
+    docling_python: Option<String>,
     #[serde(default)]
     extractor: Option<String>,
 }
@@ -197,6 +202,7 @@ impl Sidecar {
             ocr_tessdata: payload.ocr_tessdata,
             docling: payload.docling,
             docling_version: payload.docling_version,
+            docling_python: payload.docling_python,
             extractor: payload.extractor,
         })
     }
@@ -302,9 +308,30 @@ impl Sidecar {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.python);
-        command.args(&self.python_args).current_dir(&self.dir);
+        // -B / PYTHONDONTWRITEBYTECODE keeps the signed macOS app bundle free
+        // of __pycache__ files (writing there would invalidate its signature).
+        command
+            .args(&self.python_args)
+            .arg("-B")
+            .current_dir(&self.dir)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        if let Some(tesseract) = bundled_tesseract(&self.dir) {
+            if std::env::var_os("LORE_TESSERACT").is_none() {
+                command.env("LORE_TESSERACT", &tesseract);
+            }
+            if let Some(bin_dir) = tesseract.parent() {
+                let mut paths = vec![bin_dir.to_path_buf()];
+                if let Some(existing) = std::env::var_os("PATH") {
+                    paths.extend(std::env::split_paths(&existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    command.env("PATH", joined);
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         command.creation_flags(CREATE_NO_WINDOW);
+        lore_infer::configure_child_process(&mut command);
         command
     }
 }
@@ -467,10 +494,144 @@ fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Python 3.11+ is required by PyMuPDF 2.2+. Exit codes: 0 means the
+/// interpreter is also ready for the sidecar (PyMuPDF importable), 1 means the
+/// version is compatible but PyMuPDF is missing, anything else is unusable.
+const PYTHON_CHECK: &str = "import sys\n\
+if sys.version_info < (3, 11):\n\
+    raise SystemExit(2)\n\
+try:\n\
+    import importlib.util\n\
+    ready = importlib.util.find_spec('pymupdf') is not None or importlib.util.find_spec('fitz') is not None\n\
+except Exception:\n\
+    ready = False\n\
+raise SystemExit(0 if ready else 1)";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PythonState {
+    Ready,
+    Compatible,
+    Incompatible,
+}
+
+pub(crate) fn check_python(program: &Path, args: &[String]) -> PythonState {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .arg("-c")
+        .arg(PYTHON_CHECK)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    match command.status() {
+        Ok(status) if status.success() => PythonState::Ready,
+        Ok(status) if status.code() == Some(1) => PythonState::Compatible,
+        _ => PythonState::Incompatible,
+    }
+}
+
+/// Installed Homebrew / local Python interpreters on macOS and Linux. Finder
+/// launches do not inherit the shell PATH, so absolute candidates matter even
+/// when `python3` is not on PATH.
+pub(crate) fn system_python_candidates() -> Vec<(PathBuf, Vec<String>)> {
+    let mut candidates = Vec::new();
+    #[cfg(unix)]
+    {
+        let mut versions: Vec<(u32, PathBuf)> = Vec::new();
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let Some(suffix) = name.strip_prefix("python3.") else {
+                    continue;
+                };
+                if !entry.path().is_file()
+                    || !suffix.chars().all(|character| character.is_ascii_digit())
+                {
+                    continue;
+                }
+                let version = suffix.parse::<u32>().unwrap_or(0);
+                versions.push((version, entry.path()));
+            }
+            let python3 = Path::new(dir).join("python3");
+            if python3.is_file() {
+                candidates.push((python3, Vec::new()));
+            }
+        }
+        versions.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+        for (_, path) in versions {
+            if !candidates.iter().any(|(candidate, _)| candidate == &path) {
+                candidates.push((path, Vec::new()));
+            }
+        }
+    }
+    if cfg!(windows) {
+        candidates.extend([
+            (PathBuf::from("python"), Vec::new()),
+            (PathBuf::from("py"), vec!["-3".to_string()]),
+        ]);
+    } else {
+        candidates.extend([
+            (PathBuf::from("python3"), Vec::new()),
+            (PathBuf::from("python"), Vec::new()),
+        ]);
+    }
+    candidates
+}
+
+/// Python runtime and Tesseract binary shipped inside Lore.app on macOS:
+/// `Contents/sidecar` -> `Contents/Resources/python/bin/python3` and
+/// `Contents/Resources/tesseract/bin/tesseract`.
+fn bundled_python_candidates(dir: &Path) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(parent) = dir.parent() {
+            candidates.push(
+                parent
+                    .join("Resources")
+                    .join("python")
+                    .join("bin")
+                    .join("python3"),
+            );
+            candidates.push(parent.join("python").join("bin").join("python3"));
+        }
+        candidates
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
+fn bundled_tesseract(dir: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let parent = dir.parent()?;
+        let exe = parent
+            .join("Resources")
+            .join("tesseract")
+            .join("bin")
+            .join("tesseract");
+        exe.is_file().then_some(exe)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 fn resolve_python(dir: &Path) -> (PathBuf, Vec<String>, bool) {
     if let Ok(explicit) = std::env::var("LORE_PYTHON") {
         let path = PathBuf::from(explicit);
-        let ok = responds(&path, &[]);
+        let ok = check_python(&path, &[]) != PythonState::Incompatible;
         return (path, Vec::new(), ok);
     }
 
@@ -479,36 +640,41 @@ fn resolve_python(dir: &Path) -> (PathBuf, Vec<String>, bool) {
     } else {
         dir.join(".venv").join("bin").join("python")
     };
-    if venv.is_file() && responds(&venv, &[]) {
-        return (venv, Vec::new(), true);
-    }
+    let app_venv = crate::setup::app_support_sidecar_python();
+    let mut venvs = bundled_python_candidates(dir);
+    venvs.push(venv);
+    venvs.push(app_venv);
 
-    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
-        &[("python", &[]), ("py", &["-3"])]
-    } else {
-        &[("python3", &[]), ("python", &[])]
-    };
-
-    for (program, args) in candidates {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        if responds(Path::new(program), &args) {
-            return (PathBuf::from(program), args, true);
+    let mut compatible: Option<(PathBuf, Vec<String>)> = None;
+    for candidate in venvs {
+        if !candidate.is_file() {
+            continue;
+        }
+        match check_python(&candidate, &[]) {
+            PythonState::Ready => return (candidate, Vec::new(), true),
+            PythonState::Compatible => {
+                compatible.get_or_insert_with(|| (candidate, Vec::new()));
+            }
+            PythonState::Incompatible => {}
         }
     }
 
+    for (program, args) in system_python_candidates() {
+        match check_python(&program, &args) {
+            PythonState::Ready => return (program, args, true),
+            PythonState::Compatible => {
+                if compatible.is_none() {
+                    compatible = Some((program, args));
+                }
+            }
+            PythonState::Incompatible => {}
+        }
+    }
+
+    if let Some((program, args)) = compatible {
+        return (program, args, true);
+    }
     (PathBuf::from("python"), Vec::new(), false)
-}
-
-fn responds(program: &Path, args: &[String]) -> bool {
-    let mut command = Command::new(program);
-    command.args(args).arg("--version");
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
-
-    command
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

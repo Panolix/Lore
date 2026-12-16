@@ -62,6 +62,7 @@ as exercises, so the comparison set must include explanations, tables and visual
 `machine.toml` in the vault root records the facts the catalog needs:
 
 ```toml
+# Windows example
 os = "windows"
 gpu = "NVIDIA GeForce RTX 4090"
 gpu_vram_mb = 24564
@@ -71,18 +72,29 @@ cpu_threads = 16
 llama_cpp_build = "CUDA 12"   # or "CUDA 13"
 ```
 
+macOS defaults are generated on first use from `hw.memsize` and `hw.ncpu`:
+`os = "macos"`, `llama_cpp_build = "Metal"`, `gpu_vram_mb` at 75% of unified
+memory and `vram_budget_mb` at two thirds so macOS and the desktop keep room.
+An untouched Windows-default profile from an older build is migrated on first
+use on macOS.
+
 Changing machines means editing this file. `lore doctor` prints it and checks
-that `llama-server --version` runs.
+that `llama-server --version` runs and, on macOS, reports the Metal device from
+`--list-devices`.
 
 ### Extraction runtime and OCR tuning
 
-The permanent Docling environment is
+The Docling environment used for the Windows measurements is
 `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe` (Docling **2.158.0**,
 docling-core **2.110.0**, PyTorch **2.14.1+cu130**, ONNX Runtime **1.32.0** with
-CUDA available to PyTorch). `LORE_DOCLING_PYTHON` can override it, and
-`docling_backend.py` auto-discovers the stable default path. The earlier
-`%TEMP%\docling-venv` environment (Docling 2.149.0) is historical and is no
-longer the runtime source.
+CUDA available to PyTorch). The self-contained macOS bundle includes Docling
+**2.158.0** (and PyTorch **2.15.0**, ONNX Runtime **1.32.0**, PyMuPDF **2.2**)
+in its bundled Python under `Lore.app/Contents/Resources/python`; Docling uses
+Apple MPS when it selects it, otherwise the CPU. Source runs on macOS can create
+the separate environment with `scripts/install-docling.sh`; `LORE_DOCLING_PYTHON`
+can override either path, and `docling_backend.py` auto-discovers the stable
+default path. The earlier `%TEMP%\docling-venv` environment (Docling 2.149.0)
+is historical and is no longer the runtime source.
 
 Lore has an opt-in Docling OCR choice: `docling_ocr = "auto"` (default,
 unchanged), `"rapidocr"`, `"rapidocr-torch"` or `"tesseract"`. `lore add` accepts
@@ -152,10 +164,14 @@ first; embedding similarity runs before the model re-rank.
 Tesseract is the baseline OCR path. Lore asks it for a second TSV pass on OCR
 pages and stores the median word confidence in `meta.json` and `health.json`.
 Pass `--no-ocr-confidence` to the sidecar for a faster import. Tesseract needs
-the language packs you use (`deu` and `eng` for German and English); the sidecar
-falls back to English when German data is missing. The Windows packaged build is
-5.5.3 (5.5.4 currently has no packaged Windows installer); `LORE_TESSERACT` can
-point at a user-local/current binary.
+the language packs you use (`deu` and `eng` for German and English); Lore bundles
+Apache-2.0 `tessdata_fast` 4.1.0 German/English/orientation data and the TSV config
+in `sidecar/tessdata/`, so no language download is required. The macOS bundle includes Tesseract 5 and relocatable dylibs under
+`Lore.app/Contents/Resources/tesseract/bin`; source runs on macOS use
+`brew install tesseract`, and Windows uses the UB Mannheim installer.
+Extra/custom language data can still be added with `scripts/fetch-tessdata.sh` /
+`scripts/fetch-tessdata.ps1` into Lore's per-user tessdata folder.
+`LORE_TESSERACT` can point at a user-local/current binary.
 
 ## Downloading and verification
 
@@ -188,30 +204,38 @@ verified model-specific projector before using a legacy vision installation.
 
 The desktop app installs llama.cpp itself: **Models → llama.cpp runtime →
 Download**. `crates/lore-core/assets/runtimes.json` pins one tested release
-(tag, asset names, SHA-256 per asset) for CUDA 13, CUDA 12 and CPU. The entry
-matching `machine.toml` (`llama_cpp_build`) is offered first; CPU remains a
-deliberate fallback.
+(tag, platform, asset names, SHA-256 per asset). Windows x64 offers CUDA 13,
+CUDA 12 and CPU zips; macOS arm64 and x64 offer Metal build tarballs. The
+Windows entry matching `machine.toml` (`llama_cpp_build`) is offered first; CPU
+remains a deliberate fallback. On macOS the Metal build uses GPU acceleration
+through Metal and Apple's Accelerate framework.
 
-Downloads are resumable (`.part` files under
-`%LOCALAPPDATA%\Lore\runtimes\llama\.cache`), verified against the catalog
-SHA-256 and extracted into `%LOCALAPPDATA%\Lore\runtimes\llama\<id>`. A new
-runtime is only switched in after `llama-server.exe` exists and the install
-marker is written. The `active` file in that folder records the selected
-runtime; installing another runtime makes it active, and **Use** switches back
-without deleting anything.
+Downloads are resumable (`.part` files under the platform's
+`Lore/runtimes/llama/.cache` folder), verified against the catalog SHA-256 and
+extracted into `%LOCALAPPDATA%\Lore\runtimes\llama\<id>` on Windows or
+`~/Library/Application Support/Lore/runtimes/llama/<id>` on macOS. Windows zips
+must contain `llama-server.exe`; macOS tarballs preserve executable modes and
+dylib symlinks, promote the archive's top-level folder, and require
+`llama-server` plus its dylibs beside it. A new runtime is only switched in
+after the server binary exists and the install marker is written. The `active`
+file in that folder records the selected runtime; installing another runtime
+makes it active, and **Use** switches back without deleting anything.
 
-```powershell
+```bash
 lore runtime list
 lore runtime install                       # this machine's backend
-lore runtime install --id llama-b13171-cpu # explicit fallback
-lore runtime use llama-b13171-cuda12
-lore runtime remove llama-b13171-cpu
+lore runtime install --id llama-b13171-macos-arm64
+lore runtime use llama-b13171-macos-arm64
+lore runtime remove llama-b13171-macos-arm64
 ```
 
-`scripts/fetch-llama.ps1` remains for portable/CLI-only setups and CI: it
-writes to `tools/llama`, which `lore-infer` still searches after the per-user
-runtime folder. `LORE_LLAMA_SERVER` overrides both. `LORE_RUNTIMES_DIR` moves
-the per-user folder (tests and portable installs).
+The self-contained macOS bundle also ships the Metal runtime in
+`Lore.app/Contents/MacOS/tools/llama`, which `lore-infer` finds alongside the
+per-user runtime folder and shows as installed in Models. On Windows/source
+runs, `scripts/fetch-llama.ps1` remains for portable/CLI-only setups: it writes
+to `tools/llama`, which `lore-infer` still searches after the per-user runtime
+folder. `LORE_LLAMA_SERVER` overrides both. `LORE_RUNTIMES_DIR` moves the
+per-user folder (tests and portable installs).
 
 Update policy: add a new pinned entry to `runtimes.json`; do not remove an entry
 while users may still have it installed, and never track `latest`. Old and new

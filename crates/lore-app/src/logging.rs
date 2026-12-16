@@ -32,14 +32,18 @@ fn open_log(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 }
 
 pub(crate) fn log_dir() -> PathBuf {
-    std::env::var_os("LORE_LOG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .map(|path| path.join("Lore").join("logs"))
-                .unwrap_or_else(|| lore_core::config::app_config_dir().join("logs"))
-        })
+    if let Some(explicit) = std::env::var_os("LORE_LOG_DIR") {
+        return PathBuf::from(explicit);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("Lore").join("logs");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = lore_core::vault::home_dir() {
+        return home.join("Library").join("Logs").join("Lore");
+    }
+    lore_core::config::app_config_dir().join("logs")
 }
 
 pub(crate) fn install() {

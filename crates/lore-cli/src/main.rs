@@ -669,7 +669,7 @@ async fn real_main() -> CliResult {
 
             if !sidecar.available() {
                 eprintln!(
-                    "warning: no working Python interpreter found. Set LORE_PYTHON or create sidecar/.venv"
+                    "warning: no Python 3.11+ interpreter with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv"
                 );
             }
 
@@ -745,7 +745,7 @@ async fn real_main() -> CliResult {
                             }
                         }
                         None => eprintln!(
-                            "  vectors skipped: llama-server not found (scripts/fetch-llama.ps1)"
+                            "  vectors skipped: llama-server not found (run `lore runtime install`)"
                         ),
                     },
                     None => eprintln!(
@@ -2916,6 +2916,18 @@ async fn real_main() -> CliResult {
             let vault = open_vault(&cli.vault)?;
             let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
             let root = lore_core::runtime::runtime_root();
+            if !lore_core::runtime::supported() {
+                if matches!(&command, RuntimeCommand::List) {
+                    println!(
+                        "llama.cpp runtimes are not available for this platform; set LORE_LLAMA_SERVER"
+                    );
+                    return Ok(());
+                }
+                return Err(
+                    "llama.cpp runtime installation is not available for this platform; set LORE_LLAMA_SERVER"
+                        .into(),
+                );
+            }
 
             match command {
                 RuntimeCommand::List => {
@@ -3122,7 +3134,7 @@ async fn real_main() -> CliResult {
                     }
                 }
             } else {
-                println!("llama-server not found (run scripts/fetch-llama.ps1)");
+                println!("llama-server not found (run `lore runtime install`)");
             }
             println!();
             println!("sidecar      {}", sidecar.dir().display());
@@ -3234,7 +3246,7 @@ fn start_router() -> Result<Router, Box<dyn std::error::Error>> {
     let models_dir = models::default_models_dir();
     let preset = models::write_presets(&models_dir)?;
     let binary = lore_infer::default_llama_server()
-        .ok_or("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")?;
+        .ok_or("llama-server not found. Run `lore runtime install` or set LORE_LLAMA_SERVER")?;
     Ok(Router::start(&binary, &models_dir, &preset, 2)?)
 }
 
@@ -3323,7 +3335,7 @@ fn start_embedding(
     }
 
     let server_bin = lore_infer::default_llama_server()
-        .ok_or("llama-server not found. Run scripts/fetch-llama.ps1 or set LORE_LLAMA_SERVER")?;
+        .ok_or("llama-server not found. Run `lore runtime install` or set LORE_LLAMA_SERVER")?;
     let options = server_options(spec, Mode::Embedding, &models_dir);
     let server = LlamaServer::start_with_options(&server_bin, &spec.path(&models_dir), &options)?;
     Ok((server, spec.id.clone()))

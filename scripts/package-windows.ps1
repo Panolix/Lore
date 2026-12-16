@@ -59,8 +59,8 @@ Requirements
   2. python -m pip install -r sidecar\requirements.txt
   3. Optional but recommended: install Docling and its OCR environment:
        powershell -ExecutionPolicy Bypass -File scripts\install-docling.ps1 -Persist
-  4. Optional Tesseract 5 with deu/eng data; scripts\fetch-tessdata.ps1 installs
-     local language data.
+  4. Tesseract 5 for OCR (German/English language data is bundled in
+     sidecar\tessdata; scripts\fetch-tessdata.ps1 can add custom data).
   5. Optional local models are not bundled:
        lore models list
        lore models pull <id>

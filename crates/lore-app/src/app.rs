@@ -1568,7 +1568,7 @@ impl LoreApp {
         }
         if !self.sidecar.available() {
             self.set_toast(
-                "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
+                "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
                 true,
             );
             return;
@@ -3725,7 +3725,7 @@ impl LoreApp {
                 self.add_book_dialog();
             } else {
                 self.set_toast(
-                    "No Python interpreter found. Set LORE_PYTHON or create sidecar/.venv.",
+                    "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
                     true,
                 );
             }

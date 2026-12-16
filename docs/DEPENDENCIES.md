@@ -16,7 +16,7 @@ warnings.
 | `zbus_names 4.3.5` | RUSTSEC-2026-0371 | `accesskit_unix → atspi → zbus` | Linux/BSD accessibility only; absent from Windows binary | Accepted for the Windows build; revisit before Linux distribution |
 | `zvariant 5.15.1` | RUSTSEC-2026-0370 | same Linux accessibility path | Linux/BSD runtime only | Same as above |
 | `zvariant_derive 5.15.1` | RUSTSEC-2026-0372 | same Linux path | Build-time proc macro | Same as above |
-| `paste 1.0.15` | RUSTSEC-2024-0436 | `metal 0.32 → paste` | macOS build-time only; absent from Windows/Linux binaries | Accepted for the Windows build |
+| `paste 1.0.15` | RUSTSEC-2024-0436 | `metal 0.32 → paste` | macOS build-time only; absent from shipped binaries | Accepted build-time-only; revisit when upstream replaces it |
 
 No direct workspace dependency has an active vulnerability advisory. Curriculum
 YAML is parsed and written with `serde-saphyr` (safe Rust), which replaced
@@ -48,6 +48,10 @@ cargo tree -i ttf-parser
 cargo tree -i serde-saphyr
 cargo tree -i zbus_names
 ```
+
+Rust dependencies added for macOS runtime installation are `tar 0.4` and
+`flate2 1.x` (gzip tarballs), plus `libc` for Unix process-group cleanup. They
+are permissive (MIT/Apache-2.0) and covered by the same `cargo audit` gate.
 
 Keep `cargo audit` blocking for vulnerabilities. Do not add blanket ignores for
 the unmaintained crates; track them here and remove them when upstream upgrades

@@ -214,7 +214,8 @@ impl ModelBackend {
         if self.router.is_none() {
             let preset = models::write_presets(&request.models_dir).map_err(|e| e.to_string())?;
             let binary = lore_infer::default_llama_server().ok_or_else(|| {
-                "llama-server not found. Run scripts/fetch-llama.ps1.".to_string()
+                "llama-server not found. Install the llama.cpp runtime from Models or set LORE_LLAMA_SERVER."
+                    .to_string()
             })?;
             self.router = Some(
                 lore_infer::Router::start(&binary, &request.models_dir, &preset, 2)

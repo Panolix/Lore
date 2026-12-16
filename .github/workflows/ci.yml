@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -93,10 +93,11 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
-  # macOS runs only for tags and manual dispatches. It cannot live in the matrix above: `matrix` is not available
-  # in a job-level `if` (Actions evaluates the condition before expansion).
+  # Package the macOS app bundle for tags and manual dispatches. It cannot live
+  # in the matrix above: `matrix` is not available in a job-level `if`
+  # (Actions evaluates the condition before expansion).
   macos:
-    name: macos-latest
+    name: macOS package
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-latest
 
@@ -107,17 +108,26 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Install build-time Tesseract
+        run: brew install tesseract
 
-      - name: Build app
-        run: cargo build --release --locked -p lore-app
+      - name: Build macOS bundle
+        run: bash scripts/package-macos.sh
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: lore-macos-package
+          path: |
+            dist/Lore-*-macos-*.zip
+            dist/Lore-*-macos-*.dmg
+            dist/SHA256SUMS-macos-*.txt
 
   # Build the per-user Windows Inno Setup installer and attach it plus
   # SHA256SUMS.txt to a GitHub Release when a `v*` tag is pushed.
   release:
-    name: Windows Release
-    needs: [build, audit]
+    name: Windows and macOS Release
+    needs: [build, audit, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
@@ -152,6 +162,12 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 
+      - name: Download macOS package
+        uses: actions/download-artifact@v4
+        with:
+          name: lore-macos-package
+          path: dist-macos
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -159,9 +175,18 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $version = $tag -replace '^v', ''
+          $macZip = Get-ChildItem "dist-macos" -Filter "Lore-$version-macos-*.zip" | Select-Object -First 1
+          $macDmg = Get-ChildItem "dist-macos" -Filter "Lore-$version-macos-*.dmg" | Select-Object -First 1
+          $macSums = Get-ChildItem "dist-macos" -Filter "SHA256SUMS-macos-*.txt" | Select-Object -First 1
+          if (-not $macZip -or -not $macDmg -or -not $macSums) {
+            throw "macOS package artifacts are missing for $version"
+          }
           $assets = @(
             (Get-Item "dist\Lore-$version-windows-x64-setup.exe").FullName,
-            (Get-Item "dist\SHA256SUMS.txt").FullName
+            (Get-Item "dist\SHA256SUMS.txt").FullName,
+            $macZip.FullName,
+            $macDmg.FullName,
+            $macSums.FullName
           )
           $notesFile = "docs/releases/$tag.md"
           if (gh release view $tag 2>$null) {
@@ -169,6 +194,6 @@ jobs:
           } elseif (Test-Path $notesFile) {
             gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile
           } else {
-            $notes = "Windows build $tag. See docs/LICENSING.md and BUILD-NOTICE.txt inside the archive before redistributing modified builds."
+            $notes = "Windows and macOS builds $tag. See docs/LICENSING.md and the notices inside each archive before redistributing modified builds."
             gh release create $tag @assets --title "Lore $tag" --notes $notes
           }

@@ -121,6 +121,7 @@ def _environment(args) -> dict[str, str]:
     ).rstrip(os.pathsep)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     # High-resolution DSLR/phone textbook spreads expand past docling-core's
     # 20 MiB default base64/PIL image budget when encoded as PNG.
     env.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))

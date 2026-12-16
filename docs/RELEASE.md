@@ -1,11 +1,41 @@
 # Release checklist
 
-## Windows builds
+## Windows and macOS builds
 
-Lore's Windows installer is built locally or by the tag workflow. Release
-packages must not bundle Python, PyMuPDF/MuPDF, model weights, Tesseract, a
-vault or publisher material; the packaged sidecar source lists PyMuPDF as a
-separately installed dependency. See [`LICENSING.md`](LICENSING.md).
+Lore's Windows installer and macOS app zip are built locally or by the tag
+workflow. The Windows package must not bundle Python, PyMuPDF/MuPDF, model
+weights, the Tesseract binary, a vault or publisher material; it bundles the
+Apache-2.0 `tessdata_fast` OCR data in `sidecar/tessdata`. The self-contained
+Apple Silicon macOS bundle additionally includes standalone Python 3.12,
+PyMuPDF 2.2, Docling 2.158.0, Tesseract 5 with relocatable dylibs and the
+llama.cpp Metal runtime; see [`LICENSING.md`](LICENSING.md) before sharing it.
+
+### macOS bundle
+
+Build prerequisites on the Apple Silicon build Mac: Rust 1.99.1, network access,
+and Tesseract for bundling (`brew install tesseract`).
+
+```bash
+bash scripts/package-macos.sh
+```
+
+This builds the release binaries, stages `dist/Lore-<version>-macos-arm64/Lore.app`
+(desktop app and CLI plus bundled llama.cpp in `Contents/MacOS`, sidecar +
+tessdata in `Contents/sidecar`, bundled Python/PyMuPDF/Docling in
+`Contents/Resources/python`, Tesseract in `Contents/Resources/tesseract`,
+docs/licenses in `Contents/Resources`, generated `lore.icns` and
+`Info.plist`), ad-hoc signs the bundle and writes:
+
+- `dist/Lore-<version>-macos-arm64.dmg` (Lore.app + Applications shortcut)
+- `dist/Lore-<version>-macos-arm64.zip`
+- `dist/SHA256SUMS-macos-arm64.txt` (SHA-256 of both DMG and zip)
+
+
+The script supports Apple Silicon (`arm64`) only. The DMG contains `Lore.app`, an `Applications` shortcut and `RUN-MACOS.txt`; the zip contains the staged folder with the same app and notes. GGUF model weights are not part of
+the bundle and are downloaded from **Models**; Docling downloads its own model
+weights on first Office/image import.
+
+### Windows installer
 
 Build the per-user Windows installer locally with:
 
@@ -30,10 +60,13 @@ records the build version and points to the licensing documentation.
 
 `scripts\package-windows.ps1` can still build the staged portable folder plus
 an optional local portable zip; **portable zips are not published as release
-assets**. The canonical release assets are only:
+assets**. The canonical release assets are:
 
 - `Lore-<version>-windows-x64-setup.exe`
 - `SHA256SUMS.txt`
+- `Lore-<version>-macos-arm64.dmg`
+- `Lore-<version>-macos-arm64.zip`
+- `SHA256SUMS-macos-arm64.txt`
 
 The staged app contains the two binaries, sidecar source, install/fetch
 scripts, docs, license files and third-party notices. It deliberately does
@@ -68,10 +101,12 @@ publisher material. The llama.cpp runtime is installed on demand from the app.
      --notes-file docs/releases/v<version>.md `
      "dist/Lore-<version>-windows-x64-setup.exe" "dist/SHA256SUMS.txt"
    ```
-   The tag workflow in `.github/workflows/ci.yml` also builds these two assets
-   and attaches them to the release if Actions runners are available; the local
-   build above is the fallback when they are not.
-6. Verify the uploaded SHA-256 against `dist\SHA256SUMS.txt`.
+   The tag workflow in `.github/workflows/ci.yml` also builds the Windows
+   installer and macOS package and attaches them plus both checksum files to the
+   release if Actions runners are available; the local builds above are the
+   fallback when they are not.
+6. Verify the uploaded SHA-256 values against `dist\SHA256SUMS.txt` and
+   `dist/SHA256SUMS-macos-<arch>.txt`, and smoke-launch `Lore.app` on macOS.
 
 ## Before bundling optional dependencies
 
@@ -83,10 +118,10 @@ publisher material. The llama.cpp runtime is installed on demand from the app.
      full AGPL-3.0 distribution (complete corresponding source and notices, no
      extra restrictions on the AGPL-covered work), an Artifex commercial
      license, or a permissive replacement with extraction revalidation.
-2. Decide whether Windows-only is explicitly supported. macOS/Linux releases are
-   not claimed until native checks and packaging exist.
+2. Windows and macOS (Apple Silicon and Intel) are supported; Linux builds are
+   not claimed until native packaging exists.
 3. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, and bundled
-   `licenses/` match the distribution contents.
+   `licenses/` match the distribution contents for both Windows and macOS.
 
 ## Do not commit
 

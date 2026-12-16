@@ -141,6 +141,7 @@ impl Router {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
+        configure_child_process(&mut command);
 
         let child = command.spawn()?;
         let job = attach_job_object(&child);
@@ -314,6 +315,9 @@ impl Router {
 
 impl Drop for Router {
     fn drop(&mut self) {
+        // Release the Windows Job Object / Unix process group first so the
+        // server and anything it spawned are terminated together.
+        self._job = None;
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -451,6 +455,7 @@ impl LlamaServer {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
+        configure_child_process(&mut command);
 
         let child = command.spawn()?;
         let job = attach_job_object(&child);
@@ -661,8 +666,11 @@ impl LlamaServer {
 
 impl Drop for LlamaServer {
     fn drop(&mut self) {
+        // Release the Windows Job Object / Unix process group first so the
+        // server and anything it spawned are terminated together.
+        self._job = None;
         if let Ok(Some(_)) = self.child.try_wait() {
-            // Already exited; job guard cleans up on drop.
+            // Already exited; the missing guard is fine.
         } else {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -752,11 +760,14 @@ fn listening_port(log_path: &Path) -> Option<u16> {
         .or_else(|| parse_after("http://127.0.0.1:"))
 }
 
-/// Closes the Windows Job Object when dropped, terminating the child and any
-/// descendants (`KILL_ON_JOB_CLOSE`).
+/// Terminates the child tree when dropped: a Windows Job Object
+/// (`KILL_ON_JOB_CLOSE`) or a Unix process group. Call
+/// [`configure_child_process`] before spawning the child.
 pub struct JobGuard {
     #[cfg(target_os = "windows")]
     handle: isize,
+    #[cfg(unix)]
+    pgid: i32,
 }
 
 #[cfg(target_os = "windows")]
@@ -768,14 +779,42 @@ impl Drop for JobGuard {
     }
 }
 
-/// Attach `child` to an owned Windows Job Object so it and its descendants are
-/// terminated if the guard is dropped or the parent exits unexpectedly.
+#[cfg(unix)]
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGKILL);
+        }
+    }
+}
+
+/// Put the child into its own process group on Unix so `JobGuard` can
+/// terminate it together with helpers such as Docling workers. No-op on
+/// Windows, where Job Objects are used instead.
+pub fn configure_child_process(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+/// Attach `child` to an owned Job Object (Windows) or process-group guard
+/// (Unix) so it and its descendants are terminated when the guard is dropped.
 pub fn attach_job_object(child: &std::process::Child) -> Option<JobGuard> {
     #[cfg(target_os = "windows")]
     {
         setup_job_object(child.as_raw_handle()).map(|handle| JobGuard { handle })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        Some(JobGuard {
+            pgid: child.id() as i32,
+        })
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let _ = child;
         None
@@ -1045,14 +1084,32 @@ fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn backend_rank(id: &str) -> u8 {
-    if id.contains("cuda13") || id.contains("cuda-13") {
-        0
-    } else if id.contains("cuda12") || id.contains("cuda-12") {
-        1
-    } else if id.contains("cpu") {
-        2
-    } else {
-        3
+    #[cfg(target_os = "macos")]
+    {
+        let wanted = if cfg!(target_arch = "aarch64") {
+            "macos-arm64"
+        } else {
+            "macos-x64"
+        };
+        if id.contains(wanted) || id.contains("metal") {
+            0
+        } else if id.contains("macos") {
+            1
+        } else {
+            2
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if id.contains("cuda13") || id.contains("cuda-13") {
+            0
+        } else if id.contains("cuda12") || id.contains("cuda-12") {
+            1
+        } else if id.contains("cpu") {
+            2
+        } else {
+            3
+        }
     }
 }
 
@@ -1069,6 +1126,7 @@ mod runtime_tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn scan_prefers_the_best_backend_and_respects_the_active_pointer() {
         let root = std::env::temp_dir().join(format!("lore-runtime-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1091,6 +1149,35 @@ mod runtime_tests {
         assert_eq!(
             runtime_server_in(&root, server_file()).unwrap(),
             root.join("llama-b100-cpu").join(server_file())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn scan_prefers_the_matching_macos_arch_and_respects_the_active_pointer() {
+        let root = std::env::temp_dir().join(format!("lore-runtime-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (native, foreign) = if cfg!(target_arch = "aarch64") {
+            ("llama-b199-macos-arm64", "llama-b300-macos-x64")
+        } else {
+            ("llama-b199-macos-x64", "llama-b300-macos-arm64")
+        };
+        for id in [native, foreign] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join(server_file()), b"stub").unwrap();
+        }
+
+        assert_eq!(
+            runtime_server_in(&root, server_file()).unwrap(),
+            root.join(native).join(server_file())
+        );
+
+        std::fs::write(root.join("active"), foreign).unwrap();
+        assert_eq!(
+            runtime_server_in(&root, server_file()).unwrap(),
+            root.join(foreign).join(server_file())
         );
 
         let _ = std::fs::remove_dir_all(&root);

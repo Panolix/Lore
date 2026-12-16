@@ -1050,7 +1050,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         if not docling_backend.available():
             emit(
                 event="error",
-                message="Office/image imports require Docling. Run scripts/install-docling.ps1 or set LORE_DOCLING_PYTHON to an installed environment.",
+                message="Office/image imports require Docling. Run scripts/install-docling.ps1 on Windows or scripts/install-docling.sh on macOS/Linux, or set LORE_DOCLING_PYTHON to an installed environment.",
             )
             return 3
         return _extract_material(args, pdf, out, time.perf_counter())
@@ -1164,7 +1164,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             log(
                 f"OCR language '{args.ocr_language}' is not installed "
                 f"(available: {', '.join(sorted(available)) or 'none'}); "
-                f"using '{ocr_language}'. Run scripts/fetch-tessdata.ps1 to add German."
+                f"using '{ocr_language}'. Run scripts/fetch-tessdata.ps1 on Windows or scripts/fetch-tessdata.sh on macOS/Linux to add German."
             )
             emit(
                 event="warn",

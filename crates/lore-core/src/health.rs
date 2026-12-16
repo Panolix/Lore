@@ -178,7 +178,8 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             pages: Vec::new(),
             units: Vec::new(),
             fix: Some(
-                "Run scripts/fetch-tessdata.ps1, then re-add the book with --force.".to_string(),
+                "Install the German Tesseract language pack (scripts/fetch-tessdata.ps1 on Windows, scripts/fetch-tessdata.sh on macOS/Linux), then re-add the book with --force."
+                    .to_string(),
             ),
         });
     }

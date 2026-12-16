@@ -5,7 +5,9 @@
 //! llama.cpp release and the SHA-256 of every asset, so the Models screen can
 //! install, verify and switch runtimes without rebuilding Lore.
 //!
-//! Runtime binaries live in `%LOCALAPPDATA%\Lore\runtimes\llama\<id>` (override
+//! Runtime binaries live in the per-user Lore folder
+//! (`%LOCALAPPDATA%\Lore\runtimes\llama\<id>` on Windows,
+//! `~/Library/Application Support/Lore/runtimes/llama/<id>` on macOS; override
 //! with `LORE_RUNTIMES_DIR`). The `active` file in that folder names the runtime
 //! `lore-infer` should start. Keeping this outside the program folder means an
 //! installer upgrade or uninstall never removes a working runtime.
@@ -27,6 +29,7 @@ pub enum Backend {
     Cuda13,
     Cuda12,
     Cpu,
+    Metal,
 }
 
 impl Backend {
@@ -35,25 +38,28 @@ impl Backend {
             Self::Cuda13 => "CUDA 13",
             Self::Cuda12 => "CUDA 12",
             Self::Cpu => "CPU",
+            Self::Metal => "Metal",
         }
     }
 
     /// Lower wins when no runtime is active yet.
     const fn preference(self) -> u8 {
         match self {
-            Self::Cuda13 => 0,
+            Self::Cuda13 | Self::Metal => 0,
             Self::Cuda12 => 1,
             Self::Cpu => 2,
         }
     }
 
-    /// The profile's `llama_cpp_build` selects CUDA 12 or 13. CPU is always an
-    /// explicit user choice, never an automatic downgrade.
+    /// The profile's `llama_cpp_build` selects CUDA 12 or 13 on Windows. CPU is
+    /// always an explicit user choice, never an automatic downgrade. On macOS
+    /// the platform-filtered catalog has a single Metal build.
     fn matches(self, machine: &MachineProfile) -> bool {
         match self {
             Self::Cuda13 => machine.is_cuda13(),
             Self::Cuda12 => !machine.is_cuda13(),
             Self::Cpu => false,
+            Self::Metal => cfg!(target_os = "macos"),
         }
     }
 }
@@ -69,6 +75,8 @@ pub struct RuntimeAsset {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeSpec {
     pub id: String,
+    #[serde(default)]
+    pub platform: String,
     pub label: String,
     pub tag: String,
     pub backend: Backend,
@@ -94,15 +102,14 @@ impl RuntimeSpec {
 struct CatalogFile {
     #[allow(dead_code)]
     schema_version: u32,
-    #[allow(dead_code)]
-    platform: String,
     runtimes: Vec<RuntimeSpec>,
 }
 
-static CATALOG: OnceLock<Vec<RuntimeSpec>> = OnceLock::new();
+static ALL_CATALOG: OnceLock<Vec<RuntimeSpec>> = OnceLock::new();
+static PLATFORM_CATALOG: OnceLock<Vec<RuntimeSpec>> = OnceLock::new();
 
-pub fn catalog() -> &'static [RuntimeSpec] {
-    CATALOG
+fn all_catalog() -> &'static [RuntimeSpec] {
+    ALL_CATALOG
         .get_or_init(|| {
             let text = include_str!("../assets/runtimes.json");
             let file: CatalogFile = serde_json::from_str(text)
@@ -112,28 +119,64 @@ pub fn catalog() -> &'static [RuntimeSpec] {
         .as_slice()
 }
 
-/// The bundled runtime catalog contains Windows x64 builds only. The Models
-/// screen hides the section elsewhere; portable builds keep using `tools/llama`.
+fn current_platform() -> &'static str {
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        "windows-x64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "macos-x64"
+    } else {
+        "unsupported"
+    }
+}
+
+/// True on platforms with pinned llama.cpp builds: Windows x64 and macOS
+/// arm64/x64. Other targets keep using an explicit `LORE_LLAMA_SERVER` or a
+/// portable `tools/llama` copy.
 pub fn supported() -> bool {
-    cfg!(windows) && cfg!(target_arch = "x86_64")
+    cfg!(all(windows, target_arch = "x86_64"))
+        || cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || cfg!(all(target_os = "macos", target_arch = "x86_64"))
+}
+
+/// Runtimes that can be installed on this platform, or the full catalog on
+/// unsupported platforms for CLI diagnostics and tests.
+pub fn catalog() -> &'static [RuntimeSpec] {
+    if !supported() {
+        return all_catalog();
+    }
+    PLATFORM_CATALOG
+        .get_or_init(|| {
+            let platform = current_platform();
+            all_catalog()
+                .iter()
+                .filter(|spec| spec.platform == platform)
+                .cloned()
+                .collect()
+        })
+        .as_slice()
 }
 
 pub fn by_id(id: &str) -> Option<&'static RuntimeSpec> {
     catalog().iter().find(|spec| spec.id == id)
 }
 
-/// The catalog entry for this machine's backend. `machine.toml` records
-/// `CUDA 12` or `CUDA 13`; the download prompt uses this entry.
+/// The catalog entry for this machine's backend. On Windows `machine.toml`
+/// records `CUDA 12` or `CUDA 13`; on macOS the platform catalog only contains
+/// the Metal build. The download prompt uses this entry.
 pub fn recommended(machine: &MachineProfile) -> &'static RuntimeSpec {
-    catalog()
+    let entries = catalog();
+    entries
         .iter()
         .find(|spec| spec.backend.matches(machine))
-        .unwrap_or_else(|| {
-            catalog()
+        .or_else(|| entries.first())
+        .or_else(|| {
+            all_catalog()
                 .iter()
                 .find(|spec| spec.backend == Backend::Cpu)
-                .expect("runtimes.json has a CPU entry")
         })
+        .expect("runtimes.json has a runtime entry")
 }
 
 pub fn runtime_root() -> PathBuf {
@@ -191,6 +234,18 @@ const fn server_name() -> &'static str {
     }
 }
 
+/// A runtime shipped inside the app bundle (`Lore.app/Contents/MacOS/tools/llama`).
+fn bundled_runtime_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("tools").join("llama");
+    dir.join(server_name()).is_file().then_some(dir)
+}
+
+/// True when `spec` is satisfied by the runtime bundled with this app build.
+pub fn is_bundled(spec: &RuntimeSpec) -> bool {
+    spec.platform == current_platform() && bundled_runtime_dir().is_some()
+}
+
 fn marker_path(root: &Path, spec: &RuntimeSpec) -> PathBuf {
     root.join(&spec.id).join("runtime.json")
 }
@@ -221,7 +276,7 @@ fn marker_matches(root: &Path, spec: &RuntimeSpec) -> bool {
 }
 
 pub fn is_installed(spec: &RuntimeSpec) -> bool {
-    is_installed_at(&runtime_root(), spec)
+    is_installed_at(&runtime_root(), spec) || is_bundled(spec)
 }
 
 fn is_installed_at(root: &Path, spec: &RuntimeSpec) -> bool {
@@ -232,6 +287,7 @@ fn is_installed_at(root: &Path, spec: &RuntimeSpec) -> bool {
 /// for this machine.
 pub fn resolve(machine: &MachineProfile) -> Option<&'static RuntimeSpec> {
     resolve_at(&runtime_root(), machine)
+        .or_else(|| bundled_runtime_dir().map(|_| recommended(machine)))
 }
 
 fn resolve_at(root: &Path, machine: &MachineProfile) -> Option<&'static RuntimeSpec> {
@@ -269,7 +325,13 @@ fn tag_number(tag: &str) -> u32 {
 }
 
 pub fn active_id() -> Option<String> {
-    read_active(&runtime_root())
+    if let Some(id) = read_active(&runtime_root()) {
+        return Some(id);
+    }
+    catalog()
+        .iter()
+        .find(|spec| is_bundled(spec))
+        .map(|spec| spec.id.clone())
 }
 
 pub fn installed() -> Vec<&'static RuntimeSpec> {
@@ -310,6 +372,11 @@ fn partial_bytes_at(root: &Path, spec: &RuntimeSpec) -> u64 {
 }
 
 pub fn disk_bytes(spec: &RuntimeSpec) -> u64 {
+    if is_bundled(spec)
+        && let Some(dir) = bundled_runtime_dir()
+    {
+        return directory_bytes(&dir);
+    }
     directory_bytes(&install_dir(spec))
 }
 
@@ -350,9 +417,9 @@ fn install_with_cancel_at(
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     ensure_not_cancelled(cancel)?;
-    if !cfg!(windows) {
+    if !supported() {
         return Err(CoreError::msg(
-            "the bundled runtime catalog only contains Windows x64 builds",
+            "llama.cpp runtimes are not available for this platform; set LORE_LLAMA_SERVER",
         ));
     }
 
@@ -360,15 +427,15 @@ fn install_with_cancel_at(
     fs::create_dir_all(&cache)?;
     let total = spec.total_bytes();
     let mut done = 0u64;
-    let mut zips = Vec::with_capacity(spec.assets.len());
+    let mut archives = Vec::with_capacity(spec.assets.len());
 
     for asset in &spec.assets {
-        let zip = cache.join(&asset.file);
+        let archive = cache.join(&asset.file);
         let base = done;
         let expected_mb = asset.size.div_ceil(1_000_000);
         crate::models::download_file(
             &spec.asset_url(asset),
-            &zip,
+            &archive,
             expected_mb,
             Some(&asset.sha256),
             &mut |received, _| {
@@ -378,17 +445,17 @@ fn install_with_cancel_at(
         )?;
         done += asset.size;
         progress(done, total);
-        zips.push(zip);
+        archives.push(archive);
     }
 
     // Downloads can finish just as the user cancels; do not start extracting
     // archives after cancellation. Verified archives stay cached for resume.
     ensure_not_cancelled(cancel)?;
 
-    let result = install_from_zips_at(root, spec, &zips);
+    let result = install_from_archives_at(root, spec, &archives);
     if result.is_ok() {
-        for zip in &zips {
-            let _ = fs::remove_file(zip);
+        for archive in &archives {
+            let _ = fs::remove_file(archive);
         }
     }
     result
@@ -407,7 +474,11 @@ pub fn install(spec: &RuntimeSpec) -> Result<PathBuf> {
     install_with_cancel(spec, &mut |_, _| {}, &AtomicBool::new(false))
 }
 
-fn install_from_zips_at(root: &Path, spec: &RuntimeSpec, zips: &[PathBuf]) -> Result<PathBuf> {
+fn install_from_archives_at(
+    root: &Path,
+    spec: &RuntimeSpec,
+    archives: &[PathBuf],
+) -> Result<PathBuf> {
     let final_dir = root.join(&spec.id);
     let staging = root.join(format!("{}.partial", spec.id));
     if staging.exists() {
@@ -415,10 +486,14 @@ fn install_from_zips_at(root: &Path, spec: &RuntimeSpec, zips: &[PathBuf]) -> Re
     }
     fs::create_dir_all(&staging)?;
 
-    if let Err(error) = zips.iter().try_for_each(|zip| extract_zip(zip, &staging)) {
+    if let Err(error) = archives
+        .iter()
+        .try_for_each(|archive| extract_archive(archive, &staging))
+    {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
+    promote_single_top_directory(&staging)?;
 
     if !staging.join(server_name()).is_file() {
         let _ = fs::remove_dir_all(&staging);
@@ -428,6 +503,7 @@ fn install_from_zips_at(root: &Path, spec: &RuntimeSpec, zips: &[PathBuf]) -> Re
             server_name()
         )));
     }
+    ensure_server_executable(&staging.join(server_name()))?;
 
     let marker = InstallMarker {
         id: spec.id.clone(),
@@ -439,6 +515,47 @@ fn install_from_zips_at(root: &Path, spec: &RuntimeSpec, zips: &[PathBuf]) -> Re
 
     replace_directory(&staging, &final_dir)?;
     Ok(final_dir.join(server_name()))
+}
+
+/// Official macOS archives contain a single top-level folder such as
+/// `llama-b13171/`. Move its contents up so `llama-server` sits next to
+/// `runtime.json` like in the Windows zips.
+fn promote_single_top_directory(staging: &Path) -> Result<()> {
+    if staging.join(server_name()).is_file() {
+        return Ok(());
+    }
+    let mut children: Vec<PathBuf> = fs::read_dir(staging)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    if children.len() != 1 {
+        return Ok(());
+    }
+    let top = children.pop().expect("one child");
+    if !top.is_dir() || !top.join(server_name()).is_file() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&top)? {
+        let entry = entry?;
+        fs::rename(entry.path(), staging.join(entry.file_name()))?;
+    }
+    fs::remove_dir(&top)?;
+    Ok(())
+}
+
+fn ensure_server_executable(server: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::metadata(server)?;
+        let mut permissions = metadata.permissions();
+        if permissions.mode() & 0o111 == 0 {
+            permissions.set_mode(permissions.mode() | 0o755);
+            fs::set_permissions(server, permissions)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = server;
+    Ok(())
 }
 
 fn replace_directory(staging: &Path, final_dir: &Path) -> Result<()> {
@@ -476,6 +593,105 @@ fn replace_directory(staging: &Path, final_dir: &Path) -> Result<()> {
         return Err(error.into());
     }
     let _ = fs::remove_dir_all(&backup);
+    Ok(())
+}
+
+fn extract_archive(archive: &Path, destination: &Path) -> Result<()> {
+    let name = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        extract_tar_gz(archive, destination)
+    } else {
+        extract_zip(archive, destination)
+    }
+}
+
+fn safe_relative_entry(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!clean.as_os_str().is_empty()).then_some(clean)
+}
+
+/// Extract a gzipped tar archive. macOS llama.cpp archives carry executable
+/// permissions and dylib symlinks, so both must survive extraction. Absolute
+/// paths, parent traversals and escaping symlink targets are skipped.
+fn extract_tar_gz(archive_path: &Path, destination: &Path) -> Result<()> {
+    let file = fs::File::open(archive_path)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|error| {
+        CoreError::msg(format!("cannot read {}: {error}", archive_path.display()))
+    })?;
+
+    for entry in entries {
+        let mut entry = entry.map_err(|error| {
+            CoreError::msg(format!("cannot read {}: {error}", archive_path.display()))
+        })?;
+        let raw_path = entry
+            .path()
+            .map_err(|error| CoreError::msg(format!("invalid archive path: {error}")))?
+            .into_owned();
+        let Some(relative) = safe_relative_entry(&raw_path) else {
+            continue;
+        };
+        let out = destination.join(&relative);
+        let kind = entry.header().entry_type();
+
+        if kind.is_dir() {
+            fs::create_dir_all(&out)?;
+            continue;
+        }
+        if kind.is_symlink() {
+            let Some(target) = entry
+                .link_name()
+                .map_err(|error| CoreError::msg(format!("invalid symlink target: {error}")))?
+                .map(|target| target.into_owned())
+            else {
+                continue;
+            };
+            if safe_relative_entry(&target).is_none() {
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            #[cfg(unix)]
+            {
+                let _ = fs::remove_file(&out);
+                std::os::unix::fs::symlink(&target, &out)?;
+            }
+            #[cfg(not(unix))]
+            let _ = target;
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut target = fs::File::create(&out)?;
+        io::copy(&mut entry, &mut target)?;
+        target.flush()?;
+        drop(target);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
+            fs::set_permissions(&out, fs::Permissions::from_mode(mode))?;
+        }
+    }
+
     Ok(())
 }
 
@@ -558,6 +774,12 @@ mod tests {
             .expect("temp dir")
     }
 
+    fn sample_spec() -> &'static RuntimeSpec {
+        catalog()
+            .first()
+            .expect("the bundled catalog has a runtime for this platform")
+    }
+
     fn fake_install(root: &Path, spec: &RuntimeSpec) {
         let dir = root.join(&spec.id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -589,20 +811,58 @@ mod tests {
         (dir, path)
     }
 
+    #[cfg(unix)]
+    fn tar_gz_with_server(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = temp_root(name);
+        let path = dir.path().join("llama.tar.gz");
+        let file = std::fs::File::create(&path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+
+        let mut server = tar::Header::new_gnu();
+        server.set_size(6);
+        server.set_mode(0o755);
+        server.set_entry_type(tar::EntryType::Regular);
+        server.set_cksum();
+        builder
+            .append_data(&mut server, "llama-b13171/llama-server", &b"server"[..])
+            .unwrap();
+
+        let mut link = tar::Header::new_gnu();
+        link.set_size(0);
+        link.set_mode(0o777);
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_link_name("llama-server").unwrap();
+        link.set_cksum();
+        builder
+            .append_data(&mut link, "llama-b13171/libllama.dylib", &[][..])
+            .unwrap();
+
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+        (dir, path)
+    }
+
     #[test]
     fn catalog_is_pinned_and_consistent() {
+        assert!(!all_catalog().is_empty());
         assert!(!catalog().is_empty());
-        let mut ids: Vec<&str> = catalog().iter().map(|spec| spec.id.as_str()).collect();
+        let mut ids: Vec<&str> = all_catalog().iter().map(|spec| spec.id.as_str()).collect();
         ids.sort_unstable();
         let before = ids.len();
         ids.dedup();
         assert_eq!(before, ids.len(), "runtime ids must be unique");
 
-        for spec in catalog() {
+        for spec in all_catalog() {
+            assert!(!spec.platform.is_empty(), "{} has no platform", spec.id);
             assert!(spec.tag.starts_with('b'), "{} has no release tag", spec.id);
             assert!(!spec.assets.is_empty(), "{} has no assets", spec.id);
             for asset in &spec.assets {
-                assert!(asset.file.ends_with(".zip"), "{} is not a zip", asset.file);
+                assert!(
+                    asset.file.ends_with(".zip") || asset.file.ends_with(".tar.gz"),
+                    "{} has an unsupported archive",
+                    asset.file
+                );
                 assert!(asset.size > 0, "{} has no size", asset.file);
                 assert_eq!(asset.sha256.len(), 64, "{} needs a SHA-256", asset.file);
                 assert!(
@@ -616,19 +876,30 @@ mod tests {
 
     #[test]
     fn machine_picks_its_backend() {
-        let cuda13 = MachineProfile {
-            llama_cpp_build: "CUDA 13".into(),
-            ..MachineProfile::default()
-        };
-        let cuda12 = MachineProfile {
-            llama_cpp_build: "CUDA 12".into(),
-            ..MachineProfile::default()
-        };
-        assert_eq!(recommended(&cuda13).backend, Backend::Cuda13);
-        assert_eq!(recommended(&cuda12).backend, Backend::Cuda12);
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                recommended(&MachineProfile::default()).backend,
+                Backend::Metal
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let cuda13 = MachineProfile {
+                llama_cpp_build: "CUDA 13".into(),
+                ..MachineProfile::default()
+            };
+            let cuda12 = MachineProfile {
+                llama_cpp_build: "CUDA 12".into(),
+                ..MachineProfile::default()
+            };
+            assert_eq!(recommended(&cuda13).backend, Backend::Cuda13);
+            assert_eq!(recommended(&cuda12).backend, Backend::Cuda12);
+        }
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn resolve_prefers_active_then_best_installed() {
         let root = temp_root("lore-runtime-resolve");
         let machine = MachineProfile {
@@ -651,15 +922,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn resolve_finds_the_installed_macos_runtime() {
+        let root = temp_root("lore-runtime-resolve-macos");
+        let machine = MachineProfile::default();
+        let spec = sample_spec();
+
+        assert!(resolve_at(root.path(), &machine).is_none());
+        fake_install(root.path(), spec);
+        assert_eq!(resolve_at(root.path(), &machine).unwrap().id, spec.id);
+        activate_at(root.path(), spec).unwrap();
+        assert_eq!(read_active(root.path()).as_deref(), Some(spec.id.as_str()));
+    }
+
+    #[test]
     fn removal_clears_the_active_pointer() {
         let root = temp_root("lore-runtime-remove");
-        let cpu = by_id("llama-b13171-cpu").unwrap();
-        fake_install(root.path(), cpu);
-        activate_at(root.path(), cpu).unwrap();
-        assert_eq!(read_active(root.path()).as_deref(), Some(cpu.id.as_str()));
+        let spec = sample_spec();
+        fake_install(root.path(), spec);
+        activate_at(root.path(), spec).unwrap();
+        assert_eq!(read_active(root.path()).as_deref(), Some(spec.id.as_str()));
 
-        remove_at(root.path(), cpu).unwrap();
-        assert!(!root.path().join(&cpu.id).exists());
+        remove_at(root.path(), spec).unwrap();
+        assert!(!root.path().join(&spec.id).exists());
         assert!(read_active(root.path()).is_none());
     }
 
@@ -682,21 +967,72 @@ mod tests {
         assert!(!zip_dir.path().join("escape.txt").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn tar_gz_extraction_keeps_modes_and_dylib_symlinks_and_blocks_escapes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (archive_dir, archive) = tar_gz_with_server("lore-runtime-tar");
+        let dest = archive_dir.path().join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        extract_archive(&archive, &dest).unwrap();
+
+        let server = dest.join("llama-b13171/llama-server");
+        assert!(server.is_file());
+        assert_ne!(
+            std::fs::metadata(&server).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        let link = dest.join("llama-b13171/libllama.dylib");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from("llama-server")
+        );
+        assert!(safe_relative_entry(Path::new("../escape.txt")).is_none());
+        assert!(safe_relative_entry(Path::new("/absolute")).is_none());
+        assert_eq!(
+            safe_relative_entry(Path::new("llama-b13171/llama-server")),
+            Some(PathBuf::from("llama-b13171/llama-server"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tar_gz_install_promotes_the_top_level_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (archive_dir, archive) = tar_gz_with_server("lore-runtime-tar-install");
+        let root = archive_dir.path().join("root");
+        let spec = sample_spec();
+        let installed = install_from_archives_at(&root, spec, &[archive]).unwrap();
+
+        assert_eq!(installed, root.join(&spec.id).join(server_name()));
+        assert!(installed.is_file());
+        assert_ne!(
+            std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        assert!(root.join(&spec.id).join("runtime.json").is_file());
+        assert!(root.join(&spec.id).join("libllama.dylib").exists());
+        assert!(!root.join(format!("{}.partial", spec.id)).exists());
+    }
+
     #[test]
     fn install_requires_the_server_binary() {
         let (zip_dir, zip) = zip_with("lore-runtime-noserver", &[("readme.txt", b"hi")]);
         let root = zip_dir.path().join("root");
-        let cpu = by_id("llama-b13171-cpu").unwrap();
-        let result = install_from_zips_at(&root, cpu, &[zip]);
+        let spec = sample_spec();
+        let result = install_from_archives_at(&root, spec, &[zip]);
         assert!(result.is_err());
-        assert!(!root.join(&cpu.id).exists());
-        assert!(!root.join(format!("{}.partial", cpu.id)).exists());
+        assert!(!root.join(&spec.id).exists());
+        assert!(!root.join(format!("{}.partial", spec.id)).exists());
     }
 
     #[test]
     fn cancelled_install_stops_before_any_download_or_extraction() {
         let root = temp_root("lore-runtime-cancel");
-        let spec = by_id("llama-b13171-cpu").unwrap();
+        let spec = sample_spec();
         let cancel = AtomicBool::new(true);
         let error = install_with_cancel_at(root.path(), spec, &mut |_, _| {}, &cancel).unwrap_err();
         assert!(error.to_string().contains("cancelled"));
@@ -707,7 +1043,7 @@ mod tests {
     #[test]
     fn replacement_with_dotted_id_cleans_the_matching_backup() {
         let root = temp_root("lore-runtime-dotted");
-        let mut spec = by_id("llama-b13171-cpu").unwrap().clone();
+        let mut spec = sample_spec().clone();
         spec.id = "llama-1.8-cpu".into();
         fake_install(root.path(), &spec);
         let stale_backup = root.path().join(format!("{}.old", spec.id));
@@ -715,7 +1051,7 @@ mod tests {
         std::fs::write(stale_backup.join("stale"), b"old").unwrap();
         let (zip_dir, zip) = zip_with("lore-runtime-dotted-zip", &[(server_name(), b"new")]);
 
-        install_from_zips_at(root.path(), &spec, &[zip]).unwrap();
+        install_from_archives_at(root.path(), &spec, &[zip]).unwrap();
 
         assert!(!stale_backup.exists());
         assert_eq!(

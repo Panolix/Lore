@@ -5,5 +5,5 @@ pub mod server;
 
 pub use server::{
     InferError, JobGuard, LlamaServer, Mode, Router, ServerOptions, attach_job_object,
-    default_llama_server,
+    configure_child_process, default_llama_server,
 };

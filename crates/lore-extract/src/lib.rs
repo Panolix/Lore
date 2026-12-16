@@ -7,6 +7,7 @@ pub mod pipeline;
 pub mod rescue;
 pub mod runner;
 pub mod semantic_tags;
+pub mod setup;
 
 pub use embed::{
     EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book, embed_book_with_cancel,

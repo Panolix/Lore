@@ -634,6 +634,18 @@ def _find_soffice() -> str | None:
         ]:
             if candidate.is_file():
                 return str(candidate)
+    elif sys.platform == "darwin":
+        for candidate in [
+            Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
+            Path.home()
+            / "Applications"
+            / "LibreOffice.app"
+            / "Contents"
+            / "MacOS"
+            / "soffice",
+        ]:
+            if candidate.is_file():
+                return str(candidate)
     return None
 
 

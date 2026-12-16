@@ -1,9 +1,9 @@
 {
-  "schema_version": 1,
-  "platform": "windows-x64",
+  "schema_version": 2,
   "runtimes": [
     {
       "id": "llama-b13171-cuda13",
+      "platform": "windows-x64",
       "label": "llama.cpp b13171 · CUDA 13.5",
       "tag": "b13171",
       "backend": "cuda13",
@@ -23,6 +23,7 @@
     },
     {
       "id": "llama-b13171-cuda12",
+      "platform": "windows-x64",
       "label": "llama.cpp b13171 · CUDA 12.4",
       "tag": "b13171",
       "backend": "cuda12",
@@ -42,6 +43,7 @@
     },
     {
       "id": "llama-b13171-cpu",
+      "platform": "windows-x64",
       "label": "llama.cpp b13171 · CPU",
       "tag": "b13171",
       "backend": "cpu",
@@ -51,6 +53,36 @@
           "file": "llama-b13171-bin-win-cpu-x64.zip",
           "size": 25741203,
           "sha256": "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef"
+        }
+      ]
+    },
+    {
+      "id": "llama-b13171-macos-arm64",
+      "platform": "macos-arm64",
+      "label": "llama.cpp b13171 · macOS Apple Silicon (Metal)",
+      "tag": "b13171",
+      "backend": "metal",
+      "notes": "Native Apple Silicon build using Metal GPU acceleration and the Accelerate framework.",
+      "assets": [
+        {
+          "file": "llama-b13171-bin-macos-arm64.tar.gz",
+          "size": 17281988,
+          "sha256": "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b"
+        }
+      ]
+    },
+    {
+      "id": "llama-b13171-macos-x64",
+      "platform": "macos-x64",
+      "label": "llama.cpp b13171 · macOS Intel (Metal)",
+      "tag": "b13171",
+      "backend": "metal",
+      "notes": "Native Intel Mac build using Metal GPU acceleration and the Accelerate framework.",
+      "assets": [
+        {
+          "file": "llama-b13171-bin-macos-x64.tar.gz",
+          "size": 12864698,
+          "sha256": "bae9cd399cb4d676a85c736edbc7c0ef4e186a5be615efd0b8d17bdaaff04b86"
         }
       ]
     }

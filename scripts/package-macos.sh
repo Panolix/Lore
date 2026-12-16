@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Build a self-contained Lore.app bundle and zip for macOS (Apple Silicon).
+#
+#   bash scripts/package-macos.sh
+#   bash scripts/package-macos.sh --skip-build
+#   bash scripts/package-macos.sh --version 1.9.0 --out-dir dist
+#
+# The bundle contains the Rust desktop app and CLI, the sidecar source and
+# bundled assets, and the complete extraction/inference stack:
+#   - standalone Python 3.12 (python-build-standalone) with PyMuPDF and Docling
+#   - Tesseract 5 with its relocatable dylibs and Apache-2.0 tessdata
+#   - the pinned llama.cpp Metal runtime
+# GGUF model weights are still downloaded from the existing Models screen.
+#
+# Output:
+#   dist/Lore-<version>-macos-arm64/Lore.app
+#   dist/Lore-<version>-macos-arm64.zip
+#   dist/Lore-<version>-macos-arm64.dmg
+#   dist/SHA256SUMS-macos-arm64.txt
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
+
+VERSION=""
+OUT_DIR="dist"
+SKIP_BUILD=0
+SKIP_ZIP=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --version)
+            VERSION="${2:?--version needs a value}"
+            shift 2
+            ;;
+        --out-dir)
+            OUT_DIR="${2:?--out-dir needs a path}"
+            shift 2
+            ;;
+        --skip-build)
+            SKIP_BUILD=1
+            shift
+            ;;
+        --skip-zip)
+            SKIP_ZIP=1
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "package-macos.sh must run on macOS." >&2
+    exit 1
+fi
+if [ "$(uname -m)" != "arm64" ]; then
+    echo "This bundle currently packages Apple Silicon (arm64) only." >&2
+    exit 1
+fi
+ARCH="arm64"
+
+WORKSPACE_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+if [ -z "$WORKSPACE_VERSION" ]; then
+    echo "Could not read workspace version from Cargo.toml" >&2
+    exit 1
+fi
+if [ -z "$VERSION" ]; then
+    VERSION="$WORKSPACE_VERSION"
+elif [ "$VERSION" != "$WORKSPACE_VERSION" ]; then
+    echo "Version '$VERSION' does not match Cargo.toml '$WORKSPACE_VERSION'; bump the workspace version first." >&2
+    exit 1
+fi
+
+if [ "$SKIP_BUILD" -eq 0 ]; then
+    cargo build --release --locked -p lore-app -p lore-cli
+fi
+if [ ! -x "target/release/lore-app" ] || [ ! -x "target/release/lore" ]; then
+    echo "Release binaries are missing; run without --skip-build or build first." >&2
+    exit 1
+fi
+
+STAGE="$OUT_DIR/Lore-$VERSION-macos-$ARCH"
+APP="$STAGE/Lore.app"
+ZIP="$OUT_DIR/Lore-$VERSION-macos-$ARCH.zip"
+DMG="$OUT_DIR/Lore-$VERSION-macos-$ARCH.dmg"
+CACHE_DIR="$OUT_DIR/.cache/macos"
+if [ -e "$STAGE" ]; then
+    rm -rf "$STAGE"
+fi
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/sidecar" "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/licenses" "$CACHE_DIR"
+
+install -m 755 target/release/lore-app "$APP/Contents/MacOS/lore-app"
+install -m 755 target/release/lore "$APP/Contents/MacOS/lore"
+
+if command -v rsync >/dev/null 2>&1; then
+    rsync -a \
+        --exclude '.venv' \
+        --exclude '__pycache__' \
+        --exclude '*.pyc' \
+        --exclude '.DS_Store' \
+        "$ROOT/sidecar/" "$APP/Contents/sidecar/"
+else
+    cp -R "$ROOT/sidecar/." "$APP/Contents/sidecar/"
+    find "$APP/Contents/sidecar" -name '__pycache__' -type d -prune -exec rm -rf {} +
+    find "$APP/Contents/sidecar" -name '*.pyc' -delete
+fi
+
+for file in README.md LICENSE LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_LICENSES.md; do
+    cp "$ROOT/$file" "$APP/Contents/Resources/$file"
+done
+cp -R "$ROOT/docs" "$APP/Contents/Resources/docs"
+cp -R "$ROOT/licenses/." "$APP/Contents/Resources/licenses/"
+for script in setup-macos.sh fetch-tessdata.sh install-docling.sh; do
+    install -m 755 "$ROOT/scripts/$script" "$APP/Contents/Resources/scripts/$script"
+done
+
+# ------------------------------------------------------------- bundled Python
+PYTHON_TAG="20261215"
+PYTHON_FILE="cpython-3.12.16+20261215-aarch64-apple-darwin-install_only.tar.gz"
+PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_TAG/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz"
+PYTHON_SHA256="8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4"
+PYTHON_TARBALL="$CACHE_DIR/$PYTHON_FILE"
+if [ ! -f "$PYTHON_TARBALL" ]; then
+    echo "downloading standalone Python 3.12 ..."
+    curl -fL --retry 3 --silent --show-error -o "$PYTHON_TARBALL.part" "$PYTHON_URL"
+    mv -f "$PYTHON_TARBALL.part" "$PYTHON_TARBALL"
+fi
+ACTUAL="$(shasum -a 256 "$PYTHON_TARBALL" | awk '{print $1}')"
+if [ "$ACTUAL" != "$PYTHON_SHA256" ]; then
+    echo "SHA-256 mismatch for $PYTHON_FILE" >&2
+    exit 1
+fi
+tar -xzf "$PYTHON_TARBALL" -C "$STAGE"
+mv "$STAGE/python" "$APP/Contents/Resources/python"
+BUNDLED_PY="$APP/Contents/Resources/python/bin/python3"
+chmod +x "$BUNDLED_PY"
+
+DOCLING_VERSION="$(sed -n 's/.*docling==\([0-9][0-9.]*\).*/\1/p' "$ROOT/sidecar/pyproject.toml" | head -1)"
+if [ -z "$DOCLING_VERSION" ]; then
+    echo "Could not read the pinned Docling version from sidecar/pyproject.toml" >&2
+    exit 1
+fi
+echo "installing bundled Python packages (PyMuPDF + Docling $DOCLING_VERSION) ..."
+PIP_CACHE_DIR="$CACHE_DIR/pip" "$BUNDLED_PY" -m pip install \
+    --disable-pip-version-check \
+    --no-input \
+    --progress-bar off \
+    -r "$ROOT/sidecar/requirements.txt" \
+    "docling==$DOCLING_VERSION"
+"$BUNDLED_PY" -c 'import pymupdf, docling; print("bundled python:", pymupdf.__version__, "docling", docling.__version__)'
+
+# ---------------------------------------------------------- bundled Tesseract
+TESSERACT_BIN="${LORE_TESSERACT:-}"
+if [ -z "$TESSERACT_BIN" ]; then
+    for candidate in /opt/homebrew/bin/tesseract /usr/local/bin/tesseract; do
+        if [ -x "$candidate" ]; then
+            TESSERACT_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$TESSERACT_BIN" ] && command -v tesseract >/dev/null 2>&1; then
+    TESSERACT_BIN="$(command -v tesseract)"
+fi
+if [ -z "$TESSERACT_BIN" ] || [ ! -x "$TESSERACT_BIN" ]; then
+    echo "Build-time Tesseract not found. Install it first with: brew install tesseract" >&2
+    exit 1
+fi
+mkdir -p "$APP/Contents/Resources/tesseract/bin"
+"$BUNDLED_PY" "$ROOT/scripts/bundle-macos-tesseract.py" "$TESSERACT_BIN" "$APP/Contents/Resources/tesseract/bin"
+
+# ------------------------------------------------------- bundled llama.cpp Metal
+LLAMA_FILE="llama-b13171-bin-macos-arm64.tar.gz"
+LLAMA_URL="https://github.com/ggml-org/llama.cpp/releases/download/b13171/$LLAMA_FILE"
+LLAMA_SHA256="2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b"
+LLAMA_TARBALL="$CACHE_DIR/$LLAMA_FILE"
+if [ ! -f "$LLAMA_TARBALL" ]; then
+    echo "downloading llama.cpp Metal runtime ..."
+    curl -fL --retry 3 --silent --show-error -o "$LLAMA_TARBALL.part" "$LLAMA_URL"
+    mv -f "$LLAMA_TARBALL.part" "$LLAMA_TARBALL"
+fi
+ACTUAL="$(shasum -a 256 "$LLAMA_TARBALL" | awk '{print $1}')"
+if [ "$ACTUAL" != "$LLAMA_SHA256" ]; then
+    echo "SHA-256 mismatch for $LLAMA_FILE" >&2
+    exit 1
+fi
+LLAMA_TMP="$STAGE/.llama-tmp"
+mkdir -p "$LLAMA_TMP" "$APP/Contents/MacOS/tools/llama"
+tar -xzf "$LLAMA_TARBALL" -C "$LLAMA_TMP"
+LLAMA_ROOT="$(find "$LLAMA_TMP" -mindepth 1 -maxdepth 1 -type d | head -1)"
+if [ -z "$LLAMA_ROOT" ] || [ ! -f "$LLAMA_ROOT/llama-server" ]; then
+    echo "Unexpected llama.cpp archive layout in $LLAMA_FILE" >&2
+    exit 1
+fi
+ditto "$LLAMA_ROOT/." "$APP/Contents/MacOS/tools/llama/"
+rm -rf "$LLAMA_TMP"
+
+# Application icon: resize the bundled PNG with sips and convert with iconutil.
+ICONSET="$STAGE/lore.iconset"
+mkdir -p "$ICONSET"
+SOURCE_ICON="$ROOT/crates/lore-app/assets/lore.png"
+for pair in \
+    "16 icon_16x16.png" \
+    "32 icon_16x16@2x.png" \
+    "32 icon_32x32.png" \
+    "64 icon_32x32@2x.png" \
+    "128 icon_128x128.png" \
+    "256 icon_128x128@2x.png" \
+    "256 icon_256x256.png" \
+    "512 icon_256x256@2x.png" \
+    "512 icon_512x512.png" \
+    "1024 icon_512x512@2x.png"; do
+    set -- $pair
+    sips -z "$1" "$1" "$SOURCE_ICON" --out "$ICONSET/$2" >/dev/null
+done
+if command -v iconutil >/dev/null 2>&1; then
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/lore.icns"
+else
+    echo "iconutil not found; building without .icns icon." >&2
+fi
+rm -rf "$ICONSET"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lore</string>
+    <key>CFBundleExecutable</key>
+    <string>lore-app</string>
+    <key>CFBundleIconFile</key>
+    <string>lore.icns</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.panolix.lore</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Lore</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>$VERSION</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.education</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0.</string>
+</dict>
+</plist>
+PLIST
+
+cat > "$STAGE/RUN-MACOS.txt" <<EOF
+Lore $VERSION - self-contained macOS (Apple Silicon) build
+
+Bundled inside Lore.app
+  - Python 3.12 ($PYTHON_TAG, python-build-standalone) with PyMuPDF 2.2 and Docling $DOCLING_VERSION
+  - Tesseract 5 with relocatable dylibs and Apache-2.0 tessdata (deu, eng, osd, configs)
+  - llama.cpp b13171 Metal runtime (Apple Silicon / Accelerate)
+  - sidecar sources, docs, license texts and notices
+
+Not bundled
+  - GGUF model weights: download them from the Models screen (Einrichten /
+    Set up downloads the recommended set, or pick individual models).
+  - Docling layout/OCR model weights: downloaded automatically by Docling on
+    first Office/image import into its standard user cache.
+
+Run
+  Move Lore.app to /Applications (or ~/Applications), double-click it, or use
+  the CLI inside the bundle:
+       Lore.app/Contents/MacOS/lore --vault ./vault init
+       Lore.app/Contents/MacOS/lore --vault ./vault doctor
+       Lore.app/Contents/MacOS/lore --vault ./vault add material.pdf --subject English --grade 9 --type book
+  No Python, Tesseract, Homebrew or network setup is needed for PDF/OCR
+  extraction or local llama.cpp inference.
+
+Notes
+  This build is ad-hoc signed. If macOS quarantines a downloaded copy, use
+  System Settings -> Privacy & Security -> Open Anyway. The default vault is
+  ~/Documents/Lore; macOS may ask for Documents folder access the first time,
+  or choose another vault folder in the app.
+  PyMuPDF is AGPL-3.0/commercial licensed; see Contents/Resources/docs/LICENSING.md.
+  This self-contained bundle is intended for private use unless its third-party
+  license obligations are met before redistribution.
+EOF
+
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$APP"
+    codesign --verify --deep --strict "$APP" || true
+fi
+
+echo "staged: $STAGE"
+
+if [ "$SKIP_ZIP" -eq 0 ]; then
+    mkdir -p "$OUT_DIR"
+    if [ -e "$ZIP" ]; then
+        rm -f "$ZIP"
+    fi
+    ditto -c -k --keepParent "$STAGE" "$ZIP"
+
+    # Drag-to-Applications disk image.
+    DMG_STAGE="$STAGE/.dmg"
+    rm -rf "$DMG_STAGE"
+    mkdir -p "$DMG_STAGE"
+    ditto "$APP" "$DMG_STAGE/Lore.app"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    cp "$STAGE/RUN-MACOS.txt" "$DMG_STAGE/RUN-MACOS.txt"
+    if [ -e "$DMG" ]; then
+        rm -f "$DMG"
+    fi
+    hdiutil create -volname "Lore $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
+    rm -rf "$DMG_STAGE"
+
+    (cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" "$(basename "$DMG")" > "SHA256SUMS-macos-$ARCH.txt")
+    echo "zip:    $ZIP"
+    echo "dmg:    $DMG"
+    echo "sums:   $OUT_DIR/SHA256SUMS-macos-$ARCH.txt"
+    cat "$OUT_DIR/SHA256SUMS-macos-$ARCH.txt"
+fi
