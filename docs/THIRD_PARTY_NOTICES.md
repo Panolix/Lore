@@ -9,10 +9,11 @@ license texts live in [`../licenses/`](../licenses/).
 ## PyMuPDF / MuPDF
 
 The Python sidecar uses **PyMuPDF 2.2** (`pymupdf==2.2`), which is licensed
-under **AGPL-3.0 or the Artifex commercial license**. A distributed application
-that includes or depends on PyMuPDF may carry AGPL obligations. **Do not
-redistribute a Lore binary or package containing or requiring PyMuPDF until
-that decision is resolved.** See `docs/LICENSING.md` and
+under **AGPL-3.0 or the Artifex commercial license**. Lore's release installers
+do not bundle a Python interpreter or PyMuPDF/MuPDF; PyMuPDF is installed
+separately by the user, who is responsible for complying with its license. If a
+future build bundles PyMuPDF, choose a compliant AGPL-3.0, commercial, or
+replacement route first. See `docs/LICENSING.md` and
 `licenses/PyMuPDF-AGPL-NOTICE.txt`.
 
 The same applies to any MuPDF shared libraries installed alongside it.

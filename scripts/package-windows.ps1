@@ -4,8 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 1.0.0
 #
-# The output is a private build for the repository owner. PyMuPDF/AGPL is accepted
-# for private use; do not redistribute this folder. See docs/LICENSING.md.
+# The output is a portable build for local use or packaging. Python, PyMuPDF,
+# llama.cpp, models and Tesseract remain user-installed. See docs/LICENSING.md.
 
 param(
     [string]$Version = "",
@@ -79,23 +79,27 @@ Private data
   generated media and .lore caches must not be redistributed.
 
 Licensing
-  This portable folder is a private build for the owner. PyMuPDF is AGPL/commercial;
-  do not redistribute this folder. See docs\LICENSING.md and
-  docs\THIRD_PARTY_NOTICES.md.
+  Lore's own code is MIT OR Apache-2.0. Python, PyMuPDF, llama.cpp, models and
+  Tesseract are not included in this folder. PyMuPDF is installed separately and
+  is licensed under AGPL-3.0 or the Artifex commercial license; review
+  docs\LICENSING.md before redistributing modified builds.
 "@
     Set-Content -Path (Join-Path $stage "RUN.txt") -Value $run -Encoding utf8
 
     $candidate = @"
-PRIVATE BUILD - NOT FOR REDISTRIBUTION
+BUILD NOTICE
 
-This folder was built from the Lore source tree for the owner's private use.
-PyMuPDF/MuPDF AGPL obligations are accepted for this private build only; see
-docs\LICENSING.md and docs\THIRD_PARTY_NOTICES.md before sharing any binary.
+This folder was built from the Lore source tree.
+Lore's own source is MIT OR Apache-2.0. This package does not include Python,
+PyMuPDF/MuPDF, model weights, Tesseract, a vault or publisher material.
+PyMuPDF is installed separately and is licensed under AGPL-3.0 or the Artifex
+commercial license. See docs\LICENSING.md and THIRD_PARTY_LICENSES.md before
+redistributing modified builds.
 
 Version: $Version
 Built:   $(Get-Date -Format o)
 "@
-    Set-Content -Path (Join-Path $stage "PRIVATE-BUILD.txt") -Value $candidate -Encoding utf8
+    Set-Content -Path (Join-Path $stage "BUILD-NOTICE.txt") -Value $candidate -Encoding utf8
 
     Write-Output "staged: $stage"
     if (-not $SkipZip) {

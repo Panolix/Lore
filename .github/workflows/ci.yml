@@ -93,8 +93,7 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
-  # macOS bills at 10x on private repos, so it only runs for tags and manual
-  # dispatches. It cannot live in the matrix above: `matrix` is not available
+  # macOS runs only for tags and manual dispatches. It cannot live in the matrix above: `matrix` is not available
   # in a job-level `if` (Actions evaluates the condition before expansion).
   macos:
     name: macos-latest
@@ -114,7 +113,7 @@ jobs:
       - name: Build app
         run: cargo build --release --locked -p lore-app
 
-  # Build the private per-user Windows Inno Setup installer and attach it plus
+  # Build the per-user Windows Inno Setup installer and attach it plus
   # SHA256SUMS.txt to a GitHub Release when a `v*` tag is pushed.
   release:
     name: Windows Release
@@ -170,6 +169,6 @@ jobs:
           } elseif (Test-Path $notesFile) {
             gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile
           } else {
-            $notes = "Private Windows build $tag. See docs/LICENSING.md and PRIVATE-BUILD.txt inside the archive before sharing."
+            $notes = "Windows build $tag. See docs/LICENSING.md and BUILD-NOTICE.txt inside the archive before redistributing modified builds."
             gh release create $tag @assets --title "Lore $tag" --notes $notes
           }

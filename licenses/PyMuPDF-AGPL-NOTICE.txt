@@ -7,8 +7,9 @@ or the Artifex commercial license.
 Upstream project: https://github.com/pymupdf/PyMuPDF
 AGPL-3.0 license: https://www.gnu.org/licenses/agpl-3.0.html
 
-A distributed application that includes or depends on PyMuPDF may carry AGPL
-obligations. Do not redistribute a Lore binary or package containing or
-requiring PyMuPDF until the public-distribution license decision is resolved.
-This repository ships private builds only. See docs/LICENSING.md and
-THIRD_PARTY_LICENSES.md.
+Lore's release installers do not bundle a Python interpreter or PyMuPDF/MuPDF;
+the sidecar installs PyMuPDF separately as a user dependency. If you bundle
+PyMuPDF/MuPDF in a redistributed package, comply with AGPL-3.0 (complete
+corresponding source and notices, no extra restrictions on the AGPL-covered
+work), obtain an Artifex commercial license, or replace it with a permissive
+library. See docs/LICENSING.md and THIRD_PARTY_LICENSES.md.

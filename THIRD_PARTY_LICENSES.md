@@ -15,10 +15,11 @@ and copied into the Windows application and installer.
 - **Distribution:** installed separately into the Python environment used by
   the sidecar; not bundled as a Python wheel in the Lore repository.
 - **Notice:** AGPL/commercial terms apply to redistributed applications that
-  include or depend on PyMuPDF. This repository ships private builds only; do
-  not redistribute a Lore binary or package containing or requiring PyMuPDF
-  until the public-distribution license decision is resolved. See
-  `licenses/PyMuPDF-AGPL-NOTICE.txt` and `docs/LICENSING.md`.
+  include PyMuPDF. Lore's release installers do not bundle Python or
+  PyMuPDF/MuPDF; it is installed separately by the user. Before bundling it in
+  a future release, choose a compliant AGPL-3.0, Artifex commercial, or
+  permissive-replacement path. See `licenses/PyMuPDF-AGPL-NOTICE.txt` and
+  `docs/LICENSING.md`.
 
 ## Fonts
 

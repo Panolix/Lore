@@ -1,11 +1,11 @@
 # Release checklist
 
-## Private Windows builds
+## Windows builds
 
-Lore is a private, local-first application on a private GitHub repository. The
-PyMuPDF/MuPDF AGPL terms are accepted for this private use only; do not
-redistribute binaries or packages outside this private repository until the
-public-distribution license path is resolved. See [`LICENSING.md`](LICENSING.md).
+Lore's Windows installer is built locally or by the tag workflow. Release
+packages must not bundle Python, PyMuPDF/MuPDF, model weights, Tesseract, a
+vault or publisher material; the packaged sidecar source lists PyMuPDF as a
+separately installed dependency. See [`LICENSING.md`](LICENSING.md).
 
 Build the per-user Windows installer locally with:
 
@@ -25,8 +25,8 @@ The installer is strictly per-user (`PrivilegesRequired=lowest`,
 `{8E9A5D1B-4C72-4D90-9A1F-6B2F7E3D8C10}`, closes running Lore processes before
 updating, and detects/uninstalls legacy all-users installs by AppId before
 continuing. The staged folder and installer include `LICENSE`, `NOTICE`,
-`THIRD_PARTY_LICENSES.md`, and `licenses/`. The generated `PRIVATE-BUILD.txt`
-marks the artifact as private and not for redistribution.
+`THIRD_PARTY_LICENSES.md`, and `licenses/`. The generated `BUILD-NOTICE.txt`
+records the build version and points to the licensing documentation.
 
 `scripts\package-windows.ps1` can still build the staged portable folder plus
 an optional local portable zip; **portable zips are not published as release
@@ -37,10 +37,10 @@ assets**. The canonical release assets are only:
 
 The staged app contains the two binaries, sidecar source, install/fetch
 scripts, docs, license files and third-party notices. It deliberately does
-**not** contain Python, model weights, Tesseract, a vault or publisher material.
-The llama.cpp runtime is installed on demand from the app.
+**not** contain Python, PyMuPDF/MuPDF, model weights, Tesseract, a vault or
+publisher material. The llama.cpp runtime is installed on demand from the app.
 
-## Private release steps
+## Release steps
 
 1. Bump the workspace version and synchronized metadata (`Cargo.toml`,
    `Cargo.lock`, `crates/lore-cli/src/mcp.rs`, `installer/Lore.iss`, sidecar
@@ -60,7 +60,7 @@ The llama.cpp runtime is installed on demand from the app.
    folder for private/model content, and confirm `lore.exe --version` and the
    installer metadata match the release version.
 5. Commit the release changes and create/push the matching tag, then publish the
-   private GitHub release with only the setup executable and `SHA256SUMS.txt`:
+   GitHub release with only the setup executable and `SHA256SUMS.txt`:
    ```powershell
    git tag -a v<version> -m "Lore <version>"
    git push origin main v<version>
@@ -70,18 +70,23 @@ The llama.cpp runtime is installed on demand from the app.
    ```
    The tag workflow in `.github/workflows/ci.yml` also builds these two assets
    and attaches them to the release if Actions runners are available; the local
-   build above is the fallback when they are not. Do not make the release
-   public.
+   build above is the fallback when they are not.
 6. Verify the uploaded SHA-256 against `dist\SHA256SUMS.txt`.
 
-## Before any public release
+## Before bundling optional dependencies
 
-1. Resolve the PyMuPDF/MuPDF license path: AGPL distribution, commercial license,
-   or a permissive replacement with extraction revalidation.
+1. Do not bundle Python, PyMuPDF/MuPDF, model weights or OCR runtimes in
+   release installers without reviewing the distribution model:
+   - PyMuPDF/MuPDF is AGPL-3.0 or commercial from Artifex. The current installer
+     leaves it as a separately installed user dependency.
+   - If bundling PyMuPDF in a future installer, choose a compliant path first:
+     full AGPL-3.0 distribution (complete corresponding source and notices, no
+     extra restrictions on the AGPL-covered work), an Artifex commercial
+     license, or a permissive replacement with extraction revalidation.
 2. Decide whether Windows-only is explicitly supported. macOS/Linux releases are
    not claimed until native checks and packaging exist.
 3. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, and bundled
-   `licenses/` match the chosen distribution.
+   `licenses/` match the distribution contents.
 
 ## Do not commit
 

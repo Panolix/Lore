@@ -31,7 +31,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 ## Installation
 
-Lore is a private local project. Windows installer builds can be produced with `scripts/build-installer.ps1` and are published on the private [Releases](https://github.com/Panolix/Lore/releases) page when available. Builds are unsigned; verify `SHA256SUMS.txt` where provided. See the [v1.8.4 release notes](docs/releases/v1.8.4.md).
+Windows installers are built by the `v*` tag workflow and attached to [Releases](https://github.com/Panolix/Lore/releases). Builds are unsigned; verify `SHA256SUMS.txt` where provided. The installer does not bundle Python or PyMuPDF; PDF extraction needs a locally installed Python with `pymupdf` (see [docs/LICENSING.md](docs/LICENSING.md)). See the [v1.8.4 release notes](docs/releases/v1.8.4.md).
 
 ## Quick start
 
@@ -89,4 +89,4 @@ Sidecar tests: `PYTHONPATH=sidecar python -B -m unittest discover -s sidecar/lor
 
 ## License
 
-Source code is dual-licensed under **MIT OR Apache-2.0**; see [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Copyright © 2026 Panagiotis Smponias. Third-party license texts are in [`licenses/`](licenses/). Private installers and builds are not for redistribution until the PyMuPDF/MuPDF licensing decision is resolved — see [docs/LICENSING.md](docs/LICENSING.md).
+Source code is dual-licensed under **MIT OR Apache-2.0**; see [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Copyright © 2026 Panagiotis Smponias. Third-party license texts are in [`licenses/`](licenses/). The optional PyMuPDF dependency is not bundled in the Windows installer and is governed by AGPL-3.0 or the Artifex commercial license when installed separately — see [docs/LICENSING.md](docs/LICENSING.md) before redistributing modified builds that bundle it.

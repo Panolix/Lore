@@ -352,8 +352,10 @@ See `docs/MCP.md` and `docs/MEDIA.md`.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.
 - Spreads/region cropping and richer enrichment are driven by observed failures.
-- A public-distribution license decision for PyMuPDF/MuPDF remains open (private
-  per-user Windows installer packaging exists via `scripts/build-installer.ps1`).
+- Release installers do not bundle Python or PyMuPDF/MuPDF; PyMuPDF is a
+  separately installed AGPL-3.0/commercial dependency. Any future bundling needs
+  one of the paths in `docs/LICENSING.md` (per-user installer packaging exists via
+  `scripts/build-installer.ps1`).
 - Remote MCP and a second lesson-planning agent are not product requirements.
 
 `docs/PRODUCT.md` defines the lean workflow; historical handoffs, audits and

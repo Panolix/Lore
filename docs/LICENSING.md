@@ -11,33 +11,26 @@ Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion are dual-licensed as above, without additional terms or conditions.
 Publisher material and model weights are not covered by Lore's source license.
 
-## Current private-release policy (v1.8.4)
+## Release and dependency policy (v1.8.4)
 
-Lore is a **private local application** owned by the user, kept on a private
-GitHub repository. Private Windows installers and builds are released on that
-private repository for the owner's use only; they are **not for redistribution**
-and must not be published outside the private repository. PyMuPDF/MuPDF AGPL
-obligations are accepted for that private use.
+Lore's repository and source code are public under MIT OR Apache-2.0. Windows
+installers produced by the tag workflow are published on the GitHub Releases
+page. The installer contains the Rust binaries (`lore.exe`, `lore-app.exe`),
+the Python sidecar source and install helper scripts, docs, license texts and
+notices. It does **not** bundle a Python interpreter, PyMuPDF/MuPDF wheels,
+llama.cpp runtime binaries, model weights, Tesseract, a vault or publisher
+material.
 
-The generated `RUN.txt`/`PRIVATE-BUILD.txt` and the installer continue to mark
-the artifact as **private, not for redistribution**. If Lore is ever shared,
-sold or published publicly, revisit the options below first.
-
-## Open public-distribution decision
-
-PyMuPDF/MuPDF use AGPL or commercial licensing. A permissive license for Lore's
-own code does not remove obligations attached to a distributed application that
-uses them. Private local development and private owner releases are not a
-decision to publish publicly.
-
-Before public distribution choose a compliant AGPL distribution approach, a
-commercial license, or a replacement, and check the actual bundled dependency
-graph. Using Docling does not by itself establish that every PDF dependency is
-permissively licensed. Obtain appropriate legal guidance for the intended
-distribution.
-
-No AGPL conversion, commercial purchase or replacement was authorized/performed.
-Model card/source licenses must also be checked before sharing.
+PyMuPDF (`pymupdf==2.2`) is a separately installed user dependency of the PDF
+extraction sidecar. It is dual-licensed by Artifex under AGPL-3.0 or a
+commercial license. Because no PyMuPDF binaries are redistributed in Lore's
+release packages, users who install it are responsible for complying with its
+license for their use. Before any future release bundles Python, PyMuPDF or
+other AGPL components, choose a compliant path first: full AGPL-3.0 distribution
+(complete corresponding source and notices, no extra restrictions on the
+AGPL-covered work), an Artifex commercial license, or a permissively licensed
+replacement with extraction revalidation. Model weights and publisher materials
+retain their own licenses and are never bundled.
 
 ## Bundled licensing files
 
@@ -50,8 +43,8 @@ Python interpreter, bundled llama.cpp runtime, model weights, Tesseract, vault
 or publisher material**; the llama.cpp runtime is downloaded on demand from the
 pinned runtime catalog.
 
-Public distribution would require one of the license paths above. The source
-repository itself remains MIT OR Apache-2.0. See
+The source repository remains MIT OR Apache-2.0, with optional user-installed
+dependencies governed by their own licenses. See
 [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md),
 [`licenses/`](../licenses/), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md),
 and [`DEPENDENCIES.md`](DEPENDENCIES.md).
