@@ -2,13 +2,15 @@
 
 ## Windows and macOS builds
 
-Lore's Windows installer and macOS app zip are built locally or by the tag
-workflow. The Windows package must not bundle Python, PyMuPDF/MuPDF, model
-weights, the Tesseract binary, a vault or publisher material; it bundles the
-Apache-2.0 `tessdata_fast` OCR data in `sidecar/tessdata`. The self-contained
-Apple Silicon macOS bundle additionally includes standalone Python 3.12,
-PyMuPDF 2.2, Docling 2.158.0, Tesseract 5 with relocatable dylibs and the
-llama.cpp Metal runtime; see [`LICENSING.md`](LICENSING.md) before sharing it.
+Lore's Windows installer and macOS DMG/zip are built locally or by the tag
+workflow. Both are self-contained for the extraction stack: standalone Python
+3.12, PyMuPDF 2.2, Docling 2.158.0, Tesseract 5 with its runtime libraries and
+Apache-2.0 `tessdata_fast` data (`sidecar/tessdata`). The macOS bundle adds the
+llama.cpp Metal runtime; the Windows installer downloads the llama.cpp
+CUDA/CPU runtime from **Models**. Neither package bundles GGUF model weights, a
+vault or publisher material. Build machines need network access; Windows
+packaging also uses `tar.exe` and `curl.exe` from windows-latest. See
+[`LICENSING.md`](LICENSING.md) before sharing either installer.
 
 ### macOS bundle
 
@@ -68,10 +70,11 @@ assets**. The canonical release assets are:
 - `Lore-<version>-macos-arm64.zip`
 - `SHA256SUMS-macos-arm64.txt`
 
-The staged app contains the two binaries, sidecar source, install/fetch
-scripts, docs, license files and third-party notices. It deliberately does
-**not** contain Python, PyMuPDF/MuPDF, model weights, Tesseract, a vault or
-publisher material. The llama.cpp runtime is installed on demand from the app.
+The staged app contains the two binaries, bundled Python/PyMuPDF/Docling,
+bundled Tesseract with DLLs, sidecar source and tessdata, scripts, docs, license
+files and third-party notices. It deliberately does **not** contain GGUF model
+weights, the llama.cpp runtime, a vault or publisher material; the runtime is
+installed on demand from the app (CUDA 13, CUDA 12 or CPU).
 
 ## Release steps
 

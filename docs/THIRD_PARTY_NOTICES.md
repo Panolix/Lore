@@ -9,13 +9,12 @@ license texts live in [`../licenses/`](../licenses/).
 ## PyMuPDF / MuPDF
 
 The Python sidecar uses **PyMuPDF 2.2** (`pymupdf==2.2`), which is licensed
-under **AGPL-3.0 or the Artifex commercial license**. The Windows installer
-does not bundle Python or PyMuPDF/MuPDF; PyMuPDF is installed separately by the
-user. The self-contained Apple Silicon macOS bundle includes standalone Python
-3.12 (PSF License, `licenses/python-PSF-LICENSE.txt`) and PyMuPDF 2.2 with its
-Python dependencies for private/self-contained use. Sharing that bundle
-requires complying with AGPL-3.0 or obtaining an Artifex commercial license;
-see `docs/LICENSING.md` and `licenses/PyMuPDF-AGPL-NOTICE.txt`.
+under **AGPL-3.0 or the Artifex commercial license**. The self-contained Windows and
+macOS installers include standalone Python 3.12 (PSF License,
+`licenses/python-PSF-LICENSE.txt`) and PyMuPDF 2.2 with its Python dependencies
+for private/self-contained use. Sharing either installer requires complying
+with AGPL-3.0 or obtaining an Artifex commercial license; see
+`docs/LICENSING.md` and `licenses/PyMuPDF-AGPL-NOTICE.txt`.
 
 The same applies to any MuPDF shared libraries installed alongside it.
 
@@ -40,11 +39,10 @@ applicable font licenses when distributing a binary.
 
 `sidecar/tessdata/` bundles the Apache-2.0 `tessdata_fast` 4.1.0 German,
 English and orientation data (`deu`, `eng`, `osd`) plus Tesseract config files.
-The license text is `licenses/tessdata_fast-LICENSE.txt`. On macOS the bundle
-also includes the Tesseract 5 binary and its relocatable third-party dylibs
-(Apache-2.0/BSD-style licenses; package metadata stays in the bundled
-`Contents/Resources/python` and `Contents/Resources/tesseract`). On Windows
-Tesseract is installed separately by the user. Extra/custom language data can
+The license text is `licenses/tessdata_fast-LICENSE.txt`. Both self-contained
+installers also include the Tesseract 5 binary and its runtime libraries
+(Apache-2.0/BSD-style licenses; on macOS under
+`Contents/Resources/tesseract`, on Windows under `tesseract\`). Extra/custom language data can
 still be fetched with `scripts/fetch-tessdata.sh` or `scripts/fetch-tessdata.ps1`.
 
 ## Engines

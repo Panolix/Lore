@@ -30,11 +30,18 @@ those pins. The lockfile already has fixed versions of the recent `bytes`,
 ## Distribution-sensitive dependencies
 
 - **PyMuPDF 2.2** (Python sidecar) is the only AGPL/commercial runtime dependency.
-  The license decision remains open: AGPL distribution, a commercial license,
-  replacement, or a Docling-only packaging path. See [`LICENSING.md`](LICENSING.md).
+  The self-contained Windows and macOS bundles include it for
+  private/self-contained use; sharing those installers requires AGPL
+  distribution, a commercial license, a replacement, or a Docling-only
+  packaging path. See [`LICENSING.md`](LICENSING.md).
 - PyMuPDF **2.2 requires Python 3.11+** even though older docs said 3.10+. Keep the
   interpreter floor and pinned wheel aligned; 3.10 would resolve to a vulnerable
   older PyMuPDF.
+- **Python 3.12.16** (python-build-standalone, PSF License) is bundled in the
+  self-contained Windows and macOS installers together with PyMuPDF/Docling and
+  their Python dependencies. Tesseract 5 with its runtime libraries is bundled
+  there too (Apache-2.0/BSD-style licenses); the language data is Apache-2.0
+  `tessdata_fast`.
 - Model weights and publisher material are user-supplied and keep their own terms.
 - Embedded Inter and egui default fonts need their OFL/UFL/MIT notices in a
   distributed installer or zip.

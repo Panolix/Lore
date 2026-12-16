@@ -84,17 +84,17 @@ that `llama-server --version` runs and, on macOS, reports the Metal device from
 
 ### Extraction runtime and OCR tuning
 
-The Docling environment used for the Windows measurements is
-`%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe` (Docling **2.158.0**,
-docling-core **2.110.0**, PyTorch **2.14.1+cu130**, ONNX Runtime **1.32.0** with
-CUDA available to PyTorch). The self-contained macOS bundle includes Docling
-**2.158.0** (and PyTorch **2.15.0**, ONNX Runtime **1.32.0**, PyMuPDF **2.2**)
-in its bundled Python under `Lore.app/Contents/Resources/python`; Docling uses
-Apple MPS when it selects it, otherwise the CPU. Source runs on macOS can create
-the separate environment with `scripts/install-docling.sh`; `LORE_DOCLING_PYTHON`
-can override either path, and `docling_backend.py` auto-discovers the stable
-default path. The earlier `%TEMP%\docling-venv` environment (Docling 2.149.0)
-is historical and is no longer the runtime source.
+The self-contained Windows and macOS installers include Docling **2.158.0**
+with its Python stack (onnxruntime, PyTorch and dependencies; macOS uses PyTorch
+**2.15.0**/PyMuPDF **2.2** in `Lore.app/Contents/Resources/python`, Windows uses
+the bundled `python\` folder) and Docling uses the platform accelerator it
+selects (CUDA/MPS when available, otherwise CPU). The old Windows measurement
+environment at `%LOCALAPPDATA%\Lore\docling-venv\Scripts\python.exe`
+(Docling 2.158.0, docling-core 2.110.0, PyTorch 2.14.1+cu130) and the macOS
+docs describe historical measurements; source runs can still create a separate
+environment with `scripts/install-docling.ps1` / `scripts/install-docling.sh`.
+`LORE_DOCLING_PYTHON` can override the interpreter, and `docling_backend.py`
+auto-discovers the stable default path.
 
 Lore has an opt-in Docling OCR choice: `docling_ocr = "auto"` (default,
 unchanged), `"rapidocr"`, `"rapidocr-torch"` or `"tesseract"`. `lore add` accepts
@@ -167,11 +167,12 @@ Pass `--no-ocr-confidence` to the sidecar for a faster import. Tesseract needs
 the language packs you use (`deu` and `eng` for German and English); Lore bundles
 Apache-2.0 `tessdata_fast` 4.1.0 German/English/orientation data and the TSV config
 in `sidecar/tessdata/`, so no language download is required. The macOS bundle includes Tesseract 5 and relocatable dylibs under
-`Lore.app/Contents/Resources/tesseract/bin`; source runs on macOS use
-`brew install tesseract`, and Windows uses the UB Mannheim installer.
-Extra/custom language data can still be added with `scripts/fetch-tessdata.sh` /
-`scripts/fetch-tessdata.ps1` into Lore's per-user tessdata folder.
-`LORE_TESSERACT` can point at a user-local/current binary.
+`Lore.app/Contents/Resources/tesseract/bin`; the Windows package bundles
+Tesseract 5.5.3 and its DLLs under `tesseract\` beside `lore-app.exe`. Source
+runs use `brew install tesseract` on macOS or the UB Mannheim installer on
+Windows. Extra/custom language data can still be added with
+`scripts/fetch-tessdata.sh` / `scripts/fetch-tessdata.ps1` into Lore's per-user
+tessdata folder. `LORE_TESSERACT` can point at a user-local/current binary.
 
 ## Downloading and verification
 
@@ -232,9 +233,9 @@ lore runtime remove llama-b13171-macos-arm64
 The self-contained macOS bundle also ships the Metal runtime in
 `Lore.app/Contents/MacOS/tools/llama`, which `lore-infer` finds alongside the
 per-user runtime folder and shows as installed in Models. On Windows/source
-runs, `scripts/fetch-llama.ps1` remains for portable/CLI-only setups: it writes
-to `tools/llama`, which `lore-infer` still searches after the per-user runtime
-folder. `LORE_LLAMA_SERVER` overrides both. `LORE_RUNTIMES_DIR` moves the
+runs, the runtime is downloaded from **Models** (CUDA 13, CUDA 12 or CPU) or
+`scripts/fetch-llama.ps1` can write it to `tools/llama`, which `lore-infer`
+still searches after the per-user runtime folder. `LORE_LLAMA_SERVER` overrides both. `LORE_RUNTIMES_DIR` moves the
 per-user folder (tests and portable installs).
 
 Update policy: add a new pinned entry to `runtimes.json`; do not remove an entry

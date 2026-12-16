@@ -603,7 +603,15 @@ fn bundled_python_candidates(dir: &Path) -> Vec<PathBuf> {
         }
         candidates
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("python").join("python.exe"));
+        }
+        candidates
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = dir;
         Vec::new()
@@ -621,7 +629,13 @@ fn bundled_tesseract(dir: &Path) -> Option<PathBuf> {
             .join("tesseract");
         exe.is_file().then_some(exe)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let parent = dir.parent()?;
+        let exe = parent.join("tesseract").join("tesseract.exe");
+        exe.is_file().then_some(exe)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = dir;
         None

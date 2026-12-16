@@ -8,16 +8,18 @@ and copied into the Windows application/installer and the macOS app bundle.
 
 ## Bundled macOS runtime stack (private/self-contained builds)
 
-`scripts/package-macos.sh` bundles the following into the Apple Silicon app
-for private/self-contained use: standalone Python 3.12.16
+`scripts/package-windows.ps1` and `scripts/package-macos.sh` bundle the
+following for private/self-contained use: standalone Python 3.12.16
 (python-build-standalone, PSF License — `licenses/python-PSF-LICENSE.txt`),
 PyMuPDF 2.2 and its Python dependencies (including `pymupdf-layout`,
 `pymupdf4llm`, ONNX Runtime, NumPy and others; metadata/licenses remain in the
 bundled `site-packages/*.dist-info`), Docling 2.158.0 with PyTorch 2.15.0 and
 its Python dependencies (licenses in `*.dist-info` inside the bundle),
-Tesseract 5.5.5 with relocatable Homebrew dylibs (Apache-2.0/BSD-style
-licenses), the Apache-2.0 `tessdata_fast` 4.1.0 language data, and the MIT
-llama.cpp Metal runtime. GGUF model weights are not bundled.
+Tesseract 5 with its runtime libraries (5.5.5 Homebrew dylibs on macOS, 5.5.3
+Windows DLLs; Apache-2.0/BSD-style licenses), the Apache-2.0 `tessdata_fast`
+4.1.0 language data, and (macOS) the MIT llama.cpp Metal runtime. GGUF model
+weights are not bundled; the Windows installer downloads the llama.cpp runtime
+on demand.
 
 ## Tesseract language data
 

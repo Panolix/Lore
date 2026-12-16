@@ -1,11 +1,14 @@
-# Build a portable Windows folder and zip. This is a staging script, not an
-# installer: Python, llama.cpp, models and Tesseract remain user-installed.
+# Build a self-contained portable Windows folder and zip (used by the Inno
+# Setup installer). Bundles standalone Python 3.12 with PyMuPDF + Docling,
+# Tesseract 5 with its DLLs and Apache-2.0 tessdata, and the Rust binaries.
+# The llama.cpp runtime and GGUF models stay downloadable from the app's
+# Models screen.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 1.0.0
 #
-# The output is a portable build for local use or packaging. Python, PyMuPDF,
-# llama.cpp, models and Tesseract remain user-installed. See docs/LICENSING.md.
+# Build machine needs network access and Windows tar.exe + curl.exe (included
+# with GitHub windows-latest). See docs/LICENSING.md.
 
 param(
     [string]$Version = "",
@@ -15,6 +18,34 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+function Get-PinnedFile {
+    param(
+        [string]$Url,
+        [string]$Destination,
+        [string]$Sha256
+    )
+    $expected = $Sha256.ToLowerInvariant()
+    if (Test-Path -LiteralPath $Destination) {
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash.ToLowerInvariant()
+        if ($actual -eq $expected) { return }
+        Remove-Item -Force -LiteralPath $Destination
+    }
+    $parent = Split-Path -Parent $Destination
+    if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $part = "$Destination.part"
+    if (Test-Path -LiteralPath $part) { Remove-Item -Force -LiteralPath $part }
+    Write-Output "downloading $(Split-Path -Leaf $Destination) ..."
+    & curl.exe -L --retry 3 --fail --silent --show-error -o $part $Url
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download $Url" }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        Remove-Item -Force -LiteralPath $part
+        throw "SHA-256 mismatch for $Destination (got $actual, expected $expected)"
+    }
+    Move-Item -Force -LiteralPath $part -Destination $Destination
+}
+
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
@@ -51,22 +82,69 @@ try {
     Copy-Item "scripts\fetch-llama.ps1","scripts\fetch-tessdata.ps1","scripts\install-docling.ps1" `
         (Join-Path $stage "scripts")
 
-    $run = @"
-Lore $Version - portable Windows build
+    # ------------------------------------------------------- bundled Python
+    $cacheDir = Join-Path $OutDir ".cache\windows"
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $pythonArchive = Join-Path $cacheDir "cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only.tar.gz"
+    Get-PinnedFile `
+        -Url "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz" `
+        -Destination $pythonArchive `
+        -Sha256 "b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81"
+    $pythonTemp = Join-Path $stage ".python-tmp"
+    if (Test-Path $pythonTemp) { Remove-Item -Recurse -Force $pythonTemp }
+    New-Item -ItemType Directory -Force $pythonTemp | Out-Null
+    & tar.exe -x -z -f $pythonArchive -C $pythonTemp
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract bundled Python" }
+    $extractedPython = Join-Path $pythonTemp "python"
+    if (-not (Test-Path (Join-Path $extractedPython "python.exe"))) {
+        throw "Unexpected Python archive layout: python.exe missing"
+    }
+    Move-Item -LiteralPath $extractedPython -Destination (Join-Path $stage "python")
+    Remove-Item -Recurse -Force $pythonTemp
+    $bundledPython = Join-Path $stage "python\python.exe"
 
-Requirements
-  1. Python 3.11+ on PATH (PyMuPDF 2.2 requires 3.11+).
-  2. python -m pip install -r sidecar\requirements.txt
-  3. Optional but recommended: install Docling and its OCR environment:
-       powershell -ExecutionPolicy Bypass -File scripts\install-docling.ps1 -Persist
-  4. Tesseract 5 for OCR (German/English language data is bundled in
-     sidecar\tessdata; scripts\fetch-tessdata.ps1 can add custom data).
-  5. Optional local models are not bundled:
-       lore models list
-       lore models pull <id>
-  6. llama.cpp is installed from the app: Models → llama.cpp runtime →
-     Download. Portable/CLI-only setups can still run:
-       powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
+    $doclingMatch = Select-String -Path "sidecar\pyproject.toml" -Pattern 'docling==([0-9][0-9.]*)' |
+        Select-Object -First 1
+    if (-not $doclingMatch) { throw "could not read the pinned Docling version from sidecar\pyproject.toml" }
+    $doclingVersion = $doclingMatch.Matches[0].Groups[1].Value
+    $env:PIP_CACHE_DIR = Join-Path $cacheDir "pip"
+    Write-Output "installing bundled Python packages (PyMuPDF + Docling $doclingVersion) ..."
+    & $bundledPython -m pip install --disable-pip-version-check --no-input --progress-bar off `
+        -r "sidecar\requirements.txt" "docling==$doclingVersion"
+    if ($LASTEXITCODE -ne 0) { throw "bundled Python pip install failed" }
+    & $bundledPython -c "import pymupdf, docling; print('bundled python:', pymupdf.__version__, 'docling', docling.__version__)"
+    if ($LASTEXITCODE -ne 0) { throw "bundled Python verification failed" }
+
+    # ---------------------------------------------------- bundled Tesseract
+    $tessInstaller = Join-Path $cacheDir "tesseract-ocr-w64-setup-5.5.3.20260724.exe"
+    Get-PinnedFile `
+        -Url "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe" `
+        -Destination $tessInstaller `
+        -Sha256 "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4"
+    $tessBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+    $tessTemp = Join-Path $tessBase ("lore-tess-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tessTemp | Out-Null
+    $tessProc = Start-Process -FilePath $tessInstaller -ArgumentList @("/S", "/D=$tessTemp") -Wait -PassThru
+    if ($tessProc.ExitCode -ne 0 -or -not (Test-Path (Join-Path $tessTemp "tesseract.exe"))) {
+        throw "Silent Tesseract install failed (exit $($tessProc.ExitCode))"
+    }
+    Move-Item -LiteralPath $tessTemp -Destination (Join-Path $stage "tesseract")
+
+    $run = @"
+Lore $Version - self-contained portable Windows build
+
+Bundled in this folder
+  - standalone Python 3.12.16 with PyMuPDF 2.2 and Docling $doclingVersion
+  - Tesseract 5.5.3 with DLLs and Apache-2.0 tessdata (deu, eng, osd, configs)
+  - sidecar sources, scripts, docs, license texts and notices
+
+Downloaded from the app
+  - GGUF model weights: Models -> Set up recommended models, or pull ids with
+    `lore models pull <id>`
+  - llama.cpp runtime: Models -> llama.cpp runtime -> Download (CUDA 13,
+    CUDA 12 or CPU, selected from machine.toml)
+  - Docling layout/OCR weights download automatically on first Office/image
+    import into the standard user cache.
 
 Quick start
   .\lore.exe --vault .\vault init
@@ -79,10 +157,11 @@ Private data
   generated media and .lore caches must not be redistributed.
 
 Licensing
-  Lore's own code is MIT OR Apache-2.0. Python, PyMuPDF, llama.cpp, models and
-  Tesseract are not included in this folder. PyMuPDF is installed separately and
-  is licensed under AGPL-3.0 or the Artifex commercial license; review
-  docs\LICENSING.md before redistributing modified builds.
+  Lore's own code is MIT OR Apache-2.0. This self-contained bundle includes
+  Python (PSF), PyMuPDF/Docling stack and Tesseract (Apache-2.0). PyMuPDF is
+  AGPL-3.0/commercial; this bundle is intended for private use unless those
+  obligations are met before redistribution. See docs\LICENSING.md and
+  licenses\.
 "@
     Set-Content -Path (Join-Path $stage "RUN.txt") -Value $run -Encoding utf8
 
@@ -90,11 +169,11 @@ Licensing
 BUILD NOTICE
 
 This folder was built from the Lore source tree.
-Lore's own source is MIT OR Apache-2.0. This package does not include Python,
-PyMuPDF/MuPDF, model weights, Tesseract, a vault or publisher material.
-PyMuPDF is installed separately and is licensed under AGPL-3.0 or the Artifex
-commercial license. See docs\LICENSING.md and THIRD_PARTY_LICENSES.md before
-redistributing modified builds.
+Lore's own source is MIT OR Apache-2.0. This self-contained private-use bundle
+includes Python, PyMuPDF/MuPDF, Docling and Tesseract; it does not include model
+weights, a vault or publisher material. PyMuPDF is AGPL-3.0/commercial; see
+docs\LICENSING.md and THIRD_PARTY_LICENSES.md before redistributing modified
+builds.
 
 Version: $Version
 Built:   $(Get-Date -Format o)

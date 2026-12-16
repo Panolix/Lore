@@ -88,9 +88,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
       - run: cargo audit
 
   # Package the macOS app bundle for tags and manual dispatches. It cannot live
