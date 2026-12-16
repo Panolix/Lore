@@ -43,6 +43,8 @@ This single archive replaces the former standalone historical files:
   docs/HISTORY.md archive; historical/roadmap docs condense to current open
   work only.
 
+- **16 December 2026 — v1.8.4:** refreshed the bundled app/installer icon (`lore.png` 1024×1024 master and `lore.ico` multi-resolution Windows icon) with the new upright library-shelf-and-bookmark artwork; synchronized workspace, MCP, sidecar, installer and doc versions to 1.8.4.
+
 ## Historical handoffs
 
 The removed handoffs (`HANDOFF.md`, `docs/history/2026-11-08-handoff.md`,
