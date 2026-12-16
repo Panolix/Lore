@@ -292,7 +292,7 @@ builds and CI.
 
 ## Hardware profile
 
-`machine.toml` is the single place to change machines:
+`machine.toml` is the single place to change machines. Example profile:
 
 ```toml
 os = "windows"

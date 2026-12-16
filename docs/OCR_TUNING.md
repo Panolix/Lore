@@ -120,7 +120,7 @@ scored here. A larger private set remains required.
    tables, dense glossaries, maps/diagrams, skewed photos and mixed
    German/English. Compare word/character accuracy and retrieval, not only speed.
 2. Test the entire extraction route (layout + OCR + table structure), not just
-   OCR crops; model load, batching and VRAM contention matter on the 4090.
+   OCR crops; model load, batching and VRAM contention matter on a 24 GB GPU.
 3. The Docling environment was moved to
    `%LOCALAPPDATA%\Lore\docling-venv` and is auto-discovered by Lore. Keep it out
    of `%TEMP%`; `LORE_DOCLING_PYTHON` remains an override.

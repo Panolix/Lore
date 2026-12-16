@@ -61,7 +61,7 @@ decisions are remembered across regeneration; a model does not override them.
 
 For quality-focused discovery: **material menu → Find semantic tags (model)**,
 choose the curriculum, then **Generate candidates**. The background job uses the
-selected embedding model's configured backend (CUDA with the 4090 setup).
+selected embedding model's configured backend (CUDA when a supported GPU runtime is configured).
 Review → **All matches** shows the model, raw similarity and cited candidate text.
 
 ```bash

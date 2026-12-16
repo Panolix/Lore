@@ -129,7 +129,7 @@ external/human submissions. The original image remains available through
 
 Metadata lookup, header reading, hashing and byte transfer use the CPU; they do
 not run model inference. Extraction/embedding/vision tuning remains quality-first
-for the Ryzen 7 7800X3D / RTX 4090. See `MODELS.md` for the actual runtime gap.
+on the reference workstation (Ryzen 7 7800X3D / RTX 4090). See `MODELS.md` for the actual runtime gap.
 
 ## Independent consumer smoke
 

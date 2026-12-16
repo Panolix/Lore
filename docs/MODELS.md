@@ -18,25 +18,24 @@ the app and can be replaced without rebuilding. The code understands four roles:
 
 Each entry records the repository, file, pinned revision, required SHA-256, source,
 licence, languages, dimension, memory estimate, release/review dates, measured
-results and server flags. The shipped picks for the fixed machine profile
-(RTX 4090, 24 GB, 21 GB budget) are:
+results and server flags. The default picks for a 24 GB GPU profile (21 GB budget) are:
 
 | Role | Recommended | Supported fallback |
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
-| Helper and vision | Qwen3-VL 8B Q4_K_M (installed local) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
+| Helper and vision | Qwen3-VL 8B Q4_K_M (recommended default) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
 | Document OCR | Reserved — PaddleOCR-VL 1.6 Q8 (not loaded by ingest) | Granite-Docling 258M Q8 (reserved) |
 
-Qwen3-Embedding 4B is the current baseline: the local full-book check is good (hybrid MRR 0.94), but
-does not prove it is the best 4090 model or that it beats 8B locally. The published
-reranker numbers and helper/vision notes are shortlist context, not reproducible
-local validation. The original 4B reranker URL was unavailable (401); it now uses
-a pinned DevQuasar quantization, not an official Qwen GGUF. Installed 0.6B
-reranking reduced local MRR, so it remains opt-in. Qwen3-VL 8B is the recommended
-local helper/vision default: it is installed and practical on the 4090. The 27B is
-an optional quality candidate, not downloaded, and would consume most of the GPU
-budget; compare it with the 8B/external vision before promoting it.
+Qwen3-Embedding 4B is the current baseline: a full-book check reached hybrid MRR 0.94,
+which does not prove it is optimal for every 24 GB GPU or that it beats other models.
+The published reranker numbers and helper/vision notes are shortlist context, not
+reproducible validation. The original 4B reranker URL was unavailable (401); it uses a pinned DevQuasar
+quantization, not an official Qwen GGUF. The 0.6B reranker reduced measured MRR
+in testing, so it remains opt-in. Qwen3-VL 8B is the recommended local helper/vision
+default and fits comfortably in a 24 GB budget. The 27B is an optional quality
+candidate that would consume most of the GPU budget; compare it with the
+8B/external vision before promoting it.
 
 Historical benchmark details (including the 9 November 2026 nine-image
 Qwen3-VL 8B review and OCR comparisons) are summarized in
@@ -44,8 +43,8 @@ Qwen3-VL 8B review and OCR comparisons) are summarized in
 drafts, not unreviewed index content, and the 27B comparison remains
 an optional quality candidate.
 
-The user's priority is **best quality**, using the RTX 4090 where it helps—not
-CPU-only inference or selecting smaller models just for speed. The semantic-tag
+The default profile favors **output quality** on a 24 GB GPU where it helps, rather
+than CPU-only inference or smaller models purely for speed. The semantic-tag
 pipeline uses fresh model embeddings on the configured GPU and cited review
 candidates. Evaluate stronger/higher-precision contenders on representative
 held-out material before promotion; do not enable the known-worse reranker merely
@@ -53,8 +52,9 @@ because GPU capacity is available.
 
 ## Machine profile
 
-Confirmed locally on 9 November: **Ryzen 7 7800X3D, 8 cores/16 threads, 32 GB RAM,
-RTX 4090 with 24 GB VRAM**. Simple indexing/metadata/byte transfer belongs on the
+The reference machine used for the measurements in this document is a **Ryzen 7 7800X3D
+(8 cores/16 threads), 32 GB RAM, NVIDIA RTX 4090 with 24 GB VRAM**. Your own profile is
+stored in `machine.toml`; the values below are an example. Simple indexing/metadata/byte transfer belongs on the
 CPU; neural layout, OCR, embeddings and vision need backend-specific CPU/GPU
 measurements with quality gates. The app covers general lesson knowledge as well
 as exercises, so the comparison set must include explanations, tables and visuals.

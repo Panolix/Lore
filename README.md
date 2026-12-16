@@ -27,7 +27,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 - Python 3.11+ with sidecar dependencies (`python -m pip install -r sidecar/requirements.txt`)
 - Tesseract 5 with `deu` and `eng` language data (`scripts/fetch-tessdata.ps1` on Windows)
 - Optional: Docling for Office/image import (`scripts/install-docling.ps1 -Persist`), and local GGUF models via the in-app llama.cpp runtime installer
-- Windows is the primary tested platform; Linux builds need the X11/Wayland/GL development headers listed in the packaging docs.
+- Windows is the primary tested platform; Linux builds need X11/Wayland/GL development headers (see the `Linux build dependencies` step in `.github/workflows/ci.yml`).
 
 ## Installation
 
