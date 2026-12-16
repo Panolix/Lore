@@ -162,8 +162,8 @@ mod tests {
     #[test]
     fn bundled_app_icon_decodes_to_rgba() {
         let icon = load_app_icon().expect("bundled lore.png should decode");
-        assert_eq!(icon.width, 256);
-        assert_eq!(icon.height, 256);
-        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        assert_eq!(icon.width, 1024);
+        assert_eq!(icon.height, 1024);
+        assert_eq!(icon.rgba.len(), 1024 * 1024 * 4);
     }
 }
