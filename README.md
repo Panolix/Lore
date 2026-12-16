@@ -8,7 +8,7 @@ Lore turns a folder of teaching materials into a local, citable knowledge base f
 
 Local files are the master copy and SQLite is a rebuildable cache. No account, cloud service or daemon is required.
 
-**Current release: v1.9.0** — [release notes](docs/releases/v1.9.0.md)
+**Current release: v1.9.1** — [release notes](docs/releases/v1.9.1.md)
 
 ## What it does
 
@@ -31,7 +31,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 ## Installation
 
-Windows installers, self-contained Apple Silicon macOS `.dmg` images and `.app` zips are built by the `v*` tag workflow and attached to [Releases](https://github.com/Panolix/Lore/releases). Builds are unsigned or ad-hoc signed; verify `SHA256SUMS.txt` / `SHA256SUMS-macos-arm64.txt` where provided. The macOS bundle includes its Python/PyMuPDF/Docling/Tesseract/llama.cpp stack; the Windows installer includes Python/PyMuPDF/Docling/Tesseract and downloads the llama.cpp CUDA/CPU runtime from **Models**; GGUF models are downloaded from **Models** on both. See [docs/LICENSING.md](docs/LICENSING.md). See the [v1.9.0 release notes](docs/releases/v1.9.0.md).
+Windows installers, self-contained Apple Silicon macOS `.dmg` images and `.app` zips are built by the `v*` tag workflow and attached to [Releases](https://github.com/Panolix/Lore/releases). Builds are unsigned or ad-hoc signed; verify `SHA256SUMS.txt` / `SHA256SUMS-macos-arm64.txt` where provided. The macOS bundle includes its Python/PyMuPDF/Docling/Tesseract/llama.cpp stack; the Windows installer includes Python/PyMuPDF/Docling/Tesseract and downloads the llama.cpp CUDA/CPU runtime from **Models**; GGUF models are downloaded from **Models** on both. See [docs/LICENSING.md](docs/LICENSING.md). See the [v1.9.1 release notes](docs/releases/v1.9.1.md).
 
 ## Quick start
 
@@ -98,7 +98,7 @@ Sidecar tests: `PYTHONPATH=sidecar python -B -m unittest discover -s sidecar/lor
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
 - [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
-- [Release notes v1.9.0](docs/releases/v1.9.0.md)
+- [Release notes v1.9.1](docs/releases/v1.9.1.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License

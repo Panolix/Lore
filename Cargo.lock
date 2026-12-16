@@ -2195,7 +2195,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lore-app"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "eframe",
  "egui",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "lore-cli"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "lore-core"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "lore-extract"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "lore-core",
  "lore-infer",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "lore-infer"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",

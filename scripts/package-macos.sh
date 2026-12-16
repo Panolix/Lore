@@ -3,7 +3,7 @@
 #
 #   bash scripts/package-macos.sh
 #   bash scripts/package-macos.sh --skip-build
-#   bash scripts/package-macos.sh --version 1.9.0 --out-dir dist
+#   bash scripts/package-macos.sh --version 1.9.1 --out-dir dist
 #
 # The bundle contains the Rust desktop app and CLI, the sidecar source and
 # bundled assets, and the complete extraction/inference stack:
