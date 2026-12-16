@@ -713,7 +713,7 @@ mod tests {
         let stale_backup = root.path().join(format!("{}.old", spec.id));
         std::fs::create_dir_all(&stale_backup).unwrap();
         std::fs::write(stale_backup.join("stale"), b"old").unwrap();
-        let (zip_dir, zip) = zip_with("lore-runtime-dotted-zip", &[("llama-server.exe", b"new")]);
+        let (zip_dir, zip) = zip_with("lore-runtime-dotted-zip", &[(server_name(), b"new")]);
 
         install_from_zips_at(root.path(), &spec, &[zip]).unwrap();
 
