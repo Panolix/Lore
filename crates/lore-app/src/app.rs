@@ -5910,7 +5910,31 @@ fn inspect_bundle_collisions(
 pub(crate) fn reveal(path: &Path) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let path = normalize_windows_path(path);
+        let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result as usize) <= 32 {
+            // No handler for this file type; fall back to showing it in Explorer.
+            let _ = std::process::Command::new("explorer").arg(&path).spawn();
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -5920,6 +5944,19 @@ pub(crate) fn reveal(path: &Path) {
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
+}
+
+/// Explorer treats `/` in arguments as switches, so forward-slash paths (such as
+/// figure paths stored in vault JSON) must be normalised to backslashes first.
+#[cfg(target_os = "windows")]
+fn normalize_windows_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    absolute
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect()
 }
 
 #[cfg(test)]
@@ -6071,5 +6108,18 @@ mod search_tests {
             Some("Spread (2)")
         );
         assert_eq!(numbered_batch_title(None, 0, 3), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reveal_path_normalizes_forward_slashes() {
+        let mixed = Path::new(r"C:\Users\teacher\Documents\Lore\vault\books\math")
+            .join("figures/p0006-f01.png");
+        assert_eq!(
+            normalize_windows_path(&mixed),
+            PathBuf::from(
+                r"C:\Users\teacher\Documents\Lore\vault\books\math\figures\p0006-f01.png"
+            )
+        );
     }
 }
