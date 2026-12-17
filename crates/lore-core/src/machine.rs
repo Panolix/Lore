@@ -77,6 +77,7 @@ fn platform_default() -> MachineProfile {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_default() -> MachineProfile {
     let cpu_threads = std::thread::available_parallelism()
+        .ok()
         .map(|value| value.get().min(u16::MAX as usize) as u16)
         .filter(|threads| *threads > 0)
         .unwrap_or(8);
