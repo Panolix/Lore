@@ -103,8 +103,9 @@ impl AppConfig {
         app_config_dir().join("config.toml")
     }
 
-    /// Never fails: a corrupt config falls back to defaults, but the old file
-    /// is kept as `.corrupt` so the next save does not silently destroy it.
+    /// Never fails and never writes: a corrupt config falls back to defaults in
+    /// memory. `save` quarantines the old file as `.toml.corrupt` before
+    /// replacing it, so read-only commands and MCP cannot mutate config files.
     pub fn load() -> Self {
         let path = Self::path();
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -115,8 +116,6 @@ impl AppConfig {
             Ok(config) => config,
             Err(error) => {
                 eprintln!("warning: {} is not valid TOML: {error}", path.display());
-                let backup = path.with_extension("toml.corrupt");
-                let _ = std::fs::rename(&path, backup);
                 Self::default()
             }
         }
@@ -124,6 +123,7 @@ impl AppConfig {
 
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
+        quarantine_if_corrupt::<Self>(&path)?;
         write_text_atomic(&path, &toml::to_string_pretty(self)?)
     }
 
@@ -199,6 +199,9 @@ impl Default for VaultConfig {
 }
 
 impl VaultConfig {
+    /// Read a vault config without writing anything (safe for MCP/read-only
+    /// commands). A corrupt file is reported and replaced by defaults in memory;
+    /// `save` quarantines the corrupt file as `.toml.corrupt` first.
     pub fn load(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Self::default();
@@ -208,8 +211,6 @@ impl VaultConfig {
             Ok(config) => Self::repair_model_ids(config),
             Err(error) => {
                 eprintln!("warning: {} is not valid TOML: {error}", path.display());
-                let backup = path.with_extension("toml.corrupt");
-                let _ = std::fs::rename(path, backup);
                 Self::default()
             }
         }
@@ -238,8 +239,23 @@ impl VaultConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        quarantine_if_corrupt::<Self>(path)?;
         write_text_atomic(path, &toml::to_string_pretty(self)?)
     }
+}
+
+fn quarantine_if_corrupt<T: serde::de::DeserializeOwned>(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    if toml::from_str::<T>(strip_bom(&text)).is_err() {
+        let backup = path.with_extension("toml.corrupt");
+        let _ = std::fs::rename(path, backup);
+    }
+    Ok(())
 }
 
 fn default_dpi() -> u32 {
@@ -288,7 +304,7 @@ pub fn is_valid_docling_ocr(value: &str) -> bool {
 
 /// Some Windows editors write a UTF-8 BOM; TOML does not accept it.
 fn strip_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    crate::fsutil::strip_bom(text)
 }
 
 fn default_true() -> bool {

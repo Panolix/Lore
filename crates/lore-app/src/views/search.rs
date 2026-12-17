@@ -787,7 +787,7 @@ fn hit_context(
                             .max_size(Vec2::new(size.x * scale, size.y * scale))
                             .corner_radius(6),
                     );
-                } else {
+                } else if images.failed(&image_path, 1600) {
                     ui.label(
                         RichText::new(t(
                             lang,
@@ -796,6 +796,12 @@ fn hit_context(
                         ))
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_SOFT),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(t(lang, "Vorschau lädt…", "Loading preview…"))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
                     );
                 }
                 ui.add_space(4.0);

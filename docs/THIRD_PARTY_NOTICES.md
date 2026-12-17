@@ -48,12 +48,14 @@ still be fetched with `scripts/fetch-tessdata.sh` or `scripts/fetch-tessdata.ps1
 ## Engines
 
 `llama.cpp` / `llama-server` is **MIT** licensed (Copyright (c) 2023-2026 The
-ggml authors); its license text is `licenses/llama.cpp-LICENSE.txt`. Windows
-runtime binaries are downloaded on demand by the in-app runtime installer from
-the pinned catalog in `crates/lore-core/assets/runtimes.json`. The Apple
-Silicon macOS bundle includes the pinned Metal runtime under
-`Lore.app/Contents/MacOS/tools/llama`. Tesseract is Apache-2.0 (Leptonica
-BSD-2-Clause); its bundled `tessdata_fast` language data is Apache-2.0.
+ggml authors); its license text is `licenses/llama.cpp-LICENSE.txt`. The Windows
+installer bundles the pinned CPU runtime under `tools\llama`; optional CUDA 13 /
+CUDA 12 runtime binaries are downloaded on demand by the in-app runtime installer
+from the pinned catalog in `crates/lore-core/assets/runtimes.json`. The Apple
+Silicon (arm64) macOS bundle includes the pinned Metal runtime under
+`Lore.app/Contents/MacOS/tools/llama`; Intel Macs are no longer supported.
+Tesseract is Apache-2.0 (Leptonica BSD-2-Clause); its bundled `tessdata_fast`
+language data is Apache-2.0.
 
 ## Models and source material
 

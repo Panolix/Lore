@@ -170,7 +170,16 @@ impl Router {
     }
 
     pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                if let Some(job) = self._job.as_mut() {
+                    job.disarm();
+                }
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     fn post(&self, path: &str) -> ureq::Request {
@@ -235,7 +244,7 @@ impl Router {
             .post("/v1/embeddings")
             .timeout(Duration::from_secs(300))
             .send_json(json!({ "input": input, "model": model }))
-            .map_err(|error| InferError::Msg(format!("embedding request failed: {error}")))?
+            .map_err(|error| request_error("embedding request failed", error))?
             .into_json()?;
         parse_embeddings(&response, texts.len())
     }
@@ -253,7 +262,7 @@ impl Router {
             .post("/rerank")
             .timeout(Duration::from_secs(300))
             .send_json(json!({ "query": query, "documents": documents, "model": model }))
-            .map_err(|error| InferError::Msg(format!("rerank request failed: {error}")))?
+            .map_err(|error| request_error("rerank request failed", error))?
             .into_json()?;
         parse_rerank(&response, documents.len())
     }
@@ -275,7 +284,7 @@ impl Router {
                 "temperature": temperature,
                 "chat_template_kwargs": { "enable_thinking": false }
             }))
-            .map_err(|error| InferError::Msg(format!("chat request failed: {error}")))?
+            .map_err(|error| request_error("chat request failed", error))?
             .into_json()?;
         parse_completion(&response)
     }
@@ -307,7 +316,7 @@ impl Router {
                 "temperature": 0.1,
                 "chat_template_kwargs": { "enable_thinking": false }
             }))
-            .map_err(|error| InferError::Msg(format!("caption request failed: {error}")))?
+            .map_err(|error| request_error("caption request failed", error))?
             .into_json()?;
         parse_completion(&response)
     }
@@ -316,9 +325,17 @@ impl Router {
 impl Drop for Router {
     fn drop(&mut self) {
         // Release the Windows Job Object / Unix process group first so the
-        // server and anything it spawned are terminated together.
-        self._job = None;
-        if self.child.try_wait().ok().flatten().is_none() {
+        // server and anything it spawned are terminated together. If the child
+        // was already reaped, disarm the guard instead of signaling a possibly
+        // reused process group id.
+        let already_exited = self.child.try_wait().ok().flatten().is_some();
+        if already_exited {
+            if let Some(job) = self._job.as_mut() {
+                job.disarm();
+            }
+            self._job = None;
+        } else {
+            self._job = None;
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -504,7 +521,16 @@ impl LlamaServer {
     }
 
     pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                if let Some(job) = self._job.as_mut() {
+                    job.disarm();
+                }
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     fn wait_ready(&mut self, timeout: Duration) -> Result<(), InferError> {
@@ -512,6 +538,9 @@ impl LlamaServer {
 
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {
+                if let Some(job) = self._job.as_mut() {
+                    job.disarm();
+                }
                 self.preserve_log = true;
                 return Err(InferError::Msg(format!(
                     "llama-server exited with {status}; log: {}",
@@ -586,7 +615,7 @@ impl LlamaServer {
             .post("/v1/embeddings")
             .timeout(Duration::from_secs(300))
             .send_json(json!({ "input": input, "model": "lore" }))
-            .map_err(|error| InferError::Msg(format!("embedding request failed: {error}")))?
+            .map_err(|error| request_error("embedding request failed", error))?
             .into_json()?;
 
         parse_embeddings(&response, texts.len())
@@ -604,7 +633,7 @@ impl LlamaServer {
             .post("/rerank")
             .timeout(Duration::from_secs(300))
             .send_json(json!({ "query": query, "documents": documents }))
-            .map_err(|error| InferError::Msg(format!("rerank request failed: {error}")))?
+            .map_err(|error| request_error("rerank request failed", error))?
             .into_json()?;
 
         parse_rerank(&response, documents.len())
@@ -639,7 +668,7 @@ impl LlamaServer {
                 "temperature": 0.1,
                 "chat_template_kwargs": { "enable_thinking": false }
             }))
-            .map_err(|error| InferError::Msg(format!("caption request failed: {error}")))?
+            .map_err(|error| request_error("caption request failed", error))?
             .into_json()?;
 
         parse_completion(&response)
@@ -657,7 +686,7 @@ impl LlamaServer {
                 // Templates that do not define the variable ignore it.
                 "chat_template_kwargs": { "enable_thinking": false }
             }))
-            .map_err(|error| InferError::Msg(format!("chat request failed: {error}")))?
+            .map_err(|error| request_error("chat request failed", error))?
             .into_json()?;
 
         parse_completion(&response)
@@ -667,11 +696,15 @@ impl LlamaServer {
 impl Drop for LlamaServer {
     fn drop(&mut self) {
         // Release the Windows Job Object / Unix process group first so the
-        // server and anything it spawned are terminated together.
-        self._job = None;
+        // server and anything it spawned are terminated together. Never signal
+        // a stored process group after the child was already reaped.
         if let Ok(Some(_)) = self.child.try_wait() {
-            // Already exited; the missing guard is fine.
+            if let Some(job) = self._job.as_mut() {
+                job.disarm();
+            }
+            self._job = None;
         } else {
+            self._job = None;
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -768,6 +801,18 @@ pub struct JobGuard {
     handle: isize,
     #[cfg(unix)]
     pgid: i32,
+    #[cfg(unix)]
+    armed: bool,
+}
+
+impl JobGuard {
+    /// Stop signaling the process group (used after the child was reaped).
+    pub fn disarm(&mut self) {
+        #[cfg(unix)]
+        {
+            self.armed = false;
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -782,8 +827,10 @@ impl Drop for JobGuard {
 #[cfg(unix)]
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        unsafe {
-            libc::kill(-self.pgid, libc::SIGKILL);
+        if self.armed {
+            unsafe {
+                libc::kill(-self.pgid, libc::SIGKILL);
+            }
         }
     }
 }
@@ -806,12 +853,19 @@ pub fn configure_child_process(command: &mut std::process::Command) {
 pub fn attach_job_object(child: &std::process::Child) -> Option<JobGuard> {
     #[cfg(target_os = "windows")]
     {
-        setup_job_object(child.as_raw_handle()).map(|handle| JobGuard { handle })
+        let guard = setup_job_object(child.as_raw_handle()).map(|handle| JobGuard { handle });
+        if guard.is_none() {
+            eprintln!(
+                "warning: could not attach llama-server to a Windows Job Object; process-tree cleanup on exit is degraded"
+            );
+        }
+        guard
     }
     #[cfg(unix)]
     {
         Some(JobGuard {
             pgid: child.id() as i32,
+            armed: true,
         })
     }
     #[cfg(not(any(target_os = "windows", unix)))]
@@ -915,25 +969,56 @@ fn parse_embeddings(
         .collect()
 }
 
+fn request_error(context: &str, error: ureq::Error) -> InferError {
+    match error {
+        ureq::Error::Status(code, response) => {
+            use std::io::Read as _;
+            let mut body = String::new();
+            let _ = response.into_reader().take(1024).read_to_string(&mut body);
+            let body = body.trim();
+            if body.is_empty() {
+                InferError::Msg(format!("{context}: HTTP {code}"))
+            } else {
+                InferError::Msg(format!("{context}: HTTP {code}: {body}"))
+            }
+        }
+        other => InferError::Msg(format!("{context}: {other}")),
+    }
+}
+
 fn parse_rerank(response: &serde_json::Value, expected: usize) -> Result<Vec<f32>, InferError> {
     let results = response["results"]
         .as_array()
         .ok_or_else(|| InferError::Msg("rerank response has no results".into()))?;
+    if expected > 0 && results.is_empty() {
+        return Err(InferError::Msg("rerank response had no results".into()));
+    }
     let mut scores = vec![f32::NEG_INFINITY; expected];
+    let mut seen = vec![false; expected];
     for item in results {
-        let Some(index) = item["index"].as_u64() else {
-            continue;
-        };
-        let index = index as usize;
-        if index >= scores.len() {
-            continue;
+        let index = item["index"]
+            .as_u64()
+            .ok_or_else(|| InferError::Msg("rerank result is missing an index".into()))?
+            as usize;
+        if index >= expected {
+            return Err(InferError::Msg(format!(
+                "rerank result index {index} is out of range for {expected} documents"
+            )));
+        }
+        if seen[index] {
+            return Err(InferError::Msg(format!(
+                "rerank response contained duplicate index {index}"
+            )));
         }
         let score = item["relevance_score"]
             .as_f64()
-            .or_else(|| item["score"].as_f64());
-        if let Some(score) = score {
-            scores[index] = score as f32;
+            .or_else(|| item["score"].as_f64())
+            .ok_or_else(|| InferError::Msg("rerank result is missing a numeric score".into()))?;
+        if !score.is_finite() {
+            return Err(InferError::Msg("rerank result score is not finite".into()));
         }
+        seen[index] = true;
+        scores[index] = score as f32;
     }
     Ok(scores)
 }
@@ -1036,10 +1121,14 @@ fn user_runtime_root() -> Option<PathBuf> {
 
 /// The `active` pointer wins; otherwise prefer the newest CUDA build, then
 /// CUDA 12, then CPU. Ignored folders (`*.partial`, `*.old`) never qualify.
+fn unsupported_macos_runtime(id: &str) -> bool {
+    cfg!(target_os = "macos") && id.contains("macos-x64")
+}
+
 fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
     if let Ok(text) = std::fs::read_to_string(root.join("active")) {
         let id = text.trim();
-        if !id.is_empty() {
+        if !id.is_empty() && !unsupported_macos_runtime(id) {
             let candidate = root.join(id).join(name);
             if candidate.is_file() {
                 return Some(candidate);
@@ -1054,7 +1143,11 @@ fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
             continue;
         }
         let id = entry.file_name().to_string_lossy().to_string();
-        if id.starts_with('.') || id.contains(".partial") || id.ends_with(".old") {
+        if id.starts_with('.')
+            || id.contains(".partial")
+            || id.ends_with(".old")
+            || unsupported_macos_runtime(&id)
+        {
             continue;
         }
         let candidate = dir.join(name);
@@ -1086,12 +1179,11 @@ fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
 fn backend_rank(id: &str) -> u8 {
     #[cfg(target_os = "macos")]
     {
-        let wanted = if cfg!(target_arch = "aarch64") {
-            "macos-arm64"
-        } else {
-            "macos-x64"
-        };
-        if id.contains(wanted) || id.contains("metal") {
+        if id.contains("macos-x64") {
+            // Intel Mac runtimes are no longer supported.
+            return 3;
+        }
+        if id.contains("macos-arm64") || id.contains("metal") {
             0
         } else if id.contains("macos") {
             1
@@ -1156,15 +1248,12 @@ mod runtime_tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn scan_prefers_the_matching_macos_arch_and_respects_the_active_pointer() {
+    fn scan_prefers_apple_silicon_and_ignores_retired_intel_runtimes() {
         let root = std::env::temp_dir().join(format!("lore-runtime-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (native, foreign) = if cfg!(target_arch = "aarch64") {
-            ("llama-b199-macos-arm64", "llama-b300-macos-x64")
-        } else {
-            ("llama-b199-macos-x64", "llama-b300-macos-arm64")
-        };
-        for id in [native, foreign] {
+        let native = "llama-b199-macos-arm64";
+        let retired = "llama-b300-macos-x64";
+        for id in [native, retired] {
             std::fs::create_dir_all(root.join(id)).unwrap();
             std::fs::write(root.join(id).join(server_file()), b"stub").unwrap();
         }
@@ -1174,10 +1263,11 @@ mod runtime_tests {
             root.join(native).join(server_file())
         );
 
-        std::fs::write(root.join("active"), foreign).unwrap();
+        // A stale active pointer to a retired Intel runtime is ignored.
+        std::fs::write(root.join("active"), retired).unwrap();
         assert_eq!(
             runtime_server_in(&root, server_file()).unwrap(),
-            root.join(foreign).join(server_file())
+            root.join(native).join(server_file())
         );
 
         let _ = std::fs::remove_dir_all(&root);

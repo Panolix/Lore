@@ -16,7 +16,7 @@ param(
     [string]$Target = (Join-Path $env:LOCALAPPDATA 'Lore\docling-venv'),
     [bool]$Cuda = $true,
     [string]$TorchIndex = 'https://download.pytorch.org/whl/cu130',
-    [string]$DoclingVersion = '2.158.0',
+    [string]$DoclingVersion = '2.159.1',
     [switch]$Persist
 )
 

@@ -1,24 +1,24 @@
-//! In-app installation of optional local components that Lore does not bundle.
+//! In-app installation of optional local components for source runs.
 //!
 //! Everything installs into Lore's per-user application-data folder without
 //! administrator rights: the Python sidecar environment with PyMuPDF, the
 //! optional Docling environment, and the German Tesseract language data (or
 //! Homebrew Tesseract on macOS when the user has no Tesseract binary yet).
-//! The extraction pipeline itself is unchanged; these helpers only provision
-//! the external tools it already uses.
+//! Packaged installers already bundle these tools; these helpers provision
+//! source runs and repair missing pieces.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::runner::{PythonState, check_python, system_python_candidates};
 
 /// Pinned optional Docling version, kept in sync with `sidecar/pyproject.toml`
 /// and `scripts/install-docling.ps1`.
-pub const DOCLING_VERSION: &str = "2.158.0";
+pub const DOCLING_VERSION: &str = "2.159.1";
 
 const DEU_URL: &str = "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/deu.traineddata";
 const DEU_SHA256: &str = "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d";
@@ -112,6 +112,31 @@ fn read_log_tail(log_path: &Path) -> String {
     }
 }
 
+fn output_with_timeout(command: &mut Command, timeout: Duration) -> Option<std::process::Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// Run a command with its output appended to Lore's setup log. The UI stays
 /// responsive and can cancel a long install by setting `cancel`.
 fn run_logged(
@@ -151,12 +176,19 @@ fn run_logged(
         .spawn()
         .map_err(|error| format!("{label} could not start: {error}"))?;
     let job = lore_infer::attach_job_object(&child);
+    let started = std::time::Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
             drop(job);
             let _ = child.kill();
             let _ = child.wait();
             return Err("Setup cancelled".to_string());
+        }
+        if started.elapsed() > Duration::from_secs(1800) {
+            drop(job);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{label} timed out after 30 minutes"));
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -414,7 +446,7 @@ fn tesseract_languages_in(tesseract: &Path, tessdata: Option<&Path>) -> Vec<Stri
         command.arg("--tessdata-dir").arg(directory);
     }
     command.arg("--list-langs");
-    let Ok(output) = command.output() else {
+    let Some(output) = output_with_timeout(&mut command, Duration::from_secs(30)) else {
         return Vec::new();
     };
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -441,7 +473,10 @@ pub fn effective_tesseract_languages(tesseract: &Path) -> (Vec<String>, Option<P
 /// Locate the tessdata directory that belongs to the installed Tesseract.
 fn find_source_tessdata(tesseract: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(output) = Command::new(tesseract).arg("--list-langs").output() {
+    if let Some(output) = output_with_timeout(
+        Command::new(tesseract).arg("--list-langs"),
+        Duration::from_secs(30),
+    ) {
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push('\n');
         text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -557,19 +592,36 @@ pub fn install_german_tessdata(
             .map(|hash| hash.eq_ignore_ascii_case(DEU_SHA256))
             .unwrap_or(false);
     if !existing_ok {
-        if deu.exists() {
-            let _ = fs::remove_file(&deu);
-        }
         progress("Downloading German OCR model (1.5 MB)…");
+        let staged = target.join("deu.traineddata.new");
+        let _ = fs::remove_file(&staged);
         lore_core::models::download_file(
             DEU_URL,
-            &deu,
+            &staged,
             2,
             Some(DEU_SHA256),
             &mut |_, _| {},
             cancel,
         )
         .map_err(|error| format!("Could not download German OCR data: {error}"))?;
+        let backup = target.join("deu.traineddata.old");
+        let had_old = deu.exists();
+        if had_old {
+            let _ = fs::remove_file(&backup);
+            fs::rename(&deu, &backup).map_err(|error| {
+                format!("Could not stage the existing German OCR data: {error}")
+            })?;
+        }
+        if let Err(error) = fs::rename(&staged, &deu) {
+            if had_old {
+                let _ = fs::rename(&backup, &deu);
+            }
+            let _ = fs::remove_file(&staged);
+            return Err(format!("Could not install German OCR data: {error}"));
+        }
+        if had_old {
+            let _ = fs::remove_file(&backup);
+        }
     }
     progress("Verifying OCR language data…");
     let languages = tesseract_languages_in(&tesseract, Some(&target));

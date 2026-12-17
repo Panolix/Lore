@@ -344,7 +344,7 @@ const EMBEDDINGS_QUERY: &str = r#"
            c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
            {source_file} AS source_file, e.vector
     FROM embeddings e
-    JOIN chunks c ON c.chunk_id = e.chunk_id
+    JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
         AND (e.text_hash = '' OR e.text_hash = c.text_hash)
     JOIN books b ON b.id = e.book_id
     WHERE e.model = ?1
@@ -356,7 +356,7 @@ const EMBEDDINGS_QUERY: &str = r#"
 const EMBEDDINGS_SCAN_QUERY: &str = r#"
     SELECT e.chunk_id, e.vector
     FROM embeddings e
-    JOIN chunks c ON c.chunk_id = e.chunk_id
+    JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
         AND (e.text_hash = '' OR e.text_hash = c.text_hash)
     WHERE e.model = ?1
       AND (?2 IS NULL OR e.book_id = ?2)
@@ -367,7 +367,7 @@ const EMBEDDINGS_SCAN_QUERY: &str = r#"
 const VECTOR_CACHE_QUERY: &str = r#"
     SELECT e.chunk_id, e.book_id, c.kind, e.vector
     FROM embeddings e
-    JOIN chunks c ON c.chunk_id = e.chunk_id
+    JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
         AND (e.text_hash = '' OR e.text_hash = c.text_hash)
     WHERE e.model = ?1
 "#;
@@ -631,6 +631,29 @@ impl Store {
         let figure_provenance = conn
             .prepare("SELECT provenance FROM figures LIMIT 0")
             .is_ok();
+        // Columns that predate the capability flags above cannot be expressed
+        // with current queries; reject those very old caches with an actionable
+        // message instead of a raw SQL "no such column" error.
+        for (table, column) in [
+            ("books", "material_type"),
+            ("books", "tags"),
+            ("figures", "ai_draft"),
+            ("chunks", "text_hash"),
+            ("chunks", "printed_pages"),
+            ("chunks", "exercise_label"),
+            ("chunks", "solution_unit_id"),
+            ("chunks", "pipeline_version"),
+            ("embeddings", "text_hash"),
+        ] {
+            let exists = conn
+                .prepare(&format!("SELECT {column} FROM {table} LIMIT 0"))
+                .is_ok();
+            if !exists {
+                return Err(CoreError::msg(format!(
+                    "vault cache is missing {table}.{column} from an older Lore version; run `lore rescan` before read-only access"
+                )));
+            }
+        }
         Ok(Self {
             conn,
             fts,
@@ -645,6 +668,9 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<()> {
+        let user_version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         self.conn.execute_batch(SCHEMA)?;
 
         // Older vaults predate the AI draft column. SQLite has no
@@ -696,8 +722,11 @@ impl Store {
             )?;
         }
         self.book_grades = true;
-        self.backfill_inferred_grades()?;
-        self.backfill_inferred_subjects()?;
+        if user_version < 1 {
+            self.backfill_inferred_grades()?;
+            self.backfill_inferred_subjects()?;
+            self.conn.pragma_update(None, "user_version", 1)?;
+        }
         if !book_columns.iter().any(|column| column == "source_file") {
             self.conn.execute(
                 "ALTER TABLE books ADD COLUMN source_file TEXT NOT NULL DEFAULT 'source.pdf'",
@@ -751,6 +780,24 @@ impl Store {
         self.trigram_fts = self.fts && self.conn.execute_batch(TRIGRAM_FTS_SCHEMA).is_ok();
         self.media_fts = self.fts && self.conn.execute_batch(MEDIA_FTS_SCHEMA).is_ok();
 
+        if self.fts {
+            let fts_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM chunks_fts", [], |r| r.get(0))
+                .unwrap_or(0);
+            let chunk_count: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
+                .unwrap_or(0);
+            if fts_count == 0 && chunk_count > 0 {
+                let _ = self.conn.execute(
+                    r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                       FROM chunks c JOIN books b ON b.id = c.book_id"#,
+                    [],
+                );
+            }
+        }
         if self.trigram_fts {
             let tri_count: i64 = self
                 .conn
@@ -823,6 +870,8 @@ impl Store {
                 grades        = excluded.grades,
                 language      = excluded.language,
                 source_sha256 = excluded.source_sha256,
+                page_count    = excluded.page_count,
+                char_count    = excluded.char_count,
                 material_type = excluded.material_type,
                 tags          = excluded.tags,
                 extractor     = excluded.extractor,
@@ -1134,7 +1183,8 @@ impl Store {
             )?;
         }
         if self.media_fts {
-            let _ = self.sync_media_fts(id, &[]);
+            let descriptions = self.existing_media_descriptions(id)?;
+            self.sync_media_fts(id, &descriptions)?;
         }
         Ok(())
     }
@@ -1419,8 +1469,31 @@ impl Store {
         }
 
         tx.commit()?;
-        self.sync_media_fts(book_id, &[])?;
+        let descriptions = self.existing_media_descriptions(book_id)?;
+        self.sync_media_fts(book_id, &descriptions)?;
         Ok(figures.len())
+    }
+
+    /// Approved description overlays already in `media_fts`. Figure caption
+    /// updates and metadata edits use this so they never drop reviewed media
+    /// descriptions while refreshing captions/title/subject.
+    fn existing_media_descriptions(&self, book_id: i64) -> Result<Vec<crate::MediaDescription>> {
+        if !self.media_fts {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT media_id, description FROM media_fts
+             WHERE book_id = ?1 AND trim(description) <> ''",
+        )?;
+        let rows = stmt.query_map(params![book_id], |row| {
+            Ok(crate::MediaDescription {
+                media_id: row.get(0)?,
+                text: row.get(1)?,
+                reviewed: true,
+                ..Default::default()
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Synchronize `media_fts` for `book_id` with trusted figure captions and
@@ -1499,7 +1572,17 @@ impl Store {
             if !desc.reviewed || desc.text.trim().is_empty() || seen_ids.contains(&desc.media_id) {
                 continue;
             }
-            let (kind, position) = parse_media_id_kind_position(&desc.media_id);
+            let figure_position: Option<i64> = tx
+                .query_row(
+                    "SELECT page FROM figures WHERE book_id = ?1 AND figure_id = ?2",
+                    params![book_id, desc.media_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let (kind, position) = match figure_position {
+                Some(page) => ("figure", page.max(0) as u32),
+                None => parse_media_id_kind_position(&desc.media_id),
+            };
             tx.execute(
                 "INSERT INTO media_fts (media_id, book_id, kind, position, title, subject, caption, description)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7)",
@@ -1577,23 +1660,7 @@ impl Store {
             )
             .optional()?;
         if let Some(book_id) = book_id {
-            // Figure updates do not carry the description overlay; keep already
-            // indexed approved media descriptions instead of dropping them.
-            let descriptions: Vec<crate::MediaDescription> = {
-                let mut stmt = self.conn.prepare(
-                    "SELECT media_id, description FROM media_fts
-                     WHERE book_id = ?1 AND trim(description) <> ''",
-                )?;
-                let rows = stmt.query_map(params![book_id], |row| {
-                    Ok(crate::MediaDescription {
-                        media_id: row.get(0)?,
-                        text: row.get(1)?,
-                        reviewed: true,
-                        ..Default::default()
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
+            let descriptions = self.existing_media_descriptions(book_id)?;
             self.sync_media_fts(book_id, &descriptions)?;
         }
         Ok(())
@@ -1894,19 +1961,35 @@ impl Store {
         dim: u32,
         vectors: &[(String, String, Vec<f32>)],
     ) -> Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM embeddings WHERE book_id = ?1",
-            params![book_id],
-        )?;
-
-        for (chunk_id, text_hash, vector) in vectors {
+        let owned: std::collections::HashSet<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT chunk_id FROM chunks WHERE book_id = ?1")?;
+            let rows = stmt.query_map(params![book_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (chunk_id, _, vector) in vectors {
+            if !owned.contains(chunk_id) {
+                return Err(CoreError::msg(format!(
+                    "embedding chunk {chunk_id} does not belong to material {book_id}"
+                )));
+            }
             if vector.len() != dim as usize {
                 return Err(CoreError::msg(format!(
                     "embedding dimension mismatch for {chunk_id}: {} vs {dim}",
                     vector.len()
                 )));
             }
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        // `embeddings.chunk_id` is globally unique, so a material keeps vectors
+        // for one embedding model at a time.
+        tx.execute(
+            "DELETE FROM embeddings WHERE book_id = ?1",
+            params![book_id],
+        )?;
+
+        for (chunk_id, text_hash, vector) in vectors {
             tx.execute(
                 "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector, text_hash)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -2353,7 +2436,8 @@ impl Store {
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             for book_id in book_ids {
-                self.sync_media_fts(book_id, &[])?;
+                let descriptions = self.existing_media_descriptions(book_id)?;
+                self.sync_media_fts(book_id, &descriptions)?;
             }
         }
         self.stats().map(|stats| stats.chunks)
@@ -4258,6 +4342,18 @@ mod tests {
             .unwrap();
         assert_eq!(karikatur.len(), 1);
         assert_eq!(karikatur[0].media_id, "page:5");
+
+        // Metadata edits and full FTS rebuilds must keep approved overlays.
+        store
+            .update_book_meta(id, "Renamed", "English", Some(7), "en", "book", &[])
+            .unwrap();
+        store.rebuild_fts().unwrap();
+        let karikatur = store
+            .search_media("Karikatur", &SearchFilters::default(), 5)
+            .unwrap();
+        assert_eq!(karikatur.len(), 1);
+        assert_eq!(karikatur[0].media_id, "page:5");
+        assert_eq!(karikatur[0].position, 5);
     }
 
     #[test]

@@ -595,7 +595,7 @@ fn text_tab(
                             .max_size(Vec2::new(size.x * scale, size.y * scale))
                             .corner_radius(6),
                     );
-                } else {
+                } else if images.failed(&image_path, 1600) {
                     ui.label(
                         RichText::new(t(
                             lang,
@@ -604,6 +604,12 @@ fn text_tab(
                         ))
                         .size(theme::FONT_CAPTION)
                         .color(theme::TEXT_SOFT),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(t(lang, "Vorschau lädt…", "Loading preview…"))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
                     );
                 }
             });
@@ -1440,11 +1446,7 @@ fn metadata_modal(
                     .store
                     .get_book(book.id)?
                     .ok_or_else(|| lore_core::CoreError::msg("Material no longer exists"))?;
-                lore_core::write_book_file(
-                    &app.vault.book_dir(&book.slug),
-                    &updated,
-                    env!("CARGO_PKG_VERSION"),
-                )
+                lore_core::write_book_file_preserving(&app.vault.book_dir(&book.slug), &updated)
             });
         match result {
             Ok(()) => {

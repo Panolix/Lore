@@ -78,7 +78,7 @@ Image layout used the requested CUDA profile; RapidOCR recognition still warned
 that CUDAExecutionProvider was absent. Broader formats, German/photo quality,
 visual interpretation and full exercise/context validation remain separate work.
 
-Current normal verification: **216 Rust tests pass, 2 ignored; 35 Python tests pass**
+Current normal verification: **335 Rust tests pass, 4 ignored; 54 Python tests pass**
 on Windows, formatting/clippy and both debug builds pass. Fresh native imports also
 passed independent CLI/MCP media delivery: 4 image responses and 1 table across
 DOCX/PPTX/PNG, with byte-for-byte source equality and typed citations (`MEDIA.md`).

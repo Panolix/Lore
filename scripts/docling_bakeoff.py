@@ -1,4 +1,4 @@
-"""Run Docling on selected pages so its layout can be compared with Tesseract.
+r"""Run Docling on selected pages so its layout can be compared with Tesseract.
 
 This is a research helper, not part of the Lore sidecar. Use a separate
 environment because Docling pulls in PyTorch and layout/OCR models:

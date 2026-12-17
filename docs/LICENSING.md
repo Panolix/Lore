@@ -11,18 +11,20 @@ Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion are dual-licensed as above, without additional terms or conditions.
 Publisher material and model weights are not covered by Lore's source license.
 
-## Release and dependency policy (v1.9.1)
+## Release and dependency policy (v1.9.2)
 
 Lore's repository and source code are public under MIT OR Apache-2.0. Windows
 installers, macOS DMG/zips (`Lore.app`) produced by the tag workflow are
 published on the GitHub Releases page. Both self-contained installers bundle
 standalone Python 3.12.16 (PSF License), PyMuPDF 2.2 and its Python
-dependencies, Docling 2.158.0 and its Python dependencies, Tesseract 5 with its
+dependencies, Docling 2.159.1 and its Python dependencies, Tesseract 5 with its
 runtime libraries, Apache-2.0 `tessdata_fast` language data
 (`sidecar/tessdata`), sidecar source, docs, license texts and notices. The
-macOS bundle additionally includes the llama.cpp Metal runtime; the Windows
-installer downloads the llama.cpp CUDA/CPU runtime from **Models**. Neither
-release package bundles GGUF model weights, a vault or publisher material.
+Windows installer bundles the pinned llama.cpp CPU runtime under `tools\llama`;
+the Apple Silicon (arm64) macOS bundle includes the Metal runtime. CUDA 13/CUDA 12
+Windows runtimes and all GGUF model weights download on demand from **Models**.
+Neither release package bundles GGUF model weights, a vault or publisher material.
+Intel Macs are no longer supported.
 
 PyMuPDF (`pymupdf==2.2`) is dual-licensed by Artifex under AGPL-3.0 or a
 commercial license. It is included in these self-contained installers for

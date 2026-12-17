@@ -170,12 +170,29 @@ impl Sidecar {
         if !self.available {
             return Err(SidecarError::PythonNotFound);
         }
-        let output = self
-            .command()
+        let mut command = self.command();
+        command
             .arg("-m")
             .arg("lore_extract")
             .arg("probe")
-            .output()?;
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn()?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let output = loop {
+            match child.try_wait()? {
+                Some(_) => break child.wait_with_output()?,
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(SidecarError::Msg(
+                        "probe timed out after 30 seconds".to_string(),
+                    ));
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
 
         if !output.status.success() {
             return Err(SidecarError::Msg(format!(

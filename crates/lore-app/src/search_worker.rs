@@ -49,6 +49,10 @@ pub(crate) enum SearchEvent {
         bytes: u64,
         result: Result<(), String>,
     },
+    RuntimeDeleted {
+        id: String,
+        result: Result<(), String>,
+    },
 }
 
 enum Command {
@@ -64,6 +68,9 @@ enum Command {
         id: String,
         models_dir: PathBuf,
         bytes: u64,
+    },
+    DeleteRuntime {
+        id: String,
     },
     Shutdown,
 }
@@ -127,6 +134,16 @@ impl SearchWorker {
                             .and_then(|spec| spec.remove(&models_dir).map_err(|e| e.to_string()));
                         SearchEvent::ModelDeleted { id, bytes, result }
                     }
+                    Command::DeleteRuntime { id } => {
+                        // Stop the router before removing the mapped runtime binary.
+                        backend.reset();
+                        let result = lore_core::runtime::by_id(&id)
+                            .ok_or_else(|| "runtime is not in the catalog".to_string())
+                            .and_then(|spec| {
+                                lore_core::runtime::remove(spec).map_err(|e| e.to_string())
+                            });
+                        SearchEvent::RuntimeDeleted { id, result }
+                    }
                     Command::Shutdown => break,
                 };
                 if events.send(event).is_err() {
@@ -181,6 +198,13 @@ impl SearchWorker {
                 models_dir,
                 bytes,
             })
+            .map_err(|_| "Search worker stopped. Restart Lore.".to_string())
+    }
+
+    pub fn delete_runtime(&mut self, id: String) -> Result<(), String> {
+        self.reset();
+        self.tx
+            .send(Command::DeleteRuntime { id })
             .map_err(|_| "Search worker stopped. Restart Lore.".to_string())
     }
 

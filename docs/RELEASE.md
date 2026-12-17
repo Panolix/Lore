@@ -4,11 +4,12 @@
 
 Lore's Windows installer and macOS DMG/zip are built locally or by the tag
 workflow. Both are self-contained for the extraction stack: standalone Python
-3.12, PyMuPDF 2.2, Docling 2.158.0, Tesseract 5 with its runtime libraries and
-Apache-2.0 `tessdata_fast` data (`sidecar/tessdata`). The macOS bundle adds the
-llama.cpp Metal runtime; the Windows installer downloads the llama.cpp
-CUDA/CPU runtime from **Models**. Neither package bundles GGUF model weights, a
-vault or publisher material. Build machines need network access; Windows
+3.12, PyMuPDF 2.2, Docling 2.159.1, Tesseract 5 with its runtime libraries and
+Apache-2.0 `tessdata_fast` data (`sidecar/tessdata`). The Apple Silicon (arm64)
+macOS bundle includes the llama.cpp Metal runtime; the Windows installer bundles
+the pinned llama.cpp CPU runtime under `tools\llama` and keeps CUDA 13/CUDA 12
+builds downloadable from **Models**. Neither package bundles GGUF model weights,
+a vault or publisher material. Intel Macs are no longer supported. Build machines need network access; Windows
 packaging also uses `tar.exe` and `curl.exe` from windows-latest. See
 [`LICENSING.md`](LICENSING.md) before sharing either installer.
 
@@ -71,10 +72,10 @@ assets**. The canonical release assets are:
 - `SHA256SUMS-macos-arm64.txt`
 
 The staged app contains the two binaries, bundled Python/PyMuPDF/Docling,
-bundled Tesseract with DLLs, sidecar source and tessdata, scripts, docs, license
-files and third-party notices. It deliberately does **not** contain GGUF model
-weights, the llama.cpp runtime, a vault or publisher material; the runtime is
-installed on demand from the app (CUDA 13, CUDA 12 or CPU).
+bundled Tesseract with DLLs, the bundled llama.cpp CPU runtime, sidecar source
+and tessdata, scripts, docs, license files and third-party notices. It
+deliberately does **not** contain GGUF model weights, a vault or publisher
+material; CUDA 13/CUDA 12 runtimes are installed on demand for NVIDIA GPUs.
 
 ## Release steps
 
@@ -111,19 +112,21 @@ installed on demand from the app (CUDA 13, CUDA 12 or CPU).
 6. Verify the uploaded SHA-256 values against `dist\SHA256SUMS.txt` and
    `dist/SHA256SUMS-macos-<arch>.txt`, and smoke-launch `Lore.app` on macOS.
 
-## Before bundling optional dependencies
+## Bundled dependency policy
 
-1. Do not bundle Python, PyMuPDF/MuPDF, model weights or OCR runtimes in
-   release installers without reviewing the distribution model:
-   - PyMuPDF/MuPDF is AGPL-3.0 or commercial from Artifex. The current installer
-     leaves it as a separately installed user dependency.
-   - If bundling PyMuPDF in a future installer, choose a compliant path first:
-     full AGPL-3.0 distribution (complete corresponding source and notices, no
-     extra restrictions on the AGPL-covered work), an Artifex commercial
-     license, or a permissive replacement with extraction revalidation.
-2. Windows and macOS (Apple Silicon and Intel) are supported; Linux builds are
-   not claimed until native packaging exists.
-3. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, and bundled
+1. The installers bundle Python, PyMuPDF/MuPDF, Docling, Tesseract and the
+   appropriate llama.cpp tool runtime; they never bundle GGUF model weights,
+   vault data or publisher material.
+   - PyMuPDF/MuPDF is AGPL-3.0 or commercial from Artifex. Before sharing an
+     installer, choose a compliant path first: full AGPL-3.0 distribution
+     (complete corresponding source and notices, no extra restrictions on the
+     AGPL-covered work), an Artifex commercial license, or a permissive
+     replacement with extraction revalidation.
+2. Windows x64 and Apple Silicon macOS (arm64) are supported; Intel Macs and
+   Linux packaging are not claimed.
+3. Model weights download on demand (Models screen for GGUF, Docling cache on
+   first Office/image import) and keep their own licenses.
+4. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, and bundled
    `licenses/` match the distribution contents for both Windows and macOS.
 
 ## Do not commit

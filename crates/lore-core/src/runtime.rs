@@ -124,20 +124,17 @@ fn current_platform() -> &'static str {
         "windows-x64"
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "macos-x64"
     } else {
         "unsupported"
     }
 }
 
-/// True on platforms with pinned llama.cpp builds: Windows x64 and macOS
-/// arm64/x64. Other targets keep using an explicit `LORE_LLAMA_SERVER` or a
-/// portable `tools/llama` copy.
+/// True on platforms with pinned llama.cpp builds: Windows x64 and Apple
+/// Silicon macOS. Other targets (including Intel Macs) keep using an explicit
+/// `LORE_LLAMA_SERVER` or a portable `tools/llama` copy.
 pub fn supported() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
         || cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || cfg!(all(target_os = "macos", target_arch = "x86_64"))
 }
 
 /// Runtimes that can be installed on this platform, or the full catalog on
@@ -242,8 +239,20 @@ fn bundled_runtime_dir() -> Option<PathBuf> {
 }
 
 /// True when `spec` is satisfied by the runtime bundled with this app build.
+/// Windows bundles the small CPU build; CUDA builds stay downloadable from the
+/// Models screen. macOS bundles the single Apple Silicon Metal build.
 pub fn is_bundled(spec: &RuntimeSpec) -> bool {
-    spec.platform == current_platform() && bundled_runtime_dir().is_some()
+    if spec.platform != current_platform() || bundled_runtime_dir().is_none() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        spec.backend == Backend::Cpu
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 fn marker_path(root: &Path, spec: &RuntimeSpec) -> PathBuf {
@@ -286,8 +295,7 @@ fn is_installed_at(root: &Path, spec: &RuntimeSpec) -> bool {
 /// A verified installation for the active runtime, else the best installed one
 /// for this machine.
 pub fn resolve(machine: &MachineProfile) -> Option<&'static RuntimeSpec> {
-    resolve_at(&runtime_root(), machine)
-        .or_else(|| bundled_runtime_dir().map(|_| recommended(machine)))
+    resolve_at(&runtime_root(), machine).or_else(|| catalog().iter().find(|spec| is_bundled(spec)))
 }
 
 fn resolve_at(root: &Path, machine: &MachineProfile) -> Option<&'static RuntimeSpec> {

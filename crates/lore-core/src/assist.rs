@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bookfile::write_book_file;
 use crate::db::Store;
 use crate::error::Result;
 use crate::model::now;
@@ -98,6 +97,12 @@ pub fn mark(vault: &Vault, id: &str, status: &str) -> Result<bool> {
         return Err(crate::CoreError::msg(
             "proposal has an incomplete application; inspect it before deciding",
         ));
+    }
+    if proposal.status != "pending" {
+        return Err(crate::CoreError::msg(format!(
+            "proposal is {}, not pending; decide only pending proposals",
+            proposal.status
+        )));
     }
     proposal.status = status.to_string();
     proposal.decided_at = Some(now());
@@ -261,7 +266,7 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                 .get("subject")
                 .and_then(|value| value.as_str())
                 .unwrap_or(&book.subject);
-            let grade = match after.get("grade").and_then(|value| value.as_u64()) {
+            let proposed_grade = match after.get("grade").and_then(|value| value.as_u64()) {
                 Some(value) => {
                     if !(1..=13).contains(&value) {
                         return Err(crate::CoreError::msg(format!(
@@ -274,7 +279,14 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                         ))
                     })?)
                 }
-                None => book.grade,
+                None => None,
+            };
+            let grade = proposed_grade.or(book.grade);
+            let existing_grades = book.effective_grades();
+            let grades = match proposed_grade {
+                Some(value) if existing_grades.contains(&value) => existing_grades,
+                Some(value) => vec![value],
+                None => existing_grades,
             };
             let language = after
                 .get("language")
@@ -295,21 +307,18 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                 })
                 .unwrap_or_else(|| book.tags.clone());
 
-            store.update_book_meta(
+            store.update_book_meta_with_grades(
                 book.id,
                 title,
                 subject,
                 grade,
+                &grades,
                 language,
                 material_type,
                 &tags,
             )?;
             if let Some(updated) = store.get_book(book.id)? {
-                write_book_file(
-                    &vault.book_dir(&book.slug),
-                    &updated,
-                    env!("CARGO_PKG_VERSION"),
-                )?;
+                crate::bookfile::write_book_file_preserving(&vault.book_dir(&book.slug), &updated)?;
             }
             Ok(format!("updated metadata for {}", book.slug))
         }

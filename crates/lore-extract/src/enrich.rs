@@ -415,8 +415,13 @@ pub fn summarize_book_with_cancel<C: ModelClient + ?Sized>(
 
     // A regeneration keeps every summary a human reviewed, even with --force.
     // Existing rows also seed partial writes so a cancel does not discard work
-    // from an earlier pass that has not been regenerated yet.
-    let existing_rows = lore_core::read_summaries(&path).unwrap_or_default();
+    // from an earlier pass that has not been regenerated yet. A corrupt file
+    // is an explicit error, never silently replaced by an empty list.
+    let existing_rows = if path.is_file() {
+        lore_core::read_summaries(&path)?
+    } else {
+        Vec::new()
+    };
     let preserved: std::collections::HashMap<String, SummaryRow> = if force {
         existing_rows
             .iter()

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.9.1"
+  #define AppVersion "1.9.2"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"
@@ -77,13 +77,16 @@ begin
   // Close the desktop app and its child tree first.
   Exec('taskkill.exe', '/IM lore-app.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
-  // Close only Lore-owned sidecar Python processes and llama-server instances
-  // launched from the per-user Lore runtime folder.
+  // Close only Lore-owned sidecar Python/LibreOffice processes and
+  // llama-server instances launched from this install or the per-user runtime
+  // folder. Unrelated developer Python processes are never touched.
   PowerShellCommand :=
+    '$app = ''' + ExpandConstant('{app}') + '''; ' +
     '$root = Join-Path $env:LOCALAPPDATA ''Lore\runtimes\llama''; ' +
     'Get-CimInstance Win32_Process | Where-Object { ' +
-    '($_.Name -in @(''python.exe'',''pythonw.exe'') -and $_.CommandLine -and $_.CommandLine -like ''*lore_extract*'') -or ' +
-    '($_.Name -eq ''llama-server.exe'' -and (($_.ExecutablePath -and $_.ExecutablePath -like ($root + ''*'')) -or ($_.CommandLine -and $_.CommandLine -like (''*'' + $root + ''*'')))) ' +
+    '($_.Name -in @(''python.exe'',''pythonw.exe'') -and $_.ExecutablePath -and $_.ExecutablePath -like ($app + ''\*'')) -or ' +
+    '($_.Name -eq ''llama-server.exe'' -and $_.ExecutablePath -and ($_.ExecutablePath -like ($app + ''\*'') -or $_.ExecutablePath -like ($root + ''\*''))) -or ' +
+    '($_.Name -in @(''soffice.exe'',''soffice.bin'') -and $_.CommandLine -and $_.CommandLine -like (''*lore-soffice-*'')) ' +
     '} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
   Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + PowerShellCommand + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
@@ -203,6 +206,8 @@ var
   OrigPath, Target, UpperPath, UpperTarget: string;
   P: Integer;
 begin
+  if CurUninstallStep = usUninstall then
+    StopLoreProcesses;
   if CurUninstallStep = usPostUninstall then
   begin
     if RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then

@@ -10,8 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lore_extract import docling_backend, docling_worker  # noqa: E402
-from lore_extract.main import (  # noqa: E402
+from lore_extract import docling_backend, docling_worker
+from lore_extract.main import (
     compact_table,
     needs_tesseract_fallback,
     pick_extractor,
@@ -397,7 +397,11 @@ class ExtractorSelectionTests(unittest.TestCase):
         self.assertTrue(noisy_or_hidden)
 
     def test_docling_heading_validation_preserves_sections_and_skips_toc_and_quotes(self):
-        from lore_extract.main import _is_ocr_noise_block, _is_toc_like_page, _is_valid_docling_heading
+        from lore_extract.main import (
+            _is_ocr_noise_block,
+            _is_toc_like_page,
+            _is_valid_docling_heading,
+        )
 
         self.assertTrue(_is_toc_like_page([{"text": "Inhaltsverzeichnis\n1. Die Mauer 6"}]))
         self.assertTrue(_is_toc_like_page([{"text": "Contents\n1. Introduction 3"}]))

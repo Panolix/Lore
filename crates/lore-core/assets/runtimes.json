@@ -70,21 +70,6 @@
           "sha256": "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b"
         }
       ]
-    },
-    {
-      "id": "llama-b13171-macos-x64",
-      "platform": "macos-x64",
-      "label": "llama.cpp b13171 · macOS Intel (Metal)",
-      "tag": "b13171",
-      "backend": "metal",
-      "notes": "Native Intel Mac build using Metal GPU acceleration and the Accelerate framework.",
-      "assets": [
-        {
-          "file": "llama-b13171-bin-macos-x64.tar.gz",
-          "size": 12864698,
-          "sha256": "bae9cd399cb4d676a85c736edbc7c0ef4e186a5be615efd0b8d17bdaaff04b86"
-        }
-      ]
     }
   ]
 }

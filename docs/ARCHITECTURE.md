@@ -287,8 +287,10 @@ decoding and reasoning settings. See `docs/MODELS.md`.
 
 `crates/lore-core/assets/runtimes.json` pins the tested llama.cpp release: tag,
 platform-specific assets, SHA-256 and backend. Windows x64 offers CUDA 13,
-CUDA 12 and CPU zips; macOS arm64 and x64 use Metal build tarballs. The Models
-screen downloads, verifies and extracts a runtime under
+CUDA 12 and CPU zips; macOS Apple Silicon (arm64 only; Intel Macs are no longer
+supported) uses the Metal build tarball. The Windows installer bundles the small
+CPU runtime under `tools/llama`; CUDA builds remain downloadable from the Models
+screen. The Models screen downloads, verifies and extracts a runtime under
 `%LOCALAPPDATA%\Lore\runtimes\llama\<id>` on Windows or
 `~/Library/Application Support/Lore/runtimes/llama/<id>` on macOS, preserving
 archive modes and dylib symlinks and promoting the archive's top-level folder.
@@ -383,10 +385,10 @@ See `docs/MCP.md` and `docs/MEDIA.md`.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.
 - Spreads/region cropping and richer enrichment are driven by observed failures.
-- Release installers do not bundle Python or PyMuPDF/MuPDF; PyMuPDF is a
-  separately installed AGPL-3.0/commercial dependency. Any future bundling needs
-  one of the paths in `docs/LICENSING.md` (per-user installer packaging exists via
-  `scripts/build-installer.ps1`).
+- Release installers bundle Python, PyMuPDF/MuPDF, Docling and Tesseract for
+  private/self-contained use; PyMuPDF is AGPL-3.0 or commercial, so sharing
+  installers requires one of the compliant paths in `docs/LICENSING.md`.
+  GGUF model weights are never bundled and remain downloadable in **Models**.
 - Remote MCP and a second lesson-planning agent are not product requirements.
 
 `docs/PRODUCT.md` defines the lean workflow; historical handoffs, audits and

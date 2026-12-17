@@ -40,6 +40,7 @@ pub use backup::{BackupReport, backup_folder_name, backup_vault};
 pub use bookfile::{
     BookCounts, BookFile, SCHEMA_VERSION, VaultFile, book_file_path, ensure_vault_file,
     read_book_file, sync_book_files_once, sync_book_tags_once, write_book_file,
+    write_book_file_preserving,
 };
 pub use catalog::{
     Catalog, CatalogBook, CatalogChapter, CatalogOverrides, CatalogTopic, CatalogWriteGuard,
@@ -96,9 +97,12 @@ pub use model::{
 pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
-pub use rescan::{RescanReport, rescan, rescan_with_control, scope_figures};
+pub use rescan::{
+    RescanReport, chunks_from_files, rescan, rescan_cache_only, rescan_with_control, scope_figures,
+};
 pub use rescue::{
-    RescuePage, apply_rescued_pages, read_rescues, rescue_path, upsert_rescue, write_rescues,
+    RescuePage, apply_rescued_pages, page_signature as rescue_page_signature, read_rescues,
+    rescue_path, upsert_rescue, write_rescues,
 };
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};

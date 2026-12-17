@@ -11,7 +11,7 @@ use crate::bookfile::{
     SCHEMA_VERSION, ensure_vault_file, legacy_book_file, read_book_file, write_book_file,
 };
 use crate::chunk::{ChunkOptions, chunk_book, read_blocks, write_chunks};
-use crate::corrections::{apply_corrections, load_corrections};
+use crate::corrections::{ApplyReport, apply_corrections, load_corrections};
 use crate::db::{FigureRow, Store};
 use crate::error::Result;
 use crate::model::BookStatus;
@@ -54,6 +54,23 @@ pub fn rescan_with_control(
     store: &Store,
     current: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32, &str),
+) -> Result<RescanReport> {
+    rescan_impl(vault, store, current, progress, true)
+}
+
+/// Rebuild only the SQLite cache from the master files without rewriting
+/// `book.json`, `chunks.jsonl` or `figures.json`. Used by import rollback so
+/// restored master bytes stay byte-for-byte intact.
+pub fn rescan_cache_only(vault: &Vault, store: &Store) -> Result<RescanReport> {
+    rescan_impl(vault, store, &|| true, &mut |_, _| {}, false)
+}
+
+fn rescan_impl(
+    vault: &Vault,
+    store: &Store,
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str),
+    write_masters: bool,
 ) -> Result<RescanReport> {
     vault.ensure_layout()?;
     ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
@@ -100,45 +117,55 @@ pub fn rescan_with_control(
             },
         };
         file.slug = slug.clone();
-        if file.schema_version > SCHEMA_VERSION {
+        let newer_schema = file.schema_version > SCHEMA_VERSION;
+        if newer_schema {
             eprintln!(
-                "warning: {} uses schema {}; this Lore build understands {}",
+                "warning: {} uses schema {}; this Lore build understands {}. The master file will not be rewritten.",
                 book_dir.display(),
                 file.schema_version,
                 SCHEMA_VERSION
             );
         }
+        let pipeline_version = if file.pipeline_version.is_empty() {
+            env!("CARGO_PKG_VERSION").to_string()
+        } else {
+            file.pipeline_version.clone()
+        };
 
         let book = file.to_book();
         let book_id = store.upsert_book(&book)?;
 
         let figures_path = book_dir.join("figures.json");
-        let mut figures = read_figures(&figures_path).unwrap_or_default();
+        let mut figures = read_figures(&figures_path).map_err(|error| {
+            crate::CoreError::msg(format!("{}: {error}", figures_path.display()))
+        })?;
         let before: Vec<String> = figures
             .iter()
             .map(|figure| figure.figure_id.clone())
             .collect();
         scope_figures(&slug, &mut figures);
-        if !figures.is_empty() {
-            store.replace_figures(book_id, &figures)?;
-            let after: Vec<String> = figures
-                .iter()
-                .map(|figure| figure.figure_id.clone())
-                .collect();
-            if after != before {
-                crate::vault::write_figures(&figures_path, &figures)?;
-            }
+        let after: Vec<String> = figures
+            .iter()
+            .map(|figure| figure.figure_id.clone())
+            .collect();
+        store.replace_figures(book_id, &figures)?;
+        if write_masters && after != before {
+            crate::vault::write_figures(&figures_path, &figures)?;
         }
-        let descriptions =
-            crate::read_media_descriptions(&crate::description_path(&book_dir)).unwrap_or_default();
-        if !descriptions.is_empty() {
-            store.sync_media_fts(book_id, &descriptions)?;
-        }
+        let descriptions_path = crate::description_path(&book_dir);
+        let descriptions = crate::read_media_descriptions(&descriptions_path).map_err(|error| {
+            crate::CoreError::msg(format!("{}: {error}", descriptions_path.display()))
+        })?;
+        store.sync_media_fts(book_id, &descriptions)?;
 
-        let chunks = chunks_from_files(&book_dir, &slug)?;
-        if !chunks.is_empty() {
-            store.replace_chunks(book_id, &chunks)?;
-            // The file is the master copy; keep it in sync with the cache.
+        let (chunks, _) = chunks_from_files(&book_dir, &slug)?;
+        store.replace_chunks(book_id, &chunks)?;
+        // The file is the master copy; keep it in sync with the cache.
+        if write_masters
+            && (!chunks.is_empty()
+                || book_dir.join("blocks.jsonl").is_file()
+                || book_dir.join("chunks.jsonl").is_file())
+        {
             write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
         }
 
@@ -155,7 +182,9 @@ pub fn rescan_with_control(
         }
 
         let final_book = store.get_book(book_id)?.unwrap_or(current_book);
-        write_book_file(&book_dir, &final_book, env!("CARGO_PKG_VERSION"))?;
+        if write_masters && !newer_schema {
+            write_book_file(&book_dir, &final_book, &pipeline_version)?;
+        }
 
         report.books += 1;
         report.chunks += final_book.chunk_count;
@@ -176,7 +205,9 @@ pub fn rescan_with_control(
         // `summaries.json` is read from disk, but touching it here proves the file
         // is readable before a consumer depends on it.
         for slug in &seen {
-            let _ = read_summaries(&vault.book_dir(slug).join("summaries.json"));
+            let path = vault.book_dir(slug).join("summaries.json");
+            read_summaries(&path)
+                .map_err(|error| crate::CoreError::msg(format!("{}: {error}", path.display())))?;
         }
         progress(1.0, "vault rescan complete");
     }
@@ -184,11 +215,19 @@ pub fn rescan_with_control(
     Ok(report)
 }
 
-fn chunks_from_files(book_dir: &Path, slug: &str) -> Result<Vec<crate::chunk::Chunk>> {
-    let mut chunks = if book_dir.join("blocks.jsonl").is_file() {
-        let mut pages = read_blocks(&book_dir.join("blocks.jsonl"))?;
-        let low_confidence =
-            crate::health::low_confidence_page_numbers(book_dir, 50.0).unwrap_or_default();
+/// Load chunks from one material folder. Shared by `rescan` and `lore-extract`
+/// so bundle-imported books (which have `chunks.jsonl` but no `blocks.jsonl`)
+/// are never mistaken for empty books.
+pub fn chunks_from_files(
+    book_dir: &Path,
+    slug: &str,
+) -> Result<(Vec<crate::chunk::Chunk>, ApplyReport)> {
+    let blocks_path = book_dir.join("blocks.jsonl");
+    let chunks_path = book_dir.join("chunks.jsonl");
+    let mut report = ApplyReport::default();
+    let mut chunks = if blocks_path.is_file() {
+        let mut pages = read_blocks(&blocks_path)?;
+        let low_confidence = crate::health::low_confidence_page_numbers(book_dir, 50.0)?;
         if !low_confidence.is_empty() {
             for page in &mut pages {
                 if low_confidence.contains(&page.page) {
@@ -198,32 +237,24 @@ fn chunks_from_files(book_dir: &Path, slug: &str) -> Result<Vec<crate::chunk::Ch
         }
         let had_rescue = crate::rescue::apply_rescued_pages(book_dir, &mut pages);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
-        apply_corrections(&mut pages, &corrections);
+        report = apply_corrections(&mut pages, &corrections);
         let mut options = ChunkOptions::default();
         if had_rescue {
             // Chapter-opener rescues can be a single short title; keep it.
             options.min_chars = 16;
         }
         chunk_book(slug, &pages, &options)
+    } else if chunks_path.is_file() {
+        crate::chunk::read_chunks(&chunks_path)?
     } else {
-        let chunks_path = book_dir.join("chunks.jsonl");
-        if chunks_path.is_file() {
-            crate::chunk::read_chunks(&chunks_path)?
-        } else {
-            return Ok(Vec::new());
-        }
+        Vec::new()
     };
 
-    apply_structure_from_dir(book_dir, &mut chunks);
-    Ok(chunks)
-}
-
-fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [crate::chunk::Chunk]) {
-    if let Ok(Some(structure)) =
-        crate::structure::read_structure(&crate::structure::structure_path(book_dir))
-    {
-        crate::structure::apply(&structure, chunks);
+    let structure_path = crate::structure::structure_path(book_dir);
+    if let Some(structure) = crate::structure::read_structure(&structure_path)? {
+        crate::structure::apply(&structure, &mut chunks);
     }
+    Ok((chunks, report))
 }
 
 #[cfg(test)]
@@ -341,6 +372,7 @@ mod tests {
                 ai_generated: true,
                 reviewed: false,
                 created_at: "test".into(),
+                page_signature: None,
             }],
         )
         .unwrap();
@@ -395,5 +427,86 @@ mod tests {
         assert!(report.canceled);
         assert_eq!(report.books, 1);
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn rescan_clears_empty_outputs_and_never_rewrites_newer_schema_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book =
+            crate::model::Book::new("demo", "Demo", None, "English", Some(7), "en", "sha");
+        book.page_count = 2;
+        let book_dir = vault.book_dir("demo");
+        write_book_file(&book_dir, &book, "1.2.3").unwrap();
+        std::fs::write(
+            book_dir.join("blocks.jsonl"),
+            concat!(
+                r#"{"page":1,"tier":0,"block_id":"b1","text":"Passive voice is used to focus on the action rather than the agent.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            book_dir.join("figures.json"),
+            r#"[{"figure_id":"p0001-f01","page":1,"path":"figures/p0001-f01.png","caption":"A diagram"}]"#,
+        )
+        .unwrap();
+        rescan(&vault, &store).unwrap();
+        assert_eq!(
+            store
+                .chunk_count(store.find_by_slug("demo").unwrap().unwrap().id)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            read_book_file(&book_dir).unwrap().unwrap().pipeline_version,
+            "1.2.3"
+        );
+
+        std::fs::write(book_dir.join("blocks.jsonl"), "").unwrap();
+        std::fs::write(book_dir.join("figures.json"), "[]").unwrap();
+        rescan(&vault, &store).unwrap();
+        let stored = store.find_by_slug("demo").unwrap().unwrap();
+        assert_eq!(stored.chunk_count, 0);
+        assert_eq!(stored.figure_count, 0);
+        assert_eq!(stored.status, BookStatus::Extracted);
+        assert_eq!(
+            std::fs::read_to_string(book_dir.join("chunks.jsonl")).unwrap(),
+            ""
+        );
+
+        let newer =
+            r#"{"schema_version":99,"slug":"demo","title":"Future","future_field":{"keep":"me"}}"#;
+        std::fs::write(book_dir.join("book.json"), newer).unwrap();
+        rescan(&vault, &store).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(book_dir.join("book.json")).unwrap(),
+            newer
+        );
+    }
+
+    #[test]
+    fn shared_chunk_loader_falls_back_to_bundle_chunks_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunk = crate::Chunk {
+            chunk_id: "demo-abc".into(),
+            chapter: None,
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 12,
+            text: "Passive voice example".into(),
+            text_hash: crate::content_hash("Passive voice example"),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "0.3.1".into(),
+            block_ids: Vec::new(),
+        };
+        crate::chunk::write_chunks(&dir.path().join("chunks.jsonl"), &[chunk]).unwrap();
+        let (chunks, _) = chunks_from_files(dir.path(), "demo").unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].chunk_id, "demo-abc");
     }
 }

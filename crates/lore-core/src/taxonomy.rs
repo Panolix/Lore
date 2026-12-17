@@ -30,10 +30,17 @@ pub fn load_taxonomies(vault: &Vault) -> Result<Vec<Curriculum>> {
 }
 
 pub fn validate(curriculum: &Curriculum) -> Result<()> {
+    let id = curriculum.id.trim();
     if curriculum.schema_version != crate::curriculum::CURRICULUM_SCHEMA_VERSION
-        || curriculum.id.trim().is_empty()
+        || id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', ':'])
+        || id.chars().any(char::is_control)
     {
-        return Err(CoreError::msg("Unsupported or unnamed curriculum"));
+        return Err(CoreError::msg(
+            "Unsupported, unnamed or unsafe curriculum ID",
+        ));
     }
     let mut ids = HashSet::new();
     for (_, node) in crate::flatten_curriculum(curriculum) {
@@ -285,5 +292,24 @@ mod tests {
         );
         assert!(!crate::curriculum::tags_path(&vault, "book").exists());
         assert!(!vault.root().join("catalog/catalog.json").exists());
+    }
+
+    #[test]
+    fn curriculum_ids_must_be_filename_safe() {
+        let (_dir, vault, _store, selection, _) = fixture();
+        // A valid fixture still loads.
+        assert!(topics_payload(&vault, &selection.curriculum_id, None).is_ok());
+        let mut bad = crate::Curriculum {
+            schema_version: 1,
+            id: "../escape".into(),
+            subject: "English".into(),
+            school_type: "school".into(),
+            grade: 9,
+            version: "2026".into(),
+            nodes: vec![],
+        };
+        assert!(validate(&bad).is_err());
+        bad.id = "safe-id".into();
+        assert!(validate(&bad).is_ok());
     }
 }

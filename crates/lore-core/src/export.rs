@@ -146,6 +146,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             let summaries: Vec<_> = summaries
                 .into_iter()
                 .filter(|summary| !summary.ai_generated)
+                .map(|mut summary| {
+                    summary.ai_draft = None;
+                    summary.revisions.retain(|revision| !revision.ai_generated);
+                    summary
+                })
                 .collect();
             if !summaries.is_empty() {
                 crate::write_summaries(&out_dir.join("summaries.json"), &summaries)?;
@@ -201,10 +206,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             for figure in &mut figures {
                 if figure.ai_generated {
                     figure.caption = None;
-                    figure.ai_draft = None;
                     figure.reviewed = false;
                     figure.ai_generated = false;
                 }
+                figure.ai_draft = None;
+                figure.revisions.retain(|revision| !revision.ai_generated);
             }
         }
         crate::fsutil::write_json_atomic(&out_dir.join("figures.json"), &figures)?;
@@ -819,6 +825,13 @@ pub fn scan_import_recovery(vault: &Vault) -> Result<Vec<ImportRecovery>> {
     Ok(found)
 }
 
+fn valid_journal_relative(value: &str) -> bool {
+    !value.is_empty()
+        && Path::new(value)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 /// Restore or keep an interrupted import. Restore puts the old master folders
 /// back; Keep adopts the imported folders. Both rebuild the cache afterwards.
 pub fn recover_import(
@@ -829,8 +842,13 @@ pub fn recover_import(
 ) -> Result<String> {
     let _lock = import_lock(vault)?;
     let cache = vault.cache_dir().join("import");
-    let staging = std::path::absolute(staging)?;
-    if !staging.starts_with(&cache)
+    let staging = std::fs::canonicalize(staging).map_err(|error| {
+        CoreError::msg(format!("import recovery folder is unavailable: {error}"))
+    })?;
+    let cache = std::fs::canonicalize(&cache).map_err(|error| {
+        CoreError::msg(format!("import recovery directory is unavailable: {error}"))
+    })?;
+    if staging.parent() != Some(cache.as_path())
         || !staging
             .file_name()
             .and_then(|name| name.to_str())
@@ -850,31 +868,101 @@ pub fn recover_import(
         let _ = std::fs::remove_dir_all(&staging);
         return Ok("import was already committed; recovery folder removed".into());
     }
-    if action == ImportRecoveryAction::Restore {
-        for entry in journal.entries.iter().rev() {
-            let destination = vault.root().join(&entry.destination);
-            if !destination.starts_with(vault.root()) {
-                return Err(CoreError::msg("import journal path escapes the vault"));
-            }
-            let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
-            if let Some(backup) = &backup {
-                if !backup.starts_with(&staging) || !backup.exists() {
-                    return Err(CoreError::msg(format!(
-                        "recovery backup is missing: {}",
-                        backup.display()
-                    )));
-                }
-                if destination.exists() {
+    for entry in &journal.entries {
+        if !valid_journal_relative(&entry.destination) || !valid_journal_relative(&entry.staged) {
+            return Err(CoreError::msg("import journal path escapes the vault"));
+        }
+        if entry
+            .backup
+            .as_deref()
+            .is_some_and(|backup| !valid_journal_relative(backup))
+        {
+            return Err(CoreError::msg("import journal backup path escapes staging"));
+        }
+    }
+    match action {
+        ImportRecoveryAction::Restore => {
+            for entry in journal.entries.iter().rev() {
+                let destination = vault.root().join(&entry.destination);
+                let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
+                if let Some(backup) = &backup {
+                    if backup.exists() {
+                        if destination.exists() {
+                            std::fs::remove_dir_all(&destination)?;
+                        }
+                        std::fs::rename(backup, &destination)?;
+                    } else if !destination.exists() {
+                        let staged = staging.join(&entry.staged);
+                        return Err(CoreError::msg(format!(
+                            "recovery backup is missing for {}; staged folder {} and backup are unavailable{}",
+                            destination.display(),
+                            staged.display(),
+                            if entry.installed {
+                                ""
+                            } else {
+                                " (the old folder may already be in place)"
+                            }
+                        )));
+                    }
+                    // Backup missing + destination present: this entry was
+                    // already restored (or the old folder never moved).
+                } else if destination.exists() {
+                    // The bundle introduced a new folder and did not replace anything.
                     std::fs::remove_dir_all(&destination)?;
                 }
-                std::fs::rename(backup, &destination)?;
-            } else if entry.installed && destination.exists() {
-                // The bundle introduced a new folder and did not replace anything.
-                std::fs::remove_dir_all(&destination)?;
+            }
+        }
+        ImportRecoveryAction::Keep => {
+            for entry in &journal.entries {
+                let destination = vault.root().join(&entry.destination);
+                let staged = staging.join(&entry.staged);
+                let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
+                if !destination.exists() {
+                    if staged.exists() {
+                        if let Some(backup) = &backup
+                            && backup.exists()
+                        {
+                            std::fs::remove_dir_all(backup)?;
+                        }
+                        std::fs::rename(&staged, &destination)?;
+                    } else if let Some(backup) = &backup
+                        && backup.exists()
+                    {
+                        // The new staged folder disappeared after the old one
+                        // was moved aside; keep the old copy instead of losing it.
+                        std::fs::rename(backup, &destination)?;
+                        return Err(CoreError::msg(format!(
+                            "imported folder for {} is missing; restored the previous folder instead",
+                            destination.display()
+                        )));
+                    } else {
+                        return Err(CoreError::msg(format!(
+                            "recovery staged folder is missing for {}",
+                            destination.display()
+                        )));
+                    }
+                } else if staged.exists() {
+                    // Crash before the old folder was moved aside: `destination`
+                    // is still the old copy and the staged folder is the import.
+                    if let Some(backup) = &backup {
+                        if backup.exists() {
+                            std::fs::remove_dir_all(backup)?;
+                        }
+                        std::fs::rename(&destination, backup)?;
+                        std::fs::rename(&staged, &destination)?;
+                    } else {
+                        std::fs::remove_dir_all(&destination)?;
+                        std::fs::rename(&staged, &destination)?;
+                    }
+                }
             }
         }
     }
-    crate::rescan::rescan(vault, store)?;
+    if let Err(error) = crate::rescan::rescan(vault, store) {
+        return Err(CoreError::msg(format!(
+            "master folders recovered, but rebuilding the cache failed: {error}. Run `lore rescan`."
+        )));
+    }
     let _ = std::fs::remove_dir_all(&staging);
     Ok(match action {
         ImportRecoveryAction::Restore => "restored the pre-import master folders".into(),
@@ -1060,9 +1148,9 @@ fn import_staged(
                 None
             };
             installed.push((destination.clone(), backup));
+            std::fs::rename(staged, destination)?;
             journal.entries[index].installed = true;
             write_journal(staging, &journal)?;
-            std::fs::rename(staged, destination)?;
         }
         crate::rescan::rescan(vault, store)?;
         for (slug, path) in embedding_files {
@@ -1088,9 +1176,11 @@ fn import_staged(
         }
         if !rollback_errors.is_empty() {
             let _ = std::fs::write(staging.join("rollback-failed"), rollback_errors.join("\n"));
+        } else {
+            // Rebuild the cache from the restored master files without
+            // rewriting a single byte of them.
+            let _ = crate::rescan::rescan_cache_only(vault, store);
         }
-        // Do not run a normal rescan here: it would rewrite the restored master
-        // bytes. Cache changes may need rebuilding after a post-swap failure.
         return Err(CoreError::msg(format!(
             "import failed; master folders rolled back: {error}; rollback errors: {rollback_errors:?}. Rebuild the derived cache with lore rescan if needed."
         )));
@@ -1286,6 +1376,11 @@ fn import_embeddings(store: &Store, path: &Path, slug: &str) -> Result<()> {
             chunk_id.to_string(),
             text_hash,
             vector,
+        ));
+    }
+    if by_model.len() > 1 {
+        return Err(CoreError::msg(
+            "bundle embeddings contain more than one model; Lore stores vectors for one embedding model per material",
         ));
     }
     for (model, vectors) in by_model {
@@ -1883,5 +1978,77 @@ mod tests {
         assert!(index.contains("math6"));
         assert!(index.contains("Fractions (p. 3)"));
         assert!(index.contains("1.2"));
+    }
+
+    #[test]
+    fn exclude_ai_strips_drafts_and_ai_revisions_from_human_edited_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = sample_book();
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        write_book_file(&book_dir, &store.get_book(id).unwrap().unwrap(), "test").unwrap();
+        crate::write_summaries(
+            &book_dir.join("summaries.json"),
+            &[crate::SummaryRow {
+                id: "chapter-1".into(),
+                level: "chapter".into(),
+                title: "Unit".into(),
+                pages: "1".into(),
+                text: "Human text".into(),
+                ai_draft: Some("AI draft secret".into()),
+                revisions: vec![
+                    crate::Revision {
+                        text: "AI old".into(),
+                        ai_generated: true,
+                        at: "then".into(),
+                    },
+                    crate::Revision {
+                        text: "Human old".into(),
+                        ai_generated: false,
+                        at: "then".into(),
+                    },
+                ],
+                ai_generated: false,
+                reviewed: true,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        crate::write_figures(
+            &book_dir.join("figures.json"),
+            &[FigureRow {
+                figure_id: "math6-p0001-f01".into(),
+                page: 1,
+                path: "figures/p0001-f01.png".into(),
+                caption: Some("Human caption".into()),
+                ai_draft: Some("AI caption draft".into()),
+                revisions: vec![crate::Revision {
+                    text: "AI caption revision".into(),
+                    ai_generated: true,
+                    at: "then".into(),
+                }],
+                reviewed: true,
+                ai_generated: false,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut options = ExportOptions::new(dir.path().join("bundle"));
+        options.exclude_ai = true;
+        export(&vault, &store, &options).unwrap();
+        let summaries =
+            std::fs::read_to_string(options.out.join("books/math6/summaries.json")).unwrap();
+        let figures =
+            std::fs::read_to_string(options.out.join("books/math6/figures.json")).unwrap();
+        for text in [&summaries, &figures] {
+            assert!(!text.contains("AI draft secret"));
+            assert!(!text.contains("AI caption draft"));
+            assert!(!text.contains("AI old"));
+            assert!(!text.contains("AI caption revision"));
+        }
+        assert!(summaries.contains("Human text"));
+        assert!(figures.contains("Human caption"));
     }
 }

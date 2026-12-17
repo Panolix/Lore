@@ -73,9 +73,11 @@ stdout is reserved for the protocol.
 | Tool | Purpose |
 |---|---|
 | `list_books` | Books with subject, grade, pages, counts, type and tags |
-| `list_materials` | Same, with subject/grade/type/language/tag filters |
+| `list_materials` | Same, with subject/grade/type/language/tag filters (includes `total`/`truncated`) |
+| `list_categories` | Subject/grade category buckets with book/chunk/figure counts and tags |
 | `search` | Ranked passages with book, section, pages, kind and `chunk_id` |
 | `get_unit` / `get_chunk` | Original passage of any kind, citation and media context |
+| `get_units` | Fetch up to 20 passages by chunk_id in one call |
 | `get_exercise` | An exercise by label (for example `5.4`), solution and each unit's media context |
 | `get_page` | Source-position text, typed citation and media IDs |
 | `get_outline` | PDF outline when present, otherwise chapters from the chunker |

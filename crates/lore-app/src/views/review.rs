@@ -1,8 +1,8 @@
 use egui::{RichText, ScrollArea};
 
 use crate::app::{
-    DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, Screen,
-    SuggestionItem, SuggestionKind,
+    DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, SuggestionItem,
+    SuggestionKind,
 };
 use crate::i18n::{self, t};
 use crate::review_writes;
@@ -506,21 +506,12 @@ impl LoreApp {
                 self.start_review_restore(item);
             }
             Action::Open(item) => {
-                self.screen = Screen::Library;
-                self.selected = Some(item.book_id);
-                self.select(item.book_id);
-                if let Some(detail) = &mut self.detail {
-                    match item.kind {
-                        ReviewKind::Figure => {
-                            detail.tab = DetailTab::Figures;
-                            detail.open_figure = Some(item.ref_id.clone());
-                        }
-                        ReviewKind::Summary => {
-                            detail.tab = DetailTab::Summaries;
-                        }
-                        ReviewKind::MediaDescription => {}
-                    }
-                }
+                let (tab, open_figure) = match item.kind {
+                    ReviewKind::Figure => (DetailTab::Figures, Some(item.ref_id.clone())),
+                    ReviewKind::Summary => (DetailTab::Summaries, None),
+                    ReviewKind::MediaDescription => (DetailTab::Text, None),
+                };
+                self.open_review_target(item.book_id, tab, open_figure);
             }
         }
     }

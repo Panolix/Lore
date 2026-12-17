@@ -107,18 +107,20 @@ impl VaultWorker {
         }
     }
 
-    pub fn submit(&mut self, vault: Vault, db: PathBuf, task: VaultTask) -> u64 {
+    pub fn submit(&mut self, vault: Vault, db: PathBuf, task: VaultTask) -> Result<u64, String> {
         let id = self.next_id;
         self.next_id += 1;
         let generation = self.generation.load(Ordering::Relaxed);
-        let _ = self.requests.send(VaultRequest {
-            id,
-            generation,
-            vault,
-            db,
-            task,
-        });
-        id
+        self.requests
+            .send(VaultRequest {
+                id,
+                generation,
+                vault,
+                db,
+                task,
+            })
+            .map_err(|_| "Vault worker stopped. Restart Lore.".to_string())?;
+        Ok(id)
     }
 
     pub fn poll(&self) -> Vec<VaultEvent> {
@@ -234,21 +236,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path().join("vault")).unwrap();
         let mut worker = VaultWorker::new(egui::Context::default());
-        let id = worker.submit(
-            vault.clone(),
-            vault.db_path().to_path_buf(),
-            Box::new(|_, _, _| {
-                Ok(VaultOutcome {
-                    changed: 1,
-                    failed: 0,
-                    message: "done".into(),
-                    reload: false,
-                    review_dirty: false,
-                    catalog_dirty: false,
-                    search_dirty: false,
-                })
-            }),
-        );
+        let id = worker
+            .submit(
+                vault.clone(),
+                vault.db_path().to_path_buf(),
+                Box::new(|_, _, _| {
+                    Ok(VaultOutcome {
+                        changed: 1,
+                        failed: 0,
+                        message: "done".into(),
+                        reload: false,
+                        review_dirty: false,
+                        catalog_dirty: false,
+                        search_dirty: false,
+                    })
+                }),
+            )
+            .unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {

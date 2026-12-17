@@ -1,9 +1,10 @@
 # Dependency and distribution audit
 
-Audited **10 November 2026**, refreshed **13 December 2026** after the
-`serde-saphyr` migration, against the RustSec advisory database. The locked
-workspace has **zero vulnerabilities** and six unmaintained-crate warnings, all
-transitive except the `chrono` metadata note below. CI's audit job runs the
+Audited **10 November 2026**, refreshed **17 December 2026** after a full
+compatible lockfile refresh and the `serde-saphyr` migration, against the RustSec
+advisory database. The locked workspace has **zero vulnerabilities** and six
+unmaintained-crate warnings, all transitive except the `chrono` metadata note
+below. CI's audit job runs the
 `cargo audit` CLI and blocks on vulnerabilities; unmaintained advisories are
 warnings.
 
@@ -12,7 +13,7 @@ warnings.
 | Crate | Advisory | Path | Reachability | Decision |
 |---|---|---|---|---|
 | `ttf-parser 0.25.1` | RUSTSEC-2026-0192 | `eframe → egui → epaint → ab_glyph`; Linux also via `winit → sctk-adwaita` | UI font parsing of bundled fonts, not document fonts | Track eframe 0.35; no runtime exploit path found |
-| `chrono 0.4.45` | RUSTSEC-2026-0543 | direct `lore-core` dependency; timestamps and local-time backup names | Formatting/parsing local timestamps, no untrusted arithmetic | Track `jiff`/std replacement; no vulnerability reported |
+| `chrono 0.4.46` | RUSTSEC-2026-0543 | direct `lore-core` dependency; timestamps and local-time backup names | Formatting/parsing local timestamps, no untrusted arithmetic | Track `jiff`/std replacement; no vulnerability reported |
 | `zbus_names 4.3.5` | RUSTSEC-2026-0371 | `accesskit_unix → atspi → zbus` | Linux/BSD accessibility only; absent from Windows binary | Accepted for the Windows build; revisit before Linux distribution |
 | `zvariant 5.15.1` | RUSTSEC-2026-0370 | same Linux accessibility path | Linux/BSD runtime only | Same as above |
 | `zvariant_derive 5.15.1` | RUSTSEC-2026-0372 | same Linux path | Build-time proc macro | Same as above |
@@ -20,10 +21,11 @@ warnings.
 
 No direct workspace dependency has an active vulnerability advisory. Curriculum
 YAML is parsed and written with `serde-saphyr` (safe Rust), which replaced
-`serde_yaml` and its `unsafe-libyaml` dependency. `cargo audit` also reports the
-currently pinned `serde 1.0.229` family and `owned_ttf_parser 0.25.1` as yanked;
-they are not vulnerabilities, but the next dependency refresh should move off
-those pins. The lockfile already has fixed versions of the recent `bytes`,
+`serde_yaml` and its `unsafe-libyaml` dependency. The 17 December compatible
+lockfile refresh moved `serde` 1.0.229 → 1.0.230, `owned_ttf_parser`
+0.25.1 → 0.25.3 (new `ab_glyph`), `chrono` 0.4.45 → 0.4.46, `rmcp` 3.9 → 3.16
+and other semver-compatible crates; the yanked pins are gone. The lockfile
+already has fixed versions of the recent `bytes`,
 `quick-xml`, `rmcp`, `rustls`, `tokio`, `libsqlite3-sys`, `memmap2`,
 `event-listener` and `webbrowser` advisories.
 

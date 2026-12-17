@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lore_core::chunk::{Chunk, ChunkOptions, chunk_book, read_blocks, write_chunks};
+use lore_core::chunk::{Chunk, write_chunks};
 use lore_core::{
     ApplyReport, Book, BookStatus, CoreError, Extractor, Result, Stage, StageStatus, Store, Vault,
-    VaultConfig, apply_corrections, load_corrections, read_book_file, read_figures, scope_figures,
-    sha256_file, write_book_file, write_figures, write_stage_manifest,
+    VaultConfig, read_book_file, read_figures, scope_figures, sha256_file, write_book_file,
+    write_book_file_preserving, write_figures, write_stage_manifest,
 };
 
 use crate::event::ExtractEvent;
@@ -216,11 +216,7 @@ pub fn ingest(
                 )?;
                 store.set_book_extractor(book.id, book_extractor)?;
                 if let Some(updated) = store.get_book(book.id)? {
-                    write_book_file(
-                        &vault.book_dir(&book.slug),
-                        &updated,
-                        env!("CARGO_PKG_VERSION"),
-                    )?;
+                    write_book_file_preserving(&vault.book_dir(&book.slug), &updated)?;
                 }
             }
             emit(PipelineEvent::AlreadyPresent {
@@ -337,7 +333,17 @@ pub fn ingest(
     let previous_figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
 
     // ------------------------------------------------------------- extract
-    store.begin_stage(book_id, Stage::Extract)?;
+    if let Err(error) = store.begin_stage(book_id, Stage::Extract) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            error.to_string(),
+        );
+    }
     emit(PipelineEvent::StageStarted {
         book_id,
         stage: Stage::Extract,
@@ -362,7 +368,45 @@ pub fn ingest(
             .unwrap_or_else(|| default_ocr_language(&language)),
     };
 
-    let mut process = match sidecar.spawn_extract(&source, &book_dir, &options) {
+    // Extraction writes into a private staging folder; the live book folder
+    // only changes after the sidecar reported completion. A failed, cancelled
+    // or interrupted re-extraction therefore keeps the previous generation.
+    let staging_parent = vault.cache_dir().join("extract-staging");
+    let staging_dir = staging_parent.join(format!("{slug}-{job_id}"));
+    let backup_dir = staging_parent.join(format!("{slug}-{job_id}.old"));
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    if let Err(error) = std::fs::create_dir_all(&staging_dir) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            format!("could not create extraction staging folder: {error}"),
+        );
+    }
+    struct StagingGuard {
+        path: PathBuf,
+        active: bool,
+    }
+    impl Drop for StagingGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = std::fs::remove_dir_all(&self.path);
+                if let Some(parent) = self.path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+    let mut staging_guard = StagingGuard {
+        path: staging_dir.clone(),
+        active: true,
+    };
+
+    let mut process = match sidecar.spawn_extract(&source, &staging_dir, &options) {
         Ok(process) => process,
         Err(error) => {
             return fail(
@@ -407,7 +451,17 @@ pub fn ingest(
             }
             ExtractEvent::Progress { page, total } if *page > 0 && *total > 0 => {
                 let progress = *page as f32 / *total as f32;
-                store.set_job_progress(job_id, progress * 0.78, None)?;
+                if let Err(error) = store.set_job_progress(job_id, progress * 0.78, None) {
+                    return fail(
+                        store,
+                        book_id,
+                        job_id,
+                        emit,
+                        Stage::Extract,
+                        &book_dir,
+                        error.to_string(),
+                    );
+                }
             }
             ExtractEvent::Progress { .. } | ExtractEvent::Heartbeat => {}
             ExtractEvent::Done {
@@ -421,18 +475,38 @@ pub fn ingest(
                 chars = *done_chars;
                 needs_ocr = *done_ocr;
                 tool = reported.clone().or(tool);
-                store.set_book_extracted(book_id, pages, chars)?;
+                if let Err(error) = store.set_book_extracted(book_id, pages, chars) {
+                    return fail(
+                        store,
+                        book_id,
+                        job_id,
+                        emit,
+                        Stage::Extract,
+                        &book_dir,
+                        error.to_string(),
+                    );
+                }
                 let message = format!(
                     "{pages} {} · {chars} chars · {needs_ocr} position(s) have little text",
                     format.position_plural()
                 );
-                store.finish_stage(
+                if let Err(error) = store.finish_stage(
                     book_id,
                     Stage::Extract,
                     StageStatus::Done,
                     Some(&message),
                     tool.as_deref(),
-                )?;
+                ) {
+                    return fail(
+                        store,
+                        book_id,
+                        job_id,
+                        emit,
+                        Stage::Extract,
+                        &book_dir,
+                        error.to_string(),
+                    );
+                }
                 emit(PipelineEvent::StageFinished {
                     book_id,
                     stage: Stage::Extract,
@@ -520,6 +594,22 @@ pub fn ingest(
             "Canceled by user".to_string(),
         );
     }
+    if let Err(error) = promote_extraction_outputs(&staging_dir, &book_dir, &backup_dir) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Extract,
+            &book_dir,
+            format!("could not move extraction output into the material folder: {error}"),
+        );
+    }
+    staging_guard.active = false;
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    if let Some(parent) = staging_dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
     let _ = store.set_job_progress(job_id, 0.82, Some("figures"));
 
     // Language is detected from the extracted text when the upload form left it
@@ -532,7 +622,17 @@ pub fn ingest(
     }
 
     // ------------------------------------------------------------- figures
-    store.begin_stage(book_id, Stage::Figures)?;
+    if let Err(error) = store.begin_stage(book_id, Stage::Figures) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            Stage::Figures,
+            &book_dir,
+            error.to_string(),
+        );
+    }
     emit(PipelineEvent::StageStarted {
         book_id,
         stage: Stage::Figures,
@@ -561,10 +661,15 @@ pub fn ingest(
         else {
             continue;
         };
-        if figure.caption.is_none() && previous.caption.is_some() {
+        let caption_matches = figure.caption.is_some() && figure.caption == previous.caption;
+        let keep_previous_caption = previous.caption.is_some()
+            && (figure.caption.is_none() || previous.reviewed || caption_matches);
+        if keep_previous_caption {
+            if !caption_matches {
+                restored += 1;
+            }
             figure.caption = previous.caption.clone();
             figure.ai_generated = previous.ai_generated;
-            restored += 1;
         }
         if figure.ai_draft.is_none() {
             figure.ai_draft = previous.ai_draft.clone();
@@ -572,7 +677,11 @@ pub fn ingest(
         if figure.revisions.is_empty() {
             figure.revisions = previous.revisions.clone();
         }
-        figure.reviewed |= previous.reviewed;
+        // Only transfer review state when the caption text stayed identical;
+        // a newly detected source caption must not inherit `reviewed`.
+        if figure.caption.is_some() && figure.caption == previous.caption {
+            figure.reviewed |= previous.reviewed;
+        }
     }
     if cancelled(&cancel) {
         return fail(
@@ -780,12 +889,30 @@ pub fn ingest(
         message: chunk_message,
     });
 
-    // Auto tags: the subject and grade are explicit, the rest comes from the
-    // chapter structure. They are stored as metadata for agents and filters.
+    // Auto tags: seed metadata tags only when the material has no tags yet.
+    // Re-extraction must preserve manual and curriculum-approved tags.
     if request.tags.is_empty() {
-        let tags = auto_tags(&subject, &grades, &material_type, &chunks);
-        if !tags.is_empty() {
-            let _ = store.set_book_tags(book_id, &tags);
+        let current_tags = store
+            .get_book(book_id)
+            .ok()
+            .flatten()
+            .map(|book| book.tags)
+            .unwrap_or_default();
+        if current_tags.is_empty() {
+            let tags = auto_tags(&subject, &grades, &material_type, &chunks);
+            if !tags.is_empty()
+                && let Err(error) = store.set_book_tags(book_id, &tags)
+            {
+                return fail(
+                    store,
+                    book_id,
+                    job_id,
+                    emit,
+                    Stage::Chunk,
+                    &book_dir,
+                    error.to_string(),
+                );
+            }
         }
     }
 
@@ -884,11 +1011,17 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
         return Err(CoreError::msg("book not found"));
     };
     let book_dir = vault.book_dir(&book.slug);
+    if !book_dir.join("blocks.jsonl").is_file() && !book_dir.join("chunks.jsonl").is_file() {
+        return Err(CoreError::msg(format!(
+            "no extraction output for {} (blocks.jsonl or chunks.jsonl is required)",
+            book.slug
+        )));
+    }
 
-    let mut figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    let mut figures = read_figures(&book_dir.join("figures.json"))?;
     scope_figures(&book.slug, &mut figures);
     store.replace_figures(book_id, &figures)?;
-    let _ = write_figures(&book_dir.join("figures.json"), &figures);
+    write_figures(&book_dir.join("figures.json"), &figures)?;
 
     let (chunks, _) = chunks_from_disk(&book_dir, &book.slug)?;
     write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
@@ -912,7 +1045,7 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
 
     write_stage_manifest(store, book_id, &book_dir);
     if let Some(book) = store.get_book(book_id)? {
-        write_book_file(&book_dir, &book, env!("CARGO_PKG_VERSION"))?;
+        write_book_file_preserving(&book_dir, &book)?;
     }
     if let Ok(health) = lore_core::check_book(vault, store, &book.slug) {
         let _ = lore_core::write_health(vault, &health);
@@ -921,41 +1054,10 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
     Ok(chunks.len())
 }
 
+/// Delegate to the shared loader so pipeline rechunking and `lore rescan`
+/// agree on `blocks.jsonl` vs bundle `chunks.jsonl` fallback.
 fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyReport)> {
-    let blocks_path = book_dir.join("blocks.jsonl");
-    if blocks_path.is_file() {
-        let mut blocks = read_blocks(&blocks_path)?;
-        let low_confidence =
-            lore_core::low_confidence_page_numbers(book_dir, 50.0).unwrap_or_default();
-        if !low_confidence.is_empty() {
-            for page in &mut blocks {
-                if low_confidence.contains(&page.page) {
-                    page.blocks.clear();
-                }
-            }
-        }
-        let had_rescue = lore_core::apply_rescued_pages(book_dir, &mut blocks);
-        let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
-        let report = apply_corrections(&mut blocks, &corrections);
-        let mut options = ChunkOptions::default();
-        if had_rescue {
-            // Chapter-opener rescues can be a single short title; keep it.
-            options.min_chars = 16;
-        }
-        let mut chunks = chunk_book(slug, &blocks, &options);
-        apply_structure_from_dir(book_dir, &mut chunks);
-        return Ok((chunks, report));
-    }
-
-    Ok((Vec::new(), ApplyReport::default()))
-}
-
-fn apply_structure_from_dir(book_dir: &Path, chunks: &mut [Chunk]) {
-    if let Ok(Some(structure)) =
-        lore_core::structure::read_structure(&lore_core::structure::structure_path(book_dir))
-    {
-        lore_core::structure::apply(&structure, chunks);
-    }
+    lore_core::rescan::chunks_from_files(book_dir, slug)
 }
 
 /// Verify the copy before replacing the original; interrupted copies have
@@ -1011,6 +1113,61 @@ fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
         .is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+fn remove_path(path: &Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Replace only the generated extraction outputs in `book_dir` from `staging`,
+/// keeping the previous generation as a rollback backup until every move
+/// succeeded. User-owned files (`book.json`, corrections, summaries, source)
+/// are never touched here.
+fn promote_extraction_outputs(staging: &Path, book_dir: &Path, backup: &Path) -> Result<()> {
+    const ITEMS: &[&str] = &[
+        "book.md",
+        "blocks.jsonl",
+        "meta.json",
+        "figures.json",
+        "docling.json",
+        "pages",
+        "figures",
+    ];
+    remove_path(backup);
+    std::fs::create_dir_all(backup)?;
+    let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let outcome = (|| -> Result<()> {
+        for item in ITEMS {
+            let target = book_dir.join(item);
+            let staged = staging.join(item);
+            let backup_item = backup.join(item);
+            if target.exists() {
+                std::fs::rename(&target, &backup_item)?;
+                moved.push((target.clone(), Some(backup_item)));
+            } else {
+                moved.push((target.clone(), None));
+            }
+            if staged.exists() {
+                std::fs::rename(&staged, &target)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        for (target, backup_item) in moved.into_iter().rev() {
+            remove_path(&target);
+            if let Some(backup_item) = backup_item {
+                let _ = std::fs::rename(&backup_item, &target);
+            }
+        }
+        return Err(error);
+    }
+    remove_path(backup);
+    Ok(())
+}
+
 fn fail(
     store: &Store,
     book_id: i64,
@@ -1031,7 +1188,7 @@ fn fail(
     let _ = store.finish_stage(book_id, stage, StageStatus::Failed, Some(&message), None);
     let _ = store.end_job(job_id, "failed", Some(&message));
     if let Ok(Some(book)) = store.get_book(book_id) {
-        let _ = write_book_file(book_dir, &book, env!("CARGO_PKG_VERSION"));
+        let _ = write_book_file_preserving(book_dir, &book);
     }
     write_stage_manifest(store, book_id, book_dir);
     emit(PipelineEvent::Failed {
@@ -1241,6 +1398,7 @@ mod tests {
                 ai_generated: true,
                 reviewed: false,
                 created_at: "test".into(),
+                page_signature: None,
             }],
         )
         .unwrap();

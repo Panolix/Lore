@@ -3,7 +3,7 @@
 #
 #   bash scripts/package-macos.sh
 #   bash scripts/package-macos.sh --skip-build
-#   bash scripts/package-macos.sh --version 1.9.1 --out-dir dist
+#   bash scripts/package-macos.sh --version 1.9.2 --out-dir dist
 #
 # The bundle contains the Rust desktop app and CLI, the sidecar source and
 # bundled assets, and the complete extraction/inference stack:
@@ -104,13 +104,14 @@ install -m 755 target/release/lore "$APP/Contents/MacOS/lore"
 if command -v rsync >/dev/null 2>&1; then
     rsync -a \
         --exclude '.venv' \
+        --exclude '.pytest_cache' \
         --exclude '__pycache__' \
         --exclude '*.pyc' \
         --exclude '.DS_Store' \
         "$ROOT/sidecar/" "$APP/Contents/sidecar/"
 else
     cp -R "$ROOT/sidecar/." "$APP/Contents/sidecar/"
-    find "$APP/Contents/sidecar" -name '__pycache__' -type d -prune -exec rm -rf {} +
+    find "$APP/Contents/sidecar" \( -name '__pycache__' -o -name '.venv' -o -name '.pytest_cache' \) -type d -prune -exec rm -rf {} +
     find "$APP/Contents/sidecar" -name '*.pyc' -delete
 fi
 

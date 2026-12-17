@@ -524,6 +524,7 @@ pub struct LoreApp {
     pub(crate) detail: Option<Detail>,
     pub(crate) detail_pending: Option<u64>,
     pub(crate) pending_detail_page: Option<(i64, u32)>,
+    pub(crate) pending_detail_target: Option<(i64, DetailTab, Option<String>)>,
     pub(crate) detail_error: Option<String>,
     inspection_worker: InspectionWorker,
     pub(crate) screen: Screen,
@@ -700,6 +701,7 @@ impl LoreApp {
             detail: None,
             detail_pending: None,
             pending_detail_page: None,
+            pending_detail_target: None,
             detail_error: None,
             inspection_worker: InspectionWorker::new(cc.egui_ctx.clone()),
             screen: Screen::Library,
@@ -929,18 +931,36 @@ impl LoreApp {
     }
 
     pub(crate) fn select(&mut self, id: i64) {
+        self.open_detail_target(id, DetailTab::Text, None, false);
+    }
+
+    pub(crate) fn open_detail_target(
+        &mut self,
+        id: i64,
+        tab: DetailTab,
+        open_figure: Option<String>,
+        keep_current_tab: bool,
+    ) {
         if !self.books.iter().any(|book| book.id == id) {
             return;
         }
-        let tab = self
-            .detail
-            .as_ref()
-            .filter(|detail| detail.book_id == id)
-            .map(|detail| detail.tab)
-            .unwrap_or(DetailTab::Text);
+        let tab = if keep_current_tab {
+            tab
+        } else if tab == DetailTab::Text {
+            self.detail
+                .as_ref()
+                .filter(|detail| detail.book_id == id)
+                .map(|detail| detail.tab)
+                .unwrap_or(DetailTab::Text)
+        } else {
+            tab
+        };
+        self.screen = Screen::Library;
         self.selected = Some(id);
         self.detail = None;
         self.detail_error = None;
+        self.pending_detail_page = None;
+        self.pending_detail_target = Some((id, tab, open_figure));
         match self
             .inspection_worker
             .submit(self.vault.clone(), InspectionTask::Detail(id, tab))
@@ -948,9 +968,23 @@ impl LoreApp {
             Ok(request) => self.detail_pending = Some(request),
             Err(error) => {
                 self.detail_pending = None;
+                self.pending_detail_target = None;
                 self.detail_error = Some(error);
             }
         }
+    }
+
+    pub(crate) fn open_review_target(
+        &mut self,
+        book_id: i64,
+        tab: DetailTab,
+        open_figure: Option<String>,
+    ) {
+        if !self.books.iter().any(|book| book.id == book_id) {
+            self.set_toast("Material no longer exists", true);
+            return;
+        }
+        self.open_detail_target(book_id, tab, open_figure, true);
     }
 
     pub(crate) fn open_book_at_page(&mut self, book_id: i64, page: Option<u32>) {
@@ -1033,6 +1067,12 @@ impl LoreApp {
                         if detail.pages.iter().any(|(position, _)| *position == page) {
                             detail.page = page;
                         }
+                    }
+                    if let Some((target_id, tab, open_figure)) = self.pending_detail_target.take()
+                        && target_id == detail.book_id
+                    {
+                        detail.tab = tab;
+                        detail.open_figure = open_figure;
                     }
                     self.detail = Some(*detail);
                     #[cfg(debug_assertions)]
@@ -1134,6 +1174,15 @@ impl LoreApp {
                     self.deleting_models.remove(&id);
                     if let Some(spec) = models::by_id(&id) {
                         self.finish_model_delete(spec, bytes, result);
+                    }
+                }
+                SearchEvent::RuntimeDeleted { id, result } => {
+                    self.reset_model_servers();
+                    match result {
+                        Ok(()) => self.set_toast(format!("{id} deleted"), false),
+                        Err(error) => {
+                            self.set_toast(format!("Could not delete {id}: {error}"), true)
+                        }
                     }
                 }
             }
@@ -1562,7 +1611,10 @@ impl LoreApp {
         pages: Option<(u32, u32)>,
         force: bool,
     ) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
+        if !self.deleting_models.is_empty()
+            || !self.semantic_tag_jobs.is_empty()
+            || self.model_job_running()
+        {
             self.set_toast("Wait for current model work to finish", true);
             return;
         }
@@ -2286,9 +2338,12 @@ impl LoreApp {
     }
 
     pub(crate) fn delete_book(&mut self, id: i64) {
-        if self.semantic_tag_jobs.values().any(|book| *book == id) {
+        if self.semantic_tag_jobs.values().any(|book| *book == id)
+            || self.vault_work.pending.is_some()
+            || self.jobs.iter().any(|job| job.state == JobState::Running)
+        {
             self.set_toast(
-                "Wait for semantic tag generation before deleting this material",
+                "Wait for running jobs or vault writes before deleting this material",
                 true,
             );
             return;
@@ -2296,15 +2351,25 @@ impl LoreApp {
         let Some(book) = self.books.iter().find(|book| book.id == id).cloned() else {
             return;
         };
-
+        let folder = self.vault.book_dir(&book.slug);
+        if folder.exists()
+            && let Err(error) = std::fs::remove_dir_all(&folder)
+        {
+            self.set_toast(
+                format!("Could not remove {}: {error}", folder.display()),
+                true,
+            );
+            return;
+        }
         if let Err(error) = self.store.delete_book(id) {
             self.set_toast(error.to_string(), true);
+            self.reload();
             return;
         }
 
-        let _ = std::fs::remove_dir_all(self.vault.book_dir(&book.slug));
         self.selected = None;
         self.detail = None;
+        self.pending_detail_target = None;
         self.images = ImageCache::default();
         self.reload();
         self.set_toast(format!("Removed “{}”", book.title), false);
@@ -2703,13 +2768,47 @@ impl LoreApp {
             self.set_toast("Wait for the current vault operation to finish", true);
             return None;
         }
-        let id = self.vault_worker.submit(
+        match self.vault_worker.submit(
             self.vault.clone(),
             self.vault.db_path().to_path_buf(),
             Box::new(task),
-        );
-        self.vault_work.begin(id, message);
-        Some(id)
+        ) {
+            Ok(id) => {
+                self.vault_work.begin(id, message);
+                Some(id)
+            }
+            Err(error) => {
+                self.set_toast(error, true);
+                None
+            }
+        }
+    }
+
+    fn model_job_running(&self) -> bool {
+        self.jobs.iter().any(|job| {
+            job.state == JobState::Running
+                && (job.title == "Search index"
+                    || job.title == "Catalog synthesis"
+                    || job.title.starts_with("Captioning ·")
+                    || job.title.starts_with("Metadata suggestion ·")
+                    || job.title.starts_with("Summaries ·")
+                    || job.title.starts_with("Repair page "))
+        })
+    }
+
+    /// True while any model/ingest/vault job is active. Model-backed starts use
+    /// one shared gate instead of only checking jobs with the same title.
+    fn model_job_busy(&mut self) -> bool {
+        if !self.deleting_models.is_empty()
+            || !self.semantic_tag_jobs.is_empty()
+            || self.vault_work.pending.is_some()
+            || self.jobs.iter().any(|job| job.state == JobState::Running)
+        {
+            self.set_toast("Wait for current model work to finish", true);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn vault_write_busy(&self) -> bool {
@@ -2743,6 +2842,9 @@ impl LoreApp {
                                 self.reload();
                             }
                             if outcome.review_dirty {
+                                // Invalidate any in-flight review read so an
+                                // older snapshot cannot repopulate the queue.
+                                self.review_pending = None;
                                 self.review_items = None;
                                 self.suggestion_items = None;
                                 self.request_review();
@@ -2759,7 +2861,11 @@ impl LoreApp {
                             self.set_toast(outcome.message, outcome.failed > 0);
                         }
                         Err(error) => {
+                            // A failed operation may still have changed files
+                            // or cache rows incrementally; refresh everything.
+                            self.reload();
                             self.set_toast(error, true);
+                            self.review_pending = None;
                             self.review_items = None;
                             self.suggestion_items = None;
                             self.request_review();
@@ -2825,8 +2931,7 @@ impl LoreApp {
 
     /// Run figure captioning for one book in the background.
     pub(crate) fn start_caption(&mut self, book: Book, force: bool) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+        if self.model_job_busy() {
             return;
         }
         let title = format!("Captioning · {}", book.title);
@@ -2965,8 +3070,20 @@ impl LoreApp {
             .books
             .iter()
             .filter(|book| {
-                book.chunk_count > 0
-                    && self.store.embedding_count(book.id).unwrap_or(0) < book.chunk_count
+                if book.chunk_count == 0 {
+                    return false;
+                }
+                let current = self
+                    .store
+                    .scoped_model_embedding_count(
+                        &self.vault_config.embedding_model,
+                        &lore_core::SearchFilters {
+                            book_id: Some(book.id),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or(0);
+                current < book.chunk_count
             })
             .cloned()
             .collect();
@@ -3043,8 +3160,7 @@ impl LoreApp {
 
     /// Write cross-book topic overviews for the existing catalog.
     pub(crate) fn start_catalog_synthesis(&mut self, force: bool) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+        if self.model_job_busy() {
             return;
         }
         if self.catalog_work.pending.is_some() {
@@ -3105,8 +3221,7 @@ impl LoreApp {
     /// Ask the local helper for metadata. The reply becomes a proposal; it is
     /// never applied to the book without approval.
     pub(crate) fn start_metadata_assist(&mut self, book: Book) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+        if self.model_job_busy() {
             return;
         }
         let title = format!("Metadata suggestion · {}", book.title);
@@ -3205,8 +3320,7 @@ impl LoreApp {
     }
 
     pub(crate) fn start_summaries(&mut self, book: Book, force: bool) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+        if self.model_job_busy() {
             return;
         }
         let title = format!("Summaries · {}", book.title);
@@ -3326,8 +3440,7 @@ impl LoreApp {
     /// the changed vectors. This is the safe alternative to re-extracting a
     /// single page, which would invalidate block-level corrections.
     pub(crate) fn start_page_rescue(&mut self, book: Book, page: u32) {
-        if !self.deleting_models.is_empty() || !self.semantic_tag_jobs.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+        if self.model_job_busy() {
             return;
         }
         let image = self
@@ -3662,14 +3775,23 @@ impl LoreApp {
             self.set_toast("Wait for running jobs before deleting a runtime", true);
             return;
         }
-        // The interactive router keeps the binary mapped; stop it first.
-        self.search_worker.reset();
-        match lore_core::runtime::remove(spec) {
-            Ok(()) => {
-                self.reset_model_servers();
-                self.set_toast(format!("{} deleted", spec.label), false);
-            }
-            Err(error) => self.set_toast(format!("Could not delete {}: {error}", spec.label), true),
+        if self.runtime_downloads.contains_key(&spec.id) {
+            self.set_toast("Wait for active runtime downloads before deleting", true);
+            return;
+        }
+        // Deletion runs on the search worker after the active router request
+        // has stopped, so Windows is not asked to remove a mapped binary.
+        self.search.clear_results();
+        if let Err(error) = self.search_worker.delete_runtime(spec.id.clone()) {
+            self.set_toast(error, true);
+        } else {
+            self.set_toast(
+                format!(
+                    "Deleting {} · waiting for any active search to finish",
+                    spec.label
+                ),
+                false,
+            );
         }
     }
 

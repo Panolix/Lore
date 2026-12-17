@@ -3,8 +3,7 @@
 
 use lore_core::{
     Book, Store, Vault, description_path, read_figures, read_media_descriptions, read_summaries,
-    set_media_reviewed, upsert_media_description, write_figures, write_media_descriptions,
-    write_summaries,
+    upsert_media_description, write_figures, write_media_descriptions, write_summaries,
 };
 
 use crate::app::{ReviewItem, ReviewKind};
@@ -15,10 +14,6 @@ pub(crate) fn approve_figure(
     book: &Book,
     figure_id: &str,
 ) -> Result<(), String> {
-    store
-        .set_figure_reviewed(figure_id, true)
-        .map_err(|error| error.to_string())?;
-
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
     let Some(figure) = figures
@@ -28,7 +23,13 @@ pub(crate) fn approve_figure(
         return Err("figure not found".to_string());
     };
     figure.reviewed = true;
-    write_figures(&path, &figures).map_err(|error| error.to_string())
+    // Master file first: if SQLite/FTS sync fails the rescan can repair it,
+    // while the reverse order would make an unapproved caption searchable.
+    write_figures(&path, &figures).map_err(|error| error.to_string())?;
+    store
+        .set_figure_reviewed(figure_id, true)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn save_figure_text(
@@ -57,15 +58,16 @@ pub(crate) fn save_figure_text(
             .revisions
             .push(lore_core::Revision::now(previous, figure.ai_generated));
     }
-    store
-        .set_figure_edit(figure_id, text, &draft)
-        .map_err(|error| error.to_string())?;
 
-    figure.ai_draft = Some(draft);
+    figure.ai_draft = Some(draft.clone());
     figure.caption = Some(text.to_string());
     figure.ai_generated = false;
     figure.reviewed = true;
-    write_figures(&path, &figures).map_err(|error| error.to_string())
+    write_figures(&path, &figures).map_err(|error| error.to_string())?;
+    store
+        .set_figure_edit(figure_id, text, &draft)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn restore_figure_draft(
@@ -90,14 +92,15 @@ pub(crate) fn restore_figure_draft(
             .revisions
             .push(lore_core::Revision::now(previous, figure.ai_generated));
     }
-    store
-        .restore_figure_draft(figure_id, &draft)
-        .map_err(|error| error.to_string())?;
-    figure.caption = Some(draft);
+    figure.caption = Some(draft.clone());
     figure.ai_draft = None;
     figure.ai_generated = true;
     figure.reviewed = false;
-    write_figures(&path, &figures).map_err(|error| error.to_string())
+    write_figures(&path, &figures).map_err(|error| error.to_string())?;
+    store
+        .restore_figure_draft(figure_id, &draft)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn restore_figure_revision(
@@ -123,13 +126,16 @@ pub(crate) fn restore_figure_revision(
             .revisions
             .push(lore_core::Revision::now(current, figure.ai_generated));
     }
-    store
-        .set_figure_caption(figure_id, &previous.text, previous.ai_generated)
-        .map_err(|error| error.to_string())?;
-    figure.caption = Some(previous.text);
+    figure.caption = Some(previous.text.clone());
     figure.ai_generated = previous.ai_generated;
     figure.reviewed = false;
-    write_figures(&path, &figures).map_err(|error| error.to_string())
+    // `set_figure_caption` clears ai_draft in SQLite; keep JSON identical.
+    figure.ai_draft = None;
+    write_figures(&path, &figures).map_err(|error| error.to_string())?;
+    store
+        .set_figure_caption(figure_id, &previous.text, previous.ai_generated)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// Approve a summary in the vault, or replace its text and approve it.
@@ -176,11 +182,32 @@ pub(crate) fn approve_media_description(
     book: &Book,
     media_id: &str,
 ) -> Result<(), String> {
+    set_media_description_reviewed(vault, store, book, media_id, true)
+}
+
+fn set_media_description_reviewed(
+    vault: &Vault,
+    store: &Store,
+    book: &Book,
+    media_id: &str,
+    reviewed: bool,
+) -> Result<(), String> {
     let path = description_path(&vault.book_dir(&book.slug));
-    if !set_media_reviewed(&path, media_id, true).map_err(|error| error.to_string())? {
-        return Err("media description not found".to_string());
+    let original = read_media_descriptions(&path).map_err(|error| error.to_string())?;
+    let mut rows = original.clone();
+    let index = rows
+        .iter()
+        .position(|row| row.media_id == media_id)
+        .ok_or_else(|| "media description not found".to_string())?;
+    let mut row = rows[index].clone();
+    row.reviewed = reviewed;
+    upsert_media_description(&mut rows, row).map_err(|error| error.to_string())?;
+    write_media_descriptions(&path, &rows).map_err(|error| error.to_string())?;
+    if let Err(error) = store.sync_media_fts(book.id, &rows) {
+        let _ = write_media_descriptions(&path, &original);
+        return Err(error.to_string());
     }
-    sync_media_descriptions(store, book, &path)
+    Ok(())
 }
 
 pub(crate) fn save_media_description(
@@ -191,7 +218,8 @@ pub(crate) fn save_media_description(
     text: &str,
 ) -> Result<(), String> {
     let path = description_path(&vault.book_dir(&book.slug));
-    let mut rows = read_media_descriptions(&path).map_err(|error| error.to_string())?;
+    let original = read_media_descriptions(&path).map_err(|error| error.to_string())?;
+    let mut rows = original.clone();
     let index = rows
         .iter()
         .position(|row| row.media_id == media_id)
@@ -202,9 +230,11 @@ pub(crate) fn save_media_description(
     row.reviewed = true;
     upsert_media_description(&mut rows, row).map_err(|error| error.to_string())?;
     write_media_descriptions(&path, &rows).map_err(|error| error.to_string())?;
-    store
-        .sync_media_fts(book.id, &rows)
-        .map_err(|error| error.to_string())
+    if let Err(error) = store.sync_media_fts(book.id, &rows) {
+        let _ = write_media_descriptions(&path, &original);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn restore_media_description(
@@ -213,22 +243,7 @@ pub(crate) fn restore_media_description(
     book: &Book,
     media_id: &str,
 ) -> Result<(), String> {
-    let path = description_path(&vault.book_dir(&book.slug));
-    if !set_media_reviewed(&path, media_id, false).map_err(|error| error.to_string())? {
-        return Err("media description not found".to_string());
-    }
-    sync_media_descriptions(store, book, &path)
-}
-
-fn sync_media_descriptions(
-    store: &Store,
-    book: &Book,
-    path: &std::path::Path,
-) -> Result<(), String> {
-    let rows = read_media_descriptions(path).map_err(|error| error.to_string())?;
-    store
-        .sync_media_fts(book.id, &rows)
-        .map_err(|error| error.to_string())
+    set_media_description_reviewed(vault, store, book, media_id, false)
 }
 
 /// Re-check that the queued review item still matches the file on disk.

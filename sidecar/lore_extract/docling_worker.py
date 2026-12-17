@@ -190,7 +190,7 @@ def ocr_runtime(args) -> str:
 
         has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
         return "onnxruntime-cuda" if device != "cpu" and has_cuda else "onnxruntime-cpu"
-    except Exception:  # noqa: BLE001 - metadata must not break extraction
+    except Exception:
         return engine
 
 
@@ -281,8 +281,8 @@ def build_converter(args):
     )
     from docling.document_converter import (
         DocumentConverter,
-        PdfFormatOption,
         ImageFormatOption,
+        PdfFormatOption,
     )
 
     pipeline = PdfPipelineOptions()
@@ -365,7 +365,7 @@ def normalize(document) -> list[dict]:
         try:
             top_left = bbox.to_top_left_origin(float(page["height"]))
             coords = [top_left.l, top_left.t, top_left.r, top_left.b]
-        except Exception:  # noqa: BLE001 - keep the page usable without geometry
+        except Exception:
             coords = [0.0, 0.0, 0.0, 0.0]
 
         heading = label in HEADING_LABELS
@@ -391,13 +391,17 @@ def normalize(document) -> list[dict]:
 
 def _shift_relative_pages(result, converted: list[dict], start: int) -> int:
     """Shift Docling 1-based batch page numbers back to source PDF page numbers."""
-    if not converted or start <= 1:
+    if start <= 1:
         return 0
     raw_pages = getattr(result.document, "pages", None)
     if raw_pages:
         min_raw_page = min(int(page) for page in raw_pages)
-    else:
+    elif converted:
         min_raw_page = min(page["page"] for page in converted)
+    else:
+        # A picture-only batch has no converted text pages, but its pictures
+        # still carry batch-relative page numbers and need the shift.
+        return start - 1
     if min_raw_page >= start:
         return 0
     delta = start - 1
@@ -434,7 +438,7 @@ def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
                 round(float(top_left.r), 1),
                 round(float(top_left.b), 1),
             ]
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         page_no = raw_page_no + delta
         caption = (
@@ -462,14 +466,16 @@ def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
 def convert(args) -> dict:
     if args.pdf.suffix.lower() != ".pdf":
         return convert_material(args)
-    converter = build_converter(args)
     pages: list[dict] = []
     pictures: list[dict] = []
     first = 1 if args.first_page is None else args.first_page
     last = args.last_page
     batch = max(1, args.batch_pages)
 
+    # Start the keep-alive before converter construction: a cold Docling/Torch
+    # load can also exceed the parent watchdog interval.
     with heartbeat():
+        converter = build_converter(args)
         if last is None:
             options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
             result = converter.convert(args.pdf, **options)
@@ -585,7 +591,7 @@ def normalize_material(document, source_format: str) -> list[dict]:
             try:
                 box = prov[0].bbox.to_top_left_origin(page["height"])
                 coords = [float(box.l), float(box.t), float(box.r), float(box.b)]
-            except Exception:  # noqa: BLE001 - keep the material usable without geometry
+            except Exception:
                 coords = [0.0, 0.0, 0.0, 0.0]
         page["blocks"].append(
             {
@@ -663,33 +669,67 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
         return 0
     with tempfile.TemporaryDirectory(prefix="lore-soffice-") as tmp:
         tmp_path = Path(tmp)
-        win_kwargs = (
-            {"creationflags": subprocess.CREATE_NO_WINDOW}
-            if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW")
-            else {}
-        )
-        proc = subprocess.run(
-            [
-                soffice,
-                "--headless",
-                "--norestore",
-                "--nolockcheck",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                str(tmp_path),
-                str(source),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-            **win_kwargs,
-        )
-        pdf_path = tmp_path / f"{source.stem}.pdf"
-        if proc.returncode != 0 or not pdf_path.is_file():
+        command = [
+            soffice,
+            "--headless",
+            "--norestore",
+            "--nolockcheck",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(tmp_path),
+            str(source),
+        ]
+        process = None
+        try:
+            if os.name == "nt":
+                creationflags = (
+                    subprocess.CREATE_NO_WINDOW
+                    if hasattr(subprocess, "CREATE_NO_WINDOW")
+                    else 0
+                )
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    creationflags=creationflags,
+                )
+            else:
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+            _, _stderr = process.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            if process is not None:
+                try:
+                    if os.name == "nt":
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, 9)
+                    process.communicate(timeout=5)
+                except Exception:
+                    pass
             print(
-                f"libreoffice slide render skipped (exit {proc.returncode})",
+                "libreoffice slide render timed out; continuing without slide previews",
+                file=sys.stderr,
+            )
+            return 0
+        except OSError as err:
+            print(
+                f"libreoffice slide render skipped: {err}",
+                file=sys.stderr,
+            )
+            return 0
+        pdf_path = tmp_path / f"{source.stem}.pdf"
+        returncode = process.returncode if process is not None else -1
+        if returncode != 0 or not pdf_path.is_file():
+            print(
+                f"libreoffice slide render skipped (exit {returncode})",
                 file=sys.stderr,
             )
             return 0
@@ -704,7 +744,7 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
                     pages_dir / f"page-{idx + 1:04d}.png", format="PNG"
                 )
             return count
-        except Exception:  # noqa: BLE001 - fall back to PyMuPDF if pypdfium2 unavailable
+        except Exception:
             try:
                 import fitz  # type: ignore[import-not-found]
 
@@ -714,7 +754,7 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
                         pix = doc[idx].get_pixmap(dpi=144)
                         pix.save(str(pages_dir / f"page-{idx + 1:04d}.png"))
                     return count
-            except Exception as err:  # noqa: BLE001 - optional preview pass
+            except Exception as err:
                 print(f"libreoffice PDF rasterize skipped: {err}", file=sys.stderr)
                 return 0
 
@@ -814,11 +854,12 @@ def convert_material(args) -> dict:
         raise ValueError(
             "Word has no stable physical pages; import the whole document and cite sections"
         )
-    converter = build_converter(args)
     options = {"max_num_pages": args.max_pages}
     if args.first_page is not None or args.last_page is not None:
         options["page_range"] = (args.first_page or 1, args.last_page or sys.maxsize)
+    # Cover converter/model initialization with the heartbeat as well.
     with heartbeat():
+        converter = build_converter(args)
         result = converter.convert(args.pdf, **options)
     if str(getattr(result.status, "value", result.status)) != "success":
         raise ValueError(

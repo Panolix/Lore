@@ -758,26 +758,44 @@ fn levenshtein(a: &str, b: &str) -> usize {
 /// Strip chapter numbering and skip non-topics.
 pub fn topic_name(title: &str) -> Option<String> {
     let lower = title.to_lowercase();
-    if [
-        "übung",
-        "lösung",
-        "loesung",
-        "exercise",
-        "solution",
-        "assessment",
-        "prüfung",
-        "test",
-        "inhaltsverzeichnis",
-        "contents",
-        "vorwort",
-        "preface",
-        "introduction",
-        "einleitung",
-        "overview",
-    ]
-    .iter()
-    .any(|word| lower.contains(word))
-    {
+    let tokens: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    // Whole tokens only: "Protestbewegungen" or "Resolution" are real topics,
+    // while "Übungen"/"Lösungen"/"Test" chapters are not.
+    if tokens.iter().any(|token| {
+        [
+            "übung",
+            "übungen",
+            "uebung",
+            "uebungen",
+            "lösung",
+            "lösungen",
+            "loesung",
+            "loesungen",
+            "exercise",
+            "exercises",
+            "solution",
+            "solutions",
+            "assessment",
+            "assessments",
+            "prüfung",
+            "prüfungen",
+            "pruefung",
+            "pruefungen",
+            "test",
+            "tests",
+            "inhaltsverzeichnis",
+            "contents",
+            "vorwort",
+            "preface",
+            "introduction",
+            "einleitung",
+            "overview",
+        ]
+        .contains(token)
+    }) {
         return None;
     }
 
@@ -851,7 +869,7 @@ pub fn read_catalog(path: &Path) -> Result<Option<Catalog>> {
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(Some(serde_json::from_str(&text)?))
+    Ok(Some(serde_json::from_str(crate::fsutil::strip_bom(&text))?))
 }
 
 /// Read hand-maintained topic overrides from `<dir>/overrides.json`.
@@ -861,7 +879,7 @@ pub fn read_overrides(dir: &Path) -> Result<CatalogOverrides> {
         return Ok(CatalogOverrides::default());
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str(crate::fsutil::strip_bom(&text))?)
 }
 
 /// Write `<dir>/overrides.json`.
@@ -1053,6 +1071,15 @@ mod tests {
             topic_name("Kapitel 2: Photosynthese").as_deref(),
             Some("Photosynthese")
         );
+        assert_eq!(
+            topic_name("Protestbewegungen im 19. Jahrhundert").as_deref(),
+            Some("Protestbewegungen im 19. Jahrhundert")
+        );
+        assert_eq!(
+            topic_name("Resolution und Unabhängigkeit").as_deref(),
+            Some("Resolution und Unabhängigkeit")
+        );
+        assert_eq!(topic_name("Tests und Prüfungen").as_deref(), None);
     }
 
     #[test]

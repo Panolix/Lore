@@ -40,16 +40,49 @@ impl VaultFile {
 /// it identifies the vault and records the schema version, not the books.
 pub fn ensure_vault_file(root: &Path, app_version: &str) -> Result<VaultFile> {
     let path = root.join("vault.json");
-    if path.is_file()
-        && let Ok(text) = std::fs::read_to_string(&path)
-        && let Ok(file) = serde_json::from_str::<VaultFile>(&text)
-    {
-        return Ok(file);
+    if path.is_file() {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<VaultFile>(crate::fsutil::strip_bom(&text)) {
+                Ok(file) => return Ok(file),
+                Err(error) => {
+                    eprintln!(
+                        "warning: {} is not a valid vault file ({error}); preserving it before creating a new one",
+                        path.display()
+                    );
+                    preserve_corrupt_file(&path);
+                }
+            },
+            Err(error) => {
+                eprintln!(
+                    "warning: cannot read {} ({error}); preserving it before creating a new one",
+                    path.display()
+                );
+                preserve_corrupt_file(&path);
+            }
+        }
     }
 
     let file = VaultFile::new(app_version);
     crate::fsutil::write_json_atomic(&path, &file)?;
     Ok(file)
+}
+
+/// Keep an unreadable master file as `.corrupt` (or `.corrupt.N`) instead of
+/// silently overwriting its old identity.
+fn preserve_corrupt_file(path: &Path) {
+    let base = path.with_extension("json.corrupt");
+    let mut target = base.clone();
+    let mut suffix = 2u32;
+    while target.exists() {
+        target = base.with_file_name(format!(
+            "{}.{suffix}",
+            base.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("vault.json.corrupt")
+        ));
+        suffix += 1;
+    }
+    let _ = std::fs::rename(path, target);
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -175,7 +208,7 @@ pub fn read_book_file(book_dir: &Path) -> Result<Option<BookFile>> {
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let file: BookFile = serde_json::from_str(&text)?;
+    let file: BookFile = serde_json::from_str(crate::fsutil::strip_bom(&text))?;
     crate::source_path(book_dir, &file.source_file)?;
     Ok(Some(file))
 }
@@ -183,6 +216,16 @@ pub fn read_book_file(book_dir: &Path) -> Result<Option<BookFile>> {
 pub fn write_book_file(book_dir: &Path, book: &Book, pipeline_version: &str) -> Result<()> {
     let file = BookFile::from_book(book, pipeline_version);
     crate::fsutil::write_json_atomic(&book_file_path(book_dir), &file)
+}
+
+/// Write `book.json` without pretending a metadata edit or cache rebuild was
+/// a new extraction. Preserves the existing pipeline version when present.
+pub fn write_book_file_preserving(book_dir: &Path, book: &Book) -> Result<()> {
+    let version = read_book_file(book_dir)?
+        .map(|file| file.pipeline_version)
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    write_book_file(book_dir, book, &version)
 }
 
 /// One-time upgrade of the on-disk master files after metadata migrations.
@@ -210,7 +253,7 @@ pub fn sync_book_files_once(vault: &Vault, store: &Store) -> Result<bool> {
 pub fn legacy_book_file(book_dir: &Path) -> Option<BookFile> {
     let meta_path = book_dir.join("meta.json");
     let text = std::fs::read_to_string(meta_path).ok()?;
-    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let meta: serde_json::Value = serde_json::from_str(crate::fsutil::strip_bom(&text)).ok()?;
     let slug = book_dir.file_name()?.to_str()?.to_string();
     let title = meta
         .get("title")

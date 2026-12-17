@@ -15,9 +15,9 @@ def main():
     if args.out.exists() and any(args.out.iterdir()):
         parser.error("sample output folder must be new or empty")
     args.out.mkdir(parents=True,exist_ok=True)
-    from PIL import Image, ImageDraw, ImageFont
     from docx import Document
     from docx.shared import Inches
+    from PIL import Image, ImageDraw, ImageFont
     from pptx import Presentation
     from pptx.util import Inches as SlideInches
 

@@ -26,19 +26,59 @@ pub fn backup_folder_name() -> String {
     )
 }
 
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolve `..` and existing symlinks so containment checks cannot be bypassed
+/// by an equivalent path spelling.
+fn resolve_for_compare(path: &Path) -> PathBuf {
+    let lexical =
+        normalize_lexically(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let mut existing = lexical.as_path();
+    let mut suffix: Vec<PathBuf> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(PathBuf::from(name));
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    resolved
+}
+
 /// Copy `vault` to `out`. `out` must not exist or must be an empty directory;
 /// it is never created inside `.lore/`. A backup destination inside the vault
 /// is skipped during the copy so the archive cannot include itself.
 pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
-    let root = vault.root();
-    let out = std::path::absolute(out).map_err(|error| CoreError::msg(error.to_string()))?;
+    let root = resolve_for_compare(vault.root());
+    let out = resolve_for_compare(out);
+    let cache = resolve_for_compare(&vault.cache_dir());
 
     if out == root {
         return Err(CoreError::msg(
             "backup folder cannot be the vault root itself",
         ));
     }
-    if out.starts_with(vault.cache_dir()) {
+    if out.starts_with(&cache) {
         return Err(CoreError::msg(
             "backup folder cannot live inside the disposable .lore cache",
         ));
@@ -57,7 +97,7 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
 
     let mut files = 0usize;
     let mut bytes = 0u64;
-    for entry in fs::read_dir(root).map_err(|error| CoreError::msg(error.to_string()))? {
+    for entry in fs::read_dir(&root).map_err(|error| CoreError::msg(error.to_string()))? {
         let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
         let name = entry.file_name();
         if name == ".lore" || name == "backups" {
@@ -84,7 +124,7 @@ fn copy_entry(
     files: &mut usize,
     bytes: &mut u64,
 ) -> Result<()> {
-    if source == exclude {
+    if resolve_for_compare(source) == exclude {
         return Ok(());
     }
     let metadata =

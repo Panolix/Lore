@@ -51,7 +51,7 @@ pub fn read_structure(path: &Path) -> Result<Option<StructureFile>> {
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let mut file: StructureFile = serde_json::from_str(&text)?;
+    let mut file: StructureFile = serde_json::from_str(crate::fsutil::strip_bom(&text))?;
     file.chapters = normalized_chapters(&file.chapters);
     Ok(Some(file))
 }

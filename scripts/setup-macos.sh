@@ -9,7 +9,8 @@
 #   bash scripts/setup-macos.sh --venv "$HOME/Library/Application Support/Lore/sidecar-venv"
 #   bash scripts/setup-macos.sh --no-tesseract
 #
-# Python, PyMuPDF and Tesseract are not bundled with Lore. See docs/LICENSING.md.
+# For source runs: the packaged Lore.app already bundles Python, PyMuPDF, Docling
+# and Tesseract. See docs/LICENSING.md.
 
 set -euo pipefail
 
@@ -96,7 +97,7 @@ fi
 
 echo
 echo "License note: PyMuPDF is licensed under AGPL-3.0 or a commercial license."
-echo "Lore does not bundle it; this script installs the pinned package from PyPI"
+echo "The self-contained packaged app bundles it; this script installs the pinned package from PyPI"
 echo "into the private environment above. See docs/LICENSING.md for details."
 echo
 echo "Installing sidecar requirements (PyMuPDF) ..."

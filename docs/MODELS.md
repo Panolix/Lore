@@ -84,7 +84,7 @@ that `llama-server --version` runs and, on macOS, reports the Metal device from
 
 ### Extraction runtime and OCR tuning
 
-The self-contained Windows and macOS installers include Docling **2.158.0**
+The self-contained Windows and Apple Silicon macOS installers include Docling **2.159.1**
 with its Python stack (onnxruntime, PyTorch and dependencies; macOS uses PyTorch
 **2.15.0**/PyMuPDF **2.2** in `Lore.app/Contents/Resources/python`, Windows uses
 the bundled `python\` folder) and Docling uses the platform accelerator it
@@ -203,13 +203,14 @@ verified model-specific projector before using a legacy vision installation.
 
 ## llama.cpp runtime
 
-The desktop app installs llama.cpp itself: **Models → llama.cpp runtime →
-Download**. `crates/lore-core/assets/runtimes.json` pins one tested release
-(tag, platform, asset names, SHA-256 per asset). Windows x64 offers CUDA 13,
-CUDA 12 and CPU zips; macOS arm64 and x64 offer Metal build tarballs. The
-Windows entry matching `machine.toml` (`llama_cpp_build`) is offered first; CPU
-remains a deliberate fallback. On macOS the Metal build uses GPU acceleration
-through Metal and Apple's Accelerate framework.
+The desktop app manages llama.cpp itself: **Models → llama.cpp runtime**. The
+Windows installer bundles the pinned CPU runtime under `tools\llama`; optional
+CUDA 13/CUDA 12 builds matching `machine.toml` (`llama_cpp_build`) can be
+downloaded in the app. The Apple Silicon (arm64) macOS bundle includes the
+Metal runtime; Intel Macs are no longer supported. `crates/lore-core/assets/runtimes.json`
+pins one tested release (tag, platform, asset names, SHA-256 per asset). On
+macOS the Metal build uses GPU acceleration through Metal and Apple's Accelerate
+framework.
 
 Downloads are resumable (`.part` files under the platform's
 `Lore/runtimes/llama/.cache` folder), verified against the catalog SHA-256 and

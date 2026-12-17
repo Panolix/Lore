@@ -20,6 +20,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,13 +32,57 @@ except ImportError:  # pragma: no cover - direct script execution
     import docling_backend  # type: ignore[no-redef]
 
 
+_EMIT_LOCK = threading.Lock()
+
+
 def emit(**payload) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    with _EMIT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
+
+
+def start_heartbeat(interval: float = 15.0):
+    """Emit keep-alive events while blocking OCR/Docling work runs."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(interval):
+            emit(event="heartbeat")
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    return stop, thread
+
+
+def stop_heartbeat(handle) -> None:
+    stop, thread = handle
+    stop.set()
+    thread.join(timeout=2.0)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write UTF-8 text via a sibling temp file so a crash never truncates it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
@@ -186,12 +231,19 @@ def tessdata_languages(tesseract: str, tessdata: Path | None) -> set[str]:
             check=False,
             **_no_window_kwargs(),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return set()
     if proc.returncode != 0:
         return set()
-    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    return {line for line in lines[1:] if re.fullmatch(r"[A-Za-z0-9_]+", line)}
+    # Different Tesseract builds put the "List of available languages"
+    # header on stdout or stderr; filter every line like the Rust parser
+    # instead of assuming stdout line 0 is a header.
+    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    return {
+        line.strip()
+        for line in output.splitlines()
+        if re.fullmatch(r"[A-Za-z0-9_]+", line.strip())
+    }
 
 
 def pick_tessdata(tesseract: str, language: str) -> tuple[Path | None, set[str]]:
@@ -241,7 +293,7 @@ def recommended_ocr_dpi(page, requested: int) -> int:
             for image in page.get_images(full=True)
             if int(image[2]) > 0 and int(image[3]) > 0
         ]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return requested
     if not images:
         return requested
@@ -817,7 +869,7 @@ def tesseract_ocr_blocks(
             return None, None
 
         return _ocr_blocks_from_rows(parse_tesseract_tsv(proc.stdout), dpi)
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         log(f"tesseract ocr failed: {error}")
         return None, None
     finally:
@@ -1041,19 +1093,27 @@ def cmd_extract(args: argparse.Namespace) -> int:
         )
         return 2
     if pdf.suffix.lower() != ".pdf":
-        if args.extractor == "pymupdf":
-            emit(
-                event="error",
-                message="Office and image imports require Docling, not the PDF-only PyMuPDF path",
-            )
-            return 3
-        if not docling_backend.available():
-            emit(
-                event="error",
-                message="Office/image imports require Docling. Run scripts/install-docling.ps1 on Windows or scripts/install-docling.sh on macOS/Linux, or set LORE_DOCLING_PYTHON to an installed environment.",
-            )
-            return 3
-        return _extract_material(args, pdf, out, time.perf_counter())
+        try:
+            if args.extractor == "pymupdf":
+                emit(
+                    event="error",
+                    message="Office and image imports require Docling, not the PDF-only PyMuPDF path",
+                )
+                return 3
+            if not docling_backend.available():
+                emit(
+                    event="error",
+                    message="Office/image imports require Docling. Run scripts/install-docling.ps1 on Windows or scripts/install-docling.sh on macOS/Linux, or set LORE_DOCLING_PYTHON to an installed environment.",
+                )
+                return 3
+            heartbeat = start_heartbeat()
+            try:
+                return _extract_material(args, pdf, out, time.perf_counter())
+            finally:
+                stop_heartbeat(heartbeat)
+        except Exception as exc:  # noqa: BLE001
+            emit(event="error", message=f"{type(exc).__name__}: {exc}")
+            return 5
 
     module = load_pymupdf()
     if module is None:
@@ -1094,6 +1154,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         doc.close()
         return 3
 
+    heartbeat = start_heartbeat()
     try:
         if extractor == "docling":
             return _extract_docling(args, pdf, out, doc, started)
@@ -1102,6 +1163,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         emit(event="error", message=f"{type(exc).__name__}: {exc}")
         return 5
     finally:
+        stop_heartbeat(heartbeat)
         doc.close()
 
 
@@ -1142,7 +1204,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             {"level": int(item[0]), "title": str(item[1]), "page": int(item[2])}
             for item in doc.get_toc(simple=True)
         ]
-    except Exception:  # noqa: BLE001
+    except Exception:
         outline = []
 
     pages: list[dict] = []
@@ -1222,7 +1284,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                         ocr_used = True
                         ocr_pages += 1
                         break
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         if language == ocr_language:
                             log(f"OCR ({language}) failed on page {index}: {exc}")
                         continue
@@ -1240,7 +1302,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             all_sizes.extend(sizes)
         try:
             printed_page = page.get_label()
-        except Exception:  # noqa: BLE001
+        except Exception:
             printed_page = None
         printed_from_pdf = bool(printed_page)
         if not printed_page:
@@ -1321,7 +1383,7 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
             for img in page.get_images(full=True):
                 try:
                     rects = page.get_image_rects(int(img[0]))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     continue
                 for item in rects:
                     rect = item[0] if isinstance(item, tuple) else item
@@ -1341,7 +1403,7 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
             has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
             if has_hidden_ocr or has_cjk or len(text.strip()) < 40:
                 noisy_or_hidden += 1
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     is_scanned = scanned > 0 and scanned >= (len(sample) + 1) // 2
     return is_scanned, noisy_or_hidden > 0
@@ -1399,7 +1461,7 @@ def _render_docling_pdf_pictures(
             if pixmap.width < 48 or pixmap.height < 48:
                 continue
             pixmap.save(out_path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log(f"docling figure {figure_id} failed: {exc}")
             continue
 
@@ -1514,10 +1576,28 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
     tesseract: str | None = find_tesseract()
     tessdata: Path | None = None
-    ocr_language = args.ocr_language
+    requested_ocr_language = args.ocr_language
+    ocr_language = requested_ocr_language
     if tesseract is not None:
-        tessdata, available = pick_tessdata(tesseract, args.ocr_language)
-        ocr_language = pick_ocr_language(args.ocr_language, available)
+        tessdata, available = pick_tessdata(tesseract, requested_ocr_language)
+        ocr_language = pick_ocr_language(requested_ocr_language, available)
+        if ocr_language != requested_ocr_language:
+            log(
+                f"OCR language '{requested_ocr_language}' is not installed "
+                f"(available: {', '.join(sorted(available)) or 'none'}); "
+                f"using '{ocr_language}'."
+            )
+            emit(
+                event="warn",
+                page=None,
+                code="ocr_language_missing",
+                message=(
+                    f"OCR language '{requested_ocr_language}' is not installed; "
+                    f"using '{ocr_language}'. German umlauts and ß will be unreliable."
+                ),
+            )
+        # Keep the worker in sync with the fallback that was actually picked.
+        args.ocr_language = ocr_language
     if args.ocr_engine == "tesseract":
         if tesseract is None:
             emit(
@@ -1716,7 +1796,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
 
         try:
             printed_page = page.get_label()
-        except Exception:  # noqa: BLE001
+        except Exception:
             printed_page = None
         printed_from_pdf = bool(printed_page)
         if not printed_page:
@@ -1802,7 +1882,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             ocr_device=payload.get("ocr_device", args.device),
             ocr_runtime=payload.get("ocr_runtime"),
             ocr_language=ocr_language,
-            ocr_language_available=ocr_language == args.ocr_language,
+            ocr_language_available=ocr_language == requested_ocr_language,
             ocr_tessdata=tessdata,
             figures_override=figures_override,
         )
@@ -1822,7 +1902,25 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
             )
             return 3
         args.tesseract = tesseract
-        tessdata, _available = pick_tessdata(tesseract, args.ocr_language)
+        requested_ocr_language = args.ocr_language
+        tessdata, available = pick_tessdata(tesseract, requested_ocr_language)
+        picked_language = pick_ocr_language(requested_ocr_language, available)
+        if picked_language != requested_ocr_language:
+            log(
+                f"OCR language '{requested_ocr_language}' is not installed "
+                f"(available: {', '.join(sorted(available)) or 'none'}); "
+                f"using '{picked_language}'."
+            )
+            emit(
+                event="warn",
+                page=None,
+                code="ocr_language_missing",
+                message=(
+                    f"OCR language '{requested_ocr_language}' is not installed; "
+                    f"using '{picked_language}'. German umlauts and ß will be unreliable."
+                ),
+            )
+        args.ocr_language = picked_language
         args.tessdata = str(tessdata) if tessdata else None
     emit(
         event="start",
@@ -2092,20 +2190,52 @@ def _finalize(run: ExtractRun) -> int:
             ),
         )
 
-    (out / "book.md").write_text("".join(parts), encoding="utf-8")
+    _write_text_atomic(out / "book.md", "".join(parts))
     # blocks.jsonl is the canonical layout record; page labels and per-page
     # stats live in meta.json so there is no second copy of the text.
-    (out / "blocks.jsonl").write_text("\n".join(block_rows) + "\n", encoding="utf-8")
+    _write_text_atomic(out / "blocks.jsonl", "\n".join(block_rows) + "\n")
 
-    figures = 0
+    figure_records: list[dict] = []
     if run.figures_override is not None:
-        (out / "figures.json").write_text(
-            json.dumps(run.figures_override, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+        figure_records = list(run.figures_override)
+        _write_text_atomic(
+            out / "figures.json",
+            json.dumps(figure_records, indent=2, ensure_ascii=False),
         )
-        figures = len(run.figures_override)
     elif args.figures:
-        figures = extract_figures(doc, figure_dir, out, args)
+        figure_records = extract_figures(
+            doc,
+            figure_dir,
+            out,
+            args,
+            first_page=run.first_page if run.source_format == "pdf" else 1,
+            last_page=run.last_page if run.source_format == "pdf" else None,
+        )
+    else:
+        # Always write the authoritative list; otherwise an older
+        # figures.json from a previous extraction would be re-indexed.
+        _write_text_atomic(out / "figures.json", "[]\n")
+    figures = len(figure_records)
+
+    # Remove generated artifacts from an earlier extraction that the current
+    # run no longer owns (page-range imports, disabled figures, extractor change).
+    kept_figures = {
+        Path(str(record.get("path", ""))).name
+        for record in figure_records
+        if isinstance(record, dict) and record.get("path")
+    }
+    _prune_pngs(figure_dir, kept_figures)
+    if args.page_images:
+        kept_pages = {f"page-{int(page['page']):04d}.png" for page in pages}
+        _prune_pngs(out / "pages", kept_pages)
+    else:
+        _prune_pngs(out / "pages", set())
+    if run.source_format == "pdf":
+        # docling.json belongs to native Office/image imports, not PDFs.
+        try:
+            (out / "docling.json").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     duration_ms = int((time.perf_counter() - run.started) * 1000)
     meta = {
@@ -2145,8 +2275,8 @@ def _finalize(run: ExtractRun) -> int:
         "duration_ms": duration_ms,
         "extracted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    (out / "meta.json").write_text(
-        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    _write_text_atomic(
+        out / "meta.json", json.dumps(meta, indent=2, ensure_ascii=False)
     )
 
     emit(
@@ -2165,7 +2295,30 @@ def _finalize(run: ExtractRun) -> int:
     return 0
 
 
-def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
+def _prune_pngs(directory: Path, keep: set[str]) -> None:
+    """Remove stale generated PNGs while leaving non-image files alone."""
+    if not directory.is_dir():
+        return
+    for entry in directory.iterdir():
+        if (
+            entry.is_file()
+            and entry.suffix.lower() == ".png"
+            and entry.name not in keep
+        ):
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+
+
+def extract_figures(
+    doc,
+    figure_dir: Path,
+    out: Path,
+    args,
+    first_page: int = 1,
+    last_page: int | None = None,
+) -> list[dict]:
     """Crop embedded raster images. Vector diagrams are not captured yet.
 
     Figure ids are page-local (`p0004-f01`) so a filter change on page 9 cannot
@@ -2175,8 +2328,16 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
     records: list[dict] = []
     seen: dict[tuple, int] = {}
     total = 0
+    last_page = doc.page_count if last_page is None else min(last_page, doc.page_count)
+    limit_reached = False
 
-    for page_number, page in enumerate(doc, start=1):
+    for page_number in range(max(1, first_page), last_page + 1):
+        if limit_reached:
+            break
+        try:
+            page = doc[page_number - 1]
+        except Exception:
+            continue
         used: set[tuple[int, int, int, int]] = set()
         candidates: list[tuple[object, int]] = []
 
@@ -2184,7 +2345,7 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
             xref = int(image[0])
             try:
                 rects = page.get_image_rects(xref)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
 
             for item in rects:
@@ -2226,6 +2387,7 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
                     code="figure_limit",
                     message=f"stopped after {args.max_figures} figures",
                 )
+                limit_reached = True
                 break
 
             local += 1
@@ -2235,7 +2397,7 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
             try:
                 pixmap = page.get_pixmap(clip=rect, dpi=args.figure_dpi, alpha=False)
                 pixmap.save(path)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 log(f"figure {name} failed: {exc}")
                 continue
 
@@ -2258,10 +2420,11 @@ def extract_figures(doc, figure_dir: Path, out: Path, args) -> int:
                 }
             )
 
-    (out / "figures.json").write_text(
-        json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8"
+    _write_text_atomic(
+        out / "figures.json",
+        json.dumps(records, indent=2, ensure_ascii=False),
     )
-    return len(records)
+    return records
 
 
 # ---------------------------------------------------------------------- main

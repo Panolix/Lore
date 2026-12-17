@@ -190,7 +190,7 @@ pub fn read_figures(path: &Path) -> Result<Vec<FigureRow>> {
         return Ok(Vec::new());
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str(crate::fsutil::strip_bom(&text))?)
 }
 
 /// Write `figures.json` atomically.
@@ -224,7 +224,7 @@ pub fn read_summaries(path: &Path) -> Result<Vec<crate::summaries::SummaryRow>> 
         return Ok(Vec::new());
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str(crate::fsutil::strip_bom(&text))?)
 }
 
 /// Write `summaries.json` atomically.

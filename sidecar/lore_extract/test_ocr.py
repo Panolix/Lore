@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lore_extract.main import (  # noqa: E402
+from lore_extract.main import (
     _ocr_blocks_from_rows,
     classify_ocr_blocks,
     find_tesseract,

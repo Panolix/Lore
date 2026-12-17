@@ -13,13 +13,14 @@ following for private/self-contained use: standalone Python 3.12.16
 (python-build-standalone, PSF License — `licenses/python-PSF-LICENSE.txt`),
 PyMuPDF 2.2 and its Python dependencies (including `pymupdf-layout`,
 `pymupdf4llm`, ONNX Runtime, NumPy and others; metadata/licenses remain in the
-bundled `site-packages/*.dist-info`), Docling 2.158.0 with PyTorch 2.15.0 and
+bundled `site-packages/*.dist-info`), Docling 2.159.1 with PyTorch 2.15.0 and
 its Python dependencies (licenses in `*.dist-info` inside the bundle),
 Tesseract 5 with its runtime libraries (5.5.5 Homebrew dylibs on macOS, 5.5.3
 Windows DLLs; Apache-2.0/BSD-style licenses), the Apache-2.0 `tessdata_fast`
-4.1.0 language data, and (macOS) the MIT llama.cpp Metal runtime. GGUF model
-weights are not bundled; the Windows installer downloads the llama.cpp runtime
-on demand.
+4.1.0 language data, and the MIT llama.cpp runtime (Windows x64 CPU build under
+`tools/llama`; Apple Silicon macOS Metal build under `Contents/MacOS/tools/llama`).
+GGUF model weights are not bundled; optional Windows CUDA 13/CUDA 12 runtimes
+are downloaded on demand from the Models screen.
 
 ## Tesseract language data
 
@@ -29,9 +30,10 @@ on demand.
   (<https://github.com/tesseract-ocr/tessdata_fast>)
 - **License:** Apache License 2.0 — `licenses/tessdata_fast-LICENSE.txt`
 - **Distribution:** bundled in the repository and copied into release packages
-  under `sidecar/tessdata/`. The Tesseract OCR binary itself is not bundled; it
-  is installed separately by the user (or with Homebrew from **Models → Local
-  tools…** on macOS) and is Apache-2.0 (Leptonica BSD-2-Clause).
+  under `sidecar/tessdata/`. The self-contained release installers also bundle
+  the Tesseract 5 binary and its runtime libraries (Apache-2.0; Leptonica
+  BSD-2-Clause). Source runs may install Tesseract separately (Homebrew on macOS
+  or the UB Mannheim installer on Windows).
 
 ## PyMuPDF / MuPDF
 
@@ -39,13 +41,13 @@ on demand.
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0) or Artifex
   commercial license
 - **Upstream:** <https://github.com/pymupdf/PyMuPDF>
-- **Distribution:** installed separately into the Python environment used by
-  the sidecar; not bundled as a Python wheel in the Lore repository.
+- **Distribution:** installed separately for source runs (`scripts/setup-macos.sh`
+  or pip) and bundled into the self-contained Windows and Apple Silicon macOS
+  installers for private/self-contained use.
 - **Notice:** AGPL/commercial terms apply to redistributed applications that
-  include PyMuPDF. Lore's release installers and macOS bundles do not bundle
-  Python or PyMuPDF/MuPDF; it is installed separately by the user (Settings →
-  System after a license notice, or `scripts/setup-macos.sh`). Before bundling
-  it in a future release, choose a compliant AGPL-3.0, Artifex commercial, or
+  include PyMuPDF. Before sharing either installer, choose a compliant
+  AGPL-3.0 distribution (complete corresponding source and notices, no extra
+  restrictions on the AGPL-covered work), an Artifex commercial license, or a
   permissive-replacement path. See `licenses/PyMuPDF-AGPL-NOTICE.txt` and
   `docs/LICENSING.md`.
 
@@ -98,8 +100,9 @@ license. See `docs/MODELS.md`.
 - Rust workspace dependency locks are recorded in `Cargo.lock`; the security
   and unmaintained-crate audit is documented in `docs/DEPENDENCIES.md`.
 - The Python sidecar has one pinned required dependency (`pymupdf==2.2` in
-  `sidecar/requirements.txt`); Docling and its model/runtime dependencies are
-  installed separately into an isolated environment and retain their own terms.
+  `sidecar/requirements.txt`); Docling 2.159.1 and its Python dependencies are
+  bundled into the self-contained installers and installed separately for source
+  runs; they retain their own terms.
 
 ## Publisher and source material
 

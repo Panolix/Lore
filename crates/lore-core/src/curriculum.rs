@@ -26,6 +26,20 @@ struct TagWriteGuard {
     _process: MutexGuard<'static, ()>,
 }
 
+/// Material slugs are single folder names directly under `<vault>/books`.
+/// Reject anything that could escape that folder before building a path.
+fn ensure_safe_slug(slug: &str) -> Result<()> {
+    if slug.is_empty()
+        || slug == "."
+        || slug == ".."
+        || slug.contains(['/', '\\', ':'])
+        || slug.chars().any(char::is_control)
+    {
+        return Err(crate::CoreError::msg("invalid material slug"));
+    }
+    Ok(())
+}
+
 fn tag_lock_path(vault: &Vault, slug: &str) -> PathBuf {
     vault
         .cache_dir()
@@ -511,6 +525,7 @@ pub fn tags_path(vault: &Vault, slug: &str) -> PathBuf {
 }
 
 pub fn read_tags(vault: &Vault, slug: &str) -> Result<TagFile> {
+    ensure_safe_slug(slug)?;
     let path = tags_path(vault, slug);
     if !path.is_file() {
         return Ok(TagFile {
@@ -521,10 +536,11 @@ pub fn read_tags(vault: &Vault, slug: &str) -> Result<TagFile> {
         });
     }
     let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str(crate::fsutil::strip_bom(&text))?)
 }
 
 pub fn save_tags(vault: &Vault, slug: &str, file: &TagFile) -> Result<()> {
+    ensure_safe_slug(slug)?;
     let _guard = tag_write_guard(vault, slug)?;
     write_tags(vault, slug, file)
 }
@@ -541,6 +557,7 @@ pub fn save_suggestions(
     curriculum_id: &str,
     mut suggestions: Vec<TagSuggestion>,
 ) -> Result<TagFile> {
+    ensure_safe_slug(slug)?;
     let _guard = tag_write_guard(vault, slug)?;
     let previous = read_tags(vault, slug)?;
     if previous.schema_version > CURRICULUM_SCHEMA_VERSION {
@@ -582,6 +599,7 @@ pub fn approve_tag(
     unit_id: &str,
     node_id: &str,
 ) -> Result<bool> {
+    ensure_safe_slug(slug)?;
     let _guard = tag_write_guard(vault, slug)?;
     let mut file = read_tags(vault, slug)?;
     let mut approved_label = None;
@@ -633,21 +651,18 @@ pub fn approve_tag(
         let mut tags = book.tags.clone();
         if !tags.iter().any(|tag| tag.eq_ignore_ascii_case(&label)) {
             tags.push(label);
-            store.update_book_meta(
+            store.update_book_meta_with_grades(
                 book.id,
                 &book.title,
                 &book.subject,
                 book.grade,
+                &book.effective_grades(),
                 &book.language,
                 &book.material_type,
                 &tags,
             )?;
             if let Some(updated) = store.get_book(book.id)? {
-                crate::bookfile::write_book_file(
-                    &vault.book_dir(slug),
-                    &updated,
-                    env!("CARGO_PKG_VERSION"),
-                )?;
+                crate::bookfile::write_book_file_preserving(&vault.book_dir(slug), &updated)?;
             }
         }
     }
@@ -661,6 +676,7 @@ pub fn decide(
     node_id: &str,
     status: &str,
 ) -> Result<bool> {
+    ensure_safe_slug(slug)?;
     let _guard = tag_write_guard(vault, slug)?;
     let mut file = read_tags(vault, slug)?;
     let section_key = file

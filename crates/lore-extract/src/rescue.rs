@@ -119,6 +119,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 ai_generated: true,
                 reviewed: false,
                 created_at: lore_core::model::now(),
+                page_signature: lore_core::rescue_page_signature(&dir, *page),
             },
         );
         write_rescues(&dir, &records)?;

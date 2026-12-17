@@ -61,7 +61,7 @@ fn platform_default() -> MachineProfile {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 fn platform_default() -> MachineProfile {
     MachineProfile {
         os: "windows".to_string(),
@@ -71,6 +71,23 @@ fn platform_default() -> MachineProfile {
         ram_mb: 32_768,
         cpu_threads: 16,
         llama_cpp_build: "CUDA 12".to_string(),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_default() -> MachineProfile {
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|value| value.get().min(u16::MAX as usize) as u16)
+        .filter(|threads| *threads > 0)
+        .unwrap_or(8);
+    MachineProfile {
+        os: "linux".to_string(),
+        gpu: "CPU".to_string(),
+        gpu_vram_mb: 0,
+        vram_budget_mb: 0,
+        ram_mb: 16_384,
+        cpu_threads,
+        llama_cpp_build: "CPU".to_string(),
     }
 }
 
@@ -103,11 +120,35 @@ fn sysctl_text(name: &str) -> Option<String> {
 }
 
 impl MachineProfile {
+    /// Read `machine.toml` without creating or rewriting anything. Used by
+    /// diagnostic/read-only commands such as `lore models list`.
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        match toml::from_str(crate::fsutil::strip_bom(&text)) {
+            Ok(profile) => {
+                #[cfg(target_os = "macos")]
+                if is_stale_windows_default(&profile) {
+                    return Self::default();
+                }
+                profile
+            }
+            Err(error) => {
+                eprintln!(
+                    "warning: {} is not valid TOML ({error}); using the built-in profile",
+                    path.display()
+                );
+                Self::default()
+            }
+        }
+    }
+
     /// Load `machine.toml`, writing the default profile on first use.
     pub fn load_or_create(path: &Path) -> Self {
         if path.is_file() {
             match std::fs::read_to_string(path) {
-                Ok(text) => match toml::from_str(&text) {
+                Ok(text) => match toml::from_str(crate::fsutil::strip_bom(&text)) {
                     Ok(profile) => {
                         // Older macOS builds wrote the Windows RTX/CUDA default
                         // on first use. Replace only that exact untouched
@@ -154,7 +195,10 @@ impl MachineProfile {
     }
 
     pub fn is_cuda13(&self) -> bool {
-        self.llama_cpp_build.to_ascii_lowercase().contains("13")
+        self.llama_cpp_build
+            .split(|ch: char| !ch.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            == Some("13")
     }
 
     /// The llama.cpp Windows asset for this profile, without the release tag.
@@ -207,12 +251,19 @@ mod tests {
             assert!(profile.vram_budget_mb < profile.ram_mb);
             assert!(profile.cpu_threads > 0);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         {
             assert_eq!(profile.os, "windows");
             assert_eq!(profile.gpu_vram_mb, 24_564);
             assert_eq!(profile.memory_mb(), 21_000);
             assert_eq!(profile.cpu_threads, 16);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert_eq!(profile.os, "linux");
+            assert_eq!(profile.gpu, "CPU");
+            assert_eq!(profile.gpu_vram_mb, 0);
+            assert!(profile.cpu_threads > 0);
         }
     }
 

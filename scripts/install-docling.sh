@@ -28,7 +28,7 @@ esac
 
 PYTHON_OVERRIDE="${PYTHON:-}"
 TARGET="$DEFAULT_TARGET"
-DOCLING_VERSION="2.158.0"
+DOCLING_VERSION="2.159.1"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
