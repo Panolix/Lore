@@ -321,13 +321,6 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
     mkdir -p "$DMG_STAGE"
     ditto "$APP" "$DMG_STAGE/Lore.app"
     ln -s /Applications "$DMG_STAGE/Applications"
-    if [ -f "$APP/Contents/Resources/lore.icns" ]; then
-        cp "$APP/Contents/Resources/lore.icns" "$DMG_STAGE/.VolumeIcon.icns"
-        if command -v SetFile >/dev/null 2>&1; then
-            SetFile -c icnC "$DMG_STAGE/.VolumeIcon.icns" || true
-            SetFile -a C "$DMG_STAGE" || true
-        fi
-    fi
     VOLNAME="Lore"
     APP_NAME="Lore.app"
     RW_DMG="$STAGE/.dmg-rw.dmg"
@@ -337,6 +330,13 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
     MOUNT_DIR="$MOUNT_ROOT/$VOLNAME"
     mkdir -p "$MOUNT_DIR"
     hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" >/dev/null
+    if [ -f "$APP/Contents/Resources/lore.icns" ]; then
+        cp "$APP/Contents/Resources/lore.icns" "$MOUNT_DIR/.VolumeIcon.icns"
+        if command -v SetFile >/dev/null 2>&1; then
+            SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" || true
+            SetFile -a C "$MOUNT_DIR" || true
+        fi
+    fi
     layout_ok=0
     for attempt in 1 2 3; do
         if osascript <<EOF
