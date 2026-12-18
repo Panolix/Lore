@@ -351,7 +351,6 @@ tell application "Finder"
     set arrangement of theViewOptions to not arranged
     set icon size of theViewOptions to 128
     set text size of theViewOptions to 16
-    set background color of theViewOptions to {65535, 65535, 65535}
     set label position of theViewOptions to bottom
     set position of item "$APP_NAME" of container window to {180, 170}
     set position of item "Applications" of container window to {480, 170}
