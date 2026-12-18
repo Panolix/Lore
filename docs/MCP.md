@@ -36,8 +36,8 @@ or use the absolute path in the client config.
 
 The desktop app has a **Settings → MCP** section with an
 **“MCP-Server für KI-Agenten aktivieren / Enable MCP server for AI agents”**
-toggle. It is stored in the vault's `lore.toml` as `mcp_enabled` (enabled by
-default so existing agent setups keep working).
+toggle. It is stored in the vault's `lore.toml` as `mcp_enabled` (**disabled by
+default** on Windows, macOS and Linux; enable it to opt this vault in).
 
 - When **disabled**, `lore serve` refuses new connections with a clear error
   (`MCP access is disabled for this vault…`). Already running agent sessions

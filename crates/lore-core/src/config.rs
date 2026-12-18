@@ -176,9 +176,9 @@ pub struct VaultConfig {
     #[serde(default)]
     pub assistant_enabled: bool,
     /// Expose the read-only MCP stdio server to AI agents via `lore serve`.
-    /// Enabled by default so existing agent configurations keep working;
-    /// disabling it in Settings → MCP makes `lore serve` refuse connections.
-    #[serde(default = "default_true")]
+    /// Disabled by default on every platform; enabling it in Settings → MCP
+    /// opts the vault in. While disabled, `lore serve` refuses connections.
+    #[serde(default)]
     pub mcp_enabled: bool,
 }
 
@@ -199,7 +199,7 @@ impl Default for VaultConfig {
             docling_device: default_docling_device(),
             docling_ocr: default_docling_ocr(),
             assistant_enabled: false,
-            mcp_enabled: true,
+            mcp_enabled: false,
         }
     }
 }
@@ -381,18 +381,18 @@ summarizer_model = "qwen3.5-9b-q4"
     }
 
     #[test]
-    fn mcp_access_defaults_to_enabled_for_legacy_configs_and_can_be_disabled() {
+    fn mcp_access_defaults_to_disabled_and_can_be_enabled() {
         let default = VaultConfig::default();
-        assert!(default.mcp_enabled);
+        assert!(!default.mcp_enabled);
 
-        // Existing vaults without the key keep the historical enabled behavior.
+        // Configs without the key default to disabled on every platform.
         let legacy: VaultConfig = toml::from_str("version = 2\nlanguage = \"de\"\n").unwrap();
-        assert!(legacy.mcp_enabled);
+        assert!(!legacy.mcp_enabled);
 
-        let disabled: VaultConfig = toml::from_str("version = 2\nmcp_enabled = false\n").unwrap();
-        assert!(!disabled.mcp_enabled);
+        let enabled: VaultConfig = toml::from_str("version = 2\nmcp_enabled = true\n").unwrap();
+        assert!(enabled.mcp_enabled);
         assert!(
-            !toml::from_str::<VaultConfig>(&toml::to_string(&disabled).unwrap())
+            toml::from_str::<VaultConfig>(&toml::to_string(&enabled).unwrap())
                 .unwrap()
                 .mcp_enabled
         );
