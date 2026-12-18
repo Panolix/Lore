@@ -250,11 +250,198 @@ pub fn chunks_from_files(
         Vec::new()
     };
 
+    // A PDF's embedded bookmark outline is far more reliable than layout-based
+    // heading guessing. Apply it before manual boundaries so explicit
+    // Structure-tab overrides still win.
+    if let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json"))
+        && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(outline) = meta.get("outline")
+        && let Ok(entries) = serde_json::from_value::<Vec<OutlineEntry>>(outline.clone())
+    {
+        apply_outline(&entries, &mut chunks);
+    }
+
     let structure_path = crate::structure::structure_path(book_dir);
     if let Some(structure) = crate::structure::read_structure(&structure_path)? {
         crate::structure::apply(&structure, &mut chunks);
     }
+    fill_missing_chapters_forward(&mut chunks);
     Ok((chunks, report))
+}
+
+/// Carry the last known chapter forward across passages that have no chapter
+/// heading of their own (common inside a unit whose subheadings were detected
+/// but whose chapter opener was missed or only partially bookmarked). Passages
+/// before the first known chapter stay `None`.
+fn fill_missing_chapters_forward(chunks: &mut [crate::chunk::Chunk]) {
+    let mut order: Vec<usize> = (0..chunks.len()).collect();
+    order.sort_by_key(|&index| {
+        chunks[index]
+            .pages
+            .split('-')
+            .next()
+            .and_then(|page| page.trim().parse::<u32>().ok())
+            .unwrap_or(u32::MAX)
+    });
+    let mut last: Option<String> = None;
+    for index in order {
+        match chunks[index]
+            .chapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|chapter| !chapter.is_empty())
+        {
+            Some(chapter) => last = Some(chapter.to_string()),
+            None => {
+                if let Some(chapter) = &last {
+                    chunks[index].chapter = Some(chapter.clone());
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct OutlineEntry {
+    level: u8,
+    #[serde(default)]
+    title: String,
+    /// Signed because some PDFs carry placeholder entries with page -1; a
+    /// single bad entry must not discard the whole bookmark outline.
+    #[serde(default)]
+    page: i64,
+}
+
+fn outline_page(entry: &OutlineEntry) -> Option<u32> {
+    (entry.page > 0)
+        .then(|| u32::try_from(entry.page).ok())
+        .flatten()
+}
+
+fn normalized_heading(text: &str) -> String {
+    text.replace('\u{ad}', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Rebuild chapter/section labels from PDF bookmarks.
+///
+/// Many books have one root title (the whole document) and start real chapters
+/// at the next level. Pick the shallowest level with at least two entries when
+/// the shallowest has only the document title; otherwise use the shallowest
+/// level. Chapter labels then follow bookmark page order, and subsection labels
+/// only come from bookmarks on or before the chunk's page (preferring one whose
+/// heading actually appears in the chunk). Layout-derived captions such as
+/// chart titles can therefore no longer hijack chapters.
+fn apply_outline(entries: &[OutlineEntry], chunks: &mut [crate::chunk::Chunk]) {
+    let Some(shallowest) = entries.iter().map(|entry| entry.level).min() else {
+        return;
+    };
+    let top_count = entries
+        .iter()
+        .filter(|entry| entry.level == shallowest)
+        .count();
+    let next_count = entries
+        .iter()
+        .filter(|entry| entry.level == shallowest + 1)
+        .count();
+    let chapter_level = if top_count >= 2 || next_count < 2 {
+        shallowest
+    } else {
+        shallowest + 1
+    };
+    let chapters: Vec<(&OutlineEntry, u32)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let page = outline_page(entry)?;
+            (entry.level == chapter_level && !entry.title.trim().is_empty())
+                .then_some((entry, page))
+        })
+        .collect();
+    if chapters.len() < 2 {
+        return;
+    }
+    // Bookmark outlines are often partial (some textbooks only bookmark the
+    // first unit). Never project the last bookmark chapter across pages the
+    // outline does not describe; beyond its last page the extractor/chunker
+    // headings stay authoritative.
+    let outline_max_page = entries.iter().filter_map(outline_page).max().unwrap_or(0);
+    let subsections: Vec<(&OutlineEntry, u32)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let page = outline_page(entry)?;
+            (entry.level > chapter_level && !entry.title.trim().is_empty()).then_some((entry, page))
+        })
+        .collect();
+
+    for chunk in chunks.iter_mut() {
+        let Some(page) = chunk
+            .pages
+            .split('-')
+            .next()
+            .and_then(|page| page.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if page > outline_max_page {
+            continue;
+        }
+        let text = normalized_heading(&chunk.text);
+        let same_page_chapters: Vec<(&OutlineEntry, u32)> = chapters
+            .iter()
+            .copied()
+            .filter(|(_, entry_page)| *entry_page == page)
+            .collect();
+        let matched_same_page = same_page_chapters
+            .iter()
+            .rev()
+            .find(|(entry, _)| text.contains(&normalized_heading(&entry.title)))
+            .copied();
+        // A page can contain several chapters (front matter, back matter).
+        // If the chunk carries one of their headings, prefer that exact
+        // chapter; otherwise it belongs to the most recent chapter that has
+        // started by this page.
+        let latest_started = chapters
+            .iter()
+            .copied()
+            .filter(|(_, entry_page)| *entry_page <= page)
+            .max_by_key(|(_, entry_page)| *entry_page);
+        let Some((chapter, chapter_page)) = matched_same_page.or(latest_started) else {
+            continue;
+        };
+        let chapter_title = chapter.title.trim().to_string();
+        let chapter_normalized = normalized_heading(&chapter_title);
+        chunk.chapter = Some(chapter_title);
+        let earlier_or_same: Vec<(&OutlineEntry, u32)> = subsections
+            .iter()
+            .copied()
+            .filter(|(_, entry_page)| *entry_page >= chapter_page && *entry_page <= page)
+            .collect();
+        let same_page = earlier_or_same.iter().rev().find(|(entry, entry_page)| {
+            *entry_page == page && text.contains(&normalized_heading(&entry.title))
+        });
+        let chosen = same_page.or_else(|| {
+            earlier_or_same
+                .iter()
+                .rev()
+                .find(|(_, entry_page)| *entry_page < page)
+        });
+        if let Some((subsection, _)) = chosen {
+            let title = subsection.title.trim();
+            chunk.section =
+                (normalized_heading(title) != chapter_normalized).then(|| title.to_string());
+        } else if chunk
+            .section
+            .as_deref()
+            .is_some_and(|section| normalized_heading(section) == chapter_normalized)
+        {
+            // A layout-guessed section that merely repeats the chapter title
+            // adds no navigation value.
+            chunk.section = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -276,6 +463,118 @@ mod tests {
             ai_generated: false,
             provenance: Default::default(),
         }
+    }
+
+    #[test]
+    fn pdf_outline_overrides_chart_titles_as_chapters_and_keeps_subsections() {
+        let outline = vec![
+            OutlineEntry {
+                level: 1,
+                title: "Whole book".into(),
+                page: 1,
+            },
+            OutlineEntry {
+                level: 2,
+                title: "Chapter 1: Trade".into(),
+                page: 4,
+            },
+            OutlineEntry {
+                level: 3,
+                title: "First subsection".into(),
+                page: 4,
+            },
+            OutlineEntry {
+                level: 2,
+                title: "Chapter 2: Finance".into(),
+                page: 10,
+            },
+            OutlineEntry {
+                level: 3,
+                title: "Lohnstückkosten (2010 = 100)".into(),
+                page: 11,
+            },
+            // Some publisher outlines contain placeholder entries with page -1;
+            // they must not discard the whole bookmark hierarchy.
+            OutlineEntry {
+                level: 3,
+                title: "Placeholder".into(),
+                page: -1,
+            },
+        ];
+        let chunk = |pages: &str, chapter: Option<&str>, section: Option<&str>, text: &str| {
+            crate::chunk::Chunk {
+                chunk_id: format!("{pages}-{text}"),
+                chapter: chapter.map(str::to_string),
+                section: section.map(str::to_string),
+                pages: pages.into(),
+                kind: "explanation".into(),
+                tokens: 10,
+                text: text.into(),
+                text_hash: String::new(),
+                printed_pages: None,
+                exercise_label: None,
+                solution_unit_id: None,
+                pipeline_version: String::new(),
+                block_ids: Vec::new(),
+            }
+        };
+        let mut chunks = vec![
+            chunk("5", Some("First subsection"), None, "Body text continues."),
+            chunk(
+                "11",
+                Some("Lohnstückkosten (2010 = 100)"),
+                None,
+                "Lohnstückkosten (2010 = 100)\n\n| Land | 1998 |",
+            ),
+            chunk("12", Some("Chapter 2: Finance"), None, "More finance text."),
+            chunk("1", Some("Cover"), None, "Cover text."),
+        ];
+        apply_outline(&outline, &mut chunks);
+        assert_eq!(chunks[0].chapter.as_deref(), Some("Chapter 1: Trade"));
+        assert_eq!(chunks[0].section.as_deref(), Some("First subsection"));
+        assert_eq!(chunks[1].chapter.as_deref(), Some("Chapter 2: Finance"));
+        assert_eq!(
+            chunks[1].section.as_deref(),
+            Some("Lohnstückkosten (2010 = 100)")
+        );
+        assert_eq!(chunks[2].chapter.as_deref(), Some("Chapter 2: Finance"));
+        assert_eq!(chunks[3].chapter.as_deref(), Some("Cover"));
+
+        // A layout guess that repeats the chapter title as section is cleared.
+        let mut repeated = vec![chunk(
+            "4",
+            Some("Chapter 1: Trade"),
+            Some("Chapter 1: Trade"),
+            "Opening text.",
+        )];
+        apply_outline(&outline, &mut repeated);
+        assert_eq!(repeated[0].chapter.as_deref(), Some("Chapter 1: Trade"));
+        assert_eq!(repeated[0].section, None);
+
+        // A partial outline (bookmarks only for Unit 1) must not project the
+        // last bookmark chapter onto later pages extracted with real headings.
+        let mut later = vec![chunk(
+            "20",
+            Some("Unit 2: Stories"),
+            Some("Part B"),
+            "Later unit text.",
+        )];
+        apply_outline(&outline, &mut later);
+        assert_eq!(later[0].chapter.as_deref(), Some("Unit 2: Stories"));
+        assert_eq!(later[0].section.as_deref(), Some("Part B"));
+
+        let mut mixed = vec![
+            chunk("13", Some("Unit 1: Who are you?"), None, "Unit opener"),
+            chunk("20", None, Some("Part A"), "Continuation without heading"),
+            chunk("34", Some("Unit 2: Stories"), None, "Next unit opener"),
+            chunk("40", None, Some("Part B"), "Continuation of unit 2"),
+        ];
+        apply_outline(&outline, &mut mixed);
+        fill_missing_chapters_forward(&mut mixed);
+        assert_eq!(mixed[0].chapter.as_deref(), Some("Unit 1: Who are you?"));
+        assert_eq!(mixed[1].chapter.as_deref(), Some("Unit 1: Who are you?"));
+        assert_eq!(mixed[2].chapter.as_deref(), Some("Unit 2: Stories"));
+        assert_eq!(mixed[3].chapter.as_deref(), Some("Unit 2: Stories"));
     }
 
     #[test]

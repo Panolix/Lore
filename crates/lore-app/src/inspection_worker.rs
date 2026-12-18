@@ -147,6 +147,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
         ));
     }
     let chunks = store.chunks(id).map_err(|error| error.to_string())?;
+    let detected_chapters = detected_chapters(&chunks);
     let path = vault.book_markdown(&book.slug);
     let pages = if path.is_file() {
         let text = std::fs::read_to_string(&path)
@@ -200,6 +201,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
         page,
         printed_pages,
         structure,
+        detected_chapters,
         structure_save: false,
         stages: store.stages(id).map_err(|error| error.to_string())?,
         figures,
@@ -226,6 +228,55 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
         open_figure: None,
         editing: false,
     })
+}
+
+/// Summarise the chapters currently assigned to chunks, in page order.
+pub(crate) fn detected_chapters(chunks: &[lore_core::Chunk]) -> Vec<crate::app::DetectedChapter> {
+    let mut chapters: Vec<crate::app::DetectedChapter> = Vec::new();
+    for chunk in chunks {
+        let Some(title) = chunk
+            .chapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        else {
+            continue;
+        };
+        let page = chunk
+            .pages
+            .split('-')
+            .next()
+            .and_then(|page| page.parse::<u32>().ok())
+            .unwrap_or(0);
+        let index = match chapters.iter().position(|entry| entry.title == title) {
+            Some(index) => index,
+            None => {
+                chapters.push(crate::app::DetectedChapter {
+                    title: title.to_string(),
+                    start_page: page,
+                    units: 0,
+                    sections: Vec::new(),
+                });
+                chapters.len() - 1
+            }
+        };
+        let entry = &mut chapters[index];
+        if page > 0 && (entry.start_page == 0 || page < entry.start_page) {
+            entry.start_page = page;
+        }
+        entry.units += 1;
+        if let Some(section) = chunk
+            .section
+            .as_deref()
+            .map(str::trim)
+            .filter(|section| !section.is_empty())
+            && !entry.sections.iter().any(|existing| existing == section)
+        {
+            entry.sections.push(section.to_string());
+        }
+    }
+    chapters.sort_by_key(|entry| (entry.start_page, entry.title.to_lowercase()));
+    chapters
 }
 
 fn first_content_page(
@@ -495,6 +546,39 @@ mod tests {
         std::fs::write(vault.book_dir("buch").join("summaries.json"), b"broken").unwrap();
         assert!(load_detail(&vault, &store, id, DetailTab::Text).is_err());
     }
+    #[test]
+    fn detected_chapters_summarise_chunks_for_the_structure_tab() {
+        let chunk = |chapter: Option<&str>, section: Option<&str>, pages: &str| lore_core::Chunk {
+            chunk_id: format!("{chapter:?}-{section:?}-{pages}"),
+            chapter: chapter.map(str::to_string),
+            section: section.map(str::to_string),
+            pages: pages.into(),
+            kind: "explanation".into(),
+            tokens: 10,
+            text: "text".into(),
+            text_hash: String::new(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: String::new(),
+            block_ids: Vec::new(),
+        };
+        let chapters = detected_chapters(&[
+            chunk(Some("Kapitel 2"), Some("Abschnitt B"), "9"),
+            chunk(Some("Kapitel 1"), Some("Abschnitt A"), "3-4"),
+            chunk(Some("Kapitel 2"), Some("Abschnitt B"), "10"),
+            chunk(Some("Kapitel 2"), Some("Abschnitt C"), "11"),
+            chunk(None, None, "1"),
+        ]);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title, "Kapitel 1");
+        assert_eq!(chapters[0].start_page, 3);
+        assert_eq!(chapters[1].title, "Kapitel 2");
+        assert_eq!(chapters[1].start_page, 9);
+        assert_eq!(chapters[1].units, 3);
+        assert_eq!(chapters[1].sections, ["Abschnitt B", "Abschnitt C"]);
+    }
+
     #[test]
     fn health_inspection_does_not_write_reports() {
         let (_dir, vault, store, _) = fixture();

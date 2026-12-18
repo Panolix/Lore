@@ -1822,6 +1822,13 @@ async fn real_main() -> CliResult {
 
         Command::Serve => {
             let vault = read_vault(&cli.vault);
+            let config = VaultConfig::load(&vault.config_path());
+            if !config.mcp_enabled {
+                return Err(
+                    "MCP access is disabled for this vault. Enable it in Lore under Settings → MCP (lore.toml: mcp_enabled = true)."
+                        .into(),
+                );
+            }
             let store = Store::open_read_only(vault.db_path()).map_err(|error| {
                 format!(
                     "cannot open {} read-only: {error}. Run `lore rescan` first.",

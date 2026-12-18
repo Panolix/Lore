@@ -63,13 +63,13 @@ records the build version and points to the licensing documentation.
 
 `scripts\package-windows.ps1` can still build the staged portable folder plus
 an optional local portable zip; **portable zips are not published as release
-assets**. The canonical release assets are:
+assets**. The canonical published release installers are:
 
 - `Lore-<version>-windows-x64-setup.exe`
-- `SHA256SUMS.txt`
 - `Lore-<version>-macos-arm64.dmg`
-- `Lore-<version>-macos-arm64.zip`
-- `SHA256SUMS-macos-arm64.txt`
+
+The local packaging scripts still create checksum files and a macOS zip in
+`dist/` for verification, but those files are not attached to GitHub releases.
 
 The staged app contains the two binaries, bundled Python/PyMuPDF/Docling,
 bundled Tesseract with DLLs, the bundled llama.cpp CPU runtime, sidecar source
@@ -97,19 +97,19 @@ material; CUDA 13/CUDA 12 runtimes are installed on demand for NVIDIA GPUs.
    folder for private/model content, and confirm `lore.exe --version` and the
    installer metadata match the release version.
 5. Commit the release changes and create/push the matching tag, then publish the
-   GitHub release with only the setup executable and `SHA256SUMS.txt`:
+   GitHub release with only the Windows setup executable and macOS DMG:
    ```powershell
    git tag -a v<version> -m "Lore <version>"
    git push origin main v<version>
    gh release create v<version> --title "Lore v<version>" `
      --notes-file docs/releases/v<version>.md `
-     "dist/Lore-<version>-windows-x64-setup.exe" "dist/SHA256SUMS.txt"
+     "dist/Lore-<version>-windows-x64-setup.exe" "dist/Lore-<version>-macos-arm64.dmg"
    ```
    The tag workflow in `.github/workflows/ci.yml` also builds the Windows
-   installer and macOS package and attaches them plus both checksum files to the
-   release if Actions runners are available; the local builds above are the
-   fallback when they are not.
-6. Verify the uploaded SHA-256 values against `dist\SHA256SUMS.txt` and
+   installer and macOS DMG and attaches those two installers to the release if
+   Actions runners are available; the local builds above are the fallback when
+   they are not.
+6. Verify the locally generated SHA-256 values in `dist\SHA256SUMS.txt` and
    `dist/SHA256SUMS-macos-<arch>.txt`, and smoke-launch `Lore.app` on macOS.
 
 ## Bundled dependency policy

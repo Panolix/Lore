@@ -32,6 +32,21 @@ cargo build --release -p lore-cli
 The binary is `target/release/lore` (`lore.exe` on Windows). Put it on `PATH`
 or use the absolute path in the client config.
 
+## Enable or disable access
+
+The desktop app has a **Settings → MCP** section with an
+**“MCP-Server für KI-Agenten aktivieren / Enable MCP server for AI agents”**
+toggle. It is stored in the vault's `lore.toml` as `mcp_enabled` (enabled by
+default so existing agent setups keep working).
+
+- When **disabled**, `lore serve` refuses new connections with a clear error
+  (`MCP access is disabled for this vault…`). Already running agent sessions
+  keep their connection until they are restarted.
+- The same settings card shows the exact local `lore --vault <vault> serve`
+  command and copyable `opencode` / Claude Desktop JSON snippets.
+- No network port is opened: MCP is a local stdio server launched by the agent
+  process. Toggling it off is an access lock, not a firewall.
+
 ## Client configuration
 
 An opencode config (top-level `mcp` key):

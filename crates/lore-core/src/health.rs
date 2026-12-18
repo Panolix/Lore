@@ -188,7 +188,11 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .iter()
         .filter(|label| label.height > 0.0 && label.width > label.height * 1.25)
         .collect();
-    if format == crate::SourceFormat::Pdf && !landscape.is_empty() {
+    // A landscape-format book (all or most pages wide) is intentional, not a
+    // pair of two-page spreads. This also covers a one-page landscape range
+    // extracted from a landscape source. Only mixed portrait books flag it.
+    let landscape_is_format = landscape.len() * 2 >= labels.len();
+    if format == crate::SourceFormat::Pdf && !landscape.is_empty() && !landscape_is_format {
         issues.push(HealthIssue {
             code: "possible_spreads".to_string(),
             severity: "low".to_string(),
@@ -269,7 +273,12 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
     } else {
         printed_numbers.len() as f32 / labels.len() as f32
     };
-    let printed_gaps = numeric_gaps(printed_numbers.iter().map(|(_, number)| *number).collect());
+    // A landscape spread carries two printed pages, so consecutive scan pages
+    // legitimately advance by two page numbers.
+    let printed_gaps = numeric_gaps_with_step(
+        printed_numbers.iter().map(|(_, number)| *number).collect(),
+        if landscape_is_format { 2 } else { 1 },
+    );
     if format == crate::SourceFormat::Pdf && !labels.is_empty() && printed_coverage < 0.8 {
         issues.push(HealthIssue {
             code: "printed_pages_incomplete".to_string(),
@@ -599,14 +608,14 @@ fn chunk_overlaps_ocr(chunk: &crate::chunk::Chunk, ocr_pages: &HashSet<u32>) -> 
     }
 }
 
-fn numeric_gaps(numbers: Vec<u32>) -> Vec<(u32, u32)> {
+fn numeric_gaps_with_step(numbers: Vec<u32>, expected_step: u32) -> Vec<(u32, u32)> {
     let mut sorted = numbers;
     sorted.sort_unstable();
     sorted.dedup();
     let mut gaps = Vec::new();
     for pair in sorted.windows(2) {
         let (first, second) = (pair[0], pair[1]);
-        if second > first + 1 && second - first <= 20 {
+        if second > first + expected_step && second - first <= 20 {
             gaps.push((first, second));
         }
     }
@@ -709,6 +718,61 @@ mod tests {
     }
 
     #[test]
+    fn landscape_format_books_are_not_flagged_as_spreads_but_odd_pages_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = crate::Book::new("wide", "Wide", None, "English", Some(7), "en", "sha");
+        book.source_file = "source.pdf".into();
+        book.page_count = 4;
+        book.status = BookStatus::Ready;
+        let id = store.upsert_book(&book).unwrap();
+        let write = |labels: serde_json::Value| {
+            crate::write_json_atomic(&vault.book_dir("wide").join("meta.json"), &labels).unwrap();
+        };
+        write(serde_json::json!({"page_labels":[
+            {"page":1,"chars":200,"width":842,"height":596},
+            {"page":2,"chars":200,"width":842,"height":596},
+            {"page":3,"chars":200,"width":842,"height":596}
+        ]}));
+        let report = check_book(&vault, &store, "wide").unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.code != "possible_spreads")
+        );
+
+        // A single-page landscape range is treated as intentional landscape too.
+        write(serde_json::json!({"page_labels":[
+            {"page":1,"chars":200,"width":842,"height":596}
+        ]}));
+        let report = check_book(&vault, &store, "wide").unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.code != "possible_spreads")
+        );
+
+        // One wide page in a portrait book still triggers the spread warning.
+        write(serde_json::json!({"page_labels":[
+            {"page":1,"chars":200,"width":595,"height":842},
+            {"page":2,"chars":200,"width":595,"height":842},
+            {"page":3,"chars":200,"width":842,"height":596},
+            {"page":4,"chars":200,"width":595,"height":842}
+        ]}));
+        let report = check_book(&vault, &store, "wide").unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "possible_spreads")
+        );
+        let _ = id;
+    }
+
+    #[test]
     fn working_books_skip_premature_language_and_quality_checks() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path()).unwrap();
@@ -765,10 +829,13 @@ mod tests {
 
     #[test]
     fn numeric_gaps_are_bounded() {
-        assert_eq!(numeric_gaps(vec![1, 2, 4]), vec![(2, 4)]);
-        assert!(numeric_gaps(vec![1, 2, 3]).is_empty());
+        assert_eq!(numeric_gaps_with_step(vec![1, 2, 4], 1), vec![(2, 4)]);
+        assert!(numeric_gaps_with_step(vec![1, 2, 3], 1).is_empty());
         // A jump of a whole chapter is not a page gap.
-        assert!(numeric_gaps(vec![1, 50]).is_empty());
+        assert!(numeric_gaps_with_step(vec![1, 50], 1).is_empty());
+        // Landscape spreads advance by two printed pages per scan position.
+        assert!(numeric_gaps_with_step(vec![21, 23, 25], 2).is_empty());
+        assert_eq!(numeric_gaps_with_step(vec![21, 25, 27], 2), vec![(21, 25)]);
     }
 
     #[test]

@@ -125,6 +125,17 @@ pub(crate) enum DetailTab {
     Structure,
 }
 
+/// One chapter currently present in the indexed chunks, shown read-only in
+/// the Structure tab so an empty manual override does not look like missing
+/// data. The teacher can copy these boundaries into the editor and adjust them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DetectedChapter {
+    pub title: String,
+    pub start_page: u32,
+    pub units: usize,
+    pub sections: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Detail {
     pub book_id: i64,
@@ -134,6 +145,7 @@ pub(crate) struct Detail {
     pub page: u32,
     pub printed_pages: std::collections::HashMap<u32, String>,
     pub structure: lore_core::StructureFile,
+    pub detected_chapters: Vec<DetectedChapter>,
     pub structure_save: bool,
     pub stages: Vec<lore_core::StageRow>,
     pub figures: Vec<FigureRow>,
@@ -176,6 +188,9 @@ pub(crate) struct SearchState {
     pub rerank: bool,
     pub pending: Option<u64>,
     pub submitted: Option<SearchInput>,
+    /// Hit whose context was already scrolled to its first match. Reset when a
+    /// different hit is opened so long passages start at the highlighted term.
+    pub context_scrolled: Option<String>,
 }
 
 impl Default for SearchState {
@@ -198,6 +213,7 @@ impl Default for SearchState {
             rerank: false,
             pending: None,
             submitted: None,
+            context_scrolled: None,
         }
     }
 }
@@ -223,6 +239,20 @@ impl SearchState {
         self.hits.clear();
         self.selected = None;
         self.elapsed_ms = 0.0;
+        self.context_scrolled = None;
+    }
+
+    pub fn has_filters(&self) -> bool {
+        self.input().has_filters()
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.kind = None;
+        self.book_id = None;
+        self.subject = None;
+        self.grade = None;
+        self.material_type = None;
+        self.curriculum = None;
     }
 
     /// Only the most recently submitted input can replace results or errors.
@@ -405,15 +435,17 @@ pub(crate) enum SettingsSection {
     Vault,
     Extraction,
     Index,
+    Mcp,
     Interface,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 5] = [
+    pub(crate) const ALL: [SettingsSection; 6] = [
         SettingsSection::Vault,
         SettingsSection::Extraction,
         SettingsSection::Index,
+        SettingsSection::Mcp,
         SettingsSection::Interface,
         SettingsSection::About,
     ];
@@ -423,11 +455,13 @@ impl SettingsSection {
             (lore_core::UiLanguage::De, SettingsSection::Vault) => "Tresor",
             (lore_core::UiLanguage::De, SettingsSection::Extraction) => "Extraktion",
             (lore_core::UiLanguage::De, SettingsSection::Index) => "Suchindex",
+            (lore_core::UiLanguage::De, SettingsSection::Mcp) => "MCP",
             (lore_core::UiLanguage::De, SettingsSection::Interface) => "Oberfläche",
             (lore_core::UiLanguage::De, SettingsSection::About) => "Über",
             (lore_core::UiLanguage::En, SettingsSection::Vault) => "Vault",
             (lore_core::UiLanguage::En, SettingsSection::Extraction) => "Extraction",
             (lore_core::UiLanguage::En, SettingsSection::Index) => "Index",
+            (lore_core::UiLanguage::En, SettingsSection::Mcp) => "MCP",
             (lore_core::UiLanguage::En, SettingsSection::Interface) => "Interface",
             (lore_core::UiLanguage::En, SettingsSection::About) => "About",
         }
@@ -442,6 +476,9 @@ impl SettingsSection {
                 "Auslesen aus PDFs und Dokumenten"
             }
             (lore_core::UiLanguage::De, SettingsSection::Index) => "Suche, Vektoren und Lehrpläne",
+            (lore_core::UiLanguage::De, SettingsSection::Mcp) => {
+                "KI-Agenten: nur lesender MCP-Zugriff"
+            }
             (lore_core::UiLanguage::De, SettingsSection::Interface) => {
                 "Sprache, Skalierung und Tastenkürzel"
             }
@@ -451,6 +488,9 @@ impl SettingsSection {
                 "What gets pulled from PDFs"
             }
             (lore_core::UiLanguage::En, SettingsSection::Index) => "Search and rebuild",
+            (lore_core::UiLanguage::En, SettingsSection::Mcp) => {
+                "Read-only MCP access for AI agents"
+            }
             (lore_core::UiLanguage::En, SettingsSection::Interface) => {
                 "Language, size and shortcuts"
             }
@@ -864,6 +904,7 @@ impl LoreApp {
                 app.settings_section = match section.as_str() {
                     "extraction" => SettingsSection::Extraction,
                     "index" => SettingsSection::Index,
+                    "mcp" => SettingsSection::Mcp,
                     "interface" => SettingsSection::Interface,
                     "about" => SettingsSection::About,
                     _ => SettingsSection::Vault,
@@ -1044,6 +1085,56 @@ impl LoreApp {
         }
     }
 
+    /// Force a fresh quality check, discarding any cached report.
+    pub(crate) fn recheck_health(&mut self) {
+        self.health_pending = None;
+        self.health_reports = None;
+        self.health_error = None;
+        self.request_health();
+    }
+
+    /// Apply a safe, user-approved structural repair from the Health view
+    /// (rebuild chunks from the existing extraction blocks) and immediately
+    /// re-run the quality check so the issue list reflects the result.
+    pub(crate) fn apply_health_fix(&mut self, book_id: i64, code: &str) {
+        let Some(book) = self.books.iter().find(|book| book.id == book_id).cloned() else {
+            self.set_toast("Material no longer exists", true);
+            self.recheck_health();
+            return;
+        };
+        match lore_extract::rechunk(&self.vault, &self.store, book.id) {
+            Ok(count) => {
+                // reload() clears cached health reports and resets the
+                // inspection worker; request a new check right away.
+                self.reload();
+                self.recheck_health();
+                self.set_toast(
+                    format!(
+                        "{} · {} {} · {}",
+                        match self.ui_language {
+                            lore_core::UiLanguage::De => "Einheiten neu aufgebaut",
+                            lore_core::UiLanguage::En => "Units rebuilt",
+                        },
+                        count,
+                        match self.ui_language {
+                            lore_core::UiLanguage::De => "Einheiten",
+                            lore_core::UiLanguage::En => "units",
+                        },
+                        match self.ui_language {
+                            lore_core::UiLanguage::De => "Qualitätsprüfung läuft",
+                            lore_core::UiLanguage::En => "rechecking health",
+                        }
+                    ),
+                    false,
+                );
+            }
+            Err(error) => {
+                self.set_toast(format!("{code}: {error}"), true);
+                self.recheck_health();
+            }
+        }
+    }
+
     fn poll_inspection(&mut self) {
         while let Some(event) = self.inspection_worker.poll() {
             let pending = match event.slot {
@@ -1134,7 +1225,7 @@ impl LoreApp {
 
     pub(crate) fn run_search(&mut self) {
         self.invalidate_search();
-        if self.search.query.trim().is_empty() {
+        if self.search.query.trim().is_empty() && !self.search.has_filters() {
             return;
         }
         let input = self.search.input();
@@ -6027,6 +6118,62 @@ fn inspect_bundle_collisions(
     }
     collisions.sort();
     Ok((manifest, collisions))
+}
+
+/// Open a file (for example the vault's `source.pdf`) in the operating
+/// system's default application. Used by the search hit’s “PDF öffnen” /
+/// “Datei öffnen” button; the path is always resolved inside the vault.
+pub(crate) fn open_file(path: &Path) -> std::result::Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let path = normalize_windows_path(path);
+        let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result as usize) <= 32 {
+            return Err(format!(
+                "Could not open {} with the default application",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Could not open {}: {error}", path.display()))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Could not open {}: {error}", path.display()))
+    }
 }
 
 pub(crate) fn reveal(path: &Path) {

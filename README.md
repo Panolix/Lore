@@ -8,18 +8,18 @@ Lore turns a folder of teaching materials into a local, citable knowledge base f
 
 Local files are the master copy and SQLite is a rebuildable cache. No account, cloud service or daemon is required.
 
-**Current release: v1.9.2** — [release notes](docs/releases/v1.9.2.md)
+**Current release: v1.0.0** — [release notes](docs/releases/v1.0.0.md)
 
 ## What it does
 
-- **Native desktop app** — library browsing, page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window.
-- **PDF, Office and image import** — PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling. Original formats and table structure are preserved.
-- **Citable retrieval** — content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels and solution links when detected; source media (figures, tables, captions) delivered with context.
-- **Search and organization** — keyword or hybrid retrieval, optional reranking, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles.
-- **Reviewable enrichment** — optional tags, captions, summaries and media-description drafts reviewed in the app before use; corrections and vector text hashes prevent stale embeddings.
-- **Local models** — optional embedding, reranker and enrichment models run through llama.cpp; an in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are no longer supported) with resumable verified downloads.
-- **Read-only CLI and MCP** — scriptable JSON commands and a stdio MCP server for lesson-planning agents, with the same filters and citation guarantees.
-- **Backups and safety** — checksummed export/import, manifest-verified backups, journaled proposal decisions, path-confined vault storage and explicit recovery for interrupted operations.
+- **Native desktop app.** Library browsing, page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window.
+- **PDF, Office and image import.** PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling. Original formats and table structure are preserved.
+- **Citable retrieval.** Content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels and solution links when detected; source media (figures, tables, captions) delivered with context.
+- **Search and organization.** Keyword or hybrid retrieval, optional reranking, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles.
+- **Reviewable enrichment.** Optional tags, captions, summaries and media-description drafts reviewed in the app before use; corrections and vector text hashes prevent stale embeddings.
+- **Local models.** Optional embedding, reranker and enrichment models run through llama.cpp; an in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are not supported) with resumable verified downloads.
+- **Read-only CLI and MCP.** Scriptable JSON commands and a stdio MCP server for lesson-planning agents, with the same filters and citation guarantees.
+- **Backups and safety.** Checksummed export/import, manifest-verified backups, journaled proposal decisions, path-confined vault storage and explicit recovery for interrupted operations.
 
 ## Requirements
 
@@ -31,7 +31,16 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 ## Installation
 
-Windows installers, self-contained Apple Silicon macOS `.dmg` images and `.app` zips are built by the `v*` tag workflow and attached to [Releases](https://github.com/Panolix/Lore/releases). Builds are unsigned or ad-hoc signed; verify `SHA256SUMS.txt` / `SHA256SUMS-macos-arm64.txt` where provided. The Apple Silicon macOS bundle includes its Python/PyMuPDF/Docling/Tesseract/llama.cpp Metal stack; the Windows installer includes Python/PyMuPDF/Docling/Tesseract plus the llama.cpp CPU runtime and downloads optional CUDA 13/CUDA 12 runtimes from **Models**; GGUF models are downloaded from **Models** on both. See [docs/LICENSING.md](docs/LICENSING.md). See the [v1.9.2 release notes](docs/releases/v1.9.2.md).
+Prebuilt installers are attached to [Releases](https://github.com/Panolix/Lore/releases):
+
+| Platform | Installer |
+| --- | --- |
+| Windows x64 | `Lore-<version>-windows-x64-setup.exe` — per-user Inno Setup wizard |
+| macOS (Apple Silicon) | `Lore-<version>-macos-arm64.dmg` — drag `Lore.app` into Applications |
+
+Both packages bundle the extraction stack: the Windows installer includes Python, PyMuPDF, Docling, Tesseract and the llama.cpp CPU runtime and downloads optional CUDA 13/CUDA 12 runtimes from **Models**; the Apple Silicon macOS bundle includes its Python/PyMuPDF/Docling/Tesseract/llama.cpp Metal stack. GGUF models are downloaded from **Models** on both platforms. Linux can be built from source.
+
+Builds are unsigned or ad-hoc signed, so Windows SmartScreen and macOS Gatekeeper may request confirmation on first launch. See [docs/LICENSING.md](docs/LICENSING.md) before redistributing either installer, and the [v1.0.0 release notes](docs/releases/v1.0.0.md).
 
 ## Quick start
 
@@ -45,7 +54,7 @@ cargo run -p lore-cli -- --vault ./vault add material.pdf --subject English --gr
 cargo run -p lore-app
 ```
 
-Build the self-contained app bundle and DMG with `bash scripts/package-macos.sh`; it writes `dist/Lore-<version>-macos-arm64.dmg` (drag Lore.app to Applications) and a `.zip` plus their checksum file. Move `Lore.app` to Applications, open it, and download GGUF models from **Models**. No Python, Tesseract or Homebrew setup is needed on the target Mac.
+Build the self-contained app bundle and DMG with `bash scripts/package-macos.sh`; it writes `dist/Lore-<version>-macos-arm64.dmg` (drag Lore.app to Applications). Move `Lore.app` to Applications, open it, and download GGUF models from **Models**. No Python, Tesseract or Homebrew setup is needed on the target Mac.
 
 ### Windows
 
@@ -94,11 +103,13 @@ cargo build -p lore-app --locked
 
 Sidecar tests: `PYTHONPATH=sidecar python -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'` (in PowerShell, set `$env:PYTHONPATH = 'sidecar'` first).
 
+Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF page ranges) and `scripts/ocr_scan_benchmark.py` (ground-truth OCR scan scoring). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology, results and findings, and [docs/VALIDATION.md](docs/VALIDATION.md) for end-to-end format/workflow/scale validation.
+
 ## Documentation
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
-- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
-- [Release notes v1.9.2](docs/releases/v1.9.2.md)
+- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
+- [Release notes v1.0.0](docs/releases/v1.0.0.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License

@@ -10,6 +10,7 @@ impl LoreApp {
         let lang = self.ui_language;
         let mut recheck = false;
         let mut open_target: Option<(i64, Option<u32>)> = None;
+        let mut fix_action: Option<(i64, String)> = None;
 
         if self.health_reports.is_none() {
             self.request_health();
@@ -89,67 +90,62 @@ impl LoreApp {
                                 .map(|book| book.id);
                             widgets::card(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
+                                let informational = !report.issues.is_empty()
+                                    && report.issues.iter().all(|issue| {
+                                        matches!(
+                                            issue.code.as_str(),
+                                            "extraction_in_progress" | "extraction_incomplete"
+                                        )
+                                    });
+                                let (color, label) = if report.issues.is_empty() {
+                                    (theme::GREEN, t(lang, "sauber", "clean").to_string())
+                                } else if informational {
+                                    (
+                                        theme::TEXT_MUTED,
+                                        t(lang, "ausstehend", "pending").to_string(),
+                                    )
+                                } else {
+                                    let high = report
+                                        .issues
+                                        .iter()
+                                        .any(|issue| issue.severity == "high");
+                                    (
+                                        if high { theme::RED } else { theme::AMBER },
+                                        match lang {
+                                            i18n::UiLanguage::De => {
+                                                if report.issues.len() == 1 {
+                                                    "1 Hinweis".to_string()
+                                                } else {
+                                                    format!("{} Hinweise", report.issues.len())
+                                                }
+                                            }
+                                            i18n::UiLanguage::En => {
+                                                format!("{} issue(s)", report.issues.len())
+                                            }
+                                        },
+                                    )
+                                };
+                                // Wrapped header: long titles and narrow windows
+                                // move the badge/action to the next line instead
+                                // of painting the Open button over the title.
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new(&report.title)
+                                        RichText::new(widgets::truncate(&report.title, 90))
                                             .size(theme::FONT_H2)
                                             .strong(),
                                     );
-                                    let informational = !report.issues.is_empty()
-                                        && report.issues.iter().all(|issue| {
-                                            matches!(
-                                                issue.code.as_str(),
-                                                "extraction_in_progress" | "extraction_incomplete"
-                                            )
-                                        });
-                                    let (color, label) = if report.issues.is_empty() {
-                                        (theme::GREEN, t(lang, "sauber", "clean").to_string())
-                                    } else if informational {
-                                        (
-                                            theme::TEXT_MUTED,
-                                            t(lang, "ausstehend", "pending").to_string(),
-                                        )
-                                    } else {
-                                        let high = report
-                                            .issues
-                                            .iter()
-                                            .any(|issue| issue.severity == "high");
-                                        (
-                                            if high { theme::RED } else { theme::AMBER },
-                                            match lang {
-                                                i18n::UiLanguage::De => {
-                                                    if report.issues.len() == 1 {
-                                                        "1 Hinweis".to_string()
-                                                    } else {
-                                                        format!("{} Hinweise", report.issues.len())
-                                                    }
-                                                }
-                                                i18n::UiLanguage::En => {
-                                                    format!("{} issue(s)", report.issues.len())
-                                                }
-                                            },
-                                        )
-                                    };
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if let Some(book_id) = matched_book_id
-                                                && widgets::ghost_button(
-                                                    ui,
-                                                    t(lang, "Öffnen", "Open"),
-                                                )
-                                                .clicked()
-                                            {
-                                                open_target = Some((book_id, None));
-                                            }
-                                            widgets::badge(
-                                                ui,
-                                                &label,
-                                                color,
-                                                theme::tint(color, 0x20),
-                                            );
-                                        },
+                                    widgets::badge(
+                                        ui,
+                                        &label,
+                                        color,
+                                        theme::tint(color, 0x20),
                                     );
+                                    if let Some(book_id) = matched_book_id
+                                        && widgets::ghost_button(ui, t(lang, "Öffnen", "Open"))
+                                            .clicked()
+                                    {
+                                        open_target = Some((book_id, None));
+                                    }
                                 });
                                 ui.add_space(theme::SPACE_XS);
                                 ui.label(
@@ -277,6 +273,26 @@ impl LoreApp {
                                                         .color(theme::TEXT_MUTED),
                                                     );
                                                 }
+                                                if let Some(button_label) =
+                                                    auto_fix_label(&issue.code, lang)
+                                                {
+                                                    ui.add_space(4.0);
+                                                    let clicked = widgets::secondary_button(
+                                                        ui,
+                                                        button_label,
+                                                    )
+                                                    .on_hover_text(t(
+                                                        lang,
+                                                        "Baut die Einheiten aus den vorhandenen Extraktionsblöcken neu auf und startet danach automatisch eine neue Qualitätsprüfung.",
+                                                        "Rebuilds the units from the existing extraction blocks, then automatically runs a fresh quality check.",
+                                                    ))
+                                                    .clicked();
+                                                    if clicked && let Some(book_id) = matched_book_id
+                                                    {
+                                                        fix_action =
+                                                            Some((book_id, issue.code.clone()));
+                                                    }
+                                                }
                                             });
                                         });
                                     }
@@ -289,14 +305,36 @@ impl LoreApp {
                 });
             });
 
-        if self.health_pending.is_none() {
-            self.health_reports = Some(reports);
-        }
-        if recheck {
-            self.health_reports = None;
+        if let Some((book_id, code)) = fix_action {
+            self.apply_health_fix(book_id, &code);
+        } else {
+            if self.health_pending.is_none() {
+                self.health_reports = Some(reports);
+            }
+            if recheck {
+                self.recheck_health();
+            }
         }
         if let Some((book_id, page)) = open_target {
             self.open_book_at_page(book_id, page);
         }
+    }
+}
+
+/// Issues whose suggested repair is a deterministic unit rebuild. The button
+/// only appears for these so the Health view never offers a no-op "fix".
+fn auto_fix_label(code: &str, lang: i18n::UiLanguage) -> Option<&'static str> {
+    match code {
+        "tiny_units"
+        | "oversized_units"
+        | "units_end_mid_sentence"
+        | "duplicate_unit_ids"
+        | "exercise_gaps"
+        | "duplicate_exercise_labels" => Some(t(
+            lang,
+            "Einheiten neu aufbauen & prüfen",
+            "Rebuild units & recheck",
+        )),
+        _ => None,
     }
 }

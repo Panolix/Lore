@@ -260,6 +260,40 @@ def source_fields(item) -> dict:
     return fields
 
 
+def _allow_legacy_rapidocr_torch_weights() -> None:
+    """Let RapidOCR's PyTorch backend load its bundled legacy .pth weights.
+
+    rapidocr hard-codes `torch.load(..., weights_only=True)` in its PyTorch
+    network loader, while its shipped detection/recognition checkpoints are in
+    the pre-1.6 non-zip format. Current PyTorch refuses those with the safe
+    default. These are trusted local package weights, so retry with
+    `weights_only=False` only after the safe load fails; newer zip checkpoints
+    keep the strict path.
+    """
+    try:
+        import torch
+        import rapidocr.inference_engine.pytorch.networks.main as rapid_torch
+    except Exception:
+        return
+
+    real_load = torch.load
+
+    def compat_load(*args, **kwargs):
+        try:
+            return real_load(*args, **kwargs)
+        except Exception:
+            if kwargs.get("weights_only") is True:
+                kwargs["weights_only"] = False
+                return real_load(*args, **kwargs)
+            raise
+
+    class _TorchProxy:
+        def __getattr__(self, name):
+            return compat_load if name == "load" else getattr(torch, name)
+
+    rapid_torch.torch = _TorchProxy()
+
+
 def build_converter(args):
     """Create a Docling converter with Lore's device, OCR and table choices."""
     os.environ.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
@@ -307,6 +341,8 @@ def build_converter(args):
         from docling.datamodel.pipeline_options import RapidOcrOptions
 
         backend = "torch" if args.ocr_engine == "rapidocr-torch" else "onnxruntime"
+        if backend == "torch":
+            _allow_legacy_rapidocr_torch_weights()
         pipeline.ocr_options = RapidOcrOptions(
             backend=backend,
             lang=rapidocr_languages(args.ocr_language, backend),

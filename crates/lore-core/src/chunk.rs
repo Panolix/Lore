@@ -395,7 +395,7 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     let mut builder = Builder::new(slug);
 
     for page in pages {
-        for block in &page.blocks {
+        for (block_index, block) in page.blocks.iter().enumerate() {
             let text = block.text.trim();
             if text.is_empty() {
                 continue;
@@ -407,7 +407,14 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
                     builder.flush(&mut out, options.min_chars);
                 }
 
-                if block.level <= 1 {
+                // Layout models sometimes label large bold chart/table titles
+                // or in-page subheadings as top-level titles. Only a level-1
+                // heading that opens its page gets to replace the chapter;
+                // mid-page ones remain sections inside the current chapter.
+                let opens_page = page.blocks[..block_index]
+                    .iter()
+                    .all(|earlier| earlier.text.trim().is_empty() || earlier.heading);
+                if block.level <= 1 && opens_page {
                     builder.chapter = Some(text.to_string());
                     builder.section = None;
                 } else {
@@ -440,8 +447,91 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     }
 
     builder.flush(&mut out, options.min_chars);
+    let mut out = merge_tiny_chunks(slug, out, options.target_chars);
     attach_solution_links(&mut out);
     out
+}
+
+fn parse_span(value: &str) -> Option<(u32, u32)> {
+    let mut parts = value.trim().split('-');
+    let start = parts.next()?.trim().parse::<u32>().ok()?;
+    let end = match parts.next() {
+        Some(part) => part.trim().parse::<u32>().ok()?,
+        None => start,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((start.min(end), start.max(end)))
+}
+
+fn merge_spans(a: &str, b: &str) -> Option<String> {
+    let (a_start, a_end) = parse_span(a)?;
+    let (b_start, b_end) = parse_span(b)?;
+    let start = a_start.min(b_start);
+    let end = a_end.max(b_end);
+    Some(if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    })
+}
+
+/// Fold fragments below the health threshold (chart title + source lines,
+/// impressum fields, a short heading continuation) into the next passage of
+/// the same chapter. Keeping them as 12-token units makes search noisy and
+/// triggers `tiny_units` warnings without any real content problem.
+fn merge_tiny_chunks(slug: &str, chunks: Vec<Chunk>, target_chars: usize) -> Vec<Chunk> {
+    let mut merged: Vec<Chunk> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        if let Some(prev) = merged.last_mut() {
+            let combined_chars = prev.text.chars().count() + 2 + chunk.text.chars().count();
+            let can_merge = prev.tokens < 15
+                && prev.kind == "explanation"
+                && chunk.kind == "explanation"
+                && prev.chapter == chunk.chapter
+                && combined_chars <= target_chars;
+            if can_merge {
+                prev.text.push_str("\n\n");
+                prev.text.push_str(&chunk.text);
+                prev.tokens = (prev.text.chars().count() / 4).max(1) as u32;
+                prev.text_hash = content_hash(&prev.text);
+                let pages =
+                    merge_spans(&prev.pages, &chunk.pages).unwrap_or_else(|| prev.pages.clone());
+                prev.pages = pages;
+                if prev.printed_pages != chunk.printed_pages {
+                    prev.printed_pages = match (&prev.printed_pages, &chunk.printed_pages) {
+                        (Some(a), Some(b)) => merge_spans(a, b).or_else(|| Some(a.clone())),
+                        (Some(a), None) => Some(a.clone()),
+                        (None, Some(b)) => Some(b.clone()),
+                        (None, None) => None,
+                    };
+                }
+                prev.block_ids.extend(chunk.block_ids);
+                continue;
+            }
+        }
+        merged.push(chunk);
+    }
+    let mut seen = HashSet::new();
+    for chunk in &mut merged {
+        let hash = content_hash(&format!(
+            "{}\n{}\n{}\n{}\n{}",
+            chunk.chapter.as_deref().unwrap_or_default(),
+            chunk.section.as_deref().unwrap_or_default(),
+            chunk.pages,
+            chunk.kind,
+            chunk.text.trim()
+        ));
+        let mut id = format!("{slug}-{}", &hash[..12]);
+        let mut suffix = 2;
+        while !seen.insert(id.clone()) {
+            id = format!("{slug}-{}-{suffix}", &hash[..12]);
+            suffix += 1;
+        }
+        chunk.chunk_id = id;
+    }
+    merged
 }
 
 /// Pull an exercise label from a unit: prefer an explicit keyword-prefixed
@@ -1300,6 +1390,62 @@ mod tests {
         )];
         let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
         assert_eq!(chunks[0].kind, "table");
+    }
+
+    #[test]
+    fn tiny_fragments_merge_into_the_following_passage_of_the_same_chapter() {
+        let pages = vec![page(
+            4,
+            vec![
+                heading("Kapitel 1", 1),
+                body(&"Ein vollständiger Absatz mit genug Inhalt. ".repeat(5)),
+                heading("Schaubild", 2),
+                body("Anteil in Prozent, 2015"),
+                heading("Nächster Abschnitt", 2),
+                body(&"Fortsetzung des Abschnitts mit erklärendem Text. ".repeat(4)),
+            ],
+        )];
+        let chunks = chunk_book("math", &pages, &ChunkOptions::default());
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|chunk| chunk.tokens >= 15));
+        let second = &chunks[1];
+        assert!(second.text.starts_with("Schaubild"));
+        assert!(second.text.contains("Anteil in Prozent, 2015"));
+        assert!(second.text.contains("Fortsetzung des Abschnitts"));
+        assert_eq!(second.pages, "4");
+        assert_eq!(second.chapter.as_deref(), Some("Kapitel 1"));
+    }
+
+    #[test]
+    fn mid_page_level_one_headings_stay_sections_inside_the_chapter() {
+        let pages = vec![
+            page(
+                4,
+                vec![
+                    heading("Kapitel 1: Brüche", 1),
+                    body(&"Ein Absatz zur Einführung in das Kapitel. ".repeat(4)),
+                ],
+            ),
+            page(
+                5,
+                vec![
+                    body(&"Noch mehr Text aus dem laufenden Kapitel. ".repeat(4)),
+                    heading("Rechenregeln im Überblick", 1),
+                    body(&"Brüche werden gleichnamig gemacht. ".repeat(4)),
+                ],
+            ),
+        ];
+        let chunks = chunk_book("math", &pages, &ChunkOptions::default());
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.chapter.as_deref() == Some("Kapitel 1: Brüche"))
+        );
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.section.as_deref() == Some("Rechenregeln im Überblick"))
+        );
     }
 
     #[test]

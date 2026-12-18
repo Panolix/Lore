@@ -12,11 +12,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lore_extract import docling_backend, docling_worker
 from lore_extract.main import (
+    _apply_outline_headings,
+    _build_outline_map,
+    _margin_page_candidate,
     compact_table,
+    detect_printed_page,
+    drop_decorative_figures,
     needs_tesseract_fallback,
     pick_extractor,
     split_table_text,
     table_blocks,
+    table_looks_like_misread_prose,
 )
 
 
@@ -58,6 +64,63 @@ class TableLayoutTests(unittest.TestCase):
         table = "| a | b |\n| --- | --- |\n| 1 | 2 |"
         self.assertEqual(split_table_text(table, limit=2000), [table])
 
+    def test_prose_boxes_misread_as_tables_are_detected_but_real_tables_are_kept(self):
+        paragraph = "Im Teil Grundlagen enthält der Lehrplan Ziele und Aufgaben der Oberschule sowie Aussagen zum Unterricht. " * 2
+        misread = (
+            "|  |  |  |\n| --- | --- | --- |\n"
+            f"| Grundstruktur | {paragraph} | {paragraph} |"
+        )
+        self.assertTrue(table_looks_like_misread_prose(misread))
+        real = (
+            "| Land | Arbeitskosten in Euro |\n| --- | --- |\n"
+            "| Schweiz | 58,13 |\n| Norwegen | 49,28 |"
+        )
+        self.assertFalse(table_looks_like_misread_prose(real))
+        empty_header_numbers = "|  | 1998 | 2015 |\n| --- | --- | --- |\n| China | 64,7 | 137,2 |"
+        self.assertFalse(table_looks_like_misread_prose(empty_header_numbers))
+
+    def test_running_header_page_numbers_are_detected_without_year_false_positives(self):
+        self.assertEqual(_margin_page_candidate("5 Informationen zur politischen Bildung Nr. 341/2019"), "5")
+        self.assertEqual(_margin_page_candidate("GY – EN 2019 17"), "17")
+        self.assertEqual(_margin_page_candidate("4 2019 GY – EN"), "4")
+        self.assertIsNone(_margin_page_candidate("2019 OS – EN"))
+        # School worksheet header must not become printed page 10.
+        self.assertIsNone(_margin_page_candidate("Klasse 7 bis 10"))
+        self.assertIsNone(_margin_page_candidate("Kapitel 3"))
+        self.assertIsNone(_margin_page_candidate("Seite 10"))
+        blocks = [
+            {"text": "1 Einleitung", "bbox": [0, 5, 100, 12]},
+            {"text": "Kapiteltext", "bbox": [50, 200, 500, 400]},
+        ]
+        # "1 Einleitung" on physical page 120 is a section header, not a page number.
+        self.assertIsNone(detect_printed_page(blocks, 842, page_number=120))
+        footer = [{"text": "120 Informationen zur politischen Bildung Nr. 341/2019", "bbox": [30, 810, 550, 822]}]
+        self.assertEqual(detect_printed_page(footer, 842, page_number=120), "120")
+
+    def test_decorative_thumbnail_grids_qr_and_logos_are_dropped_but_figures_kept(self):
+        records = [
+            {"page": 68, "width": 145, "height": 200}
+            for _ in range(14)
+        ]
+        records += [
+            {"page": 67, "width": 104, "height": 169},  # FSC logo
+            {"page": 67, "width": 118, "height": 117},  # QR code
+            {"page": 68, "width": 262, "height": 117},  # bpb wordmark banner
+            {"page": 9, "width": 1225, "height": 626},  # real photo
+            {"page": 45, "width": 600, "height": 721},  # real chart
+        ]
+        kept = drop_decorative_figures(records)
+        self.assertEqual(
+            [(item["page"], item["width"]) for item in kept],
+            [(9, 1225), (45, 600)],
+        )
+        # One small icon on an otherwise normal page is also removed, but a
+        # page with fewer than 12 small crops keeps its non-tiny pictures.
+        self.assertEqual(
+            drop_decorative_figures([{"page": 2, "width": 575, "height": 339}]),
+            [{"page": 2, "width": 575, "height": 339}],
+        )
+
     def test_table_section_rows_become_group_headings(self):
         table = (
             "| kind | example | note |\n"
@@ -98,6 +161,75 @@ class TableLayoutTests(unittest.TestCase):
         self.assertGreater(len(parts), 1)
         self.assertEqual(parts[0]["heading"], "9.9 A long section")
         self.assertTrue(all(part["heading"] is None for part in parts[1:]))
+
+
+class OutlineHeadingTests(unittest.TestCase):
+    def test_bookmark_outline_maps_chapters_and_subsections(self):
+        outline = [
+            {"level": 1, "title": "Whole book", "page": 1},
+            {"level": 2, "title": "Kapitel 1: Handel", "page": 4},
+            {"level": 3, "title": "Chancen und Risiken", "page": 4},
+            {"level": 2, "title": "Kapitel 2: Finanzen", "page": 10},
+            {"level": 2, "title": "Placeholder", "page": -1},
+        ]
+        mapping = _build_outline_map(outline)
+        self.assertEqual(mapping[4]["kapitel 1: handel"], 1)
+        self.assertEqual(mapping[4]["chancen und risiken"], 2)
+        self.assertEqual(mapping[10]["kapitel 2: finanzen"], 1)
+        self.assertNotIn(-1, mapping)
+
+    def test_outline_levels_promote_real_headings_and_demote_layout_titles(self):
+        outline = [
+            {"level": 1, "title": "Whole book", "page": 1},
+            {"level": 2, "title": "Kapitel 1: Handel", "page": 4},
+            {"level": 3, "title": "Chancen und Risiken", "page": 4},
+            {"level": 2, "title": "Kapitel 2: Finanzen", "page": 10},
+        ]
+        mapping = _build_outline_map(outline)
+        blocks = [
+            {"type": "heading", "text": "Kapitel 1: Handel"},
+            {"type": "heading", "text": "Lohnstückkosten 1998 bis 2015 (Index)"},
+            {"type": "paragraph", "text": "Chancen und Risiken"},
+            {"type": "table", "text": "Kapitel 2: Finanzen"},
+        ]
+        classifications = [(True, 1), (True, 1), (False, 0), (False, 7)]
+        adjusted = _apply_outline_headings(
+            blocks, classifications, 4, mapping, True, True
+        )
+        self.assertEqual(adjusted[0], (True, 1))
+        # A chart title not in the outline stays a heading but becomes a subheading.
+        self.assertEqual(adjusted[1], (True, 2))
+        # A short paragraph that exactly matches a bookmark is promoted.
+        self.assertEqual(adjusted[2], (True, 2))
+        # Table blocks are never reshaped into headings.
+        self.assertEqual(adjusted[3], (False, 7))
+
+    def test_bookmark_subtitle_keeps_prefix_heading_at_chapter_level(self):
+        mapping = _build_outline_map(
+            [
+                {"level": 1, "title": "Unit 1: Who are you?", "page": 13},
+                {"level": 2, "title": "Part A", "page": 14},
+                {"level": 1, "title": "Unit 2: Stories", "page": 20},
+            ]
+        )
+        blocks = [{"type": "heading", "text": "Unit 1"}]
+        adjusted = _apply_outline_headings(blocks, [(True, 1)], 13, mapping, True, True)
+        self.assertEqual(adjusted, [(True, 1)])
+
+    def test_outline_is_inert_when_disabled_or_page_outside_coverage(self):
+        mapping = _build_outline_map(
+            [
+                {"level": 1, "title": "Buch", "page": 1},
+                {"level": 2, "title": "Kapitel 1", "page": 4},
+                {"level": 2, "title": "Kapitel 2", "page": 9},
+            ]
+        )
+        blocks = [{"type": "heading", "text": "Schaubild"}]
+        classifications = [(True, 1)]
+        self.assertEqual(
+            _apply_outline_headings(blocks, classifications, 4, mapping, False, False),
+            [(True, 1)],
+        )
 
 
 class FallbackTests(unittest.TestCase):

@@ -175,6 +175,11 @@ pub struct VaultConfig {
     /// The assistant proposes edits; it never applies them without approval.
     #[serde(default)]
     pub assistant_enabled: bool,
+    /// Expose the read-only MCP stdio server to AI agents via `lore serve`.
+    /// Enabled by default so existing agent configurations keep working;
+    /// disabling it in Settings → MCP makes `lore serve` refuse connections.
+    #[serde(default = "default_true")]
+    pub mcp_enabled: bool,
 }
 
 impl Default for VaultConfig {
@@ -194,6 +199,7 @@ impl Default for VaultConfig {
             docling_device: default_docling_device(),
             docling_ocr: default_docling_ocr(),
             assistant_enabled: false,
+            mcp_enabled: true,
         }
     }
 }
@@ -372,6 +378,24 @@ summarizer_model = "qwen3.5-9b-q4"
         assert!(is_valid_docling_ocr("rapidocr"));
         assert!(is_valid_docling_ocr("tesseract"));
         assert!(!is_valid_docling_ocr("onnxruntime"));
+    }
+
+    #[test]
+    fn mcp_access_defaults_to_enabled_for_legacy_configs_and_can_be_disabled() {
+        let default = VaultConfig::default();
+        assert!(default.mcp_enabled);
+
+        // Existing vaults without the key keep the historical enabled behavior.
+        let legacy: VaultConfig = toml::from_str("version = 2\nlanguage = \"de\"\n").unwrap();
+        assert!(legacy.mcp_enabled);
+
+        let disabled: VaultConfig = toml::from_str("version = 2\nmcp_enabled = false\n").unwrap();
+        assert!(!disabled.mcp_enabled);
+        assert!(
+            !toml::from_str::<VaultConfig>(&toml::to_string(&disabled).unwrap())
+                .unwrap()
+                .mcp_enabled
+        );
     }
 
     #[test]

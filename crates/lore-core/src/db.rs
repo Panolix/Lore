@@ -1714,6 +1714,64 @@ impl Store {
                 params![book_id],
             )?;
         }
+        // Preserve vectors across re-chunking when only metadata changed.
+        // Chunk ids hash chapter/section too, so applying PDF bookmarks or
+        // manual structure boundaries changes ids even though the text (and
+        // therefore its embedding) is identical. Move those embeddings to the
+        // new id by text_hash before pruning orphans.
+        {
+            let new_ids: std::collections::HashSet<&str> =
+                chunks.iter().map(|chunk| chunk.chunk_id.as_str()).collect();
+            let existing: std::collections::HashSet<String> = {
+                let mut stmt = tx.prepare("SELECT chunk_id FROM embeddings WHERE book_id = ?1")?;
+                let rows = stmt.query_map(params![book_id], |row| row.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            if !existing.is_empty() && !chunks.is_empty() {
+                let old_chunks: Vec<(String, String, String)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT chunk_id, text, text_hash FROM chunks WHERE book_id = ?1",
+                    )?;
+                    let rows = stmt.query_map(params![book_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                let mut movable: HashMap<String, String> = HashMap::new();
+                for (old_id, old_text, old_hash) in old_chunks {
+                    if new_ids.contains(old_id.as_str()) || !existing.contains(&old_id) {
+                        continue;
+                    }
+                    let hash = if old_hash.is_empty() {
+                        crate::chunk::content_hash(&old_text)
+                    } else {
+                        old_hash
+                    };
+                    movable.entry(hash).or_insert(old_id);
+                }
+                for chunk in chunks {
+                    if existing.contains(&chunk.chunk_id) {
+                        continue;
+                    }
+                    let hash = if chunk.text_hash.is_empty() {
+                        crate::chunk::content_hash(&chunk.text)
+                    } else {
+                        chunk.text_hash.clone()
+                    };
+                    if let Some(old_id) = movable.remove(&hash) {
+                        tx.execute(
+                            "UPDATE embeddings SET chunk_id = ?1, text_hash = ?2
+                             WHERE book_id = ?3 AND chunk_id = ?4",
+                            params![chunk.chunk_id, hash, book_id, old_id],
+                        )?;
+                    }
+                }
+            }
+        }
         // Drop vectors for chunks that no longer exist *before* deleting the
         // chunks themselves; otherwise the NOT IN subquery is always empty.
         if chunks.is_empty() {
@@ -2463,6 +2521,45 @@ impl Store {
         }
     }
 
+    /// List chunks for active filters without a query string.
+    ///
+    /// Filter chips in the UI are useful on their own ("show all exercises in
+    /// this book"), not only as a narrowing step after typing a keyword.
+    pub fn browse_chunks(&self, filters: &SearchFilters, limit: usize) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+                   substr(c.text, 1, 220) AS snip,
+                    0.0 AS score,
+                    {} AS source_file
+            FROM chunks c
+            JOIN books b ON b.id = c.book_id
+            WHERE (?1 IS NULL OR c.book_id = ?1)
+              AND (?2 IS NULL OR c.kind = ?2)
+              AND (?4 IS NULL OR c.book_id IN (SELECT value FROM json_each(?4)))
+            ORDER BY b.title COLLATE NOCASE, c.book_id, c.id
+            LIMIT ?3
+            "#,
+            self.source_column(),
+        ))?;
+
+        let rows = stmt.query_map(
+            params![
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Search figure captions and approved media descriptions via `media_fts`.
     pub fn search_media(
         &self,
@@ -2543,15 +2640,34 @@ impl Store {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
-        let match_query = fts_query(query);
-        if match_query.is_empty() {
+        let terms = query_terms(query);
+        if terms.is_empty() {
             return Ok(Vec::new());
         }
 
-        let mut hits = self.query_fts_table("chunks_fts", &match_query, filters, limit)?;
+        // Require every content word first: a query like "Welthandel Zölle"
+        // should not rank a passage that only mentions one of them above a
+        // passage that answers both. If nothing has all terms, relax to OR so
+        // partial recall never turns into an empty result page.
+        let all_terms = fts_terms_query(&terms, " AND ");
+        let mut hits = self.query_fts_table("chunks_fts", &all_terms, filters, limit)?;
+        if hits.is_empty() && terms.len() > 1 {
+            let any_terms = fts_terms_query(&terms, " OR ");
+            hits = self.query_fts_table("chunks_fts", &any_terms, filters, limit)?;
+        }
         if self.trigram_fts && hits.len() < limit {
-            let trigram_query = trigram_fts_query(query);
-            if !trigram_query.is_empty() {
+            let trigram_terms: Vec<String> = terms
+                .iter()
+                .filter(|term| term.chars().count() >= 3)
+                .cloned()
+                .collect();
+            if !trigram_terms.is_empty() {
+                // Trigram matching handles umlaut/ligature and compound
+                // spelling differences. Keep it strict when the prefix index
+                // already found something, and fall back to OR only when the
+                // whole query is otherwise empty.
+                let joiner = if hits.is_empty() { " OR " } else { " AND " };
+                let trigram_query = trigram_terms_query(&trigram_terms, joiner);
                 let seen: std::collections::HashSet<String> =
                     hits.iter().map(|hit| hit.chunk_id.clone()).collect();
                 let extra =
@@ -2653,25 +2769,62 @@ impl Store {
     }
 }
 
-/// `"frac"* OR "add"*` — prefix matching for compounds and partial words.
-fn fts_query(query: &str) -> String {
-    let terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|term| term.chars().count() >= 2)
-        .map(|term| format!("\"{}\"*", term.replace('"', "")))
-        .collect();
+/// Function words that add noise to a natural-language question. They are
+/// only dropped when the query has at least one meaningful term left.
+const QUERY_STOPWORDS: &[&str] = &[
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines",
+    "und", "oder", "aber", "ist", "sind", "war", "waren", "wird", "werden", "wurde", "wurden",
+    "wie", "was", "wer", "wo", "wann", "warum", "wieso", "welche", "welcher", "welches", "mit",
+    "von", "zu", "im", "in", "am", "an", "auf", "für", "als", "auch", "es", "sich", "bei", "aus",
+    "nach", "über", "durch", "dass", "ob", "man", "kann", "können", "muss", "müssen", "hat",
+    "haben", "the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are", "was",
+    "were", "be", "been", "with", "what", "how", "why", "which", "who", "whom", "when", "where",
+    "does", "do", "did", "from", "by", "at", "as", "that", "this", "these", "those", "it",
+];
 
-    terms.join(" OR ")
+/// Meaningful query words used by keyword search and UI match highlighting.
+/// Splits on punctuation, drops single characters, removes common function
+/// words when content words remain, and deduplicates case-insensitively.
+pub fn query_terms(query: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut terms = Vec::new();
+    for term in query.split(|c: char| !c.is_alphanumeric()) {
+        if term.chars().count() < 2 {
+            continue;
+        }
+        let key = term.to_lowercase();
+        if seen.insert(key) {
+            terms.push(term.to_string());
+        }
+    }
+    let content: Vec<String> = terms
+        .iter()
+        .filter(|term| !QUERY_STOPWORDS.contains(&term.to_lowercase().as_str()))
+        .cloned()
+        .collect();
+    if content.is_empty() { terms } else { content }
 }
 
-fn trigram_fts_query(query: &str) -> String {
-    let terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|term| term.chars().count() >= 3)
-        .map(|term| format!("\"{}\"", term.replace('"', "")))
-        .collect();
+fn fts_terms_query(terms: &[String], joiner: &str) -> String {
+    terms
+        .iter()
+        .map(|term| format!("\"{}\"*", term.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(joiner)
+}
 
-    terms.join(" OR ")
+fn trigram_terms_query(terms: &[String], joiner: &str) -> String {
+    terms
+        .iter()
+        .map(|term| format!("\"{}\"", term.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(joiner)
+}
+
+/// Prefix matching for media captions/descriptions; any term may match.
+fn fts_query(query: &str) -> String {
+    let terms = query_terms(query);
+    fts_terms_query(&terms, " OR ")
 }
 
 fn parse_media_id_kind_position(media_id: &str) -> (&'static str, u32) {
@@ -3450,6 +3603,171 @@ mod tests {
             .search("photosynthese?", &SearchFilters::default(), 5)
             .unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn multi_term_search_prefers_chunks_with_all_terms_and_relaxes_to_any() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    chunk(
+                        "both",
+                        "Der Welthandel leidet unter Zöllen, die wie ein Aufschlag wirken.",
+                        "explanation",
+                    ),
+                    chunk(
+                        "only",
+                        "Der Welthandel wächst seit Jahrzehnten.",
+                        "explanation",
+                    ),
+                    chunk("zoll", "Zölle wirken auf Preise.", "explanation"),
+                ],
+            )
+            .unwrap();
+
+        // Requiring all content words keeps single-term noise out when a
+        // passage contains the complete topic.
+        let hits = store
+            .search("Welthandel Zölle", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chunk_id, "both");
+
+        // Stopwords are ignored when meaningful terms remain.
+        let natural = store
+            .search("Wie wirken die Zölle?", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(natural.len(), 2);
+        assert!(
+            natural
+                .iter()
+                .all(|hit| hit.text.contains("Zölle") || hit.text.contains("Zöllen"))
+        );
+
+        // If no chunk contains every term, partial recall still works.
+        let partial = store
+            .search("Welthandel Photosynthese", &SearchFilters::default(), 10)
+            .unwrap();
+        assert!(partial.iter().any(|hit| hit.chunk_id == "only"));
+        assert!(partial.iter().all(|hit| hit.text.contains("Welthandel")));
+    }
+
+    #[test]
+    fn browse_chunks_lists_filtered_units_without_a_query() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let other = Book {
+            slug: "bio".into(),
+            title: "Biologie 6".into(),
+            subject: "Biology".into(),
+            ..sample()
+        };
+        let other_id = store.upsert_book(&other).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    chunk("c1", "Brüche erklären", "explanation"),
+                    chunk("c2", "Übung 4: Brüche addieren", "exercise"),
+                ],
+            )
+            .unwrap();
+        store
+            .replace_chunks(other_id, &[chunk("c3", "Photosynthese", "exercise")])
+            .unwrap();
+
+        let all = store.browse_chunks(&SearchFilters::default(), 10).unwrap();
+        assert_eq!(all.len(), 3);
+
+        let exercises = store
+            .browse_chunks(
+                &SearchFilters {
+                    kind: Some("exercise".into()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(exercises.len(), 2);
+        assert!(exercises.iter().all(|hit| hit.kind == "exercise"));
+
+        let scoped = store
+            .browse_chunks(
+                &SearchFilters {
+                    book_id: Some(id),
+                    kind: Some("exercise".into()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].chunk_id, "c2");
+
+        let empty_set = store
+            .browse_chunks(
+                &SearchFilters {
+                    book_ids: Some(Vec::new()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert!(empty_set.is_empty());
+        assert!(
+            store
+                .browse_chunks(&SearchFilters::default(), 0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rechunking_preserves_vectors_for_unchanged_text_and_drops_removed_text() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    chunk("old-a", "Der Zoll schützt Stahl.", "explanation"),
+                    chunk("old-b", "Ganz anderer Absatz.", "explanation"),
+                ],
+            )
+            .unwrap();
+        let hash_a = crate::chunk::content_hash("Der Zoll schützt Stahl.");
+        let hash_b = crate::chunk::content_hash("Ganz anderer Absatz.");
+        store
+            .replace_embeddings(
+                id,
+                "test-model",
+                2,
+                &[
+                    ("old-a".into(), hash_a.clone(), vec![1.0, 0.0]),
+                    ("old-b".into(), hash_b, vec![0.0, 1.0]),
+                ],
+            )
+            .unwrap();
+
+        // Same text, different chapter metadata and therefore new chunk ids;
+        // the second passage is gone.
+        let mut moved = chunk("new-a", "Der Zoll schützt Stahl.", "explanation");
+        moved.chapter = Some("Kapitel 2".into());
+        moved.section = Some("Außenhandel".into());
+        store.replace_chunks(id, &[moved]).unwrap();
+
+        let vectors: Vec<(String, String)> = store
+            .conn
+            .prepare("SELECT chunk_id, text_hash FROM embeddings WHERE book_id = ?1")
+            .unwrap()
+            .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(vectors, vec![("new-a".to_string(), hash_a)]);
     }
 
     #[test]

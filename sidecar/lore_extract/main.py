@@ -480,6 +480,46 @@ def split_table_text(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[str]:
     return [part["text"] for part in table_blocks(text, limit)]
 
 
+def table_looks_like_misread_prose(markdown: str) -> bool:
+    """Detect layout boxes that Docling's table model turned into prose tables.
+
+    A genuine data table has labels/numbers and usually a header. When the
+    header is empty and cells are long paragraphs, or whole columns are
+    duplicated side by side, the model has misread running text as a grid;
+    keeping those pipes duplicates content and destroys reading order.
+    """
+    rows: list[list[str]] = []
+    for line in markdown.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if (
+            cells
+            and all(cell and set(cell) <= set("-: ") for cell in cells)
+            and any("-" in cell for cell in cells)
+        ):
+            continue
+        rows.append(cells)
+    if len(rows) < 2:
+        return False
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+    header, data = rows[0], rows[1:]
+    long_cell = any(len(cell) > 80 for row in rows for cell in row)
+    if not long_cell:
+        return False
+    empty_header = all(not cell for cell in header)
+    duplicate_columns = any(
+        any(column) and column == other
+        for index, column in enumerate([[row[col] for row in data] for col in range(width)])
+        for other in [
+            [row[col] for row in data] for col in range(index + 1, width)
+        ]
+    )
+    return empty_header or duplicate_columns
+
+
 @dataclass
 class ExtractRun:
     """Everything the output writer needs, whichever extractor filled it."""
@@ -784,12 +824,60 @@ def classify_ocr_blocks(blocks: list[dict]) -> list[tuple[bool, int]]:
     return result
 
 
-def detect_printed_page(blocks: list[dict], page_height: float) -> str | None:
-    """Find a standalone page number at the top or bottom of the page.
+def _margin_page_candidate(text: str) -> str | None:
+    """Extract a page number from a running header/footer line.
+
+    Many textbooks print the page number inside the running header, e.g.
+    "5 Informationen zur politischen Bildung Nr. 341/2019" or "4 2019 GY – EN"
+    or "GY – EN 2019 5". Only 1-3 digit numbers count (4-digit years are not
+    page numbers), and the number must be a separate token at either edge.
+    """
+    compact = " ".join(text.split())
+    if not compact:
+        return None
+    if re.fullmatch(r"\d{1,4}", compact):
+        return compact
+    if re.fullmatch(r"[^\w]{0,3}\d{1,4}[^\w]{0,3}", compact):
+        match = re.search(r"\d{1,4}", compact)
+        return match.group(0) if match else None
+    words = compact.split()
+    # A running header/footer has context around the number; reject short
+    # label+number lines like "Kapitel 3" or "Seite 10".
+    if len(words) >= 3:
+        leading = re.match(r"^(\d{1,3})\s+\S", compact)
+        if leading:
+            return leading.group(1)
+    if len(words) >= 4:
+        trailing = re.search(r"(?:^|\s)(\d{1,3})$", compact)
+        if trailing and words[-2].lower() not in {
+            "bis",
+            "to",
+            "von",
+            "from",
+            "und",
+            "and",
+            "oder",
+            "or",
+            "seite",
+            "page",
+            "kapitel",
+            "chapter",
+        }:
+            return trailing.group(1)
+    return None
+
+
+def detect_printed_page(
+    blocks: list[dict], page_height: float, page_number: int | None = None
+) -> str | None:
+    """Find a page number at the top or bottom of the page.
 
     Scanned books often have no PDF page labels, so the number printed on the
-    page is the only reliable citation. OCR may attach punctuation; accept a
-    short number-ish token in the margin.
+    page is the only reliable citation. Accept a short number-ish token in the
+    margin as well as running headers/footers that embed the page number
+    ("5 Informationen zur politischen Bildung …"). `page_number` (the physical
+    PDF index) guards against mistaking a numbered section header like
+    "1 Einleitung" for the page number.
     """
     candidates: list[str] = []
     for block in blocks:
@@ -804,13 +892,13 @@ def detect_printed_page(blocks: list[dict], page_height: float) -> str | None:
         # Roman numerals from OCR are mostly single letters from logos or
         # decorations. Keep numeric page numbers only; PDF page labels still
         # cover real roman numbering.
-        if re.fullmatch(r"\d{1,4}", text):
-            candidates.append(text)
+        candidate = _margin_page_candidate(text)
+        if not candidate:
             continue
-        if re.fullmatch(r"[^\w]{0,3}\d{1,4}[^\w]{0,3}", text):
-            match = re.search(r"\d{1,4}", text)
-            if match:
-                candidates.append(match.group(0))
+        if page_number is not None and candidate.isdigit():
+            if abs(int(candidate) - page_number) > 60:
+                continue
+        candidates.append(candidate)
     return candidates[-1] if candidates else None
 
 
@@ -1306,7 +1394,9 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             printed_page = None
         printed_from_pdf = bool(printed_page)
         if not printed_page:
-            printed_page = detect_printed_page(blocks, float(page.rect.height))
+            printed_page = detect_printed_page(
+                blocks, float(page.rect.height), page_number=index
+            )
 
         pages.append(
             {
@@ -1704,6 +1794,42 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     }
                 )
 
+        # Docling's table model sometimes turns a layout frame (sidebar or boxed
+        # running text) into "tables" whose cells repeat whole paragraphs. Keep
+        # real tables, but replace such pages with the native PDF text, which
+        # preserves reading order instead of triplicating prose in pipes.
+        if any(
+            block.get("type") == "table"
+            and table_looks_like_misread_prose(block.get("text", ""))
+            for block in blocks
+        ):
+            native_blocks, native_sizes = page_blocks(page)
+            page_body = statistics.median(native_sizes) if native_sizes else 10.0
+            for block, (heading, level) in zip(
+                native_blocks, classify_blocks(native_blocks, page_body)
+            ):
+                block.update(
+                    {
+                        "heading": heading,
+                        "level": level,
+                        "type": "heading" if heading else "paragraph",
+                        "source_ref": None,
+                        "source_scope": None,
+                        "source_provenance": [],
+                    }
+                )
+            if sum(len(block["text"]) for block in native_blocks) >= 40:
+                blocks = native_blocks
+                emit(
+                    event="warn",
+                    page=index,
+                    code="docling_table_fallback",
+                    message=(
+                        f"Docling misread page {index} layout as prose tables; "
+                        "using the native PDF text on that page"
+                    ),
+                )
+
         # Docling sometimes returns nothing for a dense page (its layout model
         # drops the three glossary columns). Never let that page lose its text:
         # fall back to Tesseract for that page only. A page can also have a
@@ -1800,10 +1926,10 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             printed_page = None
         printed_from_pdf = bool(printed_page)
         if not printed_page:
-            printed_page = detect_printed_page(blocks, height)
+            printed_page = detect_printed_page(blocks, height, page_number=index)
         if not printed_page:
             raw_blocks, _ = page_blocks(page)
-            printed_page = detect_printed_page(raw_blocks, height)
+            printed_page = detect_printed_page(raw_blocks, height, page_number=index)
 
         text_layer = len(page.get_text("text").strip()) >= 40
         ocr_used = bool(args.ocr) and (docling_forced_ocr or not text_layer)
@@ -2022,6 +2148,88 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
     )
 
 
+def _normalize_outline_text(text: str) -> str:
+    return " ".join(str(text).replace("\u00ad", "").split()).lower()
+
+
+def _build_outline_map(outline: list[dict] | None) -> dict[int, dict[str, int]]:
+    """Map bookmark titles to Markdown heading levels (block level 1..3).
+
+    The shallowest bookmark level with at least two entries is the chapter
+    level (a single root document title at level 1 is skipped when deeper
+    entries exist). Chapters map to block level 1 (`##` in book.md),
+    subsections to level 2 (`###`), deeper levels to level 3 (`####`).
+    Entries with missing/placeholder pages are ignored individually.
+    """
+    entries: list[tuple[int, int, str]] = []
+    for item in outline or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            level = int(item.get("level", 0))
+            page = int(item.get("page", 0))
+        except (TypeError, ValueError):
+            continue
+        title = str(item.get("title") or "").strip()
+        if level >= 1 and page > 0 and title:
+            entries.append((level, page, title))
+    if len(entries) < 2:
+        return {}
+    levels = sorted({level for level, _, _ in entries})
+    shallowest = levels[0]
+    top_count = sum(1 for level, _, _ in entries if level == shallowest)
+    next_count = sum(1 for level, _, _ in entries if level == shallowest + 1)
+    chapter_level = shallowest if (top_count >= 2 or next_count < 2) else shallowest + 1
+    mapping: dict[int, dict[str, int]] = {}
+    for level, page, title in entries:
+        relative = level - chapter_level
+        block_level = 1 if relative <= 0 else (2 if relative == 1 else 3)
+        mapping.setdefault(page, {})[_normalize_outline_text(title)] = block_level
+    return mapping
+
+
+def _apply_outline_headings(
+    blocks: list[dict],
+    classifications: list[tuple[bool, int]],
+    page_number: int,
+    outline_map: dict[int, dict[str, int]],
+    outline_enabled: bool,
+    page_in_outline_coverage: bool,
+) -> list[tuple[bool, int]]:
+    """Align heading flags/levels on one page with the PDF bookmark outline."""
+    if not outline_map:
+        return classifications
+    page_map = outline_map.get(page_number, {})
+    adjusted: list[tuple[bool, int]] = []
+    for block, (heading, level) in zip(blocks, classifications):
+        if block.get("type") == "table":
+            adjusted.append((heading, level))
+            continue
+        norm = _normalize_outline_text(block.get("text", ""))
+        mapped = page_map.get(norm) if len(norm) <= 160 else None
+        if mapped is None and heading and len(norm) >= 4:
+            # Bookmark titles often add a subtitle ("Unit 1" vs
+            # "Unit 1: Who are you?"); accept a clean prefix on headings.
+            for title_norm, title_level in page_map.items():
+                if (
+                    len(title_norm) > len(norm)
+                    and title_norm.startswith(norm)
+                    and title_norm[len(norm)] in " :–—-("
+                ):
+                    mapped = title_level
+                    break
+        if mapped is not None and (heading or len(norm) <= 120):
+            # Existing heading or a short exact paragraph match gets the
+            # bookmark hierarchy level (promotes headings the extractor missed).
+            heading, level = True, mapped
+        elif heading and level <= 1 and outline_enabled and page_in_outline_coverage:
+            # Chart titles and other layout-only level-1 bold lines stay
+            # visible as subheadings but no longer claim to be chapters.
+            level = 2
+        adjusted.append((heading, level))
+    return adjusted
+
+
 def _finalize(run: ExtractRun) -> int:
     """Write book.md, blocks.jsonl, figures and meta.json for any extractor."""
     args = run.args
@@ -2069,6 +2277,30 @@ def _finalize(run: ExtractRun) -> int:
     needs_ocr = 0
     removed_margins: dict[str, int] = {}
 
+    outline_map = (
+        _build_outline_map(run.outline) if run.source_format == "pdf" else {}
+    )
+    outline_min_page = min(outline_map) if outline_map else 0
+    outline_max_page = max(outline_map) if outline_map else 0
+    # Only reshape heading hierarchy when at least one real chapter-level
+    # bookmark matches an extracted block on its page. Outlines that do not
+    # correspond to the extracted text leave the extractor's headings alone.
+    outline_enabled = False
+    if outline_map:
+        for page in pages:
+            page_map = outline_map.get(page["page"])
+            if not page_map:
+                continue
+            for block in page["blocks"]:
+                if block.get("type") == "table":
+                    continue
+                norm = _normalize_outline_text(block.get("text", ""))
+                if len(norm) <= 160 and page_map.get(norm) == 1:
+                    outline_enabled = True
+                    break
+            if outline_enabled:
+                break
+
     for page in pages:
         index = page["page"]
         ocr = bool(page.get("ocr"))
@@ -2090,6 +2322,14 @@ def _finalize(run: ExtractRun) -> int:
             classifications = classify_ocr_blocks(page["blocks"])
         else:
             classifications = classify_blocks(page["blocks"], body_size)
+        classifications = _apply_outline_headings(
+            page["blocks"],
+            classifications,
+            index,
+            outline_map,
+            outline_enabled,
+            outline_min_page <= index <= outline_max_page,
+        )
 
         for block, (heading, level) in zip(page["blocks"], classifications):
             key = normalize(block["text"])
@@ -2197,19 +2437,21 @@ def _finalize(run: ExtractRun) -> int:
 
     figure_records: list[dict] = []
     if run.figures_override is not None:
-        figure_records = list(run.figures_override)
+        figure_records = drop_decorative_figures(list(run.figures_override))
         _write_text_atomic(
             out / "figures.json",
             json.dumps(figure_records, indent=2, ensure_ascii=False),
         )
     elif args.figures:
-        figure_records = extract_figures(
-            doc,
-            figure_dir,
-            out,
-            args,
-            first_page=run.first_page if run.source_format == "pdf" else 1,
-            last_page=run.last_page if run.source_format == "pdf" else None,
+        figure_records = drop_decorative_figures(
+            extract_figures(
+                doc,
+                figure_dir,
+                out,
+                args,
+                first_page=run.first_page if run.source_format == "pdf" else 1,
+                last_page=run.last_page if run.source_format == "pdf" else None,
+            )
         )
     else:
         # Always write the authoritative list; otherwise an older
@@ -2309,6 +2551,45 @@ def _prune_pngs(directory: Path, keep: set[str]) -> None:
                 entry.unlink()
             except OSError:
                 pass
+
+
+def drop_decorative_figures(records: list[dict]) -> list[dict]:
+    """Remove thumbnail grids, QR codes and logo-sized crops from figures.
+
+    A back-cover advert often yields dozens of ~150x200 px cover thumbnails as
+    separate "figures". They bloat the vault and would each be sent to a vision
+    caption model. Pages with 12+ such small crops are treated as a thumbnail
+    grid; tiny crops (QR codes, logos, icons) are skipped everywhere else.
+    """
+    small_per_page: dict[int, int] = {}
+    for record in records:
+        width = int(record.get("width") or 0)
+        height = int(record.get("height") or 0)
+        if width <= 260 and height <= 260:
+            page = int(record.get("page") or 0)
+            small_per_page[page] = small_per_page.get(page, 0) + 1
+    thumbnail_pages = {
+        page for page, count in small_per_page.items() if count >= 12
+    }
+    kept: list[dict] = []
+    for record in records:
+        width = int(record.get("width") or 0)
+        height = int(record.get("height") or 0)
+        page = int(record.get("page") or 0)
+        if page in thumbnail_pages and width <= 260 and height <= 260:
+            continue
+        if min(width, height) < 110 or width * height < 16000:
+            continue
+        # Wide, short wordmarks ("bpb: Bundeszentrale ...") are logos too.
+        if (
+            width <= 320
+            and height <= 140
+            and height > 0
+            and width / height >= 1.8
+        ):
+            continue
+        kept.append(record)
+    return kept
 
 
 def extract_figures(

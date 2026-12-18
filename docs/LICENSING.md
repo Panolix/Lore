@@ -11,10 +11,9 @@ Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion are dual-licensed as above, without additional terms or conditions.
 Publisher material and model weights are not covered by Lore's source license.
 
-## Release and dependency policy (v1.9.2)
+## Release and dependency policy (v1.0.0)
 
-Lore's repository and source code are public under MIT OR Apache-2.0. Windows
-installers, macOS DMG/zips (`Lore.app`) produced by the tag workflow are
+Lore's repository and source code are public under MIT OR Apache-2.0. The Windows installer and macOS DMG (`Lore.app`) produced by the tag workflow are
 published on the GitHub Releases page. Both self-contained installers bundle
 standalone Python 3.12.16 (PSF License), PyMuPDF 2.2 and its Python
 dependencies, Docling 2.159.1 and its Python dependencies, Tesseract 5 with its

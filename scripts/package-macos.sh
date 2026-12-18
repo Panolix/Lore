@@ -3,7 +3,7 @@
 #
 #   bash scripts/package-macos.sh
 #   bash scripts/package-macos.sh --skip-build
-#   bash scripts/package-macos.sh --version 1.9.2 --out-dir dist
+#   bash scripts/package-macos.sh --version 1.0.0 --out-dir dist
 #
 # The bundle contains the Rust desktop app and CLI, the sidecar source and
 # bundled assets, and the complete extraction/inference stack:
@@ -322,6 +322,13 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
     ditto "$APP" "$DMG_STAGE/Lore.app"
     ln -s /Applications "$DMG_STAGE/Applications"
     cp "$STAGE/RUN-MACOS.txt" "$DMG_STAGE/RUN-MACOS.txt"
+    if [ -f "$APP/Contents/Resources/lore.icns" ]; then
+        cp "$APP/Contents/Resources/lore.icns" "$DMG_STAGE/.VolumeIcon.icns"
+        if command -v SetFile >/dev/null 2>&1; then
+            SetFile -c icnC "$DMG_STAGE/.VolumeIcon.icns" || true
+            SetFile -a C "$DMG_STAGE" || true
+        fi
+    fi
     if [ -e "$DMG" ]; then
         rm -f "$DMG"
     fi

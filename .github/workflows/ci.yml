@@ -150,12 +150,10 @@ jobs:
         with:
           name: lore-macos-package
           path: |
-            dist/Lore-*-macos-*.zip
             dist/Lore-*-macos-*.dmg
-            dist/SHA256SUMS-macos-*.txt
 
-  # Build the per-user Windows Inno Setup installer and attach it plus
-  # SHA256SUMS.txt to a GitHub Release when a `v*` tag is pushed.
+  # Build the per-user Windows Inno Setup installer and attach it together
+  # with the macOS DMG to a GitHub Release when a `v*` tag is pushed.
   release:
     name: Windows and macOS Release
     needs: [build, audit, macos]
@@ -206,25 +204,27 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $version = $tag -replace '^v', ''
-          $macZip = Get-ChildItem "dist-macos" -Filter "Lore-$version-macos-*.zip" | Select-Object -First 1
           $macDmg = Get-ChildItem "dist-macos" -Filter "Lore-$version-macos-*.dmg" | Select-Object -First 1
-          $macSums = Get-ChildItem "dist-macos" -Filter "SHA256SUMS-macos-*.txt" | Select-Object -First 1
-          if (-not $macZip -or -not $macDmg -or -not $macSums) {
-            throw "macOS package artifacts are missing for $version"
+          if (-not $macDmg) {
+            throw "macOS DMG artifact is missing for $version"
           }
-          $assets = @(
-            (Get-Item "dist\Lore-$version-windows-x64-setup.exe").FullName,
-            (Get-Item "dist\SHA256SUMS.txt").FullName,
-            $macZip.FullName,
-            $macDmg.FullName,
-            $macSums.FullName
-          )
+          $setup = (Get-Item "dist\Lore-$version-windows-x64-setup.exe").FullName
+          $assets = @($setup, $macDmg.FullName)
+          $allowed = @("Lore-$version-windows-x64-setup.exe", $macDmg.Name)
           $notesFile = "docs/releases/$tag.md"
           if (gh release view $tag 2>$null) {
+            gh release view $tag --json assets --jq '.assets[].name' | ForEach-Object {
+              $name = $_.Trim()
+              if ($name -and ($allowed -notcontains $name)) {
+                Write-Host "Removing non-installer asset: $name"
+                gh release delete-asset $tag $name --yes
+              }
+            }
             gh release upload $tag @assets --clobber
+            gh release edit $tag --latest
           } elseif (Test-Path $notesFile) {
-            gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile
+            gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile --latest
           } else {
             $notes = "Windows and macOS builds $tag. See docs/LICENSING.md and the notices inside each archive before redistributing modified builds."
-            gh release create $tag @assets --title "Lore $tag" --notes $notes
+            gh release create $tag @assets --title "Lore $tag" --notes $notes --latest
           }

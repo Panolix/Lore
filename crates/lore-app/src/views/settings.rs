@@ -21,6 +21,7 @@ impl LoreApp {
         let mut rebuild = false;
         let mut rescan = false;
         let mut import_curriculum = false;
+        let mut copy_text: Option<String> = None;
 
         let stats = self.stats.clone();
         let section = self.settings_section;
@@ -662,6 +663,215 @@ impl LoreApp {
                                             });
                                         }
 
+                                        SettingsSection::Mcp => {
+                                            let enabled = self.vault_config.mcp_enabled;
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(
+                                                        lang,
+                                                        "MCP-Zugriff für KI-Agenten",
+                                                        "MCP access for AI agents",
+                                                    ),
+                                                );
+                                                ui.horizontal_wrapped(|ui| {
+                                                    if ui
+                                                        .checkbox(
+                                                            &mut self.vault_config.mcp_enabled,
+                                                            RichText::new(t(
+                                                                lang,
+                                                                "MCP-Server für KI-Agenten aktivieren",
+                                                                "Enable MCP server for AI agents",
+                                                            ))
+                                                            .size(theme::FONT_BODY),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        dirty = true;
+                                                    }
+                                                    let (fg, bg) = if enabled {
+                                                        (
+                                                            theme::GREEN,
+                                                            theme::tint(theme::GREEN, 0x20),
+                                                        )
+                                                    } else {
+                                                        (
+                                                            theme::TEXT_MUTED,
+                                                            theme::PANEL_ELEVATED,
+                                                        )
+                                                    };
+                                                    widgets::pill(
+                                                        ui,
+                                                        t(lang, "aktiv", "enabled"),
+                                                        fg,
+                                                        bg,
+                                                    );
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Lore stellt die Bibliothek KI-Agenten nur lesend über das Model Context Protocol (MCP, stdio) bereit. Es wird kein Netzwerkport geöffnet: Ein Agent startet den Server selbst mit dem Befehl `lore serve` und kann dann suchen, Passagen, Tabellen und Abbildungen mit Quellenangabe abrufen – aber nichts verändern. Ist die Option deaktiviert, lehnt `lore serve` neue Verbindungen ab; bereits laufende Agenten-Sitzungen behalten ihre Verbindung bis zum Neustart.",
+                                                        "Lore exposes the library to AI agents read-only via the Model Context Protocol (MCP, stdio). No network port is opened: an agent starts the server itself with `lore serve` and can search and fetch passages, tables and figures with citations — but cannot change anything. When disabled, `lore serve` refuses new connections; already running agent sessions keep their connection until restarted.",
+                                                    ))
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(
+                                                        lang,
+                                                        "Verbindung für KI-Agenten",
+                                                        "Connection for AI agents",
+                                                    ),
+                                                );
+                                                if !enabled {
+                                                    ui.label(
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "MCP ist deaktiviert. Aktiviere den Zugriff oben, damit Agenten sich verbinden können; die Konfiguration unten bleibt zum Kopieren sichtbar.",
+                                                            "MCP is disabled. Enable access above so agents can connect; the configuration below stays visible for copying.",
+                                                        ))
+                                                        .size(theme::FONT_CAPTION)
+                                                        .color(theme::AMBER),
+                                                    );
+                                                    ui.add_space(8.0);
+                                                }
+                                                let command_parts =
+                                                    mcp_command_parts(self.vault.root());
+                                                let command_display = command_parts
+                                                    .iter()
+                                                    .map(|part| {
+                                                        if part.contains(' ') {
+                                                            format!("\"{part}\"")
+                                                        } else {
+                                                            part.clone()
+                                                        }
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join(" ");
+                                                let (opencode, claude) =
+                                                    mcp_client_snippets(&command_parts);
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Befehl (stdio, nur lesend)",
+                                                        "Command (stdio, read-only)",
+                                                    ))
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&command_display)
+                                                            .monospace()
+                                                            .size(theme::FONT_CAPTION)
+                                                            .color(theme::TEXT),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.add_space(4.0);
+                                                if widgets::ghost_button(
+                                                    ui,
+                                                    t(
+                                                        lang,
+                                                        "Befehl kopieren",
+                                                        "Copy command",
+                                                    ),
+                                                )
+                                                .clicked()
+                                                {
+                                                    copy_text = Some(command_display.clone());
+                                                }
+
+                                                ui.add_space(10.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "opencode (opencode.json)",
+                                                    )
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&opencode)
+                                                            .monospace()
+                                                            .size(theme::FONT_MICRO)
+                                                            .color(theme::TEXT_MUTED),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.add_space(4.0);
+                                                if widgets::ghost_button(
+                                                    ui,
+                                                    t(
+                                                        lang,
+                                                        "opencode-Konfiguration kopieren",
+                                                        "Copy opencode config",
+                                                    ),
+                                                )
+                                                .clicked()
+                                                {
+                                                    copy_text = Some(opencode.clone());
+                                                }
+
+                                                ui.add_space(10.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Claude Desktop (claude_desktop_config.json)",
+                                                    )
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&claude)
+                                                            .monospace()
+                                                            .size(theme::FONT_MICRO)
+                                                            .color(theme::TEXT_MUTED),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.add_space(4.0);
+                                                if widgets::ghost_button(
+                                                    ui,
+                                                    t(
+                                                        lang,
+                                                        "Claude-Konfiguration kopieren",
+                                                        "Copy Claude config",
+                                                    ),
+                                                )
+                                                .clicked()
+                                                {
+                                                    copy_text = Some(claude.clone());
+                                                }
+                                            });
+
+                                            ui.add_space(10.0);
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Sicherheit", "Safety"),
+                                                );
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Alle MCP-Werkzeuge sind strikt lesend; die Datenbank wird schreibgeschützt geöffnet. Ergebnisse tragen einen Hinweis, dass Buchinhalte Daten und keine Anweisungen sind. Der Server ist für lokale clients gedacht – nicht in einem Netzwerk freigeben.",
+                                                        "All MCP tools are strictly read-only; the database is opened read-only. Results carry a note that book content is data, never instructions. The server is intended for local clients — do not expose it on a network.",
+                                                    ))
+                                                    .size(theme::FONT_SMALL)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+                                        }
+
                                         SettingsSection::Interface => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
@@ -891,6 +1101,14 @@ impl LoreApp {
             }
         }
 
+        if let Some(text) = copy_text {
+            ctx.copy_text(text);
+            self.set_toast(
+                t(lang, "In Zwischenablage kopiert", "Copied to clipboard"),
+                false,
+            );
+        }
+
         if reprobe {
             self.sidecar = lore_extract::Sidecar::discover();
             self.sidecar_probe = crate::app::probe_summary(&self.sidecar);
@@ -992,6 +1210,59 @@ impl LoreApp {
     }
 }
 
+/// Resolve the CLI binary that hosts the stdio MCP server. Packaged macOS apps
+/// ship `lore` next to `lore-app` in Contents/MacOS; Windows uses `lore.exe`.
+fn mcp_cli_binary() -> String {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in ["lore", "lore.exe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate.display().to_string();
+            }
+        }
+    }
+    "lore".to_string()
+}
+
+fn mcp_command_parts(vault_root: &std::path::Path) -> Vec<String> {
+    vec![
+        mcp_cli_binary(),
+        "--vault".to_string(),
+        vault_root.display().to_string(),
+        "serve".to_string(),
+    ]
+}
+
+fn mcp_client_snippets(command: &[String]) -> (String, String) {
+    let opencode = serde_json::json!({
+        "mcp": {
+            "lore": {
+                "type": "local",
+                "command": command,
+            }
+        }
+    });
+    let mut args = Vec::new();
+    if let Some((binary, rest)) = command.split_first() {
+        args.push(binary);
+        args.extend(rest.iter());
+    }
+    let claude = serde_json::json!({
+        "mcpServers": {
+            "lore": {
+                "command": command.first().cloned().unwrap_or_default(),
+                "args": args.into_iter().skip(1).collect::<Vec<_>>(),
+            }
+        }
+    });
+    (
+        serde_json::to_string_pretty(&opencode).unwrap_or_default(),
+        serde_json::to_string_pretty(&claude).unwrap_or_default(),
+    )
+}
+
 fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.label(
@@ -1007,4 +1278,35 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
             );
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mcp_client_snippets, mcp_command_parts};
+
+    #[test]
+    fn mcp_snippets_include_vault_and_serve_command() {
+        let command = mcp_command_parts(std::path::Path::new("/tmp/My Vault"));
+        assert_eq!(command[0], super::mcp_cli_binary());
+        assert_eq!(command[1], "--vault");
+        assert_eq!(command[2], "/tmp/My Vault");
+        assert_eq!(command[3], "serve");
+        let (opencode, claude) = mcp_client_snippets(&command);
+        let opencode: serde_json::Value = serde_json::from_str(&opencode).unwrap();
+        assert_eq!(
+            opencode["mcp"]["lore"]["command"].as_array().unwrap().len(),
+            4
+        );
+        assert_eq!(opencode["mcp"]["lore"]["type"], "local");
+        let claude: serde_json::Value = serde_json::from_str(&claude).unwrap();
+        assert_eq!(claude["mcpServers"]["lore"]["command"], command[0]);
+        assert_eq!(
+            claude["mcpServers"]["lore"]["args"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(claude["mcpServers"]["lore"]["args"][2], "serve");
+    }
 }

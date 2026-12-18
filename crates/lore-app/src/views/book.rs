@@ -6,7 +6,7 @@ use egui::{
 };
 use lore_core::{Book, FigureRow, Stage, StageStatus};
 
-use crate::app::{DetailAction, DetailTab, LoreApp};
+use crate::app::{DetailAction, DetailTab, DetectedChapter, LoreApp};
 use crate::i18n::{self, t};
 use crate::images::ImageCache;
 use crate::theme;
@@ -120,7 +120,10 @@ impl LoreApp {
                     lang,
                 ),
                 DetailTab::Summaries => summaries_tab(ui, &mut detail, lang),
-                DetailTab::Structure => structure_tab(ui, &mut detail, book.page_count, lang),
+                DetailTab::Structure => {
+                    let detected = detail.detected_chapters.clone();
+                    structure_tab(ui, &mut detail, book.page_count, &detected, lang)
+                }
             },
         );
 
@@ -504,7 +507,9 @@ fn text_tab(
         .join(format!("page-{page:04}.png"));
     let has_page_image = image_path.is_file();
 
-    ui.horizontal(|ui| {
+    // Wrapped toolbar: page navigation and actions flow onto a second line in
+    // narrow windows instead of overlapping.
+    ui.horizontal_wrapped(|ui| {
         ui.label(i18n::position_name(lang, detail.source_format));
         if widgets::ghost_button(ui, t(lang, "‹ Zurück", "‹ Prev")).clicked() && index > 0 {
             detail.page = detail.pages[index - 1].0;
@@ -540,39 +545,37 @@ fn text_tab(
                 .color(theme::TEXT_MUTED),
             );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(
+        if widgets::secondary_button(
+            ui,
+            match lang {
+                i18n::UiLanguage::De => {
+                    format!(
+                        "{} kopieren",
+                        i18n::position_name(lang, detail.source_format)
+                    )
+                }
+                i18n::UiLanguage::En => {
+                    format!("Copy {}", i18n::position_name(lang, detail.source_format))
+                }
+            },
+        )
+        .clicked()
+        {
+            *copy = Some(text.clone());
+        }
+        if has_page_image
+            && widgets::ghost_button(
                 ui,
-                match lang {
-                    i18n::UiLanguage::De => {
-                        format!(
-                            "{} kopieren",
-                            i18n::position_name(lang, detail.source_format)
-                        )
-                    }
-                    i18n::UiLanguage::En => {
-                        format!("Copy {}", i18n::position_name(lang, detail.source_format))
-                    }
-                },
+                t(
+                    lang,
+                    "Seite per Vision reparieren",
+                    "Repair page with vision",
+                ),
             )
             .clicked()
-            {
-                *copy = Some(text.clone());
-            }
-            if has_page_image
-                && widgets::ghost_button(
-                    ui,
-                    t(
-                        lang,
-                        "Seite per Vision reparieren",
-                        "Repair page with vision",
-                    ),
-                )
-                .clicked()
-            {
-                detail.request_rescue = Some(page);
-            }
-        });
+        {
+            detail.request_rescue = Some(page);
+        }
     });
 
     ui.add_space(theme::SPACE_SM);
@@ -657,8 +660,27 @@ fn text_tab(
 }
 
 fn render_preview(ui: &mut Ui, text: &str, lang: i18n::UiLanguage) {
-    for line in text.lines() {
-        let line = line.trim_end();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if line.trim_start().starts_with('|') {
+            let start = index;
+            while index < lines.len() && lines[index].trim_start().starts_with('|') {
+                index += 1;
+            }
+            let markdown = lines[start..index].join("\n");
+            if !widgets::markdown_table(ui, &markdown, &[]) {
+                ui.label(
+                    RichText::new(markdown)
+                        .size(theme::FONT_BODY)
+                        .color(theme::TEXT),
+                );
+            }
+            ui.add_space(6.0);
+            continue;
+        }
+        index += 1;
         if line.is_empty() {
             ui.add_space(5.0);
             continue;
@@ -684,13 +706,16 @@ fn render_preview(ui: &mut Ui, text: &str, lang: i18n::UiLanguage) {
         let hashes = line.chars().take_while(|ch| *ch == '#').count();
         if hashes > 0 && line.chars().nth(hashes) == Some(' ') {
             let title = line[hashes..].trim();
-            let size = if hashes == 1 {
-                theme::FONT_H2
-            } else {
-                theme::FONT_BODY
+            // Match Markdown levels: `#` book title, `##` chapter from the PDF
+            // outline, `###` section, deeper levels quiet sub-points.
+            let (size, color, space_before) = match hashes {
+                1 => (theme::FONT_TITLE, theme::TEXT, 10.0),
+                2 => (theme::FONT_H2, theme::TEXT, 8.0),
+                3 => (theme::FONT_BODY, theme::TEXT, 6.0),
+                _ => (theme::FONT_BODY, theme::TEXT_MUTED, 4.0),
             };
-            ui.add_space(7.0);
-            ui.label(RichText::new(title).size(size).strong().color(theme::TEXT));
+            ui.add_space(space_before);
+            ui.label(RichText::new(title).size(size).strong().color(color));
             ui.add_space(2.0);
             continue;
         }
@@ -708,9 +733,10 @@ fn structure_tab(
     ui: &mut Ui,
     detail: &mut crate::app::Detail,
     page_count: u32,
+    detected: &[DetectedChapter],
     lang: i18n::UiLanguage,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure")).clicked() {
             detail.structure_save = true;
         }
@@ -720,77 +746,186 @@ fn structure_tab(
                 title: String::new(),
             });
         }
-        ui.label(
-            RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
-                t(
-                    lang,
-                    "Seitenzahlen sind Scan-Positionen, nicht die gedruckte Buchseite.",
-                    "Page numbers are scan positions, not the printed page.",
-                )
-            } else {
-                t(
-                    lang,
-                    "Positionen beziehen sich auf Abschnitte, Folien oder Bilder der Quelldatei.",
-                    "Positions refer to source sections, slides or images, not printed PDF pages.",
-                )
-            })
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_SOFT),
-        );
     });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(t(
+            lang,
+            "Lore erkennt Kapitel automatisch aus Überschriften und Seitenumbrüchen. Manuelle Grenzen hier überschreiben diese Erkennung: Jede Zeile legt fest, dass ab dieser Seite ein neues Kapitel beginnt. Speichern baut die Passagen neu auf, damit Zitate, Kapitelanzeige und Filter den Namen tragen.",
+            "Lore detects chapters automatically from headings and page breaks. Manual boundaries here override that: each row says a new chapter starts on that page. Saving rebuilds the passages so citations, chapter labels and filters use the name.",
+        ))
+        .size(theme::FONT_SMALL)
+        .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
+            t(
+                lang,
+                "Seitenzahlen sind Scan-Positionen, nicht die gedruckte Buchseite.",
+                "Page numbers are scan positions, not the printed book page.",
+            )
+        } else {
+            t(
+                lang,
+                "Positionen beziehen sich auf Abschnitte, Folien oder Bilder der Quelldatei.",
+                "Positions refer to source sections, slides or images, not printed PDF pages.",
+            )
+        })
+        .size(theme::FONT_CAPTION)
+        .color(theme::TEXT_SOFT),
+    );
     ui.add_space(8.0);
 
-    if detail.structure.chapters.is_empty() {
-        widgets::empty_state(
-            ui,
-            t(
-                lang,
-                "Keine Kapitelgrenzen festgelegt",
-                "No chapter boundaries",
-            ),
-            t(
-                lang,
-                "Lege die Startseite jedes Kapitels fest und speichere; Passagen werden sofort neu gebildet.",
-                "Add the first page of each unit, then save; chunks are rebuilt immediately.",
-            ),
-        );
-        return;
-    }
-
-    let mut remove = None;
     ScrollArea::vertical()
         .id_salt("book-structure")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (index, chapter) in detail.structure.chapters.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:>2}", index + 1))
-                            .monospace()
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut chapter.start_page)
-                            .range(1..=page_count.max(1))
-                            .speed(1.0),
-                    );
-                    let title_width = (ui.available_width() - 96.0).max(200.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut chapter.title)
-                            .hint_text(t(lang, "Kapitel 1 · Beispiel", "Unit 1 · Australia"))
-                            .desired_width(title_width),
-                    );
-                    if widgets::ghost_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
-                        remove = Some(index);
-                    }
-                });
+            widgets::section_label(
+                ui,
+                t(lang, "Manuelle Kapitelgrenzen", "Manual chapter boundaries"),
+            );
+            if detail.structure.chapters.is_empty() {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Keine manuellen Grenzen festgelegt – aktuell gilt die automatisch erkannte Struktur darunter.",
+                        "No manual boundaries set — the automatically detected structure below is currently in use.",
+                    ))
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_MUTED),
+                );
+            } else {
+                let mut remove = None;
+                for (index, chapter) in detail.structure.chapters.iter_mut().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{:>2}", index + 1))
+                                .monospace()
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_SOFT),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut chapter.start_page)
+                                .range(1..=page_count.max(1))
+                                .speed(1.0),
+                        );
+                        let title_width = (ui.available_width() - 110.0).clamp(150.0, 520.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut chapter.title)
+                                .hint_text(t(lang, "Kapitel 1 · Beispiel", "Unit 1 · Australia"))
+                                .desired_width(title_width),
+                        );
+                        if widgets::ghost_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(index) = remove {
+                    detail.structure.chapters.remove(index);
+                }
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                widgets::section_label(
+                    ui,
+                    t(lang, "Automatisch erkannt", "Detected automatically"),
+                );
+                if !detected.is_empty()
+                    && widgets::ghost_button(
+                        ui,
+                        t(
+                            lang,
+                            "Erkannte Kapitel übernehmen",
+                            "Use detected chapters",
+                        ),
+                    )
+                    .on_hover_text(t(
+                        lang,
+                        "Kopiert die erkannten Kapitel in die manuellen Grenzen; du kannst sie vor dem Speichern anpassen.",
+                        "Copies the detected chapters into the manual boundaries so you can adjust them before saving.",
+                    ))
+                    .clicked()
+                {
+                    detail.structure.chapters = detected
+                        .iter()
+                        .filter(|chapter| chapter.start_page > 0)
+                        .map(|chapter| lore_core::ChapterBoundary {
+                            start_page: chapter.start_page,
+                            title: chapter.title.clone(),
+                        })
+                        .collect();
+                }
+            });
+            if detected.is_empty() {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Noch keine Kapitel in den Passagen erkannt.",
+                        "No chapters detected in the passages yet.",
+                    ))
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_MUTED),
+                );
+                return;
+            }
+            for chapter in detected {
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_SM)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    t(lang, "Seite", "Page"),
+                                    chapter.start_page
+                                ))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::ACCENT_HOVER),
+                            );
+                            ui.label(
+                                RichText::new(&chapter.title)
+                                    .size(theme::FONT_SMALL)
+                                    .strong()
+                                    .color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(if lang == i18n::UiLanguage::De {
+                                    format!("{} Einheiten", chapter.units)
+                                } else {
+                                    format!("{} units", chapter.units)
+                                })
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_SOFT),
+                            );
+                        });
+                        if !chapter.sections.is_empty() {
+                            let mut preview = chapter
+                                .sections
+                                .iter()
+                                .take(4)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            if chapter.sections.len() > 4 {
+                                preview.push_str(&format!(" · +{}", chapter.sections.len() - 4));
+                            }
+                            ui.label(
+                                RichText::new(widgets::truncate(&preview, 110))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_SOFT),
+                            );
+                        }
+                    });
                 ui.add_space(4.0);
             }
         });
-    if let Some(index) = remove {
-        detail.structure.chapters.remove(index);
-    }
 }
 
 fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail, lang: i18n::UiLanguage) {

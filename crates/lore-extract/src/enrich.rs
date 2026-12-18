@@ -671,6 +671,10 @@ fn caption_prompt(book: &Book, figure: &lore_core::FigureRow) -> String {
     format!(
         "Describe this figure from a school textbook so a search index can find it.\n\
          Book: {title}. Subject: {subject}. {grade}Page {page}. Language code: {language}.\n\
+         If it is a chart, graph, map or diagram, start by transcribing its visible title \
+         verbatim (if any), then state what the axes or regions measure and transcribe legend/\
+         category labels and important numbers; do not guess a metric or values that are not \
+         legible, and say when labels are unreadable. \
          Describe only what is visible: what the figure shows, its important labels or values, \
          and what a teacher would use it for. Write 2-3 sentences. Do not invent details, do not \
          repeat the book title, and answer in the language of the book.",

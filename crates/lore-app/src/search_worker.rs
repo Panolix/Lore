@@ -24,6 +24,17 @@ pub(crate) struct SearchInput {
     pub rerank: bool,
 }
 
+impl SearchInput {
+    pub fn has_filters(&self) -> bool {
+        self.kind.is_some()
+            || self.book_id.is_some()
+            || self.subject.is_some()
+            || self.grade.is_some()
+            || self.material_type.is_some()
+            || self.curriculum.is_some()
+    }
+}
+
 pub(crate) struct SearchRequest {
     pub input: SearchInput,
     pub vault: lore_core::Vault,
@@ -359,6 +370,19 @@ fn execute_search(
         return Ok(SearchOutput { hits: Vec::new(), elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
             warnings: vec!["No materials match the selected filters and approved curriculum membership. Check material details or Review suggestions.".into()] });
     }
+    let query = request.input.query.trim();
+    if query.is_empty() {
+        // Filter-only browsing: no prompt to embed, no reranker, no keyword
+        // index needed. Filter chips work before a query is typed.
+        let hits = store
+            .browse_chunks(&filters, SEARCH_LIMIT)
+            .map_err(|e| e.to_string())?;
+        return Ok(SearchOutput {
+            hits,
+            elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
+            warnings,
+        });
+    }
     let mut embedding = None;
     if request.input.hybrid {
         if store
@@ -380,14 +404,14 @@ fn execute_search(
     let mut hits = match embedding {
         Some((model, vector)) => store.search_hybrid_with_cache(
             &request.db,
-            &request.input.query,
+            query,
             &filters,
             limit,
             &model,
             Some(&vector),
             backend.vector_cache_mut(),
         ),
-        None => store.search(&request.input.query, &filters, limit),
+        None => store.search(query, &filters, limit),
     }
     .map_err(|e| e.to_string())?;
     if !current() {
@@ -641,6 +665,41 @@ mod tests {
                 .hits
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn filter_only_search_lists_units_and_never_loads_models() {
+        let (_dir, mut request, id) = fixture(true);
+        request.input.query.clear();
+        request.input.book_id = Some(id);
+        request.input.kind = Some("exercise".into());
+        request.input.hybrid = true;
+        request.input.rerank = true;
+        let mut backend = FakeBackend::new(false);
+        let output = execute_search(&request, &mut backend, &|| true).unwrap();
+        assert_eq!(output.hits.len(), 1);
+        assert_eq!(output.hits[0].kind, "exercise");
+        assert!(output.hits[0].text.contains("Brüche addieren"));
+        assert!(output.warnings.is_empty());
+        assert!(
+            backend.calls.lock().unwrap().is_empty(),
+            "filter-only browsing must not embed or rerank"
+        );
+
+        // Material metadata filters also work with an empty query.
+        let store = Store::open(&request.db).unwrap();
+        store
+            .update_book_meta(id, "First", "English", Some(7), "en", "worksheet", &[])
+            .unwrap();
+        drop(store);
+        request.input.book_id = None;
+        request.input.kind = None;
+        request.input.subject = Some("english".into());
+        request.input.grade = Some(7);
+        request.input.material_type = Some("worksheet".into());
+        let filtered = execute_search(&request, &mut backend, &|| true).unwrap();
+        assert_eq!(filtered.hits.len(), 2);
+        assert!(filtered.hits.iter().all(|hit| hit.book_id == id));
     }
 
     #[test]

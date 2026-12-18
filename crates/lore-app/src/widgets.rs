@@ -1159,6 +1159,190 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Case- and diacritic-insensitive folding so a query for "Zoll" also marks
+/// "Zölle" and "Brück" marks "Brücke", matching SQLite's FTS tokenizer.
+pub fn fold_for_match(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        match ch {
+            'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' => out.push('a'),
+            'ö' | 'ó' | 'ò' | 'ô' | 'õ' => out.push('o'),
+            'ü' | 'ú' | 'ù' | 'û' => out.push('u'),
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'ç' => out.push('c'),
+            'ñ' => out.push('n'),
+            'ý' | 'ÿ' => out.push('y'),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Highlight terms derived from the same meaningful query words keyword search
+/// uses (function words such as "die" are not painted across the whole text).
+pub fn highlight_terms(query: &str) -> Vec<String> {
+    lore_core::query_terms(query)
+        .into_iter()
+        .map(|term| fold_for_match(&term))
+        .filter(|term| !term.is_empty())
+        .collect()
+}
+
+/// Byte ranges of word tokens that match a query term by prefix.
+pub fn match_ranges(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut token_start: Option<usize> = None;
+    let mut token = String::new();
+    let mut token_end = 0usize;
+    for (index, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if token_start.is_none() {
+                token_start = Some(index);
+                token.clear();
+            }
+            token.push(ch);
+            token_end = index + ch.len_utf8();
+        } else if let Some(start) = token_start.take() {
+            let folded = fold_for_match(&token);
+            if terms.iter().any(|term| folded.starts_with(term)) {
+                ranges.push((start, token_end));
+            }
+        }
+    }
+    if let Some(start) = token_start {
+        let folded = fold_for_match(&token);
+        if terms.iter().any(|term| folded.starts_with(term)) {
+            ranges.push((start, token_end));
+        }
+    }
+    ranges
+}
+
+/// Layout job that paints matching terms with the accent selection wash.
+pub fn highlighted_job(
+    text: &str,
+    terms: &[String],
+    size: f32,
+    color: Color32,
+) -> egui::text::LayoutJob {
+    let font = FontId::proportional(size);
+    let base = egui::TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let ranges = match_ranges(text, terms);
+    if ranges.is_empty() {
+        job.append(text, 0.0, base);
+        return job;
+    }
+    let highlight = egui::TextFormat {
+        font_id: font,
+        color: theme::TEXT,
+        background: theme::tint(theme::ACCENT, 0x70),
+        ..Default::default()
+    };
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        if start > cursor {
+            job.append(&text[cursor..start], 0.0, base.clone());
+        }
+        job.append(&text[start..end], 0.0, highlight.clone());
+        cursor = end;
+    }
+    if cursor < text.len() {
+        job.append(&text[cursor..], 0.0, base);
+    }
+    job
+}
+
+fn markdown_table_rows(markdown: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for line in markdown.lines() {
+        let line = line.trim();
+        if !line.starts_with('|') {
+            continue;
+        }
+        let inner = line.trim_matches('|');
+        let cells: Vec<String> = inner
+            .split('|')
+            .map(|cell| cell.trim().to_string())
+            .collect();
+        let is_separator = !cells.is_empty()
+            && cells.iter().all(|cell| {
+                !cell.is_empty() && cell.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
+            })
+            && cells.iter().any(|cell| cell.contains('-'));
+        if is_separator {
+            continue;
+        }
+        rows.push(cells);
+    }
+    rows
+}
+
+/// Render a Markdown pipe table as a real striped grid, optionally highlighting
+/// search terms in its cells. Returns false when `markdown` has no table rows.
+pub fn markdown_table(ui: &mut Ui, markdown: &str, terms: &[String]) -> bool {
+    let rows = markdown_table_rows(markdown);
+    if rows.is_empty() {
+        return false;
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let id = egui::Id::new((
+        "lore-md-table",
+        markdown.len(),
+        rows.len(),
+        rows[0].join("|"),
+    ));
+    egui::Frame::new()
+        .fill(theme::PANEL_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            egui::ScrollArea::horizontal()
+                .id_salt(id.with("scroll"))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new(id.with("grid"))
+                        .striped(true)
+                        .spacing([16.0, 6.0])
+                        .show(ui, |ui| {
+                            for (row_index, row) in rows.iter().enumerate() {
+                                for column in 0..columns {
+                                    let cell = row.get(column).map(String::as_str).unwrap_or("");
+                                    let color = if row_index == 0 {
+                                        theme::TEXT
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    };
+                                    ui.add(egui::Label::new(highlighted_job(
+                                        cell,
+                                        terms,
+                                        if row_index == 0 {
+                                            theme::FONT_CAPTION
+                                        } else {
+                                            theme::FONT_SMALL
+                                        },
+                                        color,
+                                    )));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1166,6 +1350,32 @@ mod tests {
         Harness,
         kittest::{NodeT, Queryable},
     };
+
+    #[test]
+    fn highlight_ranges_fold_umlauts_and_use_prefix_matching() {
+        let text = "Die Zölle und Zollsenkungen belasten Brücken, nicht Brüche.";
+        let terms = highlight_terms("Wie wirken Zoll und Brück?");
+        let matched: Vec<&str> = match_ranges(text, &terms)
+            .into_iter()
+            .map(|(start, end)| &text[start..end])
+            .collect();
+        assert_eq!(matched, ["Zölle", "Zollsenkungen", "Brücken"]);
+        let natural = highlight_terms("Wie wirken die Zölle?");
+        assert!(!natural.contains(&"die".to_string()));
+        assert!(!natural.contains(&"wie".to_string()));
+        assert!(match_ranges("Brüche", &highlight_terms("brüche")).len() == 1);
+    }
+
+    #[test]
+    fn markdown_tables_parse_rows_and_skip_separator() {
+        let rows = markdown_table_rows(
+            "| Land | 1998 | 2015 |\n| --- | --- | --- |\n| China | 64,7 | 137,2 |\n| USA | 124,6 | 114,6 |",
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ["Land", "1998", "2015"]);
+        assert_eq!(rows[2], ["USA", "124,6", "114,6"]);
+        assert!(markdown_table_rows("kein Tabellenformat").is_empty());
+    }
 
     #[test]
     fn shared_buttons_report_actual_enabled_state_to_accessibility() {
