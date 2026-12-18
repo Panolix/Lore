@@ -34,7 +34,7 @@ docs/licenses in `Contents/Resources`, generated `lore.icns` and
 - `dist/SHA256SUMS-macos-arm64.txt` (SHA-256 of both DMG and zip)
 
 
-The script supports Apple Silicon (`arm64`) only. The DMG contains `Lore.app`, an `Applications` shortcut and `RUN-MACOS.txt`; the zip contains the staged folder with the same app and notes. GGUF model weights are not part of
+The script supports Apple Silicon (`arm64`) only. The DMG contains `Lore.app` and an `Applications` shortcut; the zip contains the staged folder with the same app and notes. GGUF model weights are not part of
 the bundle and are downloaded from **Models**; Docling downloads its own model
 weights on first Office/image import.
 

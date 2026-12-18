@@ -315,13 +315,12 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
     fi
     ditto -c -k --keepParent "$STAGE" "$ZIP"
 
-    # Drag-to-Applications disk image.
+    # Drag-to-Applications disk image with the standard Finder layout.
     DMG_STAGE="$STAGE/.dmg"
     rm -rf "$DMG_STAGE"
     mkdir -p "$DMG_STAGE"
     ditto "$APP" "$DMG_STAGE/Lore.app"
     ln -s /Applications "$DMG_STAGE/Applications"
-    cp "$STAGE/RUN-MACOS.txt" "$DMG_STAGE/RUN-MACOS.txt"
     if [ -f "$APP/Contents/Resources/lore.icns" ]; then
         cp "$APP/Contents/Resources/lore.icns" "$DMG_STAGE/.VolumeIcon.icns"
         if command -v SetFile >/dev/null 2>&1; then
@@ -329,11 +328,56 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
             SetFile -a C "$DMG_STAGE" || true
         fi
     fi
-    if [ -e "$DMG" ]; then
-        rm -f "$DMG"
+    VOLNAME="Lore"
+    APP_NAME="Lore.app"
+    RW_DMG="$STAGE/.dmg-rw.dmg"
+    rm -f "$DMG" "$RW_DMG"
+    hdiutil create -volname "$VOLNAME" -srcfolder "$DMG_STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
+    MOUNT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/lore-dmg-mount.XXXXXX")"
+    MOUNT_DIR="$MOUNT_ROOT/$VOLNAME"
+    mkdir -p "$MOUNT_DIR"
+    hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" >/dev/null
+    layout_ok=0
+    for attempt in 1 2 3; do
+        if osascript <<EOF
+tell application "Finder"
+  tell disk "$VOLNAME"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {10, 274, 670, 674}
+    set theViewOptions to the icon view options of container window
+    set arrangement of theViewOptions to not arranged
+    set icon size of theViewOptions to 128
+    set text size of theViewOptions to 16
+    set background color of theViewOptions to {65535, 65535, 65535}
+    set label position of theViewOptions to bottom
+    set position of item "$APP_NAME" of container window to {180, 170}
+    set position of item "Applications" of container window to {480, 170}
+    update without registering applications
+    delay 1
+    close container window
+  end tell
+end tell
+EOF
+        then
+            layout_ok=1
+            break
+        fi
+        sleep 1
+    done
+    sync
+    if [ "$layout_ok" -ne 1 ]; then
+        hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true
+        rm -rf "$MOUNT_ROOT"
+        echo "Failed to apply Finder layout to $DMG" >&2
+        exit 1
     fi
-    hdiutil create -volname "Lore $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
-    rm -rf "$DMG_STAGE"
+    hdiutil detach "$MOUNT_DIR" >/dev/null
+    rm -rf "$MOUNT_ROOT"
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null
+    rm -rf "$DMG_STAGE" "$RW_DMG"
 
     (cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" "$(basename "$DMG")" > "SHA256SUMS-macos-$ARCH.txt")
     echo "zip:    $ZIP"
