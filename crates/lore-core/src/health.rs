@@ -688,7 +688,10 @@ fn is_tiny_fragment(chunk: &crate::chunk::Chunk) -> bool {
 }
 
 fn tiny_count(chunks: &[crate::chunk::Chunk]) -> usize {
-    chunks.iter().filter(|chunk| is_tiny_fragment(chunk)).count()
+    chunks
+        .iter()
+        .filter(|chunk| is_tiny_fragment(chunk))
+        .count()
 }
 
 fn oversized_count(chunks: &[crate::chunk::Chunk]) -> usize {

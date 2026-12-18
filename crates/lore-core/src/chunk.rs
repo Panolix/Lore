@@ -890,8 +890,25 @@ const IMPERATIVE_TASK_VERBS: &[&str] = &[
 ];
 
 const INTERROGATIVE_TASK_STARTS: &[&str] = &[
-    "warum", "wieso", "weshalb", "wie", "was", "wer", "wen", "wem", "wessen", "welche",
-    "welcher", "welches", "welchen", "welchem", "wo", "wann", "woher", "wohin", "inwiefern",
+    "warum",
+    "wieso",
+    "weshalb",
+    "wie",
+    "was",
+    "wer",
+    "wen",
+    "wem",
+    "wessen",
+    "welche",
+    "welcher",
+    "welches",
+    "welchen",
+    "welchem",
+    "wo",
+    "wann",
+    "woher",
+    "wohin",
+    "inwiefern",
     "inwieweit",
 ];
 
@@ -949,8 +966,20 @@ fn has_caption_credit_after_question(rest: &str) -> bool {
         return false;
     };
     let visual = [
-        "foto", "photo", "karikatur", "szenenfoto", "titelblatt", "gemälde", "zeichnung",
-        "stich", "plakat", "illustration", "abb", "abbildung", "karte", "grafik",
+        "foto",
+        "photo",
+        "karikatur",
+        "szenenfoto",
+        "titelblatt",
+        "gemälde",
+        "zeichnung",
+        "stich",
+        "plakat",
+        "illustration",
+        "abb",
+        "abbildung",
+        "karte",
+        "grafik",
     ];
     if word_tokens_lower(tail)
         .iter()
@@ -994,15 +1023,17 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
     if is_task_verb(&first_word) {
         return Some(digits);
     }
-    if rest.contains('?') && !has_caption_credit_after_question(rest) {
-        if INTERROGATIVE_TASK_STARTS.contains(&first_word.as_str())
-            || rest.trim_end().ends_with('?')
-        {
-            return Some(digits);
-        }
+    if rest.contains('?')
+        && !has_caption_credit_after_question(rest)
+        && (INTERROGATIVE_TASK_STARTS.contains(&first_word.as_str())
+            || rest.trim_end().ends_with('?'))
+    {
+        return Some(digits);
     }
     let tokens = word_tokens_lower(rest);
-    let addresses_reader = tokens.iter().any(|token| ADDRESS_WORDS.contains(&token.as_str()));
+    let addresses_reader = tokens
+        .iter()
+        .any(|token| ADDRESS_WORDS.contains(&token.as_str()));
     if addresses_reader && tokens.iter().any(|token| is_task_verb(token)) {
         return Some(digits);
     }
@@ -1346,9 +1377,12 @@ fn looks_like_exercise(text: &str) -> bool {
         .lines()
         .map(str::trim)
         .filter(|line| {
-            let digits = line.chars().rev().take_while(|ch| ch.is_ascii_digit()).count();
-            digits >= 1
-                && digits <= 4
+            let digits = line
+                .chars()
+                .rev()
+                .take_while(|ch| ch.is_ascii_digit())
+                .count();
+            (1..=4).contains(&digits)
                 && line.chars().count() > digits + 6
                 && line.chars().any(|ch| ch.is_alphabetic())
         })
