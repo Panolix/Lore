@@ -126,8 +126,19 @@ try {
     $tessBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
     $tessTemp = Join-Path $tessBase ("lore-tess-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $tessTemp | Out-Null
-    # Quote /D= so user profiles/TEMP folders containing spaces still work.
-    $tessArgs = "/S /D=`"$tessTemp`""
+    # Inno Setup's /D= switch takes a raw path (quoting it becomes part of the
+    # path). If TEMP contains spaces, fall back to its 8.3 short path.
+    $tessDirArg = $tessTemp
+    if ($tessTemp -match '\s') {
+        try {
+            $short = (& cmd.exe /c "for %I in (`"$tessTemp`") do @echo %~sI" | Select-Object -Last 1)
+            if ($short) { $short = $short.Trim() }
+            if ($short -and (Test-Path -LiteralPath $short)) { $tessDirArg = $short }
+        } catch {
+            $tessDirArg = $tessTemp
+        }
+    }
+    $tessArgs = @("/S", "/D=$tessDirArg")
     $tessProc = Start-Process -FilePath $tessInstaller -ArgumentList $tessArgs -Wait -PassThru
     if ($tessProc.ExitCode -ne 0 -or -not (Test-Path (Join-Path $tessTemp "tesseract.exe"))) {
         throw "Silent Tesseract install failed (exit $($tessProc.ExitCode))"
