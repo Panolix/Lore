@@ -142,7 +142,8 @@ fn exercise_context_uses_blocks_and_caption_refs_without_claiming_nearby_graphic
             .iter()
             .all(|item| item["brief"]["ai_description"].is_null())
     );
-    let exercise = crate::exercise_payload(&vault, &store, &book.slug, "1")
+    assert_eq!(exercise.exercise_label.as_deref(), Some("p1.1"));
+    let exercise = crate::exercise_payload(&vault, &store, &book.slug, "p1.1")
         .unwrap()
         .unwrap();
     assert_eq!(exercise["exercise"]["media"]["count"], 3);

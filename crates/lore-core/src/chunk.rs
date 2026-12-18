@@ -78,7 +78,7 @@ pub struct Chunk {
     pub block_ids: Vec<String>,
 }
 
-pub const PIPELINE_VERSION: &str = "0.3.1";
+pub const PIPELINE_VERSION: &str = "0.4.0";
 
 /// Page marker written into `book.md` by the sidecar. Keep this in one place so
 /// the preview and the extractor cannot drift apart again.
@@ -400,43 +400,28 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
             if text.is_empty() {
                 continue;
             }
-
-            if block.heading {
-                // A heading always starts a new section; emit what came before.
-                if !builder.is_empty() {
-                    builder.flush(&mut out, options.min_chars);
+            // Layout models occasionally merge consecutive numbered tasks into
+            // one paragraph ("1 ... . 2 ..."). Split them so each task becomes
+            // its own exercise unit before the normal block logic runs.
+            if !block.heading
+                && !block.is_table
+                && let Some(parts) = split_inline_numbered_tasks(text)
+            {
+                for part in parts {
+                    let mut split_block = block.clone();
+                    split_block.text = part;
+                    push_chunk_block(
+                        &mut builder,
+                        &mut out,
+                        &split_block,
+                        page,
+                        block_index,
+                        options,
+                    );
                 }
-
-                // Layout models sometimes label large bold chart/table titles
-                // or in-page subheadings as top-level titles. Only a level-1
-                // heading that opens its page gets to replace the chapter;
-                // mid-page ones remain sections inside the current chapter.
-                let opens_page = page.blocks[..block_index]
-                    .iter()
-                    .all(|earlier| earlier.text.trim().is_empty() || earlier.heading);
-                if block.level <= 1 && opens_page {
-                    builder.chapter = Some(text.to_string());
-                    builder.section = None;
-                } else {
-                    builder.section = Some(text.to_string());
-                }
-
-                builder.kind = classify(builder.chapter.as_deref(), builder.section.as_deref());
-                builder.push(block, page.page, page.printed_page.as_deref(), false);
                 continue;
             }
-
-            let explicit_exercise_start = !block.is_table
-                && builder.body_chars >= options.min_chars
-                && starts_explicit_exercise(text);
-            if explicit_exercise_start
-                || (builder.chars + text.chars().count() > options.target_chars
-                    && builder.body_chars > 0)
-            {
-                builder.flush(&mut out, options.min_chars);
-            }
-
-            builder.push(block, page.page, page.printed_page.as_deref(), true);
+            push_chunk_block(&mut builder, &mut out, block, page, block_index, options);
         }
 
         // OCR text has no reliable paragraph flow across a page boundary.
@@ -450,6 +435,138 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     let mut out = merge_tiny_chunks(slug, out, options.target_chars);
     attach_solution_links(&mut out);
     out
+}
+
+fn push_chunk_block(
+    builder: &mut Builder<'_>,
+    out: &mut Vec<Chunk>,
+    block: &Block,
+    page: &PageDoc,
+    block_index: usize,
+    options: &ChunkOptions,
+) {
+    let text = block.text.trim();
+    if text.is_empty() {
+        return;
+    }
+
+    if block.heading {
+        // A heading always starts a new section; emit what came before.
+        if !builder.is_empty() {
+            builder.flush(out, options.min_chars);
+        }
+
+        // Layout models sometimes label large bold chart/table titles
+        // or in-page subheadings as top-level titles. Only a level-1
+        // heading that opens its page gets to replace the chapter;
+        // mid-page ones remain sections inside the current chapter.
+        let opens_page = page.blocks[..block_index]
+            .iter()
+            .all(|earlier| earlier.text.trim().is_empty() || earlier.heading);
+        if block.level <= 1 && opens_page {
+            builder.chapter = Some(text.to_string());
+            builder.section = None;
+        } else {
+            builder.section = Some(text.to_string());
+        }
+
+        builder.kind = classify(builder.chapter.as_deref(), builder.section.as_deref());
+        builder.push(block, page.page, page.printed_page.as_deref(), false);
+        return;
+    }
+
+    let explicit_exercise_start = !block.is_table
+        && builder.body_chars >= options.min_chars
+        && starts_explicit_exercise(text);
+    if explicit_exercise_start
+        || (builder.chars + text.chars().count() > options.target_chars && builder.body_chars > 0)
+    {
+        builder.flush(out, options.min_chars);
+    }
+
+    builder.push(block, page.page, page.printed_page.as_deref(), true);
+}
+
+/// Split a paragraph that contains several consecutive numbered tasks.
+///
+/// Requires the block to start with a numbered task, then a sentence boundary
+/// followed by `N+1` and another task-looking line. That keeps ordinary
+/// numbered lists, dates and inline enumerations inside one task intact while
+/// fixing layout-merged textbook exercises.
+fn split_inline_numbered_tasks(text: &str) -> Option<Vec<String>> {
+    let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let first_label = numbered_imperative_label(first_line)?;
+    let mut expected: u32 = first_label.parse().ok()?;
+    if expected == 0 {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut cuts: Vec<usize> = Vec::new();
+    let mut index = 1usize;
+    while index < chars.len() {
+        let digit = chars[index].1;
+        if digit.is_ascii_digit() && chars[index - 1].1.is_whitespace() {
+            let marker_start = index;
+            let mut cursor = index;
+            let mut digits = String::new();
+            while cursor < chars.len() && chars[cursor].1.is_ascii_digit() && digits.len() < 3 {
+                digits.push(chars[cursor].1);
+                cursor += 1;
+            }
+            if digits.len() <= 2 && digits.parse::<u32>().ok() == Some(expected + 1) {
+                // Check the whole rest of this line, not just the first word:
+                // tasks such as "2 Es hat Überlegungen gegeben ... Diskutiert ..."
+                // start with a declarative sentence before their imperative.
+                let mut line_end = marker_start;
+                while line_end < chars.len() && chars[line_end].1 != '\n' {
+                    line_end += 1;
+                }
+                let segment: String = chars[marker_start..line_end]
+                    .iter()
+                    .map(|(_, character)| *character)
+                    .collect();
+                if numbered_imperative_label(&segment).as_deref() == Some(digits.as_str()) {
+                    let mut boundary_index = marker_start;
+                    let mut newline = false;
+                    while boundary_index > 0 && chars[boundary_index - 1].1.is_whitespace() {
+                        if chars[boundary_index - 1].1 == '\n' {
+                            newline = true;
+                        }
+                        boundary_index -= 1;
+                    }
+                    let punctuation = boundary_index > 0
+                        && matches!(
+                            chars[boundary_index - 1].1,
+                            '.' | '!' | '?' | '"' | '”' | '’' | '»'
+                        );
+                    if punctuation || newline {
+                        cuts.push(chars[marker_start].0);
+                        expected += 1;
+                        index = line_end.max(marker_start + 1);
+                        continue;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    if cuts.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(cuts.len() + 1);
+    let mut start = 0usize;
+    for cut in cuts {
+        let part = text[start..cut].trim();
+        if !part.is_empty() {
+            parts.push(part.to_string());
+        }
+        start = cut;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    (parts.len() > 1).then_some(parts)
 }
 
 fn parse_span(value: &str) -> Option<(u32, u32)> {
@@ -631,7 +748,123 @@ const IMPERATIVE_TASK_VERBS: &[&str] = &[
     "vergleicht",
     "werte",
     "wertet",
+    // Additional common German textbook task verbs (singular "du" / plural "ihr").
+    "befragt",
+    "befrage",
+    "betrachtet",
+    "betrachte",
+    "bewertet",
+    "bewerte",
+    "beschriftet",
+    "beschrifte",
+    "bittet",
+    "bringt",
+    "bringe",
+    "entwerft",
+    "entwirf",
+    "addiere",
+    "subtrahiere",
+    "multipliziere",
+    "dividiere",
+    "kürze",
+    "kurze",
+    "fülle",
+    "fuelle",
+    "verbinde",
+    "verbindet",
+    "streiche",
+    "unterstreiche",
+    "unterstreicht",
+    "markiere",
+    "markiert",
+    "rechne",
+    "entnehmt",
+    "entnimm",
+    "erarbeitet",
+    "erarbeite",
+    "erläutert",
+    "erläutere",
+    "erklärt",
+    "erstellt",
+    "erstelle",
+    "erkundet",
+    "erkunde",
+    "bearbeitet",
+    "bearbeite",
+    "schildert",
+    "schildere",
+    "verfasst",
+    "verfasse",
+    "fertigt",
+    "fertige",
+    "findet",
+    "finde",
+    "fragt",
+    "frage",
+    "führt",
+    "führe",
+    "gebt",
+    "gib",
+    "gestaltet",
+    "gestalte",
+    "haltet",
+    "halte",
+    "informiert",
+    "informiere",
+    "klärt",
+    "kläre",
+    "legt",
+    "lege",
+    "listet",
+    "liste",
+    "nehmt",
+    "nimm",
+    "prüft",
+    "prüfe",
+    "sammelt",
+    "sammele",
+    "schaut",
+    "schaue",
+    "schreibt",
+    "schreibe",
+    "setzt",
+    "setze",
+    "spielt",
+    "spiele",
+    "sucht",
+    "suche",
+    "tragt",
+    "trage",
+    "überlegt",
+    "überlege",
+    "übertragt",
+    "übertrage",
+    "unterscheidet",
+    "unterscheide",
+    "verfolgt",
+    "verfolge",
+    "versucht",
+    "versuche",
+    "vermutet",
+    "vermute",
+    "wiederholt",
+    "wiederhole",
+    "zeigt",
+    "zeige",
+    "zeichnet",
+    "zeichne",
     // English textbook tasks
+    "examine",
+    "evaluate",
+    "investigate",
+    "justify",
+    "label",
+    "outline",
+    "predict",
+    "present",
+    "research",
+    "sort",
+    "state",
     "analyse",
     "analyze",
     "answer",
@@ -656,8 +889,85 @@ const IMPERATIVE_TASK_VERBS: &[&str] = &[
     "write",
 ];
 
-/// Matches numbered textbook tasks such as `1 Berichtet über...` or `2. Explain...`
-/// without falsely triggering on dates (`7.Oktober`) or years (`1945`).
+const INTERROGATIVE_TASK_STARTS: &[&str] = &[
+    "warum", "wieso", "weshalb", "wie", "was", "wer", "wen", "wem", "wessen", "welche",
+    "welcher", "welches", "welchen", "welchem", "wo", "wann", "woher", "wohin", "inwiefern",
+    "inwieweit",
+];
+
+const ADDRESS_WORDS: &[&str] = &[
+    "euch", "euer", "eure", "eurer", "euren", "eurem", "du", "dir", "dich", "dein", "deine",
+    "deiner", "deinen", "deinem", "you", "your", "yours",
+];
+
+/// OCR-confusable single-letter substitutions. Kept narrow so ordinary nouns
+/// ("Entwurf", "Arbeit") never match a similar imperative ("entwirf", "arbeite").
+fn is_ocr_confusable(a: char, b: char) -> bool {
+    matches!(
+        (a, b),
+        ('e', 'f') | ('f', 'e') | ('i', 'l') | ('l', 'i') | ('b', 'ß') | ('ß', 'b')
+    )
+}
+
+/// Exact imperative verb, or a same-length word differing by one OCR-confusable
+/// letter ("Frarbeitet" -> "erarbeitet").
+fn is_task_verb(word: &str) -> bool {
+    if IMPERATIVE_TASK_VERBS.contains(&word) {
+        return true;
+    }
+    let letters: Vec<char> = word.chars().collect();
+    if letters.len() < 7 {
+        return false;
+    }
+    IMPERATIVE_TASK_VERBS.iter().any(|verb| {
+        let candidate: Vec<char> = verb.chars().collect();
+        if candidate.len() != letters.len() {
+            return false;
+        }
+        let diffs: Vec<(char, char)> = letters
+            .iter()
+            .zip(candidate.iter())
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| (*a, *b))
+            .collect();
+        matches!(diffs.as_slice(), [(a, b)] if is_ocr_confusable(*a, *b))
+    })
+}
+
+fn word_tokens_lower(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|ch: char| !ch.is_alphabetic())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A question-shaped caption credit ("Wer fordert ...? Karikatur, 1931.") is
+/// image metadata, not an exercise task.
+fn has_caption_credit_after_question(rest: &str) -> bool {
+    let Some((_, tail)) = rest.split_once('?') else {
+        return false;
+    };
+    let visual = [
+        "foto", "photo", "karikatur", "szenenfoto", "titelblatt", "gemälde", "zeichnung",
+        "stich", "plakat", "illustration", "abb", "abbildung", "karte", "grafik",
+    ];
+    if word_tokens_lower(tail)
+        .iter()
+        .any(|token| visual.contains(&token.as_str()))
+    {
+        return true;
+    }
+    tail.split_whitespace().last().is_some_and(|word| {
+        let digits: String = word.chars().filter(|ch| ch.is_ascii_digit()).collect();
+        digits.len() == 4 && word.ends_with(digits.as_str())
+    })
+}
+
+/// Matches numbered textbook tasks such as `1 Berichtet über...`, `2. Explain...`,
+/// question tasks (`4 Warum ...?`) and prompts that address the reader
+/// (`5 Auch heute ... Informiert euch ...`) without falsely triggering on dates
+/// (`7.Oktober`) or years (`1945`).
 fn numbered_imperative_label(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let digits: String = trimmed
@@ -681,9 +991,22 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
         .take_while(|ch| ch.is_alphabetic())
         .collect::<String>()
         .to_lowercase();
-    IMPERATIVE_TASK_VERBS
-        .contains(&first_word.as_str())
-        .then_some(digits)
+    if is_task_verb(&first_word) {
+        return Some(digits);
+    }
+    if rest.contains('?') && !has_caption_credit_after_question(rest) {
+        if INTERROGATIVE_TASK_STARTS.contains(&first_word.as_str())
+            || rest.trim_end().ends_with('?')
+        {
+            return Some(digits);
+        }
+    }
+    let tokens = word_tokens_lower(rest);
+    let addresses_reader = tokens.iter().any(|token| ADDRESS_WORDS.contains(&token.as_str()));
+    if addresses_reader && tokens.iter().any(|token| is_task_verb(token)) {
+        return Some(digits);
+    }
+    None
 }
 
 fn explicit_label_from_line(line: &str) -> Option<String> {
@@ -735,22 +1058,31 @@ fn label_from_line(line: &str) -> Option<String> {
 
 /// Link solution units to a matching exercise in the same chapter first,
 /// falling back to a unique book-wide exercise label (for answer-key sections).
+///
+/// Bare numeric labels (`1`, `2`, ...) are ambiguous when a book has many
+/// exercise pages, so after matching they are scoped to a citation page
+/// (`225.1` on printed page 225, or `p227.1` using the scan page when no
+/// printed number exists). Solutions that link to an exercise inherit the
+/// exercise's scoped label so `lore exercise <label>` keeps finding both.
 fn attach_solution_links(chunks: &mut [Chunk]) {
-    let mut by_chapter: std::collections::HashMap<(Option<String>, String), String> =
+    let mut by_chapter: std::collections::HashMap<(Option<String>, String), usize> =
         std::collections::HashMap::new();
-    let mut book_wide: std::collections::HashMap<String, Option<String>> =
+    let mut book_wide: std::collections::HashMap<String, Option<usize>> =
         std::collections::HashMap::new();
 
-    for chunk in chunks.iter().filter(|chunk| chunk.kind == "exercise") {
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.kind != "exercise" {
+            continue;
+        }
         let Some(label) = &chunk.exercise_label else {
             continue;
         };
         by_chapter
             .entry((chunk.chapter.clone(), label.clone()))
-            .or_insert_with(|| chunk.chunk_id.clone());
+            .or_insert(index);
         match book_wide.get_mut(label) {
             None => {
-                book_wide.insert(label.clone(), Some(chunk.chunk_id.clone()));
+                book_wide.insert(label.clone(), Some(index));
             }
             Some(slot) => {
                 // Ambiguous across chapters unless dotted (e.g. `5.4`), which
@@ -760,16 +1092,65 @@ fn attach_solution_links(chunks: &mut [Chunk]) {
         }
     }
 
-    for chunk in chunks {
-        if chunk.kind == "solution"
-            && let Some(label) = &chunk.exercise_label
-        {
-            chunk.solution_unit_id = by_chapter
-                .get(&(chunk.chapter.clone(), label.clone()))
-                .cloned()
-                .or_else(|| book_wide.get(label).and_then(|value| value.clone()));
+    let mut solution_matches: Vec<(usize, Option<usize>)> = Vec::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.kind != "solution" {
+            continue;
+        }
+        let Some(label) = &chunk.exercise_label else {
+            continue;
+        };
+        let matched = by_chapter
+            .get(&(chunk.chapter.clone(), label.clone()))
+            .copied()
+            .or_else(|| book_wide.get(label).and_then(|value| *value));
+        solution_matches.push((index, matched));
+    }
+
+    for chunk in chunks.iter_mut() {
+        scope_bare_exercise_label(chunk);
+    }
+
+    for (solution_index, matched) in solution_matches {
+        let Some(exercise_index) = matched else {
+            continue;
+        };
+        let exercise_id = chunks[exercise_index].chunk_id.clone();
+        let exercise_label = chunks[exercise_index].exercise_label.clone();
+        chunks[solution_index].solution_unit_id = Some(exercise_id);
+        if chunks[solution_index].exercise_label.is_some() {
+            chunks[solution_index].exercise_label = exercise_label;
         }
     }
+}
+
+/// Give bare numeric exercise labels a page scope so they stay unambiguous.
+/// Explicit dotted labels (`5.4`) are already scoped and kept as-is.
+fn scope_bare_exercise_label(chunk: &mut Chunk) {
+    let Some(label) = chunk.exercise_label.clone() else {
+        return;
+    };
+    if label.is_empty() || !label.chars().all(|ch| ch.is_ascii_digit()) {
+        return;
+    }
+    let printed_prefix = chunk
+        .printed_pages
+        .as_deref()
+        .and_then(|pages| pages.split('-').next())
+        .map(str::trim)
+        .filter(|page| !page.is_empty() && page.chars().all(|ch| ch.is_ascii_digit()))
+        .map(str::to_string);
+    let prefix = printed_prefix.unwrap_or_else(|| {
+        let scan_page = chunk
+            .pages
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        format!("p{scan_page}")
+    });
+    chunk.exercise_label = Some(format!("{prefix}.{label}"));
 }
 
 /// Normalise a heading into exact word tokens. This avoids the substring traps
@@ -959,6 +1340,22 @@ fn looks_like_exercise(text: &str) -> bool {
     {
         return false;
     }
+    // Table-of-contents fragments (e.g. an entry that opens with "5. ...")
+    // have many lines ending in a page number; they are navigation, not tasks.
+    let page_ref_lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            let digits = line.chars().rev().take_while(|ch| ch.is_ascii_digit()).count();
+            digits >= 1
+                && digits <= 4
+                && line.chars().count() > digits + 6
+                && line.chars().any(|ch| ch.is_alphabetic())
+        })
+        .count();
+    if page_ref_lines >= 4 {
+        return false;
+    }
     if text
         .lines()
         .map(str::trim)
@@ -970,115 +1367,7 @@ fn looks_like_exercise(text: &str) -> bool {
     {
         return true;
     }
-    let mut markers = 0usize;
-    for line in text.lines() {
-        let line = line.trim_start();
-        let mut chars = line.chars().peekable();
-        let mut digits = 0usize;
-        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
-            chars.next();
-            digits += 1;
-        }
-        if digits > 0 && digits <= 3 && matches!(chars.next(), Some('.') | Some(')')) {
-            markers += 1;
-            continue;
-        }
-
-        let mut letters = 0usize;
-        while chars.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
-            chars.next();
-            letters += 1;
-        }
-        if letters == 1 && matches!(chars.next(), Some(')')) {
-            markers += 1;
-        }
-    }
-    if markers < 2 {
-        return false;
-    }
-    if text.contains('?') {
-        return true;
-    }
-    let words = tokens(text);
-    has_any_token(
-        &words,
-        &[
-            "aufgabe",
-            "aufgaben",
-            "exercise",
-            "exercises",
-            "task",
-            "tasks",
-            "übung",
-            "übungen",
-            "uebung",
-            "uebungen",
-            "explain",
-            "compare",
-            "complete",
-            "describe",
-            "discuss",
-            "write",
-            "rewrite",
-            "answer",
-            "match",
-            "fill",
-            "choose",
-            "translate",
-            "calculate",
-            "solve",
-            "find",
-            "name",
-            "summarize",
-            "analyse",
-            "analyze",
-            "erkläre",
-            "erklärt",
-            "erklare",
-            "vergleiche",
-            "vergleicht",
-            "nenne",
-            "nennt",
-            "beschreibe",
-            "beschreibt",
-            "berichte",
-            "berichtet",
-            "stelle",
-            "stellt",
-            "diskutiere",
-            "diskutiert",
-            "erkundige",
-            "erkundigt",
-            "beantworte",
-            "beantwortet",
-            "analysiere",
-            "analysiert",
-            "beurteile",
-            "beurteilt",
-            "ergänze",
-            "ergänzt",
-            "erganze",
-            "berechne",
-            "berechnet",
-            "löse",
-            "löst",
-            "lose",
-            "fasse",
-            "fasst",
-            "untersuche",
-            "untersucht",
-            "ordne",
-            "ordnet",
-            "bestimme",
-            "bestimmt",
-            "begründe",
-            "begründet",
-            "begrunde",
-            "addiere",
-            "kürze",
-            "kurze",
-        ],
-    )
+    false
 }
 
 #[cfg(test)]
@@ -1352,21 +1641,21 @@ mod tests {
             .iter()
             .find(|c| {
                 c.chapter.as_deref() == Some("Chapter 1")
-                    && c.exercise_label.as_deref() == Some("1")
+                    && c.exercise_label.as_deref() == Some("p1.1")
             })
             .unwrap();
         let ch1_ex2 = chunks
             .iter()
             .find(|c| {
                 c.chapter.as_deref() == Some("Chapter 1")
-                    && c.exercise_label.as_deref() == Some("2")
+                    && c.exercise_label.as_deref() == Some("p1.2")
             })
             .unwrap();
         let ch2_ex1 = chunks
             .iter()
             .find(|c| {
                 c.chapter.as_deref() == Some("Chapter 2")
-                    && c.exercise_label.as_deref() == Some("1")
+                    && c.exercise_label.as_deref() == Some("p2.1")
             })
             .unwrap();
         let sol = chunks.iter().find(|c| c.kind == "solution").unwrap();
@@ -1375,6 +1664,164 @@ mod tests {
             sol.solution_unit_id.as_deref(),
             Some(ch2_ex1.chunk_id.as_str())
         );
+        assert_eq!(sol.exercise_label.as_deref(), Some("p2.1"));
+    }
+
+    #[test]
+    fn merged_inline_numbered_tasks_split_and_scope_to_printed_page() {
+        let mut exercise_page = page(
+            227,
+            vec![
+                heading("Heutige Bewertungen", 2),
+                body(
+                    "1 Untersucht die Darstellungen zur Dolchstoßlegende in diesem Kapitel. \
+                     Prüft, was sie aussagen wollen. 2 Bewertet das Zitat des Parteisekretärs \
+                     auf Seite 214 vor dem Hintergrund der Aussage von M1.",
+                ),
+                body("3 Lest den Text der SPD-Darstellung und prüft die politische Aussage."),
+                body("5 Erarbeitet euch einen kleinen Vortrag zum Umgang mit Ereignissen."),
+                body("4 Vergleicht das Plakat der Volkspartei mit der SPD-Darstellung."),
+            ],
+        );
+        exercise_page.printed_page = Some("225".into());
+        let chunks = chunk_book("hist", &[exercise_page], &ChunkOptions::default());
+        let exercises: Vec<&Chunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.kind == "exercise")
+            .collect();
+        assert_eq!(exercises.len(), 5);
+        let labels: HashSet<&str> = exercises
+            .iter()
+            .filter_map(|chunk| chunk.exercise_label.as_deref())
+            .collect();
+        assert_eq!(
+            labels,
+            HashSet::from(["225.1", "225.2", "225.3", "225.4", "225.5"])
+        );
+        let first = exercises
+            .iter()
+            .find(|chunk| chunk.exercise_label.as_deref() == Some("225.1"))
+            .unwrap();
+        assert!(first.text.contains("1 Untersucht"));
+        assert!(!first.text.contains("2 Bewertet"));
+        let second = exercises
+            .iter()
+            .find(|chunk| chunk.exercise_label.as_deref() == Some("225.2"))
+            .unwrap();
+        assert!(second.text.starts_with("2 Bewertet"));
+    }
+
+    #[test]
+    fn numbered_non_task_lists_are_not_split_as_exercises() {
+        let pages = vec![page(
+            20,
+            vec![
+                heading("Kapitel 1", 1),
+                body(
+                    "1 Beschreibt die Entwicklung der Stadt. Die Zahlen zeigen Folgendes. \
+                     2 Millionen Menschen lebten dort 1920. 3 Jahre später sank die Zahl.",
+                ),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].text.contains("2 Millionen Menschen"));
+    }
+
+    #[test]
+    fn question_and_reader_address_numbered_tasks_split_and_keep_sequence() {
+        let mut exercise_page = page(
+            209,
+            vec![
+                heading("Bismarck-Verehrung", 2),
+                body(
+                    "1 Betrachtet die Standbilder genauer. Wie wird Bismarck dargestellt? \
+                     2 Es hat Überlegungen gegeben, eine neue Statue aufzustellen. Diskutiert, \
+                     ob man das tun sollte. Macht euch auch Gedanken darüber, wie ein Denkmal",
+                ),
+                body("aussehen könnte."),
+                body("3 Stellt fest, welche Formen der Verehrung es in eurer Gegend gab."),
+                body("4 Warum war die Bundesrepublik zu Krediten bereit? Diskutiert die Folgen."),
+            ],
+        );
+        exercise_page.printed_page = Some("207".into());
+        let chunks = chunk_book("hist", &[exercise_page], &ChunkOptions::default());
+        let exercises: Vec<&Chunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.kind == "exercise")
+            .collect();
+        assert_eq!(exercises.len(), 4);
+        let labels: Vec<&str> = exercises
+            .iter()
+            .filter_map(|chunk| chunk.exercise_label.as_deref())
+            .collect();
+        assert_eq!(labels, vec!["207.1", "207.2", "207.3", "207.4"]);
+        let second = exercises
+            .iter()
+            .find(|chunk| chunk.exercise_label.as_deref() == Some("207.2"))
+            .unwrap();
+        assert!(second.text.contains("2 Es hat Überlegungen"));
+        assert!(second.text.contains("aussehen könnte."));
+        let fourth = exercises
+            .iter()
+            .find(|chunk| chunk.exercise_label.as_deref() == Some("207.4"))
+            .unwrap();
+        assert!(fourth.text.contains("4 Warum war"));
+    }
+
+    #[test]
+    fn numbered_captions_and_step_lists_are_not_exercises() {
+        let pages = vec![page(
+            119,
+            vec![
+                heading("Kapitel 3", 1),
+                body("3 Wer fordert einen New Deal? Karikatur, 1931."),
+                body("1 Arbeit suchender Amerikaner. Foto, um 1932."),
+                body(
+                    "1. Fragen zum Text\nWovon berichtet der Text?\n\
+                     2. Fragen zum Verfasser\nWelche Informationen enthält der Text?",
+                ),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert!(chunks.iter().all(|chunk| chunk.kind != "exercise"));
+        assert!(chunks.iter().all(|chunk| chunk.exercise_label.is_none()));
+    }
+
+    #[test]
+    fn ocr_misspelled_imperative_is_tolerated() {
+        let pages = vec![page(
+            144,
+            vec![
+                heading("Kriege", 2),
+                body("1 Beschreibt anhand der Karten die territoriale Entwicklung."),
+                body("2 Frarbeitet anhand der Quelle, wie die Israelis ihr Recht begründeten."),
+                body("3 Informiert euch über Ursache und Verlauf der Kriege."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        let labels: Vec<&str> = chunks
+            .iter()
+            .filter(|chunk| chunk.kind == "exercise")
+            .filter_map(|chunk| chunk.exercise_label.as_deref())
+            .collect();
+        assert_eq!(labels, vec!["p144.1", "p144.2", "p144.3"]);
+    }
+
+    #[test]
+    fn toc_fragments_with_page_numbers_are_not_exercises() {
+        let pages = vec![page(
+            7,
+            vec![body(
+                "1. Aufgaben und Übungen 156\n\
+                 2. Jugend von 1900 bis 1945 158\n\
+                 3. Gleichgeschaltete Jugend 160\n\
+                 4. Jugend in Ostdeutschland 162\n\
+                 5. Jugendorganisationen der DDR 164",
+            )],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert!(chunks.iter().all(|chunk| chunk.kind != "exercise"));
     }
 
     #[test]
@@ -1465,7 +1912,7 @@ mod tests {
         assert_eq!(chunks[0].kind, "explanation");
         assert_eq!(chunks[0].chapter.as_deref(), Some("Pläne der Alliierten"));
         assert_eq!(chunks[1].kind, "exercise");
-        assert_eq!(chunks[1].exercise_label.as_deref(), Some("1"));
+        assert_eq!(chunks[1].exercise_label.as_deref(), Some("p11.1"));
     }
 
     #[test]

@@ -70,6 +70,10 @@ struct PageLabel {
     chars: u64,
     #[serde(default)]
     needs_ocr: bool,
+    /// A deliberately sparse chapter-divider page whose title came from the
+    /// table of contents / layout opener detection.
+    #[serde(default)]
+    chapter_opener: bool,
     #[serde(default)]
     ocr: bool,
     #[serde(default)]
@@ -156,14 +160,15 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
     let low: Vec<&PageLabel> = labels
         .iter()
         .filter(|label| {
-            label
-                .ocr_confidence
-                .is_some_and(|value| value < LOW_CONFIDENCE)
+            !label.chapter_opener
+                && label
+                    .ocr_confidence
+                    .is_some_and(|value| value < LOW_CONFIDENCE)
         })
         .collect();
     let needs_ocr: Vec<&PageLabel> = labels
         .iter()
-        .filter(|label| label.needs_ocr || label.chars < 40)
+        .filter(|label| !label.chapter_opener && (label.needs_ocr || label.chars < 40))
         .collect();
 
     let mut issues = Vec::new();
@@ -378,7 +383,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
 
     let tiny: Vec<String> = chunks
         .iter()
-        .filter(|chunk| chunk.tokens < 15)
+        .filter(|chunk| is_tiny_fragment(chunk))
         .map(|chunk| chunk.chunk_id.clone())
         .collect();
     if !tiny.is_empty() {
@@ -534,9 +539,10 @@ pub fn low_confidence_page_numbers(
     Ok(read_page_labels(book_dir)?
         .into_iter()
         .filter(|label| {
-            label
-                .ocr_confidence
-                .is_some_and(|confidence| confidence < threshold)
+            !label.chapter_opener
+                && label
+                    .ocr_confidence
+                    .is_some_and(|confidence| confidence < threshold)
         })
         .map(|label| label.page)
         .collect())
@@ -549,11 +555,12 @@ pub fn rescue_candidate_pages(book_dir: &std::path::Path, threshold: f64) -> Res
     let mut pages: Vec<u32> = read_page_labels(book_dir)?
         .into_iter()
         .filter(|label| {
-            label.needs_ocr
-                || label.chars < 40
-                || label
-                    .ocr_confidence
-                    .is_some_and(|confidence| confidence < threshold)
+            !label.chapter_opener
+                && (label.needs_ocr
+                    || label.chars < 40
+                    || label
+                        .ocr_confidence
+                        .is_some_and(|confidence| confidence < threshold))
         })
         .map(|label| label.page)
         .collect();
@@ -674,8 +681,14 @@ fn duplicate_ids(path: &std::path::Path) -> Vec<String> {
     duplicates
 }
 
+fn is_tiny_fragment(chunk: &crate::chunk::Chunk) -> bool {
+    // A short single-sentence task ("2 Vergleicht mit Q1.") is a complete
+    // exercise unit, not a fragment that should be merged into its neighbour.
+    chunk.tokens < 15 && !matches!(chunk.kind.as_str(), "exercise" | "solution")
+}
+
 fn tiny_count(chunks: &[crate::chunk::Chunk]) -> usize {
-    chunks.iter().filter(|chunk| chunk.tokens < 15).count()
+    chunks.iter().filter(|chunk| is_tiny_fragment(chunk)).count()
 }
 
 fn oversized_count(chunks: &[crate::chunk::Chunk]) -> usize {

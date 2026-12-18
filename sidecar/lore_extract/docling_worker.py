@@ -27,6 +27,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+try:
+    from .textclean import join_soft_hyphenation
+except ImportError:  # pragma: no cover - direct script execution
+    from textclean import join_soft_hyphenation  # type: ignore[no-redef]
+
 # Labels that carry no useful body text for search or reading.
 SKIP_LABELS = {
     "picture",
@@ -210,8 +215,7 @@ def label_of(item) -> str:
 
 def _dehyphenate(text: str) -> str:
     """Join soft line-break hyphenations while keeping hyphenated proper compounds intact."""
-    text = re.sub(r"([a-zäöüß])-\s*\n\s*([a-zäöüß])", r"\1\2", text)
-    return re.sub(r"([A-Za-zÄÖÜäöüß0-9])-\s*\n\s*([A-ZÄÖÜ])", r"\1-\2", text)
+    return join_soft_hyphenation(text)
 
 
 def _heading_level(

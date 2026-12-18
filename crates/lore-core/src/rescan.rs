@@ -800,7 +800,7 @@ mod tests {
             printed_pages: None,
             exercise_label: None,
             solution_unit_id: None,
-            pipeline_version: "0.3.1".into(),
+            pipeline_version: "0.4.0".into(),
             block_ids: Vec::new(),
         };
         crate::chunk::write_chunks(&dir.path().join("chunks.jsonl"), &[chunk]).unwrap();

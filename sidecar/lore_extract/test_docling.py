@@ -14,7 +14,11 @@ from lore_extract import docling_backend, docling_worker
 from lore_extract.main import (
     _apply_outline_headings,
     _build_outline_map,
+    _demote_overlapping_headings,
+    _detect_display_openers,
+    _drop_page_background_pictures,
     _margin_page_candidate,
+    _parse_numbered_toc_lines,
     compact_table,
     detect_printed_page,
     drop_decorative_figures,
@@ -24,6 +28,7 @@ from lore_extract.main import (
     table_blocks,
     table_looks_like_misread_prose,
 )
+from lore_extract.textclean import join_soft_hyphenation
 
 
 class TableLayoutTests(unittest.TestCase):
@@ -38,6 +43,10 @@ class TableLayoutTests(unittest.TestCase):
         self.assertEqual(
             compact_table(source),
             "| a | b |\n| --- | --- |\n| x y | z |",
+        )
+        self.assertEqual(
+            compact_table("| region | value |\n| --- | --- |\n| Ge- samt | 21 |"),
+            "| region | value |\n| --- | --- |\n| Gesamt | 21 |",
         )
 
     def test_compact_table_keeps_escaped_pipes(self):
@@ -65,7 +74,10 @@ class TableLayoutTests(unittest.TestCase):
         self.assertEqual(split_table_text(table, limit=2000), [table])
 
     def test_prose_boxes_misread_as_tables_are_detected_but_real_tables_are_kept(self):
-        paragraph = "Im Teil Grundlagen enthält der Lehrplan Ziele und Aufgaben der Oberschule sowie Aussagen zum Unterricht. " * 2
+        paragraph = (
+            "Im Teil Grundlagen enthält der Lehrplan Ziele und Aufgaben der Oberschule sowie Aussagen zum Unterricht. "
+            * 2
+        )
         misread = (
             "|  |  |  |\n| --- | --- | --- |\n"
             f"| Grundstruktur | {paragraph} | {paragraph} |"
@@ -76,11 +88,20 @@ class TableLayoutTests(unittest.TestCase):
             "| Schweiz | 58,13 |\n| Norwegen | 49,28 |"
         )
         self.assertFalse(table_looks_like_misread_prose(real))
-        empty_header_numbers = "|  | 1998 | 2015 |\n| --- | --- | --- |\n| China | 64,7 | 137,2 |"
+        empty_header_numbers = (
+            "|  | 1998 | 2015 |\n| --- | --- | --- |\n| China | 64,7 | 137,2 |"
+        )
         self.assertFalse(table_looks_like_misread_prose(empty_header_numbers))
 
-    def test_running_header_page_numbers_are_detected_without_year_false_positives(self):
-        self.assertEqual(_margin_page_candidate("5 Informationen zur politischen Bildung Nr. 341/2019"), "5")
+    def test_running_header_page_numbers_are_detected_without_year_false_positives(
+        self,
+    ):
+        self.assertEqual(
+            _margin_page_candidate(
+                "5 Informationen zur politischen Bildung Nr. 341/2019"
+            ),
+            "5",
+        )
         self.assertEqual(_margin_page_candidate("GY – EN 2019 17"), "17")
         self.assertEqual(_margin_page_candidate("4 2019 GY – EN"), "4")
         self.assertIsNone(_margin_page_candidate("2019 OS – EN"))
@@ -94,14 +115,16 @@ class TableLayoutTests(unittest.TestCase):
         ]
         # "1 Einleitung" on physical page 120 is a section header, not a page number.
         self.assertIsNone(detect_printed_page(blocks, 842, page_number=120))
-        footer = [{"text": "120 Informationen zur politischen Bildung Nr. 341/2019", "bbox": [30, 810, 550, 822]}]
+        footer = [
+            {
+                "text": "120 Informationen zur politischen Bildung Nr. 341/2019",
+                "bbox": [30, 810, 550, 822],
+            }
+        ]
         self.assertEqual(detect_printed_page(footer, 842, page_number=120), "120")
 
     def test_decorative_thumbnail_grids_qr_and_logos_are_dropped_but_figures_kept(self):
-        records = [
-            {"page": 68, "width": 145, "height": 200}
-            for _ in range(14)
-        ]
+        records = [{"page": 68, "width": 145, "height": 200} for _ in range(14)]
         records += [
             {"page": 67, "width": 104, "height": 169},  # FSC logo
             {"page": 67, "width": 118, "height": 117},  # QR code
@@ -153,9 +176,7 @@ class TableLayoutTests(unittest.TestCase):
 
     def test_table_section_heading_is_not_repeated_after_a_split(self):
         rows = "\n".join(f"| row {index} | {'x' * 60} |" for index in range(40))
-        table = (
-            "| a | b |\n| --- | --- |\n| | 9.9 A long section |\n" + rows
-        )
+        table = "| a | b |\n| --- | --- |\n| | 9.9 A long section |\n" + rows
         parts = table_blocks(table, limit=500)
 
         self.assertGreater(len(parts), 1)
@@ -234,43 +255,104 @@ class OutlineHeadingTests(unittest.TestCase):
 
 class FallbackTests(unittest.TestCase):
     def test_rapidocr_languages_use_a_multilingual_model_for_mixed_latin_text(self):
-        self.assertEqual(docling_worker.rapidocr_languages("deu+eng", "onnxruntime"), ["latin"])
-        self.assertEqual(docling_worker.rapidocr_languages("eng", "onnxruntime"), ["en"])
+        self.assertEqual(
+            docling_worker.rapidocr_languages("deu+eng", "onnxruntime"), ["latin"]
+        )
+        self.assertEqual(
+            docling_worker.rapidocr_languages("eng", "onnxruntime"), ["en"]
+        )
         self.assertEqual(docling_worker.rapidocr_languages("deu+eng", "torch"), ["de"])
         self.assertEqual(docling_worker.rapidocr_languages("eng", "torch"), ["en"])
         self.assertEqual(docling_worker.rapidocr_languages("", "onnxruntime"), ["ch"])
-        self.assertEqual(docling_worker.rapidocr_languages("osd", "onnxruntime"), ["ch"])
-        self.assertEqual(docling_worker.rapidocr_languages("latin", "onnxruntime"), ["latin"])
+        self.assertEqual(
+            docling_worker.rapidocr_languages("osd", "onnxruntime"), ["ch"]
+        )
+        self.assertEqual(
+            docling_worker.rapidocr_languages("latin", "onnxruntime"), ["latin"]
+        )
 
     def test_rapidocr_language_mapping_keeps_cyrillic_as_a_script_model(self):
-        self.assertEqual(docling_worker.rapidocr_languages("rus+eng", "onnxruntime"), ["cyrillic"])
-        self.assertEqual(docling_worker.rapidocr_languages("rus+eng", "torch"), ["cyrillic"])
+        self.assertEqual(
+            docling_worker.rapidocr_languages("rus+eng", "onnxruntime"), ["cyrillic"]
+        )
+        self.assertEqual(
+            docling_worker.rapidocr_languages("rus+eng", "torch"), ["cyrillic"]
+        )
 
     def test_ocr_engine_choices_include_torch_but_not_unknown_aliases(self):
         from lore_extract.main import build_parser
+
         for engine in ["auto", "rapidocr", "rapidocr-torch", "tesseract"]:
-            args = build_parser().parse_args(["extract", "--source", "book.pdf", "--out", "out", "--ocr-engine", engine])
+            args = build_parser().parse_args(
+                [
+                    "extract",
+                    "--source",
+                    "book.pdf",
+                    "--out",
+                    "out",
+                    "--ocr-engine",
+                    engine,
+                ]
+            )
             self.assertEqual(args.ocr_engine, engine)
         with self.assertRaises(SystemExit):
             with redirect_stderr(StringIO()):
-                build_parser().parse_args(["extract", "--source", "book.pdf", "--out", "out", "--ocr-engine", "onnxruntime"])
+                build_parser().parse_args(
+                    [
+                        "extract",
+                        "--source",
+                        "book.pdf",
+                        "--out",
+                        "out",
+                        "--ocr-engine",
+                        "onnxruntime",
+                    ]
+                )
 
     def test_ocr_runtime_reports_explicit_choices_without_loading_models(self):
-        self.assertEqual(docling_worker.ocr_runtime(SimpleNamespace(ocr_engine="auto", device="auto")), "docling-auto")
-        self.assertEqual(docling_worker.ocr_runtime(SimpleNamespace(ocr_engine="tesseract", device="cpu")), "tesseract")
+        self.assertEqual(
+            docling_worker.ocr_runtime(
+                SimpleNamespace(ocr_engine="auto", device="auto")
+            ),
+            "docling-auto",
+        )
+        self.assertEqual(
+            docling_worker.ocr_runtime(
+                SimpleNamespace(ocr_engine="tesseract", device="cpu")
+            ),
+            "tesseract",
+        )
 
     def test_pdf_batch_refs_have_scopes_and_shifted_source_provenance(self):
         converter = mock.Mock()
         converter.convert.return_value = SimpleNamespace(document=object())
-        args = SimpleNamespace(pdf=Path("source.pdf"),first_page=9,last_page=16,batch_pages=8)
-        normalized = [{"page":1,"blocks":[{"text":"table","source_ref":"#/tables/0","source_provenance":[{"page_no":1}]}]}]
-        with mock.patch.object(docling_worker,"build_converter",return_value=converter),mock.patch.object(docling_worker,"normalize",return_value=normalized):
+        args = SimpleNamespace(
+            pdf=Path("source.pdf"), first_page=9, last_page=16, batch_pages=8
+        )
+        normalized = [
+            {
+                "page": 1,
+                "blocks": [
+                    {
+                        "text": "table",
+                        "source_ref": "#/tables/0",
+                        "source_provenance": [{"page_no": 1}],
+                    }
+                ],
+            }
+        ]
+        with (
+            mock.patch.object(
+                docling_worker, "build_converter", return_value=converter
+            ),
+            mock.patch.object(docling_worker, "normalize", return_value=normalized),
+        ):
             result = docling_worker.convert(args)
-        self.assertEqual(result["pages"][0]["page"],9)
+        self.assertEqual(result["pages"][0]["page"], 9)
         block = result["pages"][0]["blocks"][0]
-        self.assertEqual(block["source_ref"],"#/tables/0")
-        self.assertEqual(block["source_scope"],"docling-pages-9-16")
-        self.assertEqual(block["source_provenance"][0]["page_no"],9)
+        self.assertEqual(block["source_ref"], "#/tables/0")
+        self.assertEqual(block["source_scope"], "docling-pages-9-16")
+        self.assertEqual(block["source_provenance"][0]["page_no"], 9)
 
     def test_pdf_batch_shifts_pages_when_batch_starts_with_blank_page(self):
         converter = mock.Mock()
@@ -292,9 +374,12 @@ class FallbackTests(unittest.TestCase):
                 ],
             }
         ]
-        with mock.patch.object(
-            docling_worker, "build_converter", return_value=converter
-        ), mock.patch.object(docling_worker, "normalize", return_value=normalized):
+        with (
+            mock.patch.object(
+                docling_worker, "build_converter", return_value=converter
+            ),
+            mock.patch.object(docling_worker, "normalize", return_value=normalized),
+        ):
             result = docling_worker.convert(args)
         self.assertEqual(result["pages"][0]["page"], 10)
         self.assertEqual(
@@ -310,9 +395,12 @@ class FallbackTests(unittest.TestCase):
             pdf=Path("source.pdf"), first_page=None, last_page=None, batch_pages=8
         )
         normalized = [{"page": 1, "blocks": [{"text": "hello"}]}]
-        with mock.patch.object(
-            docling_worker, "build_converter", return_value=converter
-        ), mock.patch.object(docling_worker, "normalize", return_value=normalized):
+        with (
+            mock.patch.object(
+                docling_worker, "build_converter", return_value=converter
+            ),
+            mock.patch.object(docling_worker, "normalize", return_value=normalized),
+        ):
             result = docling_worker.convert(args)
         converter.convert.assert_called_once_with(Path("source.pdf"))
         self.assertEqual(result["pages"][0]["page"], 1)
@@ -345,23 +433,35 @@ class FallbackTests(unittest.TestCase):
             needs_tesseract_fallback([{"text": ("\ufffd\x01\x02abc" * 20)}])
         )
         self.assertFalse(
-            needs_tesseract_fallback([{"text": "Übungen mit Brüchen und Lösungen: 1/2 + 1/4 = 3/4. " * 3}])
+            needs_tesseract_fallback(
+                [{"text": "Übungen mit Brüchen und Lösungen: 1/2 + 1/4 = 3/4. " * 3}]
+            )
         )
 
     def test_malformed_lore_progress_line_does_not_abort_collect(self):
         fake_process = mock.Mock()
-        fake_process.stderr = iter(["lore-progress\n", "lore-progress bad int\n", "normal log\n"])
+        fake_process.stderr = iter(
+            ["lore-progress\n", "lore-progress bad int\n", "normal log\n"]
+        )
         fake_process.poll.return_value = 0
         fake_process.wait.return_value = 0
         with tempfile.TemporaryDirectory() as folder:
             out_json = Path(folder) / "blocks.json"
             out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
-            with mock.patch("subprocess.Popen", return_value=fake_process), mock.patch(
-                "tempfile.TemporaryDirectory"
-            ) as tmp_dir:
+            with (
+                mock.patch("subprocess.Popen", return_value=fake_process),
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
                 tmp_dir.return_value.__enter__.return_value = folder
-                args = SimpleNamespace(device="auto", table_mode="accurate", ocr_engine="auto", ocr_language="eng")
-                payload = docling_backend.collect(args, Path("book.pdf"), None, None, on_progress=lambda d, t: None)
+                args = SimpleNamespace(
+                    device="auto",
+                    table_mode="accurate",
+                    ocr_engine="auto",
+                    ocr_language="eng",
+                )
+                payload = docling_backend.collect(
+                    args, Path("book.pdf"), None, None, on_progress=lambda d, t: None
+                )
             self.assertEqual(payload["pages"], [])
 
     def test_collect_terminates_worker_if_callback_raises(self):
@@ -370,17 +470,25 @@ class FallbackTests(unittest.TestCase):
         fake_process.poll.return_value = None
         fake_process.wait.return_value = 0
         with tempfile.TemporaryDirectory() as folder:
-            with mock.patch("subprocess.Popen", return_value=fake_process), mock.patch(
-                "tempfile.TemporaryDirectory"
-            ) as tmp_dir:
+            with (
+                mock.patch("subprocess.Popen", return_value=fake_process),
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
                 tmp_dir.return_value.__enter__.return_value = folder
-                args = SimpleNamespace(device="auto", table_mode="accurate", ocr_engine="auto", ocr_language="eng")
+                args = SimpleNamespace(
+                    device="auto",
+                    table_mode="accurate",
+                    ocr_engine="auto",
+                    ocr_language="eng",
+                )
 
                 def boom(_done, _total):
                     raise RuntimeError("abort callback")
 
                 with self.assertRaisesRegex(RuntimeError, "abort callback"):
-                    docling_backend.collect(args, Path("book.pdf"), None, None, on_progress=boom)
+                    docling_backend.collect(
+                        args, Path("book.pdf"), None, None, on_progress=boom
+                    )
         fake_process.terminate.assert_called_once()
 
     def test_normalize_material_tolerates_broken_bbox(self):
@@ -421,24 +529,34 @@ class ExtractorSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             python = Path(folder) / "python.exe"
             python.write_bytes(b"fixture")
-            environment = {key: value for key, value in os.environ.items() if key != "LORE_DOCLING_PYTHON"}
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                docling_backend, "default_python_candidates", return_value=[python]
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "LORE_DOCLING_PYTHON"
+            }
+            with (
+                mock.patch.dict(os.environ, environment, clear=True),
+                mock.patch.object(
+                    docling_backend, "default_python_candidates", return_value=[python]
+                ),
             ):
                 self.assertEqual(docling_backend.external_python(), str(python))
                 self.assertEqual(docling_backend.interpreter(), str(python))
 
     def test_external_interpreter_wins_over_the_sidecar_python(self):
-        with mock.patch.dict(
-            os.environ, {"LORE_DOCLING_PYTHON": sys.executable}
-        ):
+        with mock.patch.dict(os.environ, {"LORE_DOCLING_PYTHON": sys.executable}):
             self.assertEqual(docling_backend.external_python(), sys.executable)
             self.assertEqual(docling_backend.interpreter(), sys.executable)
 
-    def test_invalid_configured_docling_python_disables_available_and_fails_collect(self):
-        with mock.patch.dict(
-            os.environ, {"LORE_DOCLING_PYTHON": "C:/does/not/exist/python.exe"}
-        ), mock.patch("importlib.util.find_spec", return_value=object()):
+    def test_invalid_configured_docling_python_disables_available_and_fails_collect(
+        self,
+    ):
+        with (
+            mock.patch.dict(
+                os.environ, {"LORE_DOCLING_PYTHON": "C:/does/not/exist/python.exe"}
+            ),
+            mock.patch("importlib.util.find_spec", return_value=object()),
+        ):
             self.assertFalse(docling_backend.available())
             with self.assertRaisesRegex(RuntimeError, "LORE_DOCLING_PYTHON"):
                 docling_backend.collect(SimpleNamespace(), Path("book.pdf"), 1, 1)
@@ -456,7 +574,9 @@ class ExtractorSelectionTests(unittest.TestCase):
     def test_docling_environment_sets_image_size_budget(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             env = docling_backend._environment(SimpleNamespace(ocr_engine="auto"))
-        self.assertGreaterEqual(int(env["DOCLINGCORE_MAX_IMAGE_DECODED_SIZE"]), 256 * 1024 * 1024)
+        self.assertGreaterEqual(
+            int(env["DOCLINGCORE_MAX_IMAGE_DECODED_SIZE"]), 256 * 1024 * 1024
+        )
 
     def test_full_page_ocr_prevents_false_positive_tesseract_overwrite(self):
         self.assertFalse(
@@ -477,7 +597,9 @@ class ExtractorSelectionTests(unittest.TestCase):
             l, t, r, b = 10.0, 200.0, 110.0, 50.0
 
             def to_top_left_origin(self, height):
-                return SimpleNamespace(l=self.l, t=height - self.t, r=self.r, b=height - self.b)
+                return SimpleNamespace(
+                    l=self.l, t=height - self.t, r=self.r, b=height - self.b
+                )
 
         picture = SimpleNamespace(
             prov=[
@@ -528,28 +650,259 @@ class ExtractorSelectionTests(unittest.TestCase):
         self.assertTrue(is_scanned)
         self.assertTrue(noisy_or_hidden)
 
-    def test_docling_heading_validation_preserves_sections_and_skips_toc_and_quotes(self):
+    def test_docling_heading_validation_preserves_sections_and_skips_toc_and_quotes(
+        self,
+    ):
         from lore_extract.main import (
             _is_ocr_noise_block,
             _is_toc_like_page,
             _is_valid_docling_heading,
         )
 
-        self.assertTrue(_is_toc_like_page([{"text": "Inhaltsverzeichnis\n1. Die Mauer 6"}]))
+        self.assertTrue(
+            _is_toc_like_page([{"text": "Inhaltsverzeichnis\n1. Die Mauer 6"}])
+        )
         self.assertTrue(_is_toc_like_page([{"text": "Contents\n1. Introduction 3"}]))
         self.assertFalse(_is_valid_docling_heading("1. Die Mauer", is_toc=True))
         self.assertTrue(_is_valid_docling_heading("Pläne der Alliierten", is_toc=False))
-        self.assertTrue(_is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False))
+        self.assertTrue(
+            _is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False)
+        )
         self.assertFalse(_is_valid_docling_heading("-dn", is_toc=False))
         self.assertFalse(_is_valid_docling_heading("E \\ A", is_toc=False))
-        self.assertFalse(_is_valid_docling_heading("„Einverstanden, Herr Präsident.\"", is_toc=False))
+        self.assertFalse(
+            _is_valid_docling_heading('„Einverstanden, Herr Präsident."', is_toc=False)
+        )
         self.assertTrue(_is_ocr_noise_block("N) \\ Ä\\ N | E 5"))
-        self.assertTrue(_is_ocr_noise_block("er nannnnnnnE TILL BEnnERnneT pAnnnRARDeIT"))
+        self.assertTrue(
+            _is_ocr_noise_block("er nannnnnnnE TILL BEnnERnneT pAnnnRARDeIT")
+        )
         self.assertTrue(_is_ocr_noise_block("nAnERnERBerF HIAdE;"))
         self.assertFalse(_is_ocr_noise_block("Use LaTeX and BibTeX for citations."))
-        self.assertFalse(_is_ocr_noise_block("Calculate $x + y = 2$ for $\\frac{1}{2}$."))
-        self.assertEqual(docling_worker._dehyphenate("Abschluss des Pots-\ndamer Abkommens."), "Abschluss des Potsdamer Abkommens.")
-        self.assertEqual(docling_worker._dehyphenate("Landespolitik in Baden-\nWürttemberg."), "Landespolitik in Baden-Württemberg.")
+        self.assertFalse(
+            _is_ocr_noise_block("Calculate $x + y = 2$ for $\\frac{1}{2}$.")
+        )
+        self.assertEqual(
+            docling_worker._dehyphenate("Abschluss des Pots-\ndamer Abkommens."),
+            "Abschluss des Potsdamer Abkommens.",
+        )
+        self.assertEqual(
+            docling_worker._dehyphenate("Landespolitik in Baden-\nWürttemberg."),
+            "Landespolitik in Baden-Württemberg.",
+        )
+
+
+class TableSectionsAndTextCleanTests(unittest.TestCase):
+    def test_clock_times_and_all_label_rows_do_not_become_section_headings(self):
+        # TV listings / timetable cells that merely look like "6.10 Title"
+        # must stay table data; no synthetic heading per row.
+        tv_table = (
+            "|  | KABEL1 |\n| --- | --- |\n| 8.10 K1 Journal (Wh. v. Mo.) | 4-542-2 |\n"
+            "| 8.35 Eine schrecklich nette Familie | 1-337-48 |"
+        )
+        parts = table_blocks(tv_table, limit=2000)
+        self.assertEqual(len(parts), 1)
+        self.assertIsNone(parts[0]["heading"])
+        self.assertIn("8.10 K1 Journal", parts[0]["text"])
+
+        single_row = (
+            "|  | KABEL1 |\n| --- | --- |\n| 6.10Raumschiff Enterprise | 6-368-8 |"
+        )
+        parts = table_blocks(single_row, limit=2000)
+        self.assertEqual(len(parts), 1)
+        self.assertIsNone(parts[0]["heading"])
+
+    def test_soft_hyphenation_is_repaired_without_breaking_compounds(self):
+        self.assertEqual(join_soft_hyphenation("En- de"), "Ende")
+        self.assertEqual(join_soft_hyphenation("Zusammen- wachsen"), "Zusammenwachsen")
+        self.assertEqual(join_soft_hyphenation("beschäf- tigen"), "beschäftigen")
+        self.assertEqual(
+            join_soft_hyphenation("Staats- und Wirtschafts- und"),
+            "Staats- und Wirtschafts- und",
+        )
+        self.assertEqual(
+            join_soft_hyphenation("Pro- und-Contra-Diskussion"),
+            "Pro- und-Contra-Diskussion",
+        )
+        self.assertEqual(join_soft_hyphenation("DDR- Bürgern"), "DDR-Bürgern")
+        self.assertEqual(
+            join_soft_hyphenation("Baden- Württemberg"), "Baden-Württemberg"
+        )
+        self.assertEqual(
+            join_soft_hyphenation("deutsch- französischen"), "deutsch-französischen"
+        )
+        self.assertEqual(
+            join_soft_hyphenation("Mauer - Ein Symbol"), "Mauer - Ein Symbol"
+        )
+        self.assertEqual(join_soft_hyphenation("Pots-\ndamer"), "Potsdamer")
+        self.assertEqual(
+            join_soft_hyphenation("Baden-\nWürttemberg"), "Baden-Württemberg"
+        )
+
+
+class ChapterStructureTests(unittest.TestCase):
+    def test_numbered_toc_lines_yield_clean_chapter_titles_and_pages(self):
+        lines = [
+            "Inhaltsverzeichnis",
+            "1. The Wall -",
+            "A Symbol of Division",
+            "6",
+            "2",
+            "The Potsdam Conference",
+            "8",
+            "3. The Cold War begins",
+            "108",
+            "4. Europe on the move",
+            "64",
+            "appendix title 250",
+        ]
+        entries = _parse_numbered_toc_lines(lines)
+        self.assertEqual(
+            [
+                (entry["number"], entry["title"], entry["printed_page"])
+                for entry in entries
+            ],
+            [
+                (1, "1. The Wall - A Symbol of Division", 6),
+                (3, "3. The Cold War begins", 108),
+                (4, "4. Europe on the move", 64),
+            ],
+        )
+
+    def test_display_openers_require_a_sparse_page_and_large_top_title(self):
+        pages = [
+            {
+                "page": 8,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "6",
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "1. Die Mauer - Ein Symbol der Teilung",
+                        "level": 2,
+                        "bbox": [30.0, 55.0, 543.0, 105.0],
+                    },
+                ],
+            },
+            {
+                "page": 10,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "8",
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "Die Potsdamer Konferenz",
+                        "level": 1,
+                        "bbox": [45.0, 50.0, 400.0, 80.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Body text. " * 60,
+                        "level": 0,
+                        "bbox": [45.0, 100.0, 550.0, 700.0],
+                    },
+                ],
+            },
+            {
+                "page": 110,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "108",
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "3. USA und Europa",
+                        "level": 0,
+                        "bbox": [90.0, 65.0, 360.0, 106.0],
+                    },
+                ],
+            },
+        ]
+        openers = _detect_display_openers(pages)
+        self.assertEqual([opener["page"] for opener in openers], [8, 110])
+        self.assertEqual(openers[0]["title"], "1. Die Mauer - Ein Symbol der Teilung")
+        self.assertEqual(openers[1]["title"], "3. USA und Europa")
+
+    def test_overlapping_headings_are_demoted_to_paragraphs(self):
+        blocks = [
+            {
+                "type": "heading",
+                "text": "Form field one",
+                "bbox": [10.0, 10.0, 200.0, 40.0],
+            },
+            {
+                "type": "heading",
+                "text": "Form field two",
+                "bbox": [10.0, 20.0, 200.0, 50.0],
+            },
+            {
+                "type": "heading",
+                "text": "Real heading",
+                "bbox": [10.0, 100.0, 200.0, 130.0],
+            },
+        ]
+        classifications = [(True, 2), (True, 2), (True, 2)]
+        adjusted = _demote_overlapping_headings(blocks, classifications)
+        self.assertEqual(adjusted, [(False, 0), (False, 0), (True, 2)])
+
+    def test_outline_section_only_mode_never_returns_chapter_level(self):
+        outline = [
+            {"level": 1, "title": "Whole book", "page": 1},
+            {"level": 2, "title": "Kapitel 1: Handel", "page": 4},
+            {"level": 3, "title": "Chancen und Risiken", "page": 4},
+            {"level": 2, "title": "dr - Jw dnr", "page": 5},
+        ]
+        section_map = _build_outline_map(outline, section_only=True)
+        self.assertEqual(section_map[4]["kapitel 1: handel"], 2)
+        self.assertEqual(section_map[4]["chancen und risiken"], 2)
+        self.assertNotIn("dr - jw dnr", section_map.get(5, {}))
+
+    def test_heading_noise_validation_rejects_fragments_but_keeps_real_titles(self):
+        from lore_extract.main import _is_valid_docling_heading
+
+        self.assertFalse(
+            _is_valid_docling_heading(
+                "2 Darstellung der SPD zum 9.11.1918 in der", is_toc=False
+            )
+        )
+        self.assertFalse(_is_valid_docling_heading("1 UNO-Blauhelm-", is_toc=False))
+        self.assertFalse(
+            _is_valid_docling_heading("Dnjial sar Jous dr - Jw dnr 'I", is_toc=False)
+        )
+        self.assertTrue(_is_valid_docling_heading("Gewusst wie", is_toc=False))
+        self.assertTrue(
+            _is_valid_docling_heading("Widerstand von Anfang an", is_toc=False)
+        )
+
+    def test_page_background_picture_is_dropped_but_cover_art_is_kept(self):
+        pages = [
+            {
+                "page": 10,
+                "width": 600.0,
+                "height": 842.0,
+                "blocks": [
+                    {"bbox": [60.0, 120.0, 540.0, 700.0], "text": "Body " * 100},
+                ],
+            },
+            {
+                "page": 1,
+                "width": 600.0,
+                "height": 842.0,
+                "blocks": [
+                    {"bbox": [100.0, 100.0, 300.0, 150.0], "text": "Cover title"}
+                ],
+            },
+        ]
+        pictures = [
+            {"page": 10, "bbox": [10.0, 30.0, 590.0, 760.0]},  # page background
+            {"page": 1, "bbox": [5.0, 80.0, 595.0, 740.0]},  # cover artwork
+            {"page": 10, "bbox": [60.0, 300.0, 300.0, 500.0]},  # normal figure
+        ]
+        kept = _drop_page_background_pictures(pictures, pages)
+        self.assertEqual([item["page"] for item in kept], [1, 10])
+        self.assertEqual(kept[1]["bbox"], [60.0, 300.0, 300.0, 500.0])
 
 
 if __name__ == "__main__":
