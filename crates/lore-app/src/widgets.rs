@@ -1538,9 +1538,88 @@ pub fn language_input(ui: &mut Ui, language: &mut String) {
     language_input_localized(ui, language, lore_core::UiLanguage::En);
 }
 
+/// Comfortable Precision Dark single-line text input with recessed slate well,
+/// muted placeholder text (avoiding global `override_text_color`), and crisp
+/// sky-blue focus ring painted after layout for zero-flicker transitions.
+pub fn input_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let outer_w = if width.is_finite() {
+        width.max(60.0)
+    } else {
+        ui.available_width().max(60.0)
+    };
+    let mut inner_resp = None;
+    let frame = egui::Frame::NONE
+        .fill(theme::BG_APP)
+        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            let inner_w = (outer_w - 24.0).max(36.0);
+            ui.set_width(inner_w);
+            let resp = ui.add(
+                egui::TextEdit::singleline(text)
+                    .frame(false)
+                    .font(FontId::proportional(theme::FONT_SMALL))
+                    .text_color(theme::TEXT)
+                    .hint_text(
+                        RichText::new(hint)
+                            .color(theme::TEXT_SOFT)
+                            .size(theme::FONT_SMALL),
+                    )
+                    .desired_width(inner_w),
+            );
+            inner_resp = Some(resp);
+        });
+    let resp = inner_resp.expect("input_field always builds a TextEdit");
+    let border_stroke = if resp.has_focus() {
+        Stroke::new(1.25_f32, theme::ACCENT)
+    } else if resp.hovered() || frame.response.hovered() {
+        Stroke::new(1.0_f32, theme::BORDER_SOFT)
+    } else {
+        Stroke::new(1.0_f32, theme::BORDER)
+    };
+    ui.painter().rect_stroke(
+        frame.response.rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        border_stroke,
+        StrokeKind::Inside,
+    );
+    resp
+}
+
+/// Consistent aligned form row (fixed label column, vertically centered control).
+pub fn form_row<R>(
+    ui: &mut Ui,
+    label_w: f32,
+    label: &str,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
+        ui.allocate_ui_with_layout(
+            Vec2::new(label_w, 34.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(label)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width().max(80.0), 34.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            add_control,
+        )
+        .inner
+    })
+    .inner
+}
+
 /// Localized language field with one-click pills for auto/de/en.
 pub fn language_input_localized(ui: &mut Ui, language: &mut String, lang: lore_core::UiLanguage) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         let is_auto = language.trim().is_empty() || language.trim().eq_ignore_ascii_case("auto");
         if chip(ui, is_auto, crate::i18n::t(lang, "Auto", "Auto")).clicked() {
             language.clear();
@@ -1550,11 +1629,7 @@ pub fn language_input_localized(ui: &mut Ui, language: &mut String, lang: lore_c
                 *language = code.to_string();
             }
         }
-        ui.add(
-            egui::TextEdit::singleline(language)
-                .hint_text("auto")
-                .desired_width(72.0),
-        );
+        input_field(ui, language, "auto", 92.0);
     });
 }
 

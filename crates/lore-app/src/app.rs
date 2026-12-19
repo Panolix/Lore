@@ -2307,105 +2307,79 @@ impl LoreApp {
                     ui.add_space(theme::SPACE_SM);
                 }
 
-                egui::Grid::new("upload-review-grid")
-                    .num_columns(2)
-                    .spacing([theme::SPACE_MD, 9.0])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(t(lang, "Fach", "Subject"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_subject)
-                                .hint_text(t(
-                                    lang,
-                                    "wird aus Datei-/Ordnernamen erkannt",
-                                    "inferred from the file or folder name",
-                                ))
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
+                let label_w = 104.0;
+                ui.spacing_mut().item_spacing.y = 10.0;
 
-                        ui.label(
-                            RichText::new(t(lang, "Klassenstufe", "Grade"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_grade)
-                                .hint_text(t(lang, "9, 9/10 oder 5-7", "9, 9/10 or 5-7"))
-                                .desired_width(180.0),
-                        );
-                        ui.end_row();
+                widgets::form_row(ui, label_w, t(lang, "Fach", "Subject"), |ui| {
+                    let w = ui.available_width();
+                    widgets::input_field(
+                        ui,
+                        &mut self.upload_subject,
+                        t(
+                            lang,
+                            "wird aus Datei-/Ordnernamen erkannt",
+                            "inferred from the file or folder name",
+                        ),
+                        w,
+                    );
+                });
 
-                        ui.label(
-                            RichText::new(t(lang, "Art", "Type"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.upload_type)
-                                .hint_text(t(
-                                    lang,
-                                    "automatisch oder leer für Buch",
-                                    "inferred, or leave blank for book",
-                                ))
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.end_row();
+                widgets::form_row(ui, label_w, t(lang, "Klassenstufe", "Grade"), |ui| {
+                    widgets::input_field(
+                        ui,
+                        &mut self.upload_grade,
+                        t(lang, "9, 9/10 oder 5-7", "9, 9/10 or 5-7"),
+                        210.0,
+                    );
+                });
 
-                        ui.label(
-                            RichText::new(t(lang, "Sprache", "Language"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        widgets::language_input_localized(ui, &mut self.upload_language, lang);
-                        ui.end_row();
+                widgets::form_row(ui, label_w, t(lang, "Art", "Type"), |ui| {
+                    let w = ui.available_width();
+                    widgets::input_field(
+                        ui,
+                        &mut self.upload_type,
+                        t(
+                            lang,
+                            "automatisch oder leer für Buch",
+                            "inferred, or leave blank for book",
+                        ),
+                        w,
+                    );
+                });
 
-                        ui.label(
-                            RichText::new(t(lang, "Seiten", "Pages"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.horizontal(|ui| {
-                            if widgets::chip(
-                                ui,
-                                self.upload_all_pages,
-                                t(lang, "Alle Seiten", "All pages"),
-                            )
-                            .clicked()
-                            {
-                                self.upload_all_pages = true;
-                            }
-                            if widgets::chip(
-                                ui,
-                                !self.upload_all_pages,
-                                t(lang, "Seitenbereich", "Page range"),
-                            )
-                            .clicked()
-                            {
-                                self.upload_all_pages = false;
-                            }
-                        });
-                        ui.end_row();
+                widgets::form_row(ui, label_w, t(lang, "Sprache", "Language"), |ui| {
+                    widgets::language_input_localized(ui, &mut self.upload_language, lang);
+                });
 
-                        if !self.upload_all_pages {
-                            ui.label(
-                                RichText::new(t(lang, "Bereich", "Range"))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.upload_pages)
-                                    .hint_text("1-24")
-                                    .desired_width(180.0),
-                            );
-                            ui.end_row();
-                        }
+                widgets::form_row(ui, label_w, t(lang, "Seiten", "Pages"), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if widgets::chip(
+                        ui,
+                        self.upload_all_pages,
+                        t(lang, "Alle Seiten", "All pages"),
+                    )
+                    .clicked()
+                    {
+                        self.upload_all_pages = true;
+                    }
+                    if widgets::chip(
+                        ui,
+                        !self.upload_all_pages,
+                        t(lang, "Seitenbereich", "Page range"),
+                    )
+                    .clicked()
+                    {
+                        self.upload_all_pages = false;
+                    }
+                });
+
+                if !self.upload_all_pages {
+                    widgets::form_row(ui, label_w, t(lang, "Bereich", "Range"), |ui| {
+                        widgets::input_field(ui, &mut self.upload_pages, "1-24", 210.0);
                     });
+                }
 
-                ui.add_space(theme::SPACE_MD);
+                ui.add_space(theme::SPACE_XS);
                 ui.label(
                     RichText::new(format!(
                         "{} · {}",
@@ -2419,37 +2393,31 @@ impl LoreApp {
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
                 );
-                ui.add_space(theme::SPACE_XS);
                 egui::ScrollArea::vertical()
                     .id_salt("upload-review-files")
-                    .max_height(180.0)
-                    .auto_shrink([false, false])
+                    .max_height(190.0)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        egui::Grid::new("upload-review-files-grid")
-                            .num_columns(2)
-                            .spacing([theme::SPACE_SM, 6.0])
-                            .show(ui, |ui| {
-                                for (index, path) in self.pending_uploads.iter().enumerate() {
-                                    let name = path
-                                        .file_name()
-                                        .and_then(|name| name.to_str())
-                                        .unwrap_or("file");
-                                    ui.label(
-                                        RichText::new(widgets::truncate(name, 30))
-                                            .size(theme::FONT_MICRO)
-                                            .color(theme::TEXT_MUTED),
-                                    )
-                                    .on_hover_text(name);
-                                    if let Some(title) = self.pending_titles.get_mut(index) {
-                                        ui.add(
-                                            egui::TextEdit::singleline(title)
-                                                .hint_text(t(lang, "Titel", "title"))
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                    }
-                                    ui.end_row();
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for (index, path) in self.pending_uploads.iter().enumerate() {
+                            let name = path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("file");
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.label(
+                                    RichText::new(widgets::truncate(name, 72))
+                                        .size(theme::FONT_MICRO)
+                                        .color(theme::TEXT_SOFT),
+                                )
+                                .on_hover_text(name);
+                                if let Some(title) = self.pending_titles.get_mut(index) {
+                                    let w = ui.available_width();
+                                    widgets::input_field(ui, title, t(lang, "Titel", "Title"), w);
                                 }
                             });
+                        }
                     });
 
                 widgets::modal_actions(ui, |ui| {
@@ -5348,93 +5316,83 @@ impl LoreApp {
                 );
                 ui.add_space(theme::SPACE_MD);
 
-                egui::Grid::new("export-grid")
-                    .num_columns(2)
-                    .spacing([theme::SPACE_MD, theme::SPACE_SM])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(t(lang, "Speichern in", "Save in"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.horizontal(|ui| {
-                            let label = self
-                                .export_dir
-                                .as_ref()
-                                .map(|path| short_path(path))
-                                .unwrap_or_else(|| {
-                                    t(lang, "Ordner wählen…", "Choose folder…").to_string()
-                                });
-                            if widgets::secondary_button(ui, label)
-                                .on_hover_text(
-                                    self.export_dir
-                                        .as_ref()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| {
-                                            t(lang, "Zielordner wählen", "Pick destination folder")
-                                                .to_string()
-                                        }),
-                                )
-                                .clicked()
-                            {
-                                choose = true;
-                            }
-                            if self.last_export_dir.is_some()
-                                && widgets::ghost_button(
-                                    ui,
-                                    t(lang, "Letzten öffnen", "Open last"),
-                                )
-                                .clicked()
-                            {
-                                reveal_last = true;
-                            }
-                        });
-                        ui.end_row();
+                let label_w = 104.0;
+                ui.spacing_mut().item_spacing.y = 10.0;
 
-                        ui.label(
-                            RichText::new(t(lang, "Ordnername", "Folder name"))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.export_name)
-                                    .hint_text(t(
-                                        lang,
-                                        "leer lassen, um direkt in den gewählten Ordner zu exportieren",
-                                        "leave blank to export directly into chosen folder",
-                                    ))
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
-                            self.export_name_custom = true;
-                        }
-                        ui.end_row();
-                    });
+                widgets::form_row(ui, label_w, t(lang, "Speichern in", "Save in"), |ui| {
+                    let label = self
+                        .export_dir
+                        .as_ref()
+                        .map(|path| short_path(path))
+                        .unwrap_or_else(|| t(lang, "Ordner wählen…", "Choose folder…").to_string());
+                    if widgets::secondary_button(ui, label)
+                        .on_hover_text(
+                            self.export_dir
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| {
+                                    t(lang, "Zielordner wählen", "Pick destination folder")
+                                        .to_string()
+                                }),
+                        )
+                        .clicked()
+                    {
+                        choose = true;
+                    }
+                    if self.last_export_dir.is_some()
+                        && widgets::ghost_button(ui, t(lang, "Letzten öffnen", "Open last"))
+                            .clicked()
+                    {
+                        reveal_last = true;
+                    }
+                });
+
+                widgets::form_row(ui, label_w, t(lang, "Ordnername", "Folder name"), |ui| {
+                    let w = ui.available_width();
+                    if widgets::input_field(
+                        ui,
+                        &mut self.export_name,
+                        t(
+                            lang,
+                            "leer lassen, um direkt in den gewählten Ordner zu exportieren",
+                            "leave blank to export directly into chosen folder",
+                        ),
+                        w,
+                    )
+                    .changed()
+                    {
+                        self.export_name_custom = true;
+                    }
+                });
 
                 let preview_target = self
                     .export_dir
                     .as_deref()
                     .map(|base| resolve_export_path(base, &self.export_name));
                 if let Some(target) = &preview_target {
-                    ui.add_space(theme::SPACE_XS);
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {}",
-                            t(lang, "Zielpfad", "Output path"),
-                            target.display()
-                        ))
-                        .monospace()
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
-                    );
+                    egui::Frame::NONE
+                        .fill(theme::BG)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(t(lang, "Zielpfad", "Output path"))
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_SOFT),
+                            );
+                            ui.label(
+                                RichText::new(target.display().to_string())
+                                    .monospace()
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
                 }
 
-                ui.add_space(theme::SPACE_SM);
                 let all_materials = t(lang, "Alle Materialien", "All materials");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Material").size(theme::FONT_SMALL));
+                widgets::form_row(ui, label_w, "Material", |ui| {
                     let selected_book_label = self
                         .export_book
                         .as_deref()
@@ -5473,11 +5431,8 @@ impl LoreApp {
 
                 let all_subjects = t(lang, "Alle Fächer", "All subjects");
                 let all_grades = t(lang, "Alle Klassen", "All grades");
-                ui.add_space(theme::SPACE_XS);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t(lang, "Kategorie", "Category")).size(theme::FONT_SMALL),
-                    );
+                widgets::form_row(ui, label_w, t(lang, "Kategorie", "Category"), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     egui::ComboBox::from_id_salt("export-subject")
                         .selected_text(self.export_subject.as_deref().unwrap_or(all_subjects))
                         .show_ui(ui, |ui| {

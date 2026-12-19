@@ -198,7 +198,7 @@ pub fn apply(ctx: &egui::Context) {
 
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = BG;
+    visuals.extreme_bg_color = BG_APP;
     visuals.faint_bg_color = PANEL;
     visuals.override_text_color = Some(TEXT);
 
