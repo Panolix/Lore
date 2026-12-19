@@ -11,8 +11,12 @@ from lore_extract.main import (
     _ocr_blocks_from_rows,
     classify_ocr_blocks,
     find_tesseract,
+    is_ocr_garbage_block,
+    is_spelled_page_number_footer,
     parse_tesseract_tsv,
+    recommended_figure_dpi,
     recommended_ocr_dpi,
+    recommended_render_dpi,
 )
 
 
@@ -154,6 +158,86 @@ class OcrLayoutTests(unittest.TestCase):
                 return [(1, 0, 2025, 2771, 8, 0, 0, "")]
 
         self.assertEqual(recommended_ocr_dpi(Page(), 300), 150)
+
+    def test_recommended_render_dpi_caps_oversized_scans_and_keeps_normal_a4(self):
+        class GiantScanPage:
+            rect = type("Rect", (), {"width": 2025.0, "height": 2771.0})()
+
+            def get_images(self, full=True):
+                return [(1, 0, 2025, 2771, 8, 0, 0, "")]
+
+        class NormalA4Page:
+            rect = type("Rect", (), {"width": 595.0, "height": 842.0})()
+
+            def get_images(self, full=True):
+                return []
+
+        dpi = recommended_render_dpi(GiantScanPage(), 140, max_edge_px=2000)
+        rendered_max_edge = (2771.0 / 72.0) * dpi
+        self.assertLessEqual(rendered_max_edge, 2020)
+        self.assertLess(dpi, 72)
+        self.assertEqual(recommended_render_dpi(NormalA4Page(), 140, max_edge_px=2000), 140)
+
+    def test_recommended_figure_dpi_caps_oversized_scanned_crops(self):
+        class GiantScanPage:
+            rect = type("Rect", (), {"width": 2025.0, "height": 2771.0})()
+
+            def get_images(self, full=True):
+                return [(1, 0, 2025, 2771, 8, 0, 0, "")]
+
+        rect = type("Rect", (), {"width": 1670.5, "height": 690.6})()
+        dpi = recommended_figure_dpi(GiantScanPage(), rect, 170, max_edge_px=1600)
+        self.assertLessEqual((1670.5 / 72.0) * dpi, 1620)
+        self.assertLessEqual(dpi, 72)
+
+        small_rect = type("Rect", (), {"width": 334.0, "height": 397.0})()
+        self.assertEqual(recommended_figure_dpi(GiantScanPage(), small_rect, 170), 72)
+
+    def test_ocr_blocks_preserve_real_per_block_confidence(self):
+        rows = [
+            word(1, 1, 1, 10, 100, "Clean", conf=96.0),
+            word(1, 1, 1, 60, 100, "text", conf=92.0),
+            word(2, 1, 1, 10, 200, "Fuzzy", conf=42.0),
+            word(2, 1, 1, 60, 200, "scan", conf=38.0),
+        ]
+        blocks, page_conf = _ocr_blocks_from_rows(rows, 72)
+        self.assertEqual(blocks[0]["confidence"], 0.94)
+        self.assertEqual(blocks[1]["confidence"], 0.4)
+        self.assertIsNotNone(page_conf)
+
+    def test_is_ocr_garbage_block_drops_photo_noise_and_keeps_real_content(self):
+        garbage = [
+            {"text": "|", "confidence": 0.4},
+            {"text": "|}", "confidence": 0.3},
+            {"text": "®", "confidence": 0.5},
+            {"text": "ß", "confidence": 0.3},
+            {"text": "D > > > D P > F > D >", "confidence": 0.45},
+            {"text": "N An An A A A Ar rt A a A nn An Ar Ai", "confidence": 0.5},
+            {"text": "Ree ge ae ae a ee ae gt a a a a a a", "confidence": 0.5},
+            {"text": "OOOOOOODC O05 pe oO py", "confidence": 0.4},
+        ]
+        for block in garbage:
+            self.assertTrue(is_ocr_garbage_block(block), f"should drop {block!r}")
+
+        keep = [
+            {"text": "1 On the way to Sydney", "type": "heading", "heading": True, "confidence": 0.6},
+            {"text": "12", "confidence": 0.9},
+            {"text": "dolphin ['dɔlfɪn] Delfin", "confidence": 0.6},
+            {"text": "a + b = c / 2 + 1", "confidence": 0.8},
+            {"text": "Stay in The Rocks, the lively historical quarter.", "confidence": 0.96},
+            {"text": "A", "confidence": 0.95},
+        ]
+        for block in keep:
+            self.assertFalse(is_ocr_garbage_block(block), f"should keep {block!r}")
+
+    def test_is_spelled_page_number_footer(self):
+        self.assertTrue(is_spelled_page_number_footer("122 one hundred and twenty-two"))
+        self.assertTrue(is_spelled_page_number_footer("one hundred and twenty-three"))
+        self.assertTrue(is_spelled_page_number_footer("two hundred and thirty-eight"))
+        self.assertTrue(is_spelled_page_number_footer("einhundertzweiundzwanzig 122"))
+        self.assertFalse(is_spelled_page_number_footer("Sydney has more than 100 beaches"))
+        self.assertFalse(is_spelled_page_number_footer("One hundred years ago in Australia"))
+        self.assertFalse(is_spelled_page_number_footer("Unit 1"))
 
 
 if __name__ == "__main__":

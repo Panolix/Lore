@@ -91,6 +91,9 @@ pub fn chapter_for_page(file: &StructureFile, page: u32) -> Option<&str> {
 }
 
 pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
+    let mut prev_chapter: Option<String> = None;
+    let mut prev_section: Option<String> = None;
+    let mut leaked_section: Option<String> = None;
     for chunk in chunks {
         let Some(page) = chunk
             .pages
@@ -101,8 +104,30 @@ pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
             continue;
         };
         if let Some(title) = chapter_for_page(file, page) {
+            let changed_chapter = prev_chapter.as_deref().is_some_and(|prev| prev != title);
+            if changed_chapter
+                && chunk.section.is_some()
+                && chunk.section == prev_section
+                && !chunk
+                    .section
+                    .as_deref()
+                    .is_some_and(|sec| chunk.text.starts_with(sec))
+            {
+                leaked_section = chunk.section.take();
+            } else if let Some(leaked) = leaked_section.as_deref() {
+                if chunk.section.as_deref() == Some(leaked) && !chunk.text.starts_with(leaked) {
+                    chunk.section = None;
+                } else if chunk.section.as_deref() != Some(leaked) {
+                    leaked_section = None;
+                }
+            }
+            prev_chapter = Some(title.to_string());
             chunk.chapter = Some(title.to_string());
+        } else {
+            leaked_section = None;
+            prev_chapter = chunk.chapter.clone();
         }
+        prev_section = chunk.section.clone().or(prev_section);
     }
 }
 
@@ -195,5 +220,42 @@ mod tests {
         assert_eq!(normalized.len(), 1);
         assert_eq!(normalized[0].start_page, 6);
         assert_eq!(normalized[0].title, "Six");
+    }
+
+    #[test]
+    fn apply_clears_section_leaked_from_previous_chapter() {
+        let file = StructureFile {
+            schema_version: 1,
+            chapters: vec![
+                ChapterBoundary {
+                    start_page: 78,
+                    title: "Unit 4".into(),
+                },
+                ChapterBoundary {
+                    start_page: 206,
+                    title: "Dictionary".into(),
+                },
+            ],
+        };
+        let mut c1 = chunk("118");
+        c1.section = Some("Part B".into());
+        c1.text = "Part B\n\nSome unit text".into();
+        let mut c2 = chunk("206");
+        c2.section = Some("Part B".into());
+        c2.text = "A-Z dictionary entries".into();
+        let mut c3 = chunk("207");
+        c3.section = Some("Part B".into());
+        c3.text = "More dictionary entries".into();
+        let mut c4 = chunk("210");
+        c4.section = Some("Proper nouns".into());
+        c4.text = "Proper nouns\n\nSydney".into();
+
+        let mut chunks = vec![c1, c2, c3, c4];
+        apply(&file, &mut chunks);
+
+        assert_eq!(chunks[0].section.as_deref(), Some("Part B"));
+        assert_eq!(chunks[1].section, None);
+        assert_eq!(chunks[2].section, None);
+        assert_eq!(chunks[3].section.as_deref(), Some("Proper nouns"));
     }
 }

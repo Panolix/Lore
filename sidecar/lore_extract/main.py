@@ -310,6 +310,166 @@ def recommended_ocr_dpi(page, requested: int) -> int:
     return max(150, min(requested, int(round(native_dpi * 2))))
 
 
+def recommended_render_dpi(page, requested: int, max_edge_px: int = 2000) -> int:
+    """Cap rendered reader page-image DPI at native scan size and a max edge.
+
+    Scanned PDFs sometimes store a 2025x2771 px JPEG inside a 2025x2771 pt page
+    box (28x38 in). Rendering at 140 dpi produces a 3938x5389 px (13+ MB) PNG
+    per page even though the source scan contains far fewer pixels.
+    """
+    requested = max(48, min(int(requested), 300))
+    width_in = float(page.rect.width) / 72.0
+    height_in = float(page.rect.height) / 72.0
+    if width_in <= 0 or height_in <= 0:
+        return requested
+
+    max_dpi = float(requested)
+    max_edge_in = max(width_in, height_in)
+    if max_edge_px > 0 and max_edge_in > 0:
+        max_dpi = min(max_dpi, max_edge_px / max_edge_in)
+
+    try:
+        images = [
+            (int(image[2]), int(image[3]))
+            for image in page.get_images(full=True)
+            if int(image[2]) > 0 and int(image[3]) > 0
+        ]
+    except Exception:
+        images = []
+    if images:
+        width_px, height_px = max(images, key=lambda size: size[0] * size[1])
+        # Only cap by native resolution when the image covers most of the page
+        # (a scanned textbook page), not a tiny inline icon on a vector PDF.
+        if width_px >= 600 and height_px >= 600:
+            native_dpi = max(width_px / width_in, height_px / height_in)
+            if native_dpi > 0:
+                max_dpi = min(max_dpi, native_dpi)
+
+    return max(36, int(round(max_dpi)))
+
+
+def recommended_figure_dpi(
+    page, rect, requested: int, max_edge_px: int = 1600
+) -> int:
+    """Cap cropped figure DPI at the source scan's native resolution and max edge."""
+    requested = max(48, min(int(requested), 600))
+    crop_w_in = float(rect.width) / 72.0
+    crop_h_in = float(rect.height) / 72.0
+    max_crop_in = max(crop_w_in, crop_h_in)
+    if max_crop_in <= 0:
+        return requested
+
+    max_dpi = float(requested)
+    if max_edge_px > 0:
+        max_dpi = min(max_dpi, max_edge_px / max_crop_in)
+
+    page_w_in = float(page.rect.width) / 72.0
+    page_h_in = float(page.rect.height) / 72.0
+    if page_w_in > 0 and page_h_in > 0:
+        try:
+            images = [
+                (int(image[2]), int(image[3]))
+                for image in page.get_images(full=True)
+                if int(image[2]) > 0 and int(image[3]) > 0
+            ]
+        except Exception:
+            images = []
+        if len(images) == 1 and images[0][0] >= 600 and images[0][1] >= 600:
+            # Scanned full-page PDF: never upscale a crop beyond the scan itself.
+            native_dpi = max(images[0][0] / page_w_in, images[0][1] / page_h_in)
+            if native_dpi > 0:
+                max_dpi = min(max_dpi, native_dpi)
+
+    return max(36, int(round(max_dpi)))
+
+
+_SPELLED_NUM_WORD = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and|"
+    r"eins|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|"
+    r"zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|und)"
+)
+_SPELLED_FOOTER_RE = re.compile(
+    rf"^(?:\d{{1,3}}\s+)?{_SPELLED_NUM_WORD}(?:[\s-]*{_SPELLED_NUM_WORD}){{0,8}}(?:\s+\d{{1,3}})?$",
+    re.IGNORECASE,
+)
+
+
+def is_spelled_page_number_footer(text: str) -> bool:
+    """Return True for footers like '122 one hundred and twenty-two'."""
+    compact = " ".join(str(text or "").split()).strip()
+    if not compact or len(compact) > 64:
+        return False
+    lower = compact.lower()
+    if not any(word in lower for word in ("hundred", "ty", "teen", "hundert", "zig")):
+        return False
+    return _SPELLED_FOOTER_RE.fullmatch(compact) is not None
+
+
+def is_ocr_garbage_block(block: dict) -> bool:
+    """Conservatively detect photo/border OCR hallucinations on OCR pages.
+
+    Never drops headings, IPA pronunciation blocks, digits/formulas, or normal
+    prose. Targets pure-symbol blobs ('|', '> >', '|}'), low-confidence single
+    stray characters, and repetitive 1-2 character photo-texture soup.
+    """
+    if block.get("heading") or block.get("type") in ("heading", "table"):
+        return False
+    text = " ".join(str(block.get("text") or "").split()).strip()
+    if not text:
+        return True
+    # Preserve pronunciation entries like "dolphin ['dɔlfɪn] Delfin".
+    if re.search(r"\[[^\]]{2,40}\]", text):
+        return False
+
+    alnum_chars = sum(1 for ch in text if ch.isalnum())
+    if alnum_chars == 0:
+        return True
+
+    conf = block.get("confidence")
+    conf_val = float(conf) if isinstance(conf, (int, float)) else None
+
+    # Lone non-digit symbol/letter noise from image textures.
+    if len(text) == 1 and not text.isdigit():
+        if conf_val is None or conf_val < 0.70:
+            return True
+
+    tokens = text.split()
+    # Very low confidence short fragments / symbol-heavy OCR blobs.
+    if conf_val is not None and conf_val < 0.40:
+        alpha_ratio = sum(1 for ch in text if ch.isalpha()) / max(1, len(text))
+        if len(tokens) <= 4 or alpha_ratio < 0.65:
+            return True
+
+    # Symbol soup: >= 4 tokens and at least half carry no letters or digits
+    # (e.g. "D > > > D P > F > D >", "> ik =) F > > > P").
+    if len(tokens) >= 4:
+        sym_tokens = sum(1 for tok in tokens if not any(ch.isalnum() for ch in tok))
+        if sym_tokens / len(tokens) >= 0.50:
+            return True
+
+    # Repetitive 1-2 char photo-texture soup
+    # (e.g. "N An An A A A Ar rt A a A nn...", "Ree ge ae ae a ee ae...").
+    if len(tokens) >= 6:
+        short_tokens = sum(1 for tok in tokens if len(tok) <= 2)
+        if short_tokens / len(tokens) >= 0.65 and not any(
+            ch.isdigit() or ch in "=+-×÷/" for ch in text
+        ):
+            return True
+
+    # Long repeating single-letter/O-noise like "OOOOOOODC O05 pe oO py".
+    if (
+        len(text) >= 10
+        and len(tokens) >= 3
+        and re.search(r"([A-Za-z0-9])\1{4,}", text)
+        and (conf_val is None or conf_val < 0.75)
+    ):
+        return True
+
+    return False
+
+
 def pymupdf_version(module) -> str:
     version = getattr(module, "__version__", None)
     if version:
@@ -1078,7 +1238,9 @@ def _ocr_blocks_from_rows(
     """
     scale = 72.0 / dpi
     # key -> words in the order Tesseract emitted them (left to right)
-    lines: dict[tuple[int, int, int], list[tuple[float, float, str, float, float]]] = {}
+    lines: dict[
+        tuple[int, int, int], list[tuple[float, float, str, float, float, float]]
+    ] = {}
     confidence: list[float] = []
 
     for row in rows:
@@ -1101,7 +1263,7 @@ def _ocr_blocks_from_rows(
         if conf >= 0:
             confidence.append(conf)
         lines.setdefault((block, paragraph, line), []).append(
-            (left, top, text, width, height)
+            (left, top, text, width, height, conf)
         )
 
     if not lines:
@@ -1114,10 +1276,12 @@ def _ocr_blocks_from_rows(
     # line at a gap much wider than a word space, then group the resulting
     # segments by column inside each Tesseract paragraph.
     gap_threshold = 120.0 * dpi / 150.0
-    paragraphs: dict[tuple[int, int], list[tuple[int, list[float], str, float]]] = {}
+    paragraphs: dict[
+        tuple[int, int], list[tuple[int, list[float], str, float, list[float]]]
+    ] = {}
 
     def add_segment(
-        line: int, words: list[tuple[float, float, str, float, float]]
+        line: int, words: list[tuple[float, float, str, float, float, float]]
     ) -> None:
         if not words:
             return
@@ -1126,13 +1290,14 @@ def _ocr_blocks_from_rows(
         right = max(word[0] + word[3] for word in words)
         bottom = max(word[1] + word[4] for word in words)
         text = " ".join(word[2] for word in words)
+        confs = [word[5] for word in words if word[5] >= 0]
         paragraphs.setdefault((block, paragraph), []).append(
-            (line, [left, top, right, bottom], text, bottom - top)
+            (line, [left, top, right, bottom], text, bottom - top, confs)
         )
 
     for (block, paragraph, line), words in lines.items():
         words.sort(key=lambda word: word[0])
-        current: list[tuple[float, float, str, float, float]] = []
+        current: list[tuple[float, float, str, float, float, float]] = []
         for word in words:
             if current and word[0] - (current[-1][0] + current[-1][3]) > gap_threshold:
                 add_segment(line, current)
@@ -1141,7 +1306,7 @@ def _ocr_blocks_from_rows(
         add_segment(line, current)
 
     def split_point(
-        segments: list[tuple[int, list[float], str, float]],
+        segments: list[tuple[int, list[float], str, float, list[float]]],
     ) -> float | None:
         if len(segments) < 2:
             return None
@@ -1171,7 +1336,7 @@ def _ocr_blocks_from_rows(
         # left-column lines together, then the right column, instead of
         # alternating row by row. A single header line with a wide space
         # ("1   Para Practice") is not a table, so it stays whole.
-        run: list[tuple[int, list[float], str, float]] = []
+        run: list[tuple[int, list[float], str, float, list[float]]] = []
         end = index
         while end < len(ordered) and split_point(ordered[end][1]) is not None:
             run.extend(ordered[end][1])
@@ -1207,7 +1372,7 @@ def _ocr_blocks_from_rows(
 
 
 def _ocr_paragraph(
-    lines: list[tuple[int, list[float], str, float]], scale: float
+    lines: list[tuple[int, list[float], str, float, list[float]]], scale: float
 ) -> dict:
     bbox = [
         min(line[1][0] for line in lines),
@@ -1226,12 +1391,17 @@ def _ocr_paragraph(
     # the gender form; the page image remains the authority for the print form.
     text = re.sub(r"(?<=[A-Za-zÄÖÜäöüß])/innen\b", "innen", text)
     text = re.sub(r"(?<=[A-Za-zÄÖÜäöüß])/in\b", "in", text)
-    return {
+    confs = [c for line in lines for c in line[4]]
+    block_conf = round(statistics.median(confs) / 100.0, 3) if confs else None
+    result = {
         "text": text,
         "bbox": [round(value * scale, 1) for value in bbox],
         "size": round(statistics.median(line[3] for line in lines) * scale, 1),
         "bold": False,
     }
+    if block_conf is not None:
+        result["confidence"] = block_conf
+    return result
 
 
 # ------------------------------------------------------------------ extract
@@ -1500,7 +1670,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
         if args.page_images:
-            pixmap = page.get_pixmap(dpi=args.dpi, alpha=False)
+            render_dpi = recommended_render_dpi(page, args.dpi)
+            pixmap = page.get_pixmap(dpi=render_dpi, alpha=False)
             pixmap.save(page_dir / f"page-{index:04d}.png")
             rendered += 1
 
@@ -1652,7 +1823,8 @@ def _render_docling_pdf_pictures(
         figure_id = f"p{page_no:04d}-f{local:02d}"
         out_path = figure_dir / f"{figure_id}.png"
         try:
-            pixmap = page.get_pixmap(clip=rect, dpi=args.figure_dpi, alpha=False)
+            fig_dpi = recommended_figure_dpi(page, rect, args.figure_dpi)
+            pixmap = page.get_pixmap(clip=rect, dpi=fig_dpi, alpha=False)
             if pixmap.width < 48 or pixmap.height < 48:
                 continue
             pixmap.save(out_path)
@@ -2412,7 +2584,8 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
         if args.page_images:
-            pixmap = page.get_pixmap(dpi=args.dpi, alpha=False)
+            render_dpi = recommended_render_dpi(page, args.dpi)
+            pixmap = page.get_pixmap(dpi=render_dpi, alpha=False)
             pixmap.save(page_dir / f"page-{index:04d}.png")
             rendered += 1
 
@@ -3390,9 +3563,32 @@ def _finalize(run: ExtractRun) -> int:
                 page["blocks"], classifications
             )
 
-        for block, (heading, level) in zip(page["blocks"], classifications):
+        printed_page = page.get("printed_page")
+        page_height = float(page.get("height") or 0.0)
+        total_blocks = len(page["blocks"])
+        for block_idx, (block, (heading, level)) in enumerate(
+            zip(page["blocks"], classifications)
+        ):
             key = normalize(block["text"])
             if key in margins:
+                removed_margins[key] = removed_margins.get(key, 0) + 1
+                continue
+
+            bbox = block.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+            in_edge_band = (
+                page_height > 0
+                and (float(bbox[3]) <= page_height * 0.12 or float(bbox[1]) >= page_height * 0.88)
+            )
+            at_edge = block_idx < 2 or block_idx >= total_blocks - 2 or in_edge_band
+            if at_edge and is_spelled_page_number_footer(block["text"]):
+                removed_margins[key] = removed_margins.get(key, 0) + 1
+                continue
+            if (
+                in_edge_band
+                and printed_page
+                and re.fullmatch(r"\d{1,4}", key)
+                and key == str(printed_page).strip()
+            ):
                 removed_margins[key] = removed_margins.get(key, 0) + 1
                 continue
 
@@ -3400,6 +3596,8 @@ def _finalize(run: ExtractRun) -> int:
             block["level"] = level
             if block.get("type") != "table":
                 block["type"] = "heading" if heading else "paragraph"
+            if ocr and opener is None and is_ocr_garbage_block(block):
+                continue
             kept.append(block)
             page_chars += len(block["text"])
 
@@ -3439,7 +3637,11 @@ def _finalize(run: ExtractRun) -> int:
                         "level": block["level"],
                         "tier": tier,
                         "tool": tool,
-                        "confidence": 1.0,
+                        "confidence": (
+                            float(block["confidence"])
+                            if isinstance(block.get("confidence"), (int, float))
+                            else 1.0
+                        ),
                         "source_location": {
                             "kind": run.location_kind,
                             "position": index,
@@ -3753,7 +3955,8 @@ def extract_figures(
             name = f"p{page_number:04d}-f{local:02d}"
             path = figure_dir / f"{name}.png"
             try:
-                pixmap = page.get_pixmap(clip=rect, dpi=args.figure_dpi, alpha=False)
+                fig_dpi = recommended_figure_dpi(page, rect, args.figure_dpi)
+                pixmap = page.get_pixmap(clip=rect, dpi=fig_dpi, alpha=False)
                 pixmap.save(path)
             except Exception as exc:
                 log(f"figure {name} failed: {exc}")

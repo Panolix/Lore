@@ -631,14 +631,69 @@ fn merge_spans(a: &str, b: &str) -> Option<String> {
 /// impressum fields, a short heading continuation) into the next passage of
 /// the same chapter. Keeping them as 12-token units makes search noisy and
 /// triggers `tiny_units` warnings without any real content problem.
+fn is_footer_only_text(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|ch: char| ch.is_whitespace() || ch == '-')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_lowercase())
+        .collect();
+    if words.is_empty() || words.len() > 8 {
+        return false;
+    }
+    const NUM_WORDS: &[&str] = &[
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+        "hundred",
+        "and",
+    ];
+    let has_number_word = words.iter().any(|w| {
+        w.contains("hundred") || w.ends_with("ty") || w.ends_with("teen") || w.contains("hundert")
+    });
+    let all_footer_tokens = words.iter().all(|w| {
+        w.chars().all(|c| c.is_ascii_digit())
+            || NUM_WORDS.contains(&w.as_str())
+            || (w.contains("hundert") && w.chars().all(|c| c.is_alphabetic()))
+    });
+    all_footer_tokens && (has_number_word || words.len() == 1)
+}
+
 fn merge_tiny_chunks(slug: &str, chunks: Vec<Chunk>, target_chars: usize) -> Vec<Chunk> {
     let mut merged: Vec<Chunk> = Vec::with_capacity(chunks.len());
     for chunk in chunks {
+        if chunk.tokens < 15 && is_footer_only_text(&chunk.text) {
+            continue;
+        }
         if let Some(prev) = merged.last_mut() {
             let combined_chars = prev.text.chars().count() + 2 + chunk.text.chars().count();
             let can_merge = prev.tokens < 15
-                && prev.kind == "explanation"
-                && chunk.kind == "explanation"
+                && prev.kind == chunk.kind
+                && matches!(prev.kind.as_str(), "explanation" | "vocabulary")
                 && prev.chapter == chunk.chapter
                 && combined_chars <= target_chars;
             if can_merge {
@@ -688,18 +743,57 @@ fn merge_tiny_chunks(slug: &str, chunks: Vec<Chunk>, target_chars: usize) -> Vec
 /// label anywhere in the unit, falling back to a leading numbered line in the
 /// opening lines.
 fn extract_exercise_label(text: &str) -> Option<String> {
-    if let Some(label) = text
+    let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(label) = lines
+        .iter()
         .find_map(|line| explicit_label_from_line(line).or_else(|| numbered_imperative_label(line)))
     {
         return Some(label);
     }
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .take(5)
-        .find_map(label_from_line)
+    if let Some(label) = numbered_heading_with_task_prompt(&lines) {
+        return Some(label);
+    }
+    lines.into_iter().take(5).find_map(label_from_line)
+}
+
+/// Match EFL/textbook layouts where the numbered title and the task prompt sit
+/// on separate lines (e.g. "1 On the way to Sydney\n\nSkim the text...").
+fn numbered_heading_with_task_prompt(lines: &[&str]) -> Option<String> {
+    let first = *lines.first()?;
+    let digits: String = first.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    let after = &first[digits.len()..];
+    let rest = if let Some(r) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
+        r.trim_start()
+    } else if after.starts_with(char::is_whitespace) {
+        after.trim_start()
+    } else {
+        return None;
+    };
+    if rest.is_empty() || rest.len() > 80 {
+        return None;
+    }
+    let has_prompt = lines.iter().skip(1).take(3).any(|line| {
+        let stripped = line.trim_start_matches(['•', '-', '–', ' ']);
+        let probe = stripped
+            .strip_prefix("a)")
+            .or_else(|| stripped.strip_prefix("a."))
+            .unwrap_or(stripped)
+            .trim_start();
+        let word: String = probe
+            .chars()
+            .take_while(|ch| ch.is_alphabetic())
+            .collect::<String>()
+            .to_lowercase();
+        is_task_verb(&word) || (probe.ends_with('?') && probe.len() >= 12)
+    });
+    has_prompt.then_some(digits)
 }
 
 fn starts_explicit_exercise(text: &str) -> bool {
@@ -902,23 +996,43 @@ const IMPERATIVE_TASK_VERBS: &[&str] = &[
     "analyze",
     "answer",
     "calculate",
+    "check",
     "choose",
+    "collect",
     "compare",
     "complete",
+    "create",
+    "decide",
     "describe",
+    "design",
     "discuss",
     "explain",
     "fill",
     "find",
+    "give",
     "identify",
+    "imagine",
     "list",
+    "listen",
+    "look",
+    "make",
     "match",
     "name",
+    "prepare",
     "read",
     "rewrite",
+    "say",
+    "scan",
+    "skim",
     "solve",
     "summarize",
+    "take",
+    "talk",
+    "think",
     "translate",
+    "try",
+    "use",
+    "work",
     "write",
 ];
 
@@ -2149,5 +2263,43 @@ mod tests {
         assert_eq!(chunks[2].kind, "exercise");
         assert_eq!(chunks[1].exercise_label.as_deref(), Some("p51.1"));
         assert_eq!(chunks[2].exercise_label.as_deref(), Some("p51.2"));
+    }
+
+    #[test]
+    fn numbered_heading_with_english_task_prompt_gets_exercise_label() {
+        let text =
+            "1 On the way to Sydney\n\nSkim the text. Say what kind of information it gives.";
+        assert_eq!(extract_exercise_label(text).as_deref(), Some("1"));
+        let text2 =
+            "2 Discovering Sydney\n\na) Say which of the tips you would most like to follow.";
+        assert_eq!(extract_exercise_label(text2).as_deref(), Some("2"));
+        assert_eq!(
+            extract_exercise_label("4 Work with a partner and compare your notes.").as_deref(),
+            Some("4")
+        );
+    }
+
+    #[test]
+    fn footer_only_tiny_chunks_are_dropped_and_tiny_vocab_merges() {
+        let pages = vec![
+            page(155, vec![body("one hundred and fifty-three\n\n153")]),
+            page(
+                180,
+                vec![
+                    heading("Vocabulary Unit 1", 2),
+                    body("178"),
+                    body(
+                        "abroad [ə'brɔ:d] im Ausland; adventure ['ædvəntʃə] Abenteuer; actually ['æktʃuəli] eigentlich",
+                    ),
+                ],
+            ),
+        ];
+        let chunks = chunk_book("en", &pages, &ChunkOptions::default());
+        assert!(
+            chunks
+                .iter()
+                .all(|c| !c.text.contains("one hundred and fifty-three"))
+        );
+        assert!(chunks.iter().all(|c| c.tokens >= 15));
     }
 }
