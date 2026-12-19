@@ -2,40 +2,40 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
 // One neutral ramp, one accent. Colour is reserved for state: accent means
 // "this is interactive or current", green/amber/red mean status, nothing else.
-pub const BG: Color32 = Color32::from_rgb(0x0e, 0x0f, 0x10);
-pub const BG_APP: Color32 = Color32::from_rgb(0x14, 0x15, 0x17);
-pub const PANEL: Color32 = Color32::from_rgb(0x18, 0x19, 0x1c);
-pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(0x21, 0x23, 0x28);
-pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x28, 0x2c);
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(0x33, 0x36, 0x3c);
+pub const BG: Color32 = Color32::from_rgb(12, 13, 16);
+pub const BG_APP: Color32 = Color32::from_rgb(12, 13, 16);
+pub const PANEL: Color32 = Color32::from_rgb(19, 21, 26);
+pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(27, 30, 38);
+pub const BORDER: Color32 = Color32::from_rgb(35, 39, 50);
+pub const BORDER_SOFT: Color32 = Color32::from_rgb(46, 52, 68);
 
-pub const TEXT: Color32 = Color32::from_rgb(0xf5, 0xf6, 0xf7);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa3, 0xa7, 0xae);
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(0x7c, 0x81, 0x88);
+pub const TEXT: Color32 = Color32::from_rgb(241, 245, 249);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(120, 134, 154);
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x4a, 0xa3, 0xc4);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x6b, 0xbb, 0xd8);
+pub const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(86, 204, 250);
 /// Darker accent for the pressed/focused widget fill, so white text on it
 /// still meets 4.5:1. Strong text in egui inherits the active widget colour,
 /// so active.fg must stay light.
-pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(0x2f, 0x7b, 0x96);
+pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(14, 116, 164);
 /// Selected rows and quiet accent washes.
-pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(20, 48, 58, 0x38);
-pub const ACCENT_FAINT: Color32 = Color32::from_rgba_premultiplied(10, 26, 32, 0x1c);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 0x38);
+pub const ACCENT_FAINT: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 0x1c);
 /// Text on a filled accent or danger button. Accent and red are light enough
 /// that white would fail the 4.5:1 contrast requirement at button sizes.
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x07, 0x12, 0x16);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(6, 19, 28);
 
-pub const GREEN: Color32 = Color32::from_rgb(0x4a, 0xc4, 0x7f);
-pub const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa3, 0x2e);
-pub const RED: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x6c);
+pub const GREEN: Color32 = Color32::from_rgb(52, 211, 153);
+pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
+pub const RED: Color32 = Color32::from_rgb(251, 113, 133);
 pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x8c, 0xe8);
 
 // Controls sit on PANEL, so they need a lift rather than an outline. Borders
 // are reserved for structure (panes, dividers) and focus rings.
-pub const BUTTON_BG: Color32 = Color32::from_rgb(0x23, 0x25, 0x2a);
-pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(0x2c, 0x2f, 0x35);
+pub const BUTTON_BG: Color32 = Color32::from_rgb(31, 35, 45);
+pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(39, 44, 56);
 
 // A compact desktop scale. Body is 14 px at 100% zoom; 11.5 px is reserved
 // for uppercase labels, status and page markers, never running prose.

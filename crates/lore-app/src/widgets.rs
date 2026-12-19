@@ -1,11 +1,12 @@
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Response, RichText, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Icon {
     Library,
     Jobs,
@@ -415,6 +416,97 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     )
 }
 
+/// Painted segmented pillar button with animated hover, focus ring, and accesskit state.
+pub fn pillar_tab(ui: &mut Ui, label: &str, active: bool, slot_width: f32) -> Response {
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id, Color32::WHITE);
+    let size = Vec2::new((galley.size().x + 20.0).max(slot_width), 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, label));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            response.hovered() && !active,
+            0.12,
+        );
+        let bg = if active {
+            theme::PANEL_ELEVATED
+        } else {
+            theme::lerp_color(Color32::TRANSPARENT, theme::tint(theme::TEXT, 14), hover_t)
+        };
+        let fg = if active {
+            theme::TEXT
+        } else {
+            theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
+        };
+
+        ui.painter().rect_filled(rect, CornerRadius::same(99), bg);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(99),
+                Stroke::new(1.5_f32, theme::ACCENT),
+                StrokeKind::Outside,
+            );
+        }
+
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    response
+}
+
+/// Compact 28×28 painted icon button with active state (reuses private 4-arg `paint_icon` + `Icon`).
+pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, label));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            response.hovered() && !active,
+            0.12,
+        );
+        let bg = if active {
+            theme::ACCENT_SOFT
+        } else {
+            theme::lerp_color(Color32::TRANSPARENT, theme::BUTTON_BG_HOVER, hover_t)
+        };
+        let fg = if active {
+            theme::ACCENT
+        } else {
+            theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
+        };
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.5_f32, theme::ACCENT),
+                StrokeKind::Outside,
+            );
+        }
+        paint_icon(ui.painter(), rect.center(), icon, fg);
+    }
+
+    response
+}
+
 /// Toggleable filter/option chip with animated selection and focus ring.
 pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
     let label = label.into();
@@ -692,105 +784,6 @@ pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
                 .color(theme::TEXT_MUTED),
         );
     });
-}
-
-// ---------------------------------------------------------------- nav
-
-/// A labelled navigation row in the app sidebar.
-pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
-
-    let hover_bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
-    if bg.a() > 0 {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-    }
-
-    let color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t.max(select_t));
-
-    let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
-    paint_icon(ui.painter(), icon_center, icon, color);
-
-    ui.painter().text(
-        Pos2::new(rect.left() + 42.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(theme::FONT_BODY),
-        color,
-    );
-
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
-            StrokeKind::Inside,
-        );
-    }
-
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
-            response.enabled(),
-            selected,
-            label,
-        )
-    });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Icon-only navigation row for the collapsed rail. The tooltip carries the
-/// label and the same selected state as the expanded row.
-pub fn nav_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
-
-    let hover_bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
-    if bg.a() > 0 {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-    }
-
-    let color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t.max(select_t));
-    paint_icon(ui.painter(), rect.center(), icon, color);
-
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
-            StrokeKind::Inside,
-        );
-    }
-
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
-            response.enabled(),
-            selected,
-            label,
-        )
-    });
-    response
-        .on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Underline tabs. One row, no counts in bubbles, selected state is a rule.
@@ -1347,8 +1340,8 @@ pub fn markdown_table(ui: &mut Ui, markdown: &str, terms: &[String]) -> bool {
 mod tests {
     use super::*;
     use egui_kittest::{
-        Harness,
         kittest::{NodeT, Queryable},
+        Harness,
     };
 
     #[test]
@@ -1393,20 +1386,16 @@ mod tests {
                 },
                 true,
             );
-            assert!(
-                !harness
-                    .get_by_role(egui::accesskit::Role::Button)
-                    .accesskit_node()
-                    .is_disabled()
-            );
+            assert!(!harness
+                .get_by_role(egui::accesskit::Role::Button)
+                .accesskit_node()
+                .is_disabled());
             *harness.state_mut() = false;
             harness.run();
-            assert!(
-                harness
-                    .get_by_role(egui::accesskit::Role::Button)
-                    .accesskit_node()
-                    .is_disabled()
-            );
+            assert!(harness
+                .get_by_role(egui::accesskit::Role::Button)
+                .accesskit_node()
+                .is_disabled());
         }
     }
 
@@ -1424,8 +1413,8 @@ mod tests {
             );
             let mut harness = Harness::new_ui_state(
                 move |ui, clicked| {
-                    *clicked |= nav_item(ui, Icon::Search, "navigation", selected).clicked();
-                    nav_icon(ui, Icon::Search, "rail", selected);
+                    *clicked |= pillar_tab(ui, "navigation", selected, 84.0).clicked();
+                    icon_tab(ui, Icon::Search, "rail", selected);
                     tab(ui, "tab", selected);
                     book_card(ui, &book, selected);
                 },

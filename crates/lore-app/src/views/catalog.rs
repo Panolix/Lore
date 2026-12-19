@@ -1,6 +1,6 @@
 use egui::{Align, Layout, RichText, ScrollArea};
 
-use crate::app::LoreApp;
+use crate::app::{LoreApp, Screen};
 use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
@@ -33,6 +33,13 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
+                    self.render_lens_bar(
+                        ui,
+                        &[
+                            (Screen::Library, t(lang, "Materialien", "Materials")),
+                            (Screen::Catalog, t(lang, "Katalog", "Catalog")),
+                        ],
+                    );
                 widgets::page_header(
                     ui,
                     t(lang, "Katalog", "Catalog"),
@@ -538,8 +545,8 @@ mod tests {
     use super::*;
     use crate::catalog_worker::{CatalogOperation, CatalogState};
     use egui_kittest::{
-        Harness,
         kittest::{NodeT, Queryable},
+        Harness,
     };
 
     #[test]

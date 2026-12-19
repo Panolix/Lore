@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use egui::{Align, Layout, RichText, ScrollArea, Vec2};
 use lore_core::Book;
 
-use crate::app::{LoreApp, SortBy};
+use crate::app::{JobState, LoreApp, Screen, SortBy};
 use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
@@ -50,6 +50,13 @@ impl LoreApp {
             ),
         };
 
+        self.render_lens_bar(
+            ui,
+            &[
+                (Screen::Library, t(lang, "Materialien", "Materials")),
+                (Screen::Catalog, t(lang, "Katalog", "Catalog")),
+            ],
+        );
         widgets::page_header(
             ui,
             t(lang, "Bibliothek", "Library"),
@@ -69,6 +76,7 @@ impl LoreApp {
         );
 
         ui.add_space(theme::SPACE_LG);
+        self.render_running_jobs_banner(ui);
 
         if self.books.is_empty() {
             self.empty_library(ui, &mut add);
@@ -105,6 +113,104 @@ impl LoreApp {
         }
         if export {
             self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
+        }
+    }
+
+    fn render_running_jobs_banner(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
+        let running: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == JobState::Running)
+            .collect();
+        if running.is_empty() {
+            return;
+        }
+
+        let mut cancel_run: Option<u64> = None;
+        let mut open_jobs = false;
+        let shown = running.len().min(2);
+        let overflow = running.len().saturating_sub(shown);
+
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} ({})",
+                        t(lang, "Laufende Aufträge", "Running jobs"),
+                        running.len()
+                    ))
+                    .size(theme::FONT_SMALL)
+                    .strong()
+                    .color(theme::ACCENT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let link_lbl = match lang {
+                        i18n::UiLanguage::De if overflow > 0 => {
+                            format!("+{overflow} weitere · Alle anzeigen →")
+                        }
+                        i18n::UiLanguage::De => "Alle Aufträge →".to_string(),
+                        i18n::UiLanguage::En if overflow > 0 => {
+                            format!("+{overflow} more · View all →")
+                        }
+                        i18n::UiLanguage::En => "All jobs →".to_string(),
+                    };
+                    if widgets::ghost_button(ui, &link_lbl).clicked() {
+                        open_jobs = true;
+                    }
+                });
+            });
+            ui.add_space(theme::SPACE_XS);
+
+            for job in running.iter().take(shown) {
+                let can_cancel = self.cancel_jobs.contains_key(&job.run);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(widgets::truncate(&job.title, 48))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if can_cancel
+                            && widgets::ghost_button(ui, t(lang, "Abbrechen", "Cancel")).clicked()
+                        {
+                            cancel_run = Some(job.run);
+                        }
+                        let meta = if job.total > 0 {
+                            format!(
+                                "{:.0}% · {}/{}",
+                                job.progress * 100.0,
+                                job.page,
+                                job.total
+                            )
+                        } else if !job.message.is_empty() {
+                            widgets::truncate(&job.message, 32)
+                        } else {
+                            format!("{:.0}%", job.progress * 100.0)
+                        };
+                        ui.label(
+                            egui::RichText::new(meta)
+                                .size(theme::FONT_CAPTION)
+                                .monospace()
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                });
+                widgets::progress_bar(ui, job.progress, theme::ACCENT);
+                ui.add_space(theme::SPACE_XS);
+            }
+        });
+        ui.add_space(theme::SPACE_MD);
+
+        if let Some(run) = cancel_run {
+            if let Some(flag) = self.cancel_jobs.get(&run) {
+                if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    self.set_toast(t(lang, "Wird abgebrochen…", "Canceling…"), false);
+                }
+            }
+        }
+        if open_jobs {
+            self.navigate(Screen::Jobs);
         }
     }
 

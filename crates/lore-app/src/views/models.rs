@@ -8,6 +8,21 @@ use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn models_view(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_XL as i8,
+                        theme::SPACE_XL as i8,
+                    )),
+            )
+            .show(ctx, |ui| {
+                widgets::content(ui, |ui| self.models_body(ui, false));
+            });
+    }
+
+    pub(crate) fn models_body(&mut self, ui: &mut egui::Ui, embedded: bool) {
         let lang = self.ui_language;
         let machine_os = if self.machine.os.eq_ignore_ascii_case("macos") {
             "macOS".to_string()
@@ -48,218 +63,157 @@ impl LoreApp {
             }
         };
 
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
-            .show(ctx, |ui| {
-                widgets::content(ui, |ui| {
-                widgets::page_header(
-                    ui,
-                    t(lang, "Modelle", "Models"),
-                    Some(t(
-                        lang,
-                        "Lokale GGUF-Modelle. Bei Bedarf geladen; Suchmodelle bleiben für schnelle Anfragen warm im Speicher.",
-                        "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
-                    )),
-                    |ui| {
-                        if widgets::primary_button(ui, setup_label).clicked() {
-                            setup_recommended = true;
-                        }
-                        if widgets::ghost_button(
-                            ui,
-                            t(lang, "Ordner öffnen", "Open folder"),
-                        )
-                        .clicked()
-                        {
-                            open_folder = true;
-                        }
-                    },
-                );
+        if embedded {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::primary_button(ui, &setup_label).clicked() {
+                        setup_recommended = true;
+                    }
+                    if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked()
+                    {
+                        open_folder = true;
+                    }
+                });
+            });
+        } else {
+            widgets::page_header(
+                ui,
+                t(lang, "Modelle", "Models"),
+                Some(t(
+                    lang,
+                    "Lokale GGUF-Modelle. Bei Bedarf geladen; Suchmodelle bleiben für schnelle Anfragen warm im Speicher.",
+                    "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
+                )),
+                |ui| {
+                    if widgets::primary_button(ui, &setup_label).clicked() {
+                        setup_recommended = true;
+                    }
+                    if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked()
+                    {
+                        open_folder = true;
+                    }
+                },
+            );
+        }
 
-                ui.add_space(theme::SPACE_LG);
+        ui.add_space(theme::SPACE_LG);
 
-                widgets::card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(t(lang, "Dieser Rechner", "This machine"))
-                                    .size(theme::FONT_H2)
-                                    .strong(),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    machine_os, self.machine.llama_cpp_build
-                                ))
-                                .size(theme::FONT_SMALL)
-                                .color(theme::TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(&self.machine.gpu)
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::TEXT),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{memory} MiB"))
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(t(lang, "Grafikspeicher", "accelerator memory"))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                        });
-                    });
-
-                    ui.add_space(8.0);
+        widgets::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(t(
-                            lang,
-                            "Empfohlen für dieses Hardwareprofil",
-                            "Recommended for this machine profile",
-                        ))
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
+                        RichText::new(t(lang, "Dieser Rechner", "This machine"))
+                            .size(theme::FONT_H2)
+                            .strong(),
                     );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for spec in &recommended {
-                            widgets::badge(
-                                ui,
-                                &spec.label,
-                                theme::ACCENT,
-                                theme::ACCENT_SOFT,
-                            );
-                        }
-                    });
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}",
+                            machine_os, self.machine.llama_cpp_build
+                        ))
+                        .size(theme::FONT_SMALL)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new(&self.machine.gpu)
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{memory} MiB"))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new(t(lang, "Grafikspeicher", "accelerator memory"))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    );
+                });
+            });
 
-                    ui.add_space(8.0);
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(t(
+                    lang,
+                    "Empfohlen für dieses Hardwareprofil",
+                    "Recommended for this machine profile",
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for spec in &recommended {
+                    widgets::badge(
+                        ui,
+                        &spec.label,
+                        theme::ACCENT,
+                        theme::ACCENT_SOFT,
+                    );
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} belegt · {}",
+                        models::human_bytes(disk_bytes),
+                        self.models_dir.display()
+                    ),
+                    i18n::UiLanguage::En => format!(
+                        "{} on disk · {}",
+                        models::human_bytes(disk_bytes),
+                        self.models_dir.display()
+                    ),
+                })
+                .size(theme::FONT_MICRO)
+                .color(theme::TEXT_SOFT),
+            );
+            if !orphans.is_empty() {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(match lang {
                             i18n::UiLanguage::De => format!(
-                                "{} belegt · {}",
-                                models::human_bytes(disk_bytes),
-                                self.models_dir.display()
+                                "{} in {} ungenutzten Datei(en) außerhalb der Lore-Auswahl",
+                                models::human_bytes(orphan_bytes),
+                                orphans.len()
                             ),
                             i18n::UiLanguage::En => format!(
-                                "{} on disk · {}",
-                                models::human_bytes(disk_bytes),
-                                self.models_dir.display()
+                                "{} in {} unused file(s) not used by Lore",
+                                models::human_bytes(orphan_bytes),
+                                orphans.len()
                             ),
                         })
                         .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_SOFT),
+                        .color(theme::AMBER),
                     );
-                    if !orphans.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(match lang {
-                                    i18n::UiLanguage::De => format!(
-                                        "{} in {} ungenutzten Datei(en) außerhalb der Lore-Auswahl",
-                                        models::human_bytes(orphan_bytes),
-                                        orphans.len()
-                                    ),
-                                    i18n::UiLanguage::En => format!(
-                                        "{} in {} unused file(s) not used by Lore",
-                                        models::human_bytes(orphan_bytes),
-                                        orphans.len()
-                                    ),
-                                })
-                                .size(theme::FONT_MICRO)
-                                .color(theme::AMBER),
-                            );
-                            if widgets::ghost_button(
-                                ui,
-                                t(lang, "Prüfen & bereinigen…", "Review and clean…"),
-                            )
-                            .clicked()
-                            {
-                                self.confirm_orphan_cleanup = true;
-                            }
-                        });
+                    if widgets::ghost_button(
+                        ui,
+                        t(lang, "Prüfen & bereinigen…", "Review and clean…"),
+                    )
+                    .clicked()
+                    {
+                        self.confirm_orphan_cleanup = true;
                     }
                 });
+            }
+        });
 
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if lore_core::runtime::supported() {
-                            self.runtime_section(ui);
-                        }
-
-                        ui.checkbox(
-                            &mut self.show_optional_models,
-                            t(
-                                lang,
-                                "Optionale und nicht validierte Modelle anzeigen",
-                                "Show optional and unvalidated models",
-                            ),
-                        )
-                        .on_hover_text(t(
-                            lang,
-                            "Große oder ungetestete Alternativen bleiben ausgeblendet. Empfohlene und installierte Modelle sind immer sichtbar.",
-                            "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
-                        ));
-                        ui.add_space(4.0);
-
-                        for role in ModelRole::ALL {
-                            if role == ModelRole::Ocr && !self.show_optional_models {
-                                continue;
-                            }
-                            let selected_id = models::selected(&self.vault_config, role);
-                            let visible: Vec<&'static ModelSpec> = models::catalog()
-                                .iter()
-                                .filter(|spec| spec.role == role)
-                                .filter(|spec| {
-                                    self.show_optional_models
-                                        || spec.status == "recommended"
-                                        || spec.installed(&self.models_dir)
-                                        || selected_id == spec.id
-                                })
-                                .collect();
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(i18n::model_role_label(lang, role))
-                                        .size(theme::FONT_H2)
-                                        .strong(),
-                                );
-                                if let Some(spec) = models::by_id(selected_id) {
-                                    ui.label(
-                                        RichText::new(format!("· {}", spec.label))
-                                            .size(theme::FONT_SMALL)
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                }
-                            });
-                            ui.label(
-                                RichText::new(i18n::model_role_desc(lang, role))
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add_space(6.0);
-
-                            for spec in visible {
-                                let is_recommended =
-                                    recommended_ids.contains(&spec.id.as_str());
-                                self.model_card(ui, spec, is_recommended);
-                            }
-
-                            ui.add_space(14.0);
-                        }
-                    });
+        if embedded {
+            self.models_lower(ui, lang, &recommended_ids);
+        } else {
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.models_lower(ui, lang, &recommended_ids);
                 });
-            });
+        }
 
         if open_folder {
             crate::app::reveal(&self.models_dir);
@@ -267,6 +221,77 @@ impl LoreApp {
 
         if setup_recommended {
             self.setup_recommended();
+        }
+    }
+
+    fn models_lower(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: i18n::UiLanguage,
+        recommended_ids: &[&str],
+    ) {
+        if lore_core::runtime::supported() {
+            self.runtime_section(ui);
+        }
+
+        ui.checkbox(
+            &mut self.show_optional_models,
+            t(
+                lang,
+                "Optionale und nicht validierte Modelle anzeigen",
+                "Show optional and unvalidated models",
+            ),
+        )
+        .on_hover_text(t(
+            lang,
+            "Große oder ungetestete Alternativen bleiben ausgeblendet. Empfohlene und installierte Modelle sind immer sichtbar.",
+            "Large or unproven alternatives stay hidden until you ask for them. Recommended and installed models are always shown.",
+        ));
+        ui.add_space(4.0);
+
+        for role in ModelRole::ALL {
+            if role == ModelRole::Ocr && !self.show_optional_models {
+                continue;
+            }
+            let selected_id = models::selected(&self.vault_config, role);
+            let visible: Vec<&'static ModelSpec> = models::catalog()
+                .iter()
+                .filter(|spec| spec.role == role)
+                .filter(|spec| {
+                    self.show_optional_models
+                        || spec.status == "recommended"
+                        || spec.installed(&self.models_dir)
+                        || selected_id == spec.id
+                })
+                .collect();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n::model_role_label(lang, role))
+                        .size(theme::FONT_H2)
+                        .strong(),
+                );
+                if let Some(spec) = models::by_id(selected_id) {
+                    ui.label(
+                        RichText::new(format!("· {}", spec.label))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(i18n::model_role_desc(lang, role))
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+
+            for spec in visible {
+                let is_recommended =
+                    recommended_ids.contains(&spec.id.as_str());
+                self.model_card(ui, spec, is_recommended);
+            }
+
+            ui.add_space(14.0);
         }
     }
 

@@ -1,8 +1,8 @@
 use egui::{RichText, ScrollArea};
 
 use crate::app::{
-    DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, SuggestionItem,
-    SuggestionKind,
+    DetailTab, LoreApp, ReviewConfirmation, ReviewItem, ReviewKind, ReviewMode, Screen,
+    SuggestionItem, SuggestionKind,
 };
 use crate::i18n::{self, t};
 use crate::review_writes;
@@ -187,6 +187,13 @@ impl LoreApp {
                     visible.len()
                 };
                 widgets::content(ui, |ui| {
+                    self.render_lens_bar(
+                        ui,
+                        &[
+                            (Screen::Review, t(lang, "Prüfung", "Review")),
+                            (Screen::Health, t(lang, "Qualität", "Health")),
+                        ],
+                    );
                     widgets::page_header(
                         ui,
                         t(lang, "Prüfung", "Review"),

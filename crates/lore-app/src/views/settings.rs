@@ -872,6 +872,10 @@ impl LoreApp {
                                             });
                                         }
 
+                                        SettingsSection::Models => {
+                                            self.models_body(ui, true);
+                                        }
+
                                         SettingsSection::Interface => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
@@ -960,7 +964,7 @@ impl LoreApp {
                                                 ui.add_space(14.0);
                                                 kv(ui, t(lang, "Schriftart", "Typeface"), t(lang, "Inter (integriert)", "Inter (bundled)"));
                                                 kv(ui, "Code", t(lang, "Integrierte Festbreitenschrift", "Bundled monospace"));
-                                                kv(ui, t(lang, "Farbschema", "Palette"), t(lang, "Lore Dunkel", "Lore dark"));
+                                                kv(ui, t(lang, "Farbschema", "Palette"), t(lang, "Precision Dunkel", "Precision Dark"));
                                             });
 
                                             ui.add_space(10.0);

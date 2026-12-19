@@ -1,6 +1,6 @@
 use egui::{RichText, ScrollArea};
 
-use crate::app::LoreApp;
+use crate::app::{LoreApp, Screen};
 use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
@@ -28,6 +28,13 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
+                    self.render_lens_bar(
+                        ui,
+                        &[
+                            (Screen::Review, t(lang, "Prüfung", "Review")),
+                            (Screen::Health, t(lang, "Qualität", "Health")),
+                        ],
+                    );
                 widgets::page_header(
                     ui,
                     t(lang, "Qualität", "Health"),

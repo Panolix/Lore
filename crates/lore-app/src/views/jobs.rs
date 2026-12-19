@@ -1,6 +1,6 @@
 use egui::{Align, Layout, RichText, ScrollArea};
 
-use crate::app::{JobState, LoreApp};
+use crate::app::{JobState, LoreApp, Screen};
 use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
@@ -52,6 +52,11 @@ impl LoreApp {
                                 .clicked()
                             {
                                 self.jobs.retain(|job| job.state == JobState::Running);
+                            }
+                            if widgets::ghost_button(ui, t(lang, "← Bibliothek", "← Library"))
+                                .clicked()
+                            {
+                                self.navigate(Screen::Library);
                             }
                         },
                     );

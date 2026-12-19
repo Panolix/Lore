@@ -5,7 +5,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egui::{Align, Align2, Color32, Key, Layout, Modifiers, RichText, Stroke, Vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Modifiers, Rect, RichText, Stroke,
+    UiBuilder, Vec2,
+};
 use lore_core::models::{self, ModelRole};
 use lore_core::{
     AppConfig, Book, ExportOptions, ExportTarget, FigureRow, MachineProfile, SearchHit, Store,
@@ -436,16 +439,18 @@ pub(crate) enum SettingsSection {
     Extraction,
     Index,
     Mcp,
+    Models,
     Interface,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 6] = [
+    pub(crate) const ALL: [SettingsSection; 7] = [
         SettingsSection::Vault,
         SettingsSection::Extraction,
         SettingsSection::Index,
         SettingsSection::Mcp,
+        SettingsSection::Models,
         SettingsSection::Interface,
         SettingsSection::About,
     ];
@@ -456,12 +461,14 @@ impl SettingsSection {
             (lore_core::UiLanguage::De, SettingsSection::Extraction) => "Extraktion",
             (lore_core::UiLanguage::De, SettingsSection::Index) => "Suchindex",
             (lore_core::UiLanguage::De, SettingsSection::Mcp) => "MCP",
+            (lore_core::UiLanguage::De, SettingsSection::Models) => "Modelle",
             (lore_core::UiLanguage::De, SettingsSection::Interface) => "Oberfläche",
             (lore_core::UiLanguage::De, SettingsSection::About) => "Über",
             (lore_core::UiLanguage::En, SettingsSection::Vault) => "Vault",
             (lore_core::UiLanguage::En, SettingsSection::Extraction) => "Extraction",
             (lore_core::UiLanguage::En, SettingsSection::Index) => "Index",
             (lore_core::UiLanguage::En, SettingsSection::Mcp) => "MCP",
+            (lore_core::UiLanguage::En, SettingsSection::Models) => "Models",
             (lore_core::UiLanguage::En, SettingsSection::Interface) => "Interface",
             (lore_core::UiLanguage::En, SettingsSection::About) => "About",
         }
@@ -479,6 +486,9 @@ impl SettingsSection {
             (lore_core::UiLanguage::De, SettingsSection::Mcp) => {
                 "KI-Agenten: nur lesender MCP-Zugriff"
             }
+            (lore_core::UiLanguage::De, SettingsSection::Models) => {
+                "Lokale GGUF-Modelle, Runtime und Downloads"
+            }
             (lore_core::UiLanguage::De, SettingsSection::Interface) => {
                 "Sprache, Skalierung und Tastenkürzel"
             }
@@ -490,6 +500,9 @@ impl SettingsSection {
             (lore_core::UiLanguage::En, SettingsSection::Index) => "Search and rebuild",
             (lore_core::UiLanguage::En, SettingsSection::Mcp) => {
                 "Read-only MCP access for AI agents"
+            }
+            (lore_core::UiLanguage::En, SettingsSection::Models) => {
+                "Local GGUF models, runtime, and downloads"
             }
             (lore_core::UiLanguage::En, SettingsSection::Interface) => {
                 "Language, size and shortcuts"
@@ -549,8 +562,6 @@ pub struct LoreApp {
     pub(crate) ui_scale: f32,
     saved_ui_scale: f32,
     pub(crate) ui_language: lore_core::UiLanguage,
-    pub(crate) show_sidebar: bool,
-    pub(crate) tools_open: bool,
     pub(crate) fatal_error: Option<String>,
     pub(crate) sidecar: Sidecar,
     pub(crate) sidecar_probe: Option<String>,
@@ -727,8 +738,6 @@ impl LoreApp {
             ui_scale: config.ui_scale,
             saved_ui_scale: config.ui_scale,
             ui_language: config.ui_language,
-            show_sidebar: true,
-            tools_open: false,
             fatal_error,
             sidecar,
             sidecar_probe,
@@ -905,6 +914,7 @@ impl LoreApp {
                     "extraction" => SettingsSection::Extraction,
                     "index" => SettingsSection::Index,
                     "mcp" => SettingsSection::Mcp,
+                    "models" => SettingsSection::Models,
                     "interface" => SettingsSection::Interface,
                     "about" => SettingsSection::About,
                     _ => SettingsSection::Vault,
@@ -3917,7 +3927,7 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, review, sidebar, escape) = ctx
+        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
             .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
@@ -3928,7 +3938,6 @@ impl LoreApp {
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
                     input.consume_key(Modifiers::COMMAND, Key::Num5),
                     input.consume_key(Modifiers::COMMAND, Key::Num6),
-                    input.consume_key(Modifiers::COMMAND, Key::B),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -3952,11 +3961,9 @@ impl LoreApp {
         }
         if jobs {
             self.screen = Screen::Jobs;
-            self.tools_open = true;
         }
         if models {
             self.screen = Screen::Models;
-            self.tools_open = true;
         }
         if settings {
             self.screen = Screen::Settings;
@@ -3964,14 +3971,10 @@ impl LoreApp {
         if catalog {
             self.screen = Screen::Catalog;
             self.refresh_catalog();
-            self.tools_open = true;
         }
         if review {
             self.screen = Screen::Review;
             self.review_items = None;
-        }
-        if sidebar {
-            self.show_sidebar = !self.show_sidebar;
         }
         if escape {
             let mut consumed = false;
@@ -4150,265 +4153,203 @@ impl LoreApp {
         }
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context) {
+    fn render_top_bar(&mut self, ctx: &egui::Context) {
         let lang = self.ui_language;
-        let expanded = self.show_sidebar;
-        let width = if expanded { 214.0 } else { 58.0 };
-        let margin = if expanded { 10 } else { 8 };
-        egui::SidePanel::left("nav")
-            .exact_width(width)
-            .resizable(false)
+        let running_jobs = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == JobState::Running)
+            .count();
+
+        let mut target_screen: Option<Screen> = None;
+        let mut close_book = false;
+        let mut open_add = false;
+
+        egui::TopBottomPanel::top("lore_topbar")
+            .exact_height(46.0)
             .frame(
-                egui::Frame::new()
-                    .fill(theme::BG_APP)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(egui::Margin::symmetric(margin, 14)),
+                egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .inner_margin(Margin::symmetric(14, 0))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
             .show(ctx, |ui| {
-                if expanded {
-                    ui.horizontal(|ui| {
-                        if let Some(icon) = &self.brand_icon {
+                let full = ui.max_rect();
+                let width = full.width();
+                let compact = width < 760.0;
+                let ultra = width < 660.0;
+                let min_slot_w = if ultra {
+                    64.0
+                } else if compact {
+                    72.0
+                } else {
+                    84.0
+                };
+
+                let left_rect =
+                    Rect::from_min_max(full.min, egui::pos2(full.left() + 140.0, full.max.y));
+                let right_rect =
+                    Rect::from_min_max(egui::pos2(full.right() - 260.0, full.min.y), full.max);
+
+                // 1. LEFT: Brand icon + "Lore"
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        if let Some(tex) = &self.brand_icon {
                             ui.add(
-                                egui::Image::new(egui::load::SizedTexture::new(
-                                    icon.id(),
-                                    Vec2::splat(28.0),
-                                ))
-                                .corner_radius(6),
+                                egui::Image::new((tex.id(), Vec2::splat(18.0)))
+                                    .corner_radius(CornerRadius::same(4)),
                             );
                         }
-                        ui.add_space(2.0);
                         ui.label(
-                            RichText::new("Lore")
-                                .size(theme::FONT_TITLE)
+                            egui::RichText::new("Lore")
+                                .size(theme::FONT_BODY)
                                 .strong()
                                 .color(theme::TEXT),
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::icon_button(ui, "«")
-                                .on_hover_text(t(
-                                    lang,
-                                    "Seitenleiste einklappen  Strg+B",
-                                    "Collapse sidebar  Ctrl+B",
-                                ))
-                                .clicked()
-                            {
-                                self.show_sidebar = false;
-                            }
-                        });
-                    });
+                    },
+                );
 
-                    ui.add_space(theme::SPACE_MD);
-                    let (rule, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(rule, 0, theme::BORDER);
-                    ui.add_space(theme::SPACE_MD);
+                // 2. CENTER: 3-pillar segmented control, centered on the full bar.
+                let l_lib = t(lang, "Bibliothek", "Library");
+                let l_search = t(lang, "Suche", "Search");
+                let l_review = t(lang, "Prüfung", "Review");
 
-                    widgets::section_label(ui, t(lang, "Arbeitsbereich", "Workspace"));
-                    for (icon, screen, label) in [
-                        (
-                            Icon::Library,
-                            Screen::Library,
-                            t(lang, "Bibliothek", "Library"),
-                        ),
-                        (Icon::Search, Screen::Search, t(lang, "Suche", "Search")),
-                    ] {
-                        if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
-                            self.navigate(screen);
-                        }
-                        ui.add_space(2.0);
-                    }
+                let font_id = egui::TextStyle::Button.resolve(ui.style());
+                let slot_w = [l_lib, l_search, l_review]
+                    .iter()
+                    .map(|s| {
+                        ui.painter()
+                            .layout_no_wrap((*s).to_string(), font_id.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                            + 20.0
+                    })
+                    .fold(min_slot_w, f32::max);
+                // 3 equal slots + 2 gaps (2px) + 2 inner margins (3px) + 2 borders (1px)
+                let pill_w = 3.0 * slot_w + 4.0 + 6.0 + 2.0;
+                let center_rect =
+                    Rect::from_center_size(full.center(), Vec2::new(pill_w, full.height()));
 
-                    ui.add_space(theme::SPACE_MD);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t(lang, "WERKZEUGE", "TOOLS"))
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT)
-                                .extra_letter_spacing(theme::TRACKING),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let glyph = if self.tools_open { "−" } else { "+" };
-                            if widgets::icon_button(ui, glyph)
-                                .on_hover_text(t(
-                                    lang,
-                                    "Werkzeuge ein- oder ausblenden",
-                                    "Show or hide tools",
-                                ))
-                                .clicked()
-                            {
-                                self.tools_open = !self.tools_open;
-                            }
-                        });
-                    });
-                    ui.add_space(theme::SPACE_XS);
-                    if self.tools_open {
-                        for (icon, screen, label) in [
-                            (Icon::Review, Screen::Review, t(lang, "Prüfung", "Review")),
-                            (
-                                Icon::Catalog,
-                                Screen::Catalog,
-                                t(lang, "Katalog", "Catalog"),
-                            ),
-                            (Icon::Health, Screen::Health, t(lang, "Qualität", "Health")),
-                            (Icon::Models, Screen::Models, t(lang, "Modelle", "Models")),
-                            (Icon::Jobs, Screen::Jobs, t(lang, "Aufträge", "Jobs")),
-                        ] {
-                            if widgets::nav_item(ui, icon, label, self.screen == screen).clicked() {
-                                self.navigate(screen);
-                            }
-                            ui.add_space(2.0);
-                        }
-                    }
+                let is_lib = matches!(
+                    self.screen,
+                    Screen::Library | Screen::Catalog | Screen::Jobs
+                );
+                let is_search = self.screen == Screen::Search;
+                let is_review = matches!(self.screen, Screen::Review | Screen::Health);
 
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        ui.add_space(theme::SPACE_XS);
-                        if widgets::nav_item(
-                            ui,
-                            Icon::Settings,
-                            t(lang, "Einstellungen", "Settings"),
-                            self.screen == Screen::Settings,
-                        )
-                        .clicked()
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(center_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        egui::Frame::NONE
+                            .fill(theme::BG_APP)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(99))
+                            .inner_margin(Margin::same(3))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if widgets::pillar_tab(ui, l_lib, is_lib, slot_w).clicked() {
+                                    if self.screen == Screen::Library && self.selected.is_some() {
+                                        close_book = true;
+                                    } else {
+                                        target_screen = Some(Screen::Library);
+                                    }
+                                }
+                                if widgets::pillar_tab(ui, l_search, is_search, slot_w).clicked() {
+                                    target_screen = Some(Screen::Search);
+                                }
+                                if widgets::pillar_tab(ui, l_review, is_review, slot_w).clicked() {
+                                    target_screen = Some(Screen::Review);
+                                }
+                            });
+                    },
+                );
+
+                // 3. RIGHT: [ + Material ] [ Running Jobs ] [ Settings ]
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+                        let settings_active = matches!(self.screen, Screen::Settings | Screen::Models);
+                        let settings_tip = t(lang, "Einstellungen & Modelle", "Settings & Models");
+                        if widgets::icon_tab(ui, Icon::Settings, settings_tip, settings_active)
+                            .on_hover_text(settings_tip)
+                            .clicked()
                         {
-                            self.navigate(Screen::Settings);
+                            target_screen = Some(Screen::Settings);
                         }
-                        ui.add_space(theme::SPACE_SM);
-                        ui.horizontal(|ui| {
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · v{}",
-                                    widgets::truncate(&self.machine.llama_cpp_build, 18),
-                                    env!("CARGO_PKG_VERSION")
-                                ))
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                            )
-                            .on_hover_text(format!(
-                                "{}: {}",
-                                t(lang, "Tresor", "Vault"),
-                                self.vault.root().display()
-                            ));
-                        });
-                    });
-                } else {
-                    ui.vertical_centered(|ui| {
-                        if let Some(icon) = &self.brand_icon {
-                            let resp = ui
-                                .add(
-                                    egui::Image::new(egui::load::SizedTexture::new(
-                                        icon.id(),
-                                        Vec2::splat(28.0),
-                                    ))
-                                    .corner_radius(6)
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text(t(
-                                    lang,
-                                    "Seitenleiste ausklappen  Strg+B",
-                                    "Expand sidebar  Ctrl+B",
-                                ));
-                            if resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+
+                        if running_jobs > 0 {
+                            let lbl = if ultra {
+                                format!("{running_jobs}")
+                            } else {
+                                match lang {
+                                    i18n::UiLanguage::De => format!("{running_jobs} aktiv"),
+                                    i18n::UiLanguage::En => format!("{running_jobs} active"),
+                                }
+                            };
+                            if widgets::chip(ui, self.screen == Screen::Jobs, lbl)
+                                .on_hover_text(t(lang, "Laufende Aufträge öffnen", "Open running jobs"))
                                 .clicked()
                             {
-                                self.show_sidebar = true;
+                                target_screen = Some(Screen::Jobs);
                             }
+                        }
+
+                        let add_label = if compact {
+                            "+"
                         } else {
-                            ui.label(
-                                RichText::new("L")
-                                    .size(theme::FONT_TITLE)
-                                    .strong()
-                                    .color(theme::TEXT),
-                            );
-                        }
-                        ui.add_space(theme::SPACE_SM);
-                        if widgets::icon_button(ui, "»")
-                            .on_hover_text(t(
-                                lang,
-                                "Seitenleiste ausklappen  Strg+B",
-                                "Expand sidebar  Ctrl+B",
+                            t(lang, "+ Material", "+ Add")
+                        };
+                        if widgets::primary_button(ui, add_label)
+                            .on_hover_text(format!(
+                                "{} ({}O)",
+                                t(lang, "Material hinzufügen", "Add material"),
+                                mod_key()
                             ))
                             .clicked()
                         {
-                            self.show_sidebar = true;
+                            open_add = true;
                         }
-                    });
-                    ui.add_space(theme::SPACE_SM);
-                    let (rule, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(rule, 0, theme::BORDER);
-                    ui.add_space(theme::SPACE_SM);
-
-                    for (icon, screen, label) in [
-                        (
-                            Icon::Library,
-                            Screen::Library,
-                            t(lang, "Bibliothek", "Library"),
-                        ),
-                        (Icon::Search, Screen::Search, t(lang, "Suche", "Search")),
-                    ] {
-                        if widgets::nav_icon(ui, icon, label, self.screen == screen).clicked() {
-                            self.navigate(screen);
-                        }
-                        ui.add_space(2.0);
-                    }
-
-                    ui.add_space(theme::SPACE_SM);
-                    ui.vertical_centered(|ui| {
-                        let glyph = if self.tools_open { "−" } else { "+" };
-                        if widgets::icon_button(ui, glyph)
-                            .on_hover_text(t(
-                                lang,
-                                "Werkzeuge ein- oder ausblenden",
-                                "Show or hide tools",
-                            ))
-                            .clicked()
-                        {
-                            self.tools_open = !self.tools_open;
-                        }
-                    });
-                    if self.tools_open {
-                        ui.add_space(theme::SPACE_XS);
-                        for (icon, screen, label) in [
-                            (Icon::Review, Screen::Review, t(lang, "Prüfung", "Review")),
-                            (
-                                Icon::Catalog,
-                                Screen::Catalog,
-                                t(lang, "Katalog", "Catalog"),
-                            ),
-                            (Icon::Health, Screen::Health, t(lang, "Qualität", "Health")),
-                            (Icon::Models, Screen::Models, t(lang, "Modelle", "Models")),
-                            (Icon::Jobs, Screen::Jobs, t(lang, "Aufträge", "Jobs")),
-                        ] {
-                            if widgets::nav_icon(ui, icon, label, self.screen == screen).clicked() {
-                                self.navigate(screen);
-                            }
-                            ui.add_space(2.0);
-                        }
-                    }
-
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        if widgets::nav_icon(
-                            ui,
-                            Icon::Settings,
-                            t(lang, "Einstellungen", "Settings"),
-                            self.screen == Screen::Settings,
-                        )
-                        .clicked()
-                        {
-                            self.navigate(Screen::Settings);
-                        }
-                    });
-                }
+                    },
+                );
             });
+
+        if close_book {
+            self.selected = None;
+            self.detail = None;
+        } else if let Some(screen) = target_screen {
+            self.navigate(screen);
+        }
+        if open_add {
+            self.add_book_dialog();
+        }
     }
 
-    fn navigate(&mut self, screen: Screen) {
+    pub(crate) fn render_lens_bar(&mut self, ui: &mut egui::Ui, tabs: &[(Screen, &str)]) {
+        let mut target: Option<Screen> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+            for &(screen, label) in tabs {
+                if widgets::tab(ui, label, self.screen == screen).clicked() && self.screen != screen {
+                    target = Some(screen);
+                }
+            }
+        });
+        ui.add_space(theme::SPACE_SM);
+        if let Some(screen) = target {
+            self.navigate(screen);
+        }
+    }
+
+    pub(crate) fn navigate(&mut self, screen: Screen) {
         self.screen = screen;
         if screen == Screen::Catalog {
             self.refresh_catalog();
@@ -4419,12 +4360,6 @@ impl LoreApp {
         }
         if screen == Screen::Search {
             self.focus_search = true;
-        }
-        if matches!(
-            screen,
-            Screen::Review | Screen::Catalog | Screen::Health | Screen::Models | Screen::Jobs
-        ) {
-            self.tools_open = true;
         }
     }
 
@@ -4502,7 +4437,7 @@ impl LoreApp {
             .exact_height(24.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG_APP)
+                    .fill(theme::PANEL)
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
@@ -5779,7 +5714,7 @@ impl eframe::App for LoreApp {
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
 
-        self.sidebar(ctx);
+        self.render_top_bar(ctx);
         self.status_bar(ctx);
         self.dispatch(ctx);
         // Save scale once after pointer release (or a keyboard edit), not on
