@@ -46,11 +46,6 @@ impl LoreApp {
                             "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
                         )),
                         |ui| {
-                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
-                                .clicked()
-                            {
-                                open_folder = true;
-                            }
                             let label = if has_catalog {
                                 t(lang, "Aktualisieren", "Refresh")
                             } else {
@@ -62,6 +57,11 @@ impl LoreApp {
                                 .clicked()
                             {
                                 build = true;
+                            }
+                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
+                                .clicked()
+                            {
+                                open_folder = true;
                             }
                             if has_catalog {
                                 widgets::overflow_menu(
@@ -96,8 +96,9 @@ impl LoreApp {
                     catalog_busy(ui, &self.catalog_work);
 
                 let Some(catalog) = &self.catalog else {
-                    widgets::empty_state(
+                    widgets::empty_state_icon(
                         ui,
+                        widgets::Icon::Catalog,
                         if busy {
                             t(lang, "Katalog wird erstellt", "Catalog work in progress")
                         } else {

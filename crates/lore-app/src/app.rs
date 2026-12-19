@@ -4166,14 +4166,19 @@ impl LoreApp {
         let mut open_add = false;
 
         egui::TopBottomPanel::top("lore_topbar")
-            .exact_height(46.0)
+            .exact_height(50.0)
             .frame(
                 egui::Frame::NONE
                     .fill(theme::PANEL)
-                    .inner_margin(Margin::symmetric(14, 0))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
+                    .inner_margin(Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
+                let panel_rect = ui.clip_rect();
+                ui.painter().hline(
+                    panel_rect.x_range(),
+                    panel_rect.bottom() - 0.5,
+                    Stroke::new(1.0_f32, theme::BORDER),
+                );
                 let full = ui.max_rect();
                 let width = full.width();
                 let compact = width < 760.0;
@@ -4230,8 +4235,9 @@ impl LoreApp {
                     .fold(min_slot_w, f32::max);
                 // 3 equal slots + 2 gaps (2px) + 2 inner margins (3px) + 2 borders (1px)
                 let pill_w = 3.0 * slot_w + 4.0 + 6.0 + 2.0;
-                let center_rect =
-                    Rect::from_center_size(full.center(), Vec2::new(pill_w, full.height()));
+                // 28 px pillar_tab + 3 px top/bottom inner margin = 34 px pill height
+                // (8 px breathing room above and below inside the 50 px bar).
+                let center_rect = Rect::from_center_size(full.center(), Vec2::new(pill_w, 34.0));
 
                 let is_lib = matches!(
                     self.screen,
@@ -4308,7 +4314,7 @@ impl LoreApp {
                         } else {
                             t(lang, "+ Material", "+ Add")
                         };
-                        if widgets::primary_button(ui, add_label)
+                        if widgets::topbar_primary_button(ui, add_label)
                             .on_hover_text(format!(
                                 "{} ({}O)",
                                 t(lang, "Material hinzufügen", "Add material"),
@@ -4341,7 +4347,7 @@ impl LoreApp {
         actions: impl FnOnce(&mut egui::Ui),
     ) {
         let mut target: Option<Screen> = None;
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
             for &(screen, label) in tabs {
                 if widgets::tab(ui, label, self.screen == screen).clicked()
@@ -4355,6 +4361,13 @@ impl LoreApp {
                 actions(ui);
             });
         });
+        let line_y = row.response.rect.bottom() + 0.5;
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            line_y,
+            Stroke::new(1.0_f32, theme::BORDER),
+        );
+        ui.add_space(theme::SPACE_SM);
         if let Some(sub) = subtitle {
             ui.add_space(theme::SPACE_XS);
             ui.label(
@@ -4454,31 +4467,38 @@ impl LoreApp {
             }
         });
 
+        let Some(left) = left else {
+            return;
+        };
+
         egui::TopBottomPanel::bottom("statusbar")
             .exact_height(24.0)
             .frame(
-                egui::Frame::new()
+                egui::Frame::NONE
                     .fill(theme::BG_APP)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .inner_margin(Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
+                let panel_rect = ui.clip_rect();
+                ui.painter().hline(
+                    panel_rect.x_range(),
+                    panel_rect.top() + 0.5,
+                    Stroke::new(1.0_f32, theme::BORDER),
+                );
                 ui.horizontal_centered(|ui| {
                     let busy = self.search.pending.is_some()
                         || self.catalog_work.pending.is_some()
                         || !self.deleting_models.is_empty()
                         || self.jobs.iter().any(|job| job.state == JobState::Running);
-                    if let Some(left) = &left {
-                        ui.label(
-                            RichText::new(left)
-                                .size(theme::FONT_CAPTION)
-                                .color(if busy {
-                                    theme::ACCENT
-                                } else {
-                                    theme::TEXT_MUTED
-                                }),
-                        );
-                    }
+                    ui.label(
+                        RichText::new(&left)
+                            .size(theme::FONT_CAPTION)
+                            .color(if busy {
+                                theme::ACCENT
+                            } else {
+                                theme::TEXT_MUTED
+                            }),
+                    );
                 });
             });
     }

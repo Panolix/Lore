@@ -1,5 +1,6 @@
 use egui::{
-    Align, Color32, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 use serde_json::json;
 
@@ -51,17 +52,34 @@ impl LoreApp {
                         });
                     }
 
-                    egui::Frame::NONE
+                    let mut focused = false;
+                    let mut icon_center = None;
+                    let bar = egui::Frame::NONE
                         .fill(theme::PANEL)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
                         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .inner_margin(Margin::symmetric(12, 6))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                                let width = (ui.available_width() - 108.0).clamp(180.0, 900.0);
-                                let response =
-                                    query_edit_localized(ui, &mut self.search.query, width, lang);
+
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                icon_center = Some(icon_rect.center());
+                                widgets::paint_inline_icon(
+                                    ui.painter(),
+                                    icon_rect.center(),
+                                    widgets::Icon::Search,
+                                    theme::TEXT_MUTED,
+                                );
+
+                                let edit_w = (ui.available_width() - 84.0).max(120.0);
+                                let response = query_edit_localized(
+                                    ui,
+                                    &mut self.search.query,
+                                    edit_w,
+                                    lang,
+                                );
+                                focused = response.has_focus();
                                 if self.focus_search {
                                     response.request_focus();
                                     self.focus_search = false;
@@ -72,15 +90,36 @@ impl LoreApp {
                                     run = true;
                                 }
 
-                                if widgets::secondary_button(ui, t(lang, "Suchen", "Search"))
-                                    .clicked()
-                                {
-                                    run = true;
-                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::secondary_button(ui, t(lang, "Suchen", "Search"))
+                                        .clicked()
+                                    {
+                                        run = true;
+                                    }
+                                });
                             });
                         });
+                    let bar_stroke = if focused {
+                        Stroke::new(1.5_f32, theme::ACCENT)
+                    } else {
+                        Stroke::new(1.0_f32, theme::BORDER_SOFT)
+                    };
+                    ui.painter().rect_stroke(
+                        bar.response.rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        bar_stroke,
+                        StrokeKind::Inside,
+                    );
+                    if focused && let Some(center) = icon_center {
+                        widgets::paint_inline_icon(
+                            ui.painter(),
+                            center,
+                            widgets::Icon::Search,
+                            theme::ACCENT,
+                        );
+                    }
 
-                    ui.add_space(8.0);
+                    ui.add_space(theme::SPACE_SM);
 
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_XS, theme::SPACE_XS);
@@ -101,8 +140,11 @@ impl LoreApp {
                             run = true;
                         }
                     }
+                });
 
-                    ui.add_space(theme::SPACE_XS);
+                ui.add_space(theme::SPACE_XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_XS, theme::SPACE_XS);
 
                     let all_materials = t(lang, "Alle Materialien", "All materials");
                     let books: Vec<(i64, String)> = self
@@ -207,10 +249,9 @@ impl LoreApp {
                     });
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(theme::SPACE_SM);
 
                 let has_embeddings = self.search_embedding_count > 0;
-
                 let reranker_installed =
                     lore_core::models::by_id(&self.vault_config.reranker_model)
                         .map(|spec| spec.installed(&self.models_dir))
@@ -219,83 +260,98 @@ impl LoreApp {
                     self.search.rerank = false;
                 }
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_SM, theme::SPACE_XS);
-                    let response = ui.add_enabled(
-                        has_embeddings,
-                        egui::Checkbox::new(
+                if !has_embeddings {
+                    egui::Frame::NONE
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(t(
+                                        lang,
+                                        "Semantische Suche inaktiv — Suchvektoren fehlen",
+                                        "Semantic search inactive — embeddings missing",
+                                    ))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !self.books.is_empty()
+                                        && widgets::secondary_button(
+                                            ui,
+                                            t(lang, "Suchindex aufbauen", "Build search index"),
+                                        )
+                                        .clicked()
+                                    {
+                                        build_index = true;
+                                    }
+                                });
+                            });
+                        });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing =
+                            Vec2::new(theme::SPACE_SM, theme::SPACE_XS);
+                        let response = ui.add(egui::Checkbox::new(
                             &mut self.search.hybrid,
                             RichText::new(t(lang, "Semantisch", "Semantic"))
                                 .size(theme::FONT_SMALL),
-                        ),
-                    );
-                    if response.changed() {
-                        run = true;
-                    }
-
-                    let response = ui.add_enabled(
-                        reranker_installed,
-                        egui::Checkbox::new(
-                            &mut self.search.rerank,
-                            RichText::new("Rerank").size(theme::FONT_SMALL),
-                        ),
-                    );
-                    if response.changed() {
-                        run = true;
-                    }
-
-                    let detail = if !has_embeddings {
-                        t(
-                            lang,
-                            "Erstelle Suchvektoren für das gewählte Modell, um semantisch zu suchen",
-                            "Generate material embeddings for the selected model to enable semantic search",
-                        )
-                    } else if self.search.hybrid && self.search.rerank {
-                        t(
-                            lang,
-                            "Stichwort- + semantische Suche mit Reranking",
-                            "Keyword + semantic search, then reranked",
-                        )
-                    } else if self.search.rerank {
-                        t(
-                            lang,
-                            "Stichwortsuche mit Reranking",
-                            "Keyword search, then reranked",
-                        )
-                    } else if !self.search.hybrid {
-                        t(lang, "Stichwortsuche", "Keyword search")
-                    } else {
-                        t(
-                            lang,
-                            "Stichwort- + semantische Suche",
-                            "Keyword + semantic search",
-                        )
-                    };
-                    ui.label(
-                        RichText::new(detail)
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_SOFT),
-                    );
-
-                    if self.search_embedding_count == 0 && !self.books.is_empty() {
-                        if widgets::ghost_button(
-                            ui,
-                            t(lang, "Suchindex aufbauen", "Build search index"),
-                        )
-                        .clicked()
-                        {
-                            build_index = true;
+                        ));
+                        if response.changed() {
+                            run = true;
                         }
-                    }
 
-                    if let Some(status) = &search_status {
+                        let response = ui.add_enabled(
+                            reranker_installed,
+                            egui::Checkbox::new(
+                                &mut self.search.rerank,
+                                RichText::new("Rerank").size(theme::FONT_SMALL),
+                            ),
+                        );
+                        if response.changed() {
+                            run = true;
+                        }
+
+                        let detail = if self.search.hybrid && self.search.rerank {
+                            t(
+                                lang,
+                                "Stichwort- + semantische Suche mit Reranking",
+                                "Keyword + semantic search, then reranked",
+                            )
+                        } else if self.search.rerank {
+                            t(
+                                lang,
+                                "Stichwortsuche mit Reranking",
+                                "Keyword search, then reranked",
+                            )
+                        } else if !self.search.hybrid {
+                            t(lang, "Stichwortsuche", "Keyword search")
+                        } else {
+                            t(
+                                lang,
+                                "Stichwort- + semantische Suche",
+                                "Keyword + semantic search",
+                            )
+                        };
+                        ui.label(
+                            RichText::new(detail)
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    });
+                }
+
+                if let Some(status) = &search_status {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(status)
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_SOFT),
                         );
-                    }
-                });
+                    });
+                }
 
                 ui.add_space(12.0);
 
@@ -316,8 +372,9 @@ impl LoreApp {
                 let has_query = !self.search.query.trim().is_empty();
                 let has_filters = self.search.has_filters();
                 if !has_query && !has_filters {
-                    widgets::empty_state(
+                    widgets::empty_state_icon(
                         ui,
+                        widgets::Icon::Search,
                         t(lang, "Bibliothek durchsuchen", "Search your library"),
                         t(
                             lang,
@@ -341,8 +398,9 @@ impl LoreApp {
                         return;
                     }
                     if self.search.submitted.is_none() {
-                        widgets::empty_state(
+                        widgets::empty_state_icon(
                             ui,
+                            widgets::Icon::Search,
                             t(lang, "Suchbereit", "Ready to search"),
                             t(
                                 lang,
@@ -353,8 +411,9 @@ impl LoreApp {
                         return;
                     }
                     if has_query {
-                        widgets::empty_state(
+                        widgets::empty_state_icon(
                             ui,
+                            widgets::Icon::Search,
                             t(lang, "Keine Treffer", "No matches"),
                             t(
                                 lang,
@@ -363,8 +422,9 @@ impl LoreApp {
                             ),
                         );
                     } else {
-                        widgets::empty_state(
+                        widgets::empty_state_icon(
                             ui,
+                            widgets::Icon::Search,
                             t(
                                 lang,
                                 "Keine Passagen für diese Filter",
@@ -722,10 +782,12 @@ fn query_edit_localized(
             .hint_text(t(
                 lang,
                 "Brüche mit gemeinsamem Nenner…",
-                "Brüche mit gemeinsamem Nenner…",
+                "Fractions with common denominator…",
             ))
             .desired_width(width)
-            .margin(Vec2::new(12.0, 7.0)),
+            .frame(false)
+            .margin(Vec2::new(0.0, 0.0))
+            .vertical_align(Align::Center),
     );
     if response.enabled() {
         ui.ctx()

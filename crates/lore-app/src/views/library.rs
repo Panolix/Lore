@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use egui::{Align, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, CornerRadius, Layout, RichText, ScrollArea, Stroke, StrokeKind, Vec2};
 use lore_core::Book;
 
 use crate::app::{JobState, LoreApp, Screen, SortBy};
@@ -184,246 +184,287 @@ impl LoreApp {
         }
     }
 
-fn library_chip_specs(
-    &self,
-    lang: i18n::UiLanguage,
-    categories: &[LibraryCategory],
-) -> Vec<(LibraryChip, bool, String)> {
-    let total = self.books.len();
-    let mut chips = vec![(
-        LibraryChip::All,
-        self.library_subject.is_none() && self.library_grade.is_none(),
-        format!("{} ({total})", t(lang, "Alle Materialien", "All materials")),
-    )];
-    for category in categories {
-        let selected_subject = self.library_subject.as_deref() == Some(category.subject.as_str());
-        chips.push((
-            LibraryChip::Subject(category.subject.clone()),
-            selected_subject && self.library_grade.is_none(),
-            format!("{} ({})", category.subject, category.count),
-        ));
-        if selected_subject {
-            for (grade, count) in &category.grades {
-                chips.push((
-                    LibraryChip::Grade(*grade),
-                    self.library_grade == Some(*grade),
-                    format!("{} ({})", i18n::grade_label(lang, *grade), count),
-                ));
-            }
-        }
-    }
-    chips
-}
-
-fn library_category_chips(&mut self, ui: &mut egui::Ui, chips: &[(LibraryChip, bool, String)]) {
-    for (chip, selected, label) in chips {
-        if widgets::chip(ui, *selected, label.clone()).clicked() {
-            match chip {
-                LibraryChip::All => {
-                    self.library_subject = None;
-                    self.library_grade = None;
-                }
-                LibraryChip::Subject(subject) => {
-                    self.library_subject = Some(subject.clone());
-                    self.library_grade = None;
-                }
-                LibraryChip::Grade(grade) => {
-                    self.library_grade = if *selected { None } else { Some(*grade) };
+    fn library_chip_specs(
+        &self,
+        lang: i18n::UiLanguage,
+        categories: &[LibraryCategory],
+    ) -> Vec<(LibraryChip, bool, String)> {
+        let total = self.books.len();
+        let mut chips = vec![(
+            LibraryChip::All,
+            self.library_subject.is_none() && self.library_grade.is_none(),
+            format!("{} ({total})", t(lang, "Alle Materialien", "All materials")),
+        )];
+        for category in categories {
+            let selected_subject = self.library_subject.as_deref() == Some(category.subject.as_str());
+            chips.push((
+                LibraryChip::Subject(category.subject.clone()),
+                selected_subject && self.library_grade.is_none(),
+                format!("{} ({})", category.subject, category.count),
+            ));
+            if selected_subject {
+                for (grade, count) in &category.grades {
+                    chips.push((
+                        LibraryChip::Grade(*grade),
+                        self.library_grade == Some(*grade),
+                        format!("{} ({})", i18n::grade_label(lang, *grade), count),
+                    ));
                 }
             }
         }
-    }
-}
-
-fn library_search_input(&mut self, ui: &mut egui::Ui, lang: i18n::UiLanguage) {
-    ui.add_sized(
-        [220.0, 30.0],
-        egui::TextEdit::singleline(&mut self.filter)
-            .hint_text(t(lang, "In dieser Kategorie suchen", "Filter materials…"))
-            .margin(Vec2::new(10.0, 6.0)),
-    );
-}
-
-fn library_sort_controls(
-    &mut self,
-    ui: &mut egui::Ui,
-    lang: i18n::UiLanguage,
-    matching: usize,
-    total: usize,
-) {
-    egui::ComboBox::from_id_salt("sort-books")
-        .selected_text(RichText::new(self.sort_by.label_in(lang)).size(theme::FONT_SMALL))
-        .show_ui(ui, |ui| {
-            for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
-            }
-        });
-    if !self.filter.trim().is_empty()
-        || self.library_subject.is_some()
-        || self.library_grade.is_some()
-    {
-        ui.label(
-            RichText::new(match lang {
-                i18n::UiLanguage::De => format!("{matching} von {total}"),
-                i18n::UiLanguage::En => format!("{matching} of {total}"),
-            })
-            .size(theme::FONT_CAPTION)
-            .color(theme::TEXT_SOFT),
-        );
-    }
-}
-
-fn library_materials(&mut self, ui: &mut egui::Ui) {
-    let lang = self.ui_language;
-    let mut open = None;
-    let needle = self.filter.trim().to_lowercase();
-    let total = self.books.len();
-    let matching = self
-        .books
-        .iter()
-        .filter(|book| {
-            book_matches(
-                book,
-                &needle,
-                self.library_subject.as_deref(),
-                self.library_grade,
-            )
-        })
-        .count();
-
-    let categories = library_categories(&self.books);
-    let chips = self.library_chip_specs(lang, &categories);
-    let chip_font = egui::FontId::proportional(theme::FONT_CAPTION);
-    let chips_width = chips
-        .iter()
-        .map(|(_, _, label)| {
-            ui.painter()
-                .layout_no_wrap(label.clone(), chip_font.clone(), theme::TEXT)
-                .size()
-                .x
-                + 20.0
-        })
-        .sum::<f32>()
-        + theme::SPACE_XS * chips.len().saturating_sub(1) as f32;
-    // Room for the 220 px search field, the sort dropdown, the match count,
-    // and the spacing between the two clusters.
-    let controls_width = 220.0 + 150.0 + 80.0 + theme::SPACE_SM * 3.0;
-    let wide = ui.available_width() >= chips_width + controls_width + theme::SPACE_MD;
-
-    if wide {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-            self.library_category_chips(ui, &chips);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                self.library_sort_controls(ui, lang, matching, total);
-                self.library_search_input(ui, lang);
-            });
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-            self.library_category_chips(ui, &chips);
-        });
-        ui.add_space(theme::SPACE_SM);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-            self.library_search_input(ui, lang);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.library_sort_controls(ui, lang, matching, total);
-            });
-        });
+        chips
     }
 
-    ui.add_space(theme::SPACE_MD);
-
-    let needle = self.filter.trim().to_lowercase();
-    let mut visible: Vec<_> = self
-        .books
-        .iter()
-        .filter(|book| {
-            book_matches(
-                book,
-                &needle,
-                self.library_subject.as_deref(),
-                self.library_grade,
-            )
-        })
-        .cloned()
-        .collect();
-    match self.sort_by {
-        SortBy::Recent => {}
-        SortBy::Title => visible.sort_by_key(|book| book.title.to_lowercase()),
-        SortBy::Subject => visible.sort_by(|a, b| {
-            a.subject
-                .to_lowercase()
-                .cmp(&b.subject.to_lowercase())
-                .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        }),
-    }
-
-    if visible.is_empty() {
-        ui.add_space(theme::SPACE_XL);
-        ui.label(
-            RichText::new(t(
-                lang,
-                "Keine Materialien entsprechen dieser Kategorie oder Suche.",
-                "No materials match this category/search.",
-            ))
-            .size(theme::FONT_SMALL)
-            .color(theme::TEXT_MUTED),
-        );
-        return;
-    }
-
-    ScrollArea::vertical()
-        .max_height(ui.available_height())
-        .id_salt((
-            "library-grid",
-            self.library_subject.clone(),
-            self.library_grade,
-            self.sort_by.label(),
-            needle.clone(),
-        ))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let gap = theme::SPACE_MD;
-            let min_card_w = 248.0_f32;
-            let avail = ui.available_width();
-            let cols = ((avail + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
-            let card_w = if visible.len() < cols {
-                280.0_f32.min(avail)
-            } else {
-                ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(200.0)
-            };
-
-            for row in visible.chunks(cols) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for book in row {
-                        let response = ui
-                            .allocate_ui_with_layout(
-                                Vec2::new(card_w, 152.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_width(card_w);
-                                    widgets::book_card_localized(ui, book, false, lang)
-                                },
-                            )
-                            .inner;
-                        if response.clicked() {
-                            open = Some(book.id);
-                        }
+    fn library_category_chips(&mut self, ui: &mut egui::Ui, chips: &[(LibraryChip, bool, String)]) {
+        for (chip, selected, label) in chips {
+            if widgets::chip(ui, *selected, label.clone()).clicked() {
+                match chip {
+                    LibraryChip::All => {
+                        self.library_subject = None;
+                        self.library_grade = None;
                     }
-                });
-                ui.add_space(gap);
+                    LibraryChip::Subject(subject) => {
+                        self.library_subject = Some(subject.clone());
+                        self.library_grade = None;
+                    }
+                    LibraryChip::Grade(grade) => {
+                        self.library_grade = if *selected { None } else { Some(*grade) };
+                    }
+                }
             }
-        });
-
-    if let Some(id) = open {
-        self.select(id);
+        }
     }
-}
+
+    fn library_search_input(&mut self, ui: &mut egui::Ui, lang: i18n::UiLanguage) {
+        let mut focused = false;
+        let mut icon_center = None;
+        let frame = egui::Frame::NONE
+            .fill(theme::PANEL)
+            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    icon_center = Some(icon_rect.center());
+                    widgets::paint_inline_icon(
+                        ui.painter(),
+                        icon_rect.center(),
+                        widgets::Icon::Search,
+                        theme::TEXT_MUTED,
+                    );
+                    let response = ui.add_sized(
+                        [186.0, 20.0],
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .frame(false)
+                            .hint_text(t(
+                                lang,
+                                "In dieser Kategorie suchen",
+                                "Filter in category…",
+                            ))
+                            .margin(Vec2::new(0.0, 0.0))
+                            .vertical_align(Align::Center),
+                    );
+                    focused = response.has_focus();
+                });
+            });
+        let border = if focused {
+            Stroke::new(1.5_f32, theme::ACCENT)
+        } else {
+            Stroke::new(1.0_f32, theme::BORDER_SOFT)
+        };
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            border,
+            StrokeKind::Inside,
+        );
+        if focused && let Some(center) = icon_center {
+            widgets::paint_inline_icon(ui.painter(), center, widgets::Icon::Search, theme::ACCENT);
+        }
+    }
+
+    fn library_sort_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: i18n::UiLanguage,
+        matching: usize,
+        total: usize,
+    ) {
+        egui::ComboBox::from_id_salt("sort-books")
+            .selected_text(RichText::new(self.sort_by.label_in(lang)).size(theme::FONT_SMALL))
+            .show_ui(ui, |ui| {
+                for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
+                    ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
+                }
+            });
+        if !self.filter.trim().is_empty()
+            || self.library_subject.is_some()
+            || self.library_grade.is_some()
+        {
+            ui.label(
+                RichText::new(match lang {
+                    i18n::UiLanguage::De => format!("{matching} von {total}"),
+                    i18n::UiLanguage::En => format!("{matching} of {total}"),
+                })
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+            );
+        }
+    }
+
+    fn library_materials(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_language;
+        let mut open = None;
+        let needle = self.filter.trim().to_lowercase();
+        let total = self.books.len();
+        let matching = self
+            .books
+            .iter()
+            .filter(|book| {
+                book_matches(
+                    book,
+                    &needle,
+                    self.library_subject.as_deref(),
+                    self.library_grade,
+                )
+            })
+            .count();
+
+        let categories = library_categories(&self.books);
+        let chips = self.library_chip_specs(lang, &categories);
+        let chip_font = egui::FontId::proportional(theme::FONT_CAPTION);
+        let chips_width = chips
+            .iter()
+            .map(|(_, _, label)| {
+                ui.painter()
+                    .layout_no_wrap(label.clone(), chip_font.clone(), theme::TEXT)
+                    .size()
+                    .x
+                    + 20.0
+            })
+            .sum::<f32>()
+            + theme::SPACE_XS * chips.len().saturating_sub(1) as f32;
+        // Room for the 220 px search field, the sort dropdown, the match count,
+        // and the spacing between the two clusters.
+        let controls_width = 220.0 + 150.0 + 80.0 + theme::SPACE_SM * 3.0;
+        let wide = ui.available_width() >= chips_width + controls_width + theme::SPACE_MD;
+
+        if wide {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                self.library_category_chips(ui, &chips);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                    self.library_sort_controls(ui, lang, matching, total);
+                    self.library_search_input(ui, lang);
+                });
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                self.library_category_chips(ui, &chips);
+            });
+            ui.add_space(theme::SPACE_SM);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                self.library_search_input(ui, lang);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.library_sort_controls(ui, lang, matching, total);
+                });
+            });
+        }
+
+        ui.add_space(theme::SPACE_MD);
+
+        let needle = self.filter.trim().to_lowercase();
+        let mut visible: Vec<_> = self
+            .books
+            .iter()
+            .filter(|book| {
+                book_matches(
+                    book,
+                    &needle,
+                    self.library_subject.as_deref(),
+                    self.library_grade,
+                )
+            })
+            .cloned()
+            .collect();
+        match self.sort_by {
+            SortBy::Recent => {}
+            SortBy::Title => visible.sort_by_key(|book| book.title.to_lowercase()),
+            SortBy::Subject => visible.sort_by(|a, b| {
+                a.subject
+                    .to_lowercase()
+                    .cmp(&b.subject.to_lowercase())
+                    .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            }),
+        }
+
+        if visible.is_empty() {
+            ui.add_space(theme::SPACE_XL);
+            ui.label(
+                RichText::new(t(
+                    lang,
+                    "Keine Materialien entsprechen dieser Kategorie oder Suche.",
+                    "No materials match this category/search.",
+                ))
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+            );
+            return;
+        }
+
+        ScrollArea::vertical()
+            .max_height(ui.available_height())
+            .id_salt((
+                "library-grid",
+                self.library_subject.clone(),
+                self.library_grade,
+                self.sort_by.label(),
+                needle.clone(),
+            ))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let gap = theme::SPACE_MD;
+                let min_card_w = 248.0_f32;
+                let avail = ui.available_width();
+                let cols = ((avail + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
+                let card_w = if visible.len() < cols {
+                    280.0_f32.min(avail)
+                } else {
+                    ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(200.0)
+                };
+
+                for row in visible.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for book in row {
+                            let response = ui
+                                .allocate_ui_with_layout(
+                                    Vec2::new(card_w, 148.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(card_w);
+                                        widgets::book_card_localized(ui, book, false, lang)
+                                    },
+                                )
+                                .inner;
+                            if response.clicked() {
+                                open = Some(book.id);
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            });
+
+        if let Some(id) = open {
+            self.select(id);
+        }
+    }
     fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool) {
         let lang = self.ui_language;
         ui.add_space(theme::SPACE_XXL);

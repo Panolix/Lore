@@ -325,8 +325,9 @@ impl LoreApp {
 
                     if self.review_mode == ReviewMode::Suggestions {
                         if suggestions.is_empty() {
-                            widgets::empty_state(
+                            widgets::empty_state_icon(
                                 ui,
+                                widgets::Icon::Review,
                                 t(lang, "Nichts zu prüfen", "Nothing to review"),
                                 t(
                                     lang,
@@ -424,8 +425,9 @@ impl LoreApp {
                         ui.add_space(theme::SPACE_MD);
 
                         if visible.is_empty() {
-                            widgets::empty_state(
+                            widgets::empty_state_icon(
                                 ui,
+                                widgets::Icon::Review,
                                 t(lang, "Keine Überschriften-Treffer", "No heading matches"),
                                 t(
                                     lang,
@@ -449,8 +451,9 @@ impl LoreApp {
                     }
 
                     if items.is_empty() {
-                        widgets::empty_state(
+                        widgets::empty_state_icon(
                             ui,
+                            widgets::Icon::Review,
                             t(lang, "Nichts zu prüfen", "Nothing to review"),
                             t(
                                 lang,

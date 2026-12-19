@@ -274,6 +274,57 @@ pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     )
 }
 
+/// 28 px tall primary button aligned with `pillar_tab` and `icon_tab` in the top bar.
+pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id, theme::ON_ACCENT);
+    let min_w = if label.len() <= 2 {
+        28.0
+    } else {
+        galley.size().x + 20.0
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let hover_t =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.10);
+        let pressed = response.is_pointer_button_down_on();
+        let bg = if pressed {
+            theme::ACCENT_ACTIVE
+        } else {
+            theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
+        };
+        let fg = if pressed {
+            theme::TEXT
+        } else {
+            theme::ON_ACCENT
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.5_f32, theme::ACCENT),
+                StrokeKind::Outside,
+            );
+        }
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    response
+}
+
 /// A normal action beside a primary one. Filled, not outlined.
 pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
@@ -647,10 +698,10 @@ pub fn dialog(
 /// Callers supply actions in right-to-left order (primary/destructive first,
 /// `Cancel` second).
 pub fn modal_actions(ui: &mut Ui, add_right_to_left: impl FnOnce(&mut Ui)) {
-    ui.add_space(theme::SPACE_MD);
+    ui.add_space(theme::SPACE_SM);
     let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rule, 0, theme::BORDER);
-    ui.add_space(theme::SPACE_MD);
+    ui.add_space(theme::SPACE_SM);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), 32.0),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -701,6 +752,15 @@ pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
 }
 
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
+    empty_state_inner(ui, None, title, body);
+}
+
+/// Empty state card with a quiet circular icon badge above the title.
+pub fn empty_state_icon(ui: &mut Ui, icon: Icon, title: &str, body: &str) {
+    empty_state_inner(ui, Some(icon), title, body);
+}
+
+fn empty_state_inner(ui: &mut Ui, icon: Option<Icon>, title: &str, body: &str) {
     ui.add_space(theme::SPACE_XL);
     ui.vertical_centered(|ui| {
         let card_w = ui.available_width().min(440.0);
@@ -713,6 +773,20 @@ pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
+                        if let Some(icon) = icon {
+                            let (badge_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                            let center = badge_rect.center();
+                            ui.painter()
+                                .circle_filled(center, 18.0, theme::PANEL_ELEVATED);
+                            ui.painter().circle_stroke(
+                                center,
+                                18.0,
+                                Stroke::new(1.0_f32, theme::BORDER),
+                            );
+                            paint_icon(ui.painter(), center, icon, theme::TEXT_MUTED);
+                            ui.add_space(theme::SPACE_SM);
+                        }
                         ui.label(
                             RichText::new(title)
                                 .size(theme::FONT_BODY)
@@ -807,25 +881,6 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
     book_card_localized(ui, book, selected, lore_core::UiLanguage::En)
 }
 
-fn book_accent(book: &lore_core::Book) -> Color32 {
-    use lore_core::BookStatus;
-    match book.status {
-        BookStatus::Working => return theme::AMBER,
-        BookStatus::Failed => return theme::RED,
-        _ => {}
-    }
-    let mut hash: u32 = 0;
-    for byte in book.subject.trim().to_lowercase().bytes() {
-        hash = hash.wrapping_mul(31).wrapping_add(u32::from(byte));
-    }
-    match hash % 4 {
-        0 => theme::PURPLE,
-        1 => theme::GREEN,
-        2 => theme::AMBER,
-        _ => theme::ACCENT,
-    }
-}
-
 /// Localized vertical cover card for the Library grid. Returns the click response.
 pub fn book_card_localized(
     ui: &mut Ui,
@@ -834,7 +889,7 @@ pub fn book_card_localized(
     lang: lore_core::UiLanguage,
 ) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 152.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 148.0), Sense::click());
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -850,48 +905,47 @@ pub fn book_card_localized(
     let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
     let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
     let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
-    let accent = book_accent(book);
 
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), bg);
-
-    // Top cover band with rounded top corners and a left accent bar.
-    let band = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 52.0));
-    let top_rounded = CornerRadius {
-        nw: theme::RADIUS_LG,
-        ne: theme::RADIUS_LG,
-        sw: 0,
-        se: 0,
-    };
-    ui.painter().rect_filled(
-        band,
-        top_rounded,
-        theme::lerp_color(theme::PANEL_ELEVATED, theme::BORDER, hover_t * 0.45),
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
     );
-    let bar = egui::Rect::from_min_size(
-        Pos2::new(rect.left() + 1.0, rect.top() + theme::RADIUS_LG as f32),
-        Vec2::new(3.0, 52.0 - theme::RADIUS_LG as f32),
-    );
-    ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
 
-    // Monogram badge on the left of the cover band.
-    let badge_center = Pos2::new(rect.left() + 32.0, rect.top() + 26.0);
+    let left = rect.left() + 14.0;
+    let top = rect.top() + 12.0;
+
+    // Top row: format badge on the left, status pill on the right.
+    let format_label = format_badge_label(&book.source_file);
+    let badge_galley = ui.painter().layout_no_wrap(
+        format_label,
+        FontId::proportional(theme::FONT_MICRO),
+        theme::TEXT_MUTED,
+    );
+    let badge_rect = egui::Rect::from_min_size(
+        Pos2::new(left, top),
+        Vec2::new(badge_galley.size().x + 14.0, 20.0),
+    );
     ui.painter()
-        .circle_filled(badge_center, 13.0, theme::tint(accent, 0x26));
-    ui.painter().text(
-        badge_center,
-        Align2::CENTER_CENTER,
-        book.title
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_uppercase()
-            .to_string(),
-        FontId::proportional(theme::FONT_BODY),
-        accent,
+        .rect_filled(badge_rect, CornerRadius::same(4), theme::BG_APP);
+    ui.painter().rect_stroke(
+        badge_rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, theme::BORDER),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            badge_rect.left() + 7.0,
+            badge_rect.center().y - badge_galley.size().y * 0.5,
+        ),
+        badge_galley,
+        theme::TEXT_MUTED,
     );
 
-    // Status pill on the right of the cover band: dot + label.
     let (status_fg, status_bg) = status_colors(book.status);
     let status_text = crate::i18n::status_label(lang, book.status).to_uppercase();
     let status_galley = ui.painter().layout_no_wrap(
@@ -901,7 +955,7 @@ pub fn book_card_localized(
     );
     let pill_w = status_galley.size().x + 28.0;
     let pill_rect = egui::Rect::from_min_size(
-        Pos2::new(rect.right() - 12.0 - pill_w, rect.top() + 16.0),
+        Pos2::new(rect.right() - 14.0 - pill_w, top),
         Vec2::new(pill_w, 20.0),
     );
     ui.painter()
@@ -920,20 +974,10 @@ pub fn book_card_localized(
         status_fg,
     );
 
-    // Border drawn after the cover band so the hairline stays crisp around it.
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(theme::RADIUS_LG),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-
-    // Middle body: title wrapped to at most two lines, then subtitle.
-    let body_left = rect.left() + 12.0;
-    let body_width = (rect.width() - 24.0).max(60.0);
-    let footer_top = rect.bottom() - 28.0;
+    // Middle body: title wrapped to at most two lines, then quiet metadata pills.
+    let body_width = (rect.width() - 28.0).max(60.0);
     let title_font = FontId::proportional(theme::FONT_BODY);
-    let max_title_h = ui
+    let line_h = ui
         .painter()
         .layout(
             "Ag".to_string(),
@@ -942,9 +986,8 @@ pub fn book_card_localized(
             f32::INFINITY,
         )
         .size()
-        .y
-        * 2.0
-        + 0.5;
+        .y;
+    let max_title_h = line_h * 2.0 + 0.5;
     let mut title_galley = ui.painter().layout(
         book.title.clone(),
         title_font.clone(),
@@ -966,39 +1009,79 @@ pub fn book_card_localized(
             }
         }
     }
-    ui.painter().galley(
-        Pos2::new(body_left, rect.top() + 62.0),
-        title_galley,
-        theme::TEXT,
-    );
-    let subtitle = crate::i18n::book_meta_line(lang, book);
-    let subtitle = truncate_to_width(&subtitle, body_width, theme::FONT_CAPTION);
-    ui.painter().text(
-        Pos2::new(body_left, footer_top - 11.0),
-        Align2::LEFT_CENTER,
-        subtitle,
-        FontId::proportional(theme::FONT_CAPTION),
-        theme::TEXT_MUTED,
-    );
+    let title_top = rect.top() + 44.0;
+    let title_h = title_galley.size().y;
+    ui.painter()
+        .galley(Pos2::new(left, title_top), title_galley, theme::TEXT);
 
-    // Footer row: hairline + compact page/passage counts.
-    let rule = egui::Rect::from_min_size(
-        Pos2::new(rect.left() + 12.0, footer_top),
-        Vec2::new((rect.width() - 24.0).max(0.0), 1.0),
-    );
-    ui.painter().rect_filled(rule, 0, theme::BORDER);
+    let mut tags: Vec<String> = Vec::new();
+    let subject = book.subject.trim();
+    if !subject.is_empty() {
+        tags.push(subject.to_string());
+    }
+    let grades = book.effective_grades();
+    if !grades.is_empty() {
+        tags.push(crate::i18n::grades_display(lang, &grades));
+    }
+    let language = book.language.trim();
+    if !language.is_empty() {
+        tags.push(language.to_uppercase());
+    }
+
+    let tag_font = FontId::proportional(theme::FONT_MICRO);
+    let mut tag_x = left;
+    let tag_y = title_top + title_h + 8.0;
+    let tag_limit = rect.right() - 14.0;
+    for tag in tags {
+        let tag = truncate(&tag, 18);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(tag, tag_font.clone(), theme::TEXT_MUTED);
+        let pill_w = galley.size().x + 12.0;
+        if tag_x + pill_w > tag_limit {
+            break;
+        }
+        let pill_rect = egui::Rect::from_min_size(Pos2::new(tag_x, tag_y), Vec2::new(pill_w, 19.0));
+        ui.painter()
+            .rect_filled(pill_rect, CornerRadius::same(4), theme::BG_APP);
+        ui.painter().galley(
+            Pos2::new(
+                pill_rect.left() + 6.0,
+                pill_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            theme::TEXT_MUTED,
+        );
+        tag_x = pill_rect.right() + 5.0;
+    }
+
+    // Footer: divider-free compact stats pinned to the bottom.
     let stats = match lang {
         crate::i18n::UiLanguage::De => {
-            format!("{} S. · {} Pass.", book.page_count, book.chunk_count)
+            if book.figure_count > 0 {
+                format!(
+                    "{} S. · {} Pass. · {} Abb.",
+                    book.page_count, book.chunk_count, book.figure_count
+                )
+            } else {
+                format!("{} S. · {} Pass.", book.page_count, book.chunk_count)
+            }
         }
         crate::i18n::UiLanguage::En => {
-            format!("{} pp. · {} passages", book.page_count, book.chunk_count)
+            if book.figure_count > 0 {
+                format!(
+                    "{} p. · {} pass. · {} fig.",
+                    book.page_count, book.chunk_count, book.figure_count
+                )
+            } else {
+                format!("{} p. · {} pass.", book.page_count, book.chunk_count)
+            }
         }
     };
     let stats = truncate_to_width(&stats, body_width, theme::FONT_CAPTION);
     ui.painter().text(
-        Pos2::new(body_left, footer_top + 14.0),
-        Align2::LEFT_CENTER,
+        Pos2::new(left, rect.bottom() - 12.0),
+        Align2::LEFT_BOTTOM,
         stats,
         FontId::proportional(theme::FONT_CAPTION),
         theme::TEXT_SOFT,
@@ -1006,10 +1089,10 @@ pub fn book_card_localized(
 
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect.expand(1.0),
             CornerRadius::same(theme::RADIUS_LG),
             Stroke::new(1.5_f32, theme::ACCENT),
-            StrokeKind::Inside,
+            StrokeKind::Outside,
         );
     }
 
@@ -1024,6 +1107,18 @@ pub fn book_card_localized(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn format_badge_label(source_file: &str) -> String {
+    let ext = std::path::Path::new(source_file)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_uppercase());
+    match ext.as_deref() {
+        Some("PDF") => "PDF".to_string(),
+        Some("DOCX") => "DOCX".to_string(),
+        Some("PPTX") => "PPTX".to_string(),
+        _ => "DOC".to_string(),
+    }
+}
 #[allow(dead_code)]
 pub fn book_meta_line(book: &lore_core::Book) -> String {
     crate::i18n::book_meta_line(lore_core::UiLanguage::En, book)
@@ -1072,6 +1167,11 @@ fn truncate_to_width(text: &str, width: f32, size: f32) -> String {
 }
 
 // ---------------------------------------------------------------- icons
+
+/// Public wrapper so view code can paint the same vector icons used by chrome controls.
+pub fn paint_inline_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
+    paint_icon(painter, center, icon, color);
+}
 
 fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
     match icon {
