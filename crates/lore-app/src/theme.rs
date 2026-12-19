@@ -2,27 +2,27 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
 // One neutral ramp, one accent. Colour is reserved for state: accent means
 // "this is interactive or current", green/amber/red mean status, nothing else.
-pub const BG: Color32 = Color32::from_rgb(12, 13, 16);
-pub const BG_APP: Color32 = Color32::from_rgb(12, 13, 16);
-pub const PANEL: Color32 = Color32::from_rgb(19, 21, 26);
-pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(27, 30, 38);
-pub const BORDER: Color32 = Color32::from_rgb(35, 39, 50);
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(46, 52, 68);
+pub const BG: Color32 = Color32::from_rgb(11, 13, 18);
+pub const BG_APP: Color32 = Color32::from_rgb(15, 17, 23);
+pub const PANEL: Color32 = Color32::from_rgb(20, 23, 31);
+pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(28, 32, 43);
+pub const BORDER: Color32 = Color32::from_rgb(37, 42, 54);
+pub const BORDER_SOFT: Color32 = Color32::from_rgb(50, 57, 74);
 
 pub const TEXT: Color32 = Color32::from_rgb(241, 245, 249);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
 pub const TEXT_SOFT: Color32 = Color32::from_rgb(120, 134, 154);
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
-pub const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(86, 204, 250);
+pub const ACCENT: Color32 = Color32::from_rgb(56, 174, 230);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(82, 192, 242);
 /// Darker accent for the pressed/focused widget fill, so white text on it
 /// still meets 4.5:1. Strong text in egui inherits the active widget colour,
 /// so active.fg must stay light.
 pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(14, 116, 164);
 /// Selected rows and quiet accent washes.
-pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 0x38);
-pub const ACCENT_FAINT: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 0x1c);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(56, 174, 230, 0x34);
+pub const ACCENT_FAINT: Color32 = Color32::from_rgba_unmultiplied_const(56, 174, 230, 0x1a);
 /// Text on a filled accent or danger button. Accent and red are light enough
 /// that white would fail the 4.5:1 contrast requirement at button sizes.
 pub const ON_ACCENT: Color32 = Color32::from_rgb(6, 19, 28);
@@ -34,8 +34,8 @@ pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x8c, 0xe8);
 
 // Controls sit on PANEL, so they need a lift rather than an outline. Borders
 // are reserved for structure (panes, dividers) and focus rings.
-pub const BUTTON_BG: Color32 = Color32::from_rgb(31, 35, 45);
-pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(39, 44, 56);
+pub const BUTTON_BG: Color32 = Color32::from_rgb(31, 36, 48);
+pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(40, 46, 61);
 
 // A compact desktop scale. Body is 14 px at 100% zoom; 11.5 px is reserved
 // for uppercase labels, status and page markers, never running prose.
@@ -132,12 +132,12 @@ pub fn apply(ctx: &egui::Context) {
 
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = Color32::from_rgb(0x0a, 0x0b, 0x0c);
+    visuals.extreme_bg_color = BG;
     visuals.faint_bg_color = PANEL;
     visuals.override_text_color = Some(TEXT);
 
     visuals.selection.bg_fill = ACCENT_SOFT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.selection.stroke = Stroke::new(1.5_f32, ACCENT);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
@@ -153,6 +153,7 @@ pub fn apply(ctx: &egui::Context) {
 
     visuals.widgets.noninteractive = widget(Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED);
     visuals.widgets.inactive = widget(BUTTON_BG, BUTTON_BG, TEXT);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
     visuals.widgets.hovered = egui::style::WidgetVisuals {
         expansion: 1.0,
         ..widget(BUTTON_BG_HOVER, BUTTON_BG_HOVER, TEXT)

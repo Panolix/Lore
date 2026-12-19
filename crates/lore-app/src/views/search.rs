@@ -28,80 +28,62 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                widgets::page_header(
-                    ui,
-                    t(lang, "Suche", "Search"),
-                    Some(t(
-                        lang,
-                        "Gefundene Passagen samt Quellenverweisen prüfen.",
-                        "Inspect retrieved passages and their source citations.",
-                    )),
-                    |ui| {
-                        if self.search_embedding_count == 0
-                            && !self.books.is_empty()
-                            && widgets::secondary_button(
-                                ui,
-                                t(lang, "Suchindex aufbauen", "Build search index"),
-                            )
-                            .clicked()
-                        {
-                            build_index = true;
-                        }
-                        if !self.search.query.trim().is_empty() || self.search.has_filters() {
-                            ui.label(
-                                RichText::new(if self.search.pending.is_some() {
-                                    t(lang, "Suche läuft…", "Searching…").into()
-                                } else if self.search.submitted.is_none() {
-                                    t(lang, "Suchbereit", "Ready to search").into()
-                                } else if self.search.query.trim().is_empty() {
-                                    match lang {
-                                        i18n::UiLanguage::De => {
-                                            format!("{} Passagen (Filter)", self.search.hits.len())
-                                        }
-                                        i18n::UiLanguage::En => {
-                                            format!("{} passages (filters)", self.search.hits.len())
-                                        }
-                                    }
-                                } else {
-                                    match lang {
-                                        i18n::UiLanguage::De => {
-                                            format!("{} Treffer", self.search.hits.len())
-                                        }
-                                        i18n::UiLanguage::En => {
-                                            format!("{} results", self.search.hits.len())
-                                        }
-                                    }
-                                })
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_SOFT),
-                            );
-                        }
-                    },
-                );
+                    let mut search_status: Option<String> = None;
+                    if !self.search.query.trim().is_empty() || self.search.has_filters() {
+                        search_status = Some(if self.search.pending.is_some() {
+                            t(lang, "Suche läuft…", "Searching…").to_string()
+                        } else if self.search.submitted.is_none() {
+                            t(lang, "Suchbereit", "Ready to search").to_string()
+                        } else if self.search.query.trim().is_empty() {
+                            match lang {
+                                i18n::UiLanguage::De => {
+                                    format!("{} Passagen (Filter)", self.search.hits.len())
+                                }
+                                i18n::UiLanguage::En => {
+                                    format!("{} passages (filters)", self.search.hits.len())
+                                }
+                            }
+                        } else {
+                            match lang {
+                                i18n::UiLanguage::De => format!("{} Treffer", self.search.hits.len()),
+                                i18n::UiLanguage::En => format!("{} results", self.search.hits.len()),
+                            }
+                        });
+                    }
 
-                ui.add_space(theme::SPACE_LG);
+                    egui::Frame::NONE
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                let width = (ui.available_width() - 108.0).clamp(180.0, 900.0);
+                                let response =
+                                    query_edit_localized(ui, &mut self.search.query, width, lang);
+                                if self.focus_search {
+                                    response.request_focus();
+                                    self.focus_search = false;
+                                }
+                                if response.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                                {
+                                    run = true;
+                                }
+
+                                if widgets::secondary_button(ui, t(lang, "Suchen", "Search"))
+                                    .clicked()
+                                {
+                                    run = true;
+                                }
+                            });
+                        });
+
+                    ui.add_space(8.0);
 
                 ui.horizontal_wrapped(|ui| {
-                    let width = (ui.available_width() - 128.0).clamp(180.0, 780.0);
-                    let response = query_edit_localized(ui, &mut self.search.query, width, lang);
-                    if self.focus_search {
-                        response.request_focus();
-                        self.focus_search = false;
-                    }
-                    if response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    {
-                        run = true;
-                    }
-
-                    if widgets::primary_button(ui, t(lang, "Suchen", "Search")).clicked() {
-                        run = true;
-                    }
-                });
-
-                ui.add_space(8.0);
-
-                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_XS, theme::SPACE_XS);
                     let kinds: [(&str, Option<&str>); 7] = [
                         (t(lang, "Alle", "All"), None),
                         (t(lang, "Erklärungen", "Explanations"), Some("explanation")),
@@ -120,7 +102,7 @@ impl LoreApp {
                         }
                     }
 
-                    ui.add_space(6.0);
+                    ui.add_space(theme::SPACE_XS);
 
                     let all_materials = t(lang, "Alle Materialien", "All materials");
                     let books: Vec<(i64, String)> = self
@@ -139,35 +121,35 @@ impl LoreApp {
                         })
                         .unwrap_or_else(|| all_materials.to_string());
 
-                    egui::ComboBox::from_id_salt("search-book")
-                        .selected_text(
-                            RichText::new(widgets::truncate(&current, 28))
-                                .size(theme::FONT_CAPTION),
-                        )
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.search.book_id.is_none(), all_materials)
-                                .clicked()
-                            {
-                                self.search.book_id = None;
-                                run = true;
-                            }
-                            for (id, title) in &books {
+                    let current_label = widgets::truncate(&current, 28);
+                    wrapped_combo(ui, &current_label, |ui| {
+                        egui::ComboBox::from_id_salt("search-book")
+                            .selected_text(
+                                RichText::new(current_label.clone()).size(theme::FONT_CAPTION),
+                            )
+                            .show_ui(ui, |ui| {
                                 if ui
-                                    .selectable_label(
-                                        self.search.book_id == Some(*id),
-                                        widgets::truncate(title, 40),
-                                    )
+                                    .selectable_label(self.search.book_id.is_none(), all_materials)
                                     .clicked()
                                 {
-                                    self.search.book_id = Some(*id);
+                                    self.search.book_id = None;
                                     run = true;
                                 }
-                            }
-                        });
-                });
+                                for (id, title) in &books {
+                                    if ui
+                                        .selectable_label(
+                                            self.search.book_id == Some(*id),
+                                            widgets::truncate(title, 40),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.search.book_id = Some(*id);
+                                        run = true;
+                                    }
+                                }
+                            });
+                    });
 
-                ui.horizontal_wrapped(|ui| {
                     if material_filters_localized(
                         ui,
                         &mut self.search.subject,
@@ -237,7 +219,8 @@ impl LoreApp {
                     self.search.rerank = false;
                 }
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_SM, theme::SPACE_XS);
                     let response = ui.add_enabled(
                         has_embeddings,
                         egui::Checkbox::new(
@@ -293,6 +276,25 @@ impl LoreApp {
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
                     );
+
+                    if self.search_embedding_count == 0 && !self.books.is_empty() {
+                        if widgets::ghost_button(
+                            ui,
+                            t(lang, "Suchindex aufbauen", "Build search index"),
+                        )
+                        .clicked()
+                        {
+                            build_index = true;
+                        }
+                    }
+
+                    if let Some(status) = &search_status {
+                        ui.label(
+                            RichText::new(status)
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_SOFT),
+                        );
+                    }
                 });
 
                 ui.add_space(12.0);
@@ -528,6 +530,29 @@ fn material_filters(
     )
 }
 
+/// ComboBox does not report its width to a wrapping parent layout (egui 0.33),
+/// so reserve the width it is about to use; this lets `horizontal_wrapped`
+/// rows containing dropdowns wrap instead of overflowing the window.
+fn wrapped_combo<R>(
+    ui: &mut Ui,
+    selected: &str,
+    add_combo: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(selected.to_string(), font, theme::TEXT);
+    let margin = ui.spacing().button_padding;
+    let icon_width = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let width = (galley.size().x + icon_width + 2.0 * margin.x).max(ui.spacing().combo_width);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        add_combo,
+    )
+    .inner
+}
+
 fn material_filters_localized(
     ui: &mut Ui,
     subject: &mut Option<String>,
@@ -553,40 +578,45 @@ fn material_filters_localized(
     let all_subjects = t(lang, "Alle Fächer", "All subjects");
     let all_grades = t(lang, "Alle Klassen", "All grades");
     let all_types = t(lang, "Alle Materialarten", "All material types");
-    egui::ComboBox::from_id_salt("search-subject")
-        .selected_text(subject.as_deref().unwrap_or(all_subjects))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(subject, None, all_subjects);
-            for value in subjects {
-                ui.selectable_value(subject, Some(value.clone()), value);
-            }
-        });
-    egui::ComboBox::from_id_salt("search-grade")
-        .selected_text(
-            grade
-                .map(|grade| i18n::grade_label(lang, grade))
-                .unwrap_or_else(|| all_grades.into()),
-        )
-        .show_ui(ui, |ui| {
-            ui.selectable_value(grade, None, all_grades);
-            for value in grades {
-                ui.selectable_value(grade, Some(value), i18n::grade_label(lang, value));
-            }
-        });
-    egui::ComboBox::from_id_salt("search-material-type")
-        .selected_text(
-            material_type
-                .as_deref()
-                .map(|v| i18n::material_type_label(lang, v))
-                .unwrap_or_else(|| all_types.into()),
-        )
-        .show_ui(ui, |ui| {
-            ui.selectable_value(material_type, None, all_types);
-            for value in types {
-                let display = i18n::material_type_label(lang, &value);
-                ui.selectable_value(material_type, Some(value.clone()), display);
-            }
-        });
+    let selected_subject = subject.as_deref().unwrap_or(all_subjects).to_string();
+    wrapped_combo(ui, &selected_subject, |ui| {
+        egui::ComboBox::from_id_salt("search-subject")
+            .selected_text(selected_subject.clone())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(subject, None, all_subjects);
+                for value in subjects {
+                    ui.selectable_value(subject, Some(value.clone()), value);
+                }
+            });
+    });
+    let selected_grade = grade
+        .map(|grade| i18n::grade_label(lang, grade))
+        .unwrap_or_else(|| all_grades.to_string());
+    wrapped_combo(ui, &selected_grade, |ui| {
+        egui::ComboBox::from_id_salt("search-grade")
+            .selected_text(selected_grade.clone())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(grade, None, all_grades);
+                for value in grades {
+                    ui.selectable_value(grade, Some(value), i18n::grade_label(lang, value));
+                }
+            });
+    });
+    let selected_type = material_type
+        .as_deref()
+        .map(|v| i18n::material_type_label(lang, v))
+        .unwrap_or_else(|| all_types.to_string());
+    wrapped_combo(ui, &selected_type, |ui| {
+        egui::ComboBox::from_id_salt("search-material-type")
+            .selected_text(selected_type.clone())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(material_type, None, all_types);
+                for value in types {
+                    let display = i18n::material_type_label(lang, &value);
+                    ui.selectable_value(material_type, Some(value.clone()), display);
+                }
+            });
+    });
     before != (subject.clone(), *grade, material_type.clone())
 }
 
@@ -613,27 +643,30 @@ fn curriculum_filter_localized(
         .as_ref()
         .map(|s| s.curriculum_id.as_str())
         .unwrap_or(all_curricula);
-    egui::ComboBox::from_id_salt("search-curriculum")
-        .selected_text(widgets::truncate(current, 28))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selection, None, all_curricula);
-            for curriculum in curricula {
-                if ui
-                    .selectable_label(
-                        selection
-                            .as_ref()
-                            .is_some_and(|s| s.curriculum_id == curriculum.id),
-                        &curriculum.id,
-                    )
-                    .clicked()
-                {
-                    *selection = Some(lore_core::taxonomy::CurriculumSelection {
-                        curriculum_id: curriculum.id.clone(),
-                        node_id: None,
-                    });
+    let current_label = widgets::truncate(current, 28);
+    wrapped_combo(ui, &current_label, |ui| {
+        egui::ComboBox::from_id_salt("search-curriculum")
+            .selected_text(current_label.clone())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selection, None, all_curricula);
+                for curriculum in curricula {
+                    if ui
+                        .selectable_label(
+                            selection
+                                .as_ref()
+                                .is_some_and(|s| s.curriculum_id == curriculum.id),
+                            &curriculum.id,
+                        )
+                        .clicked()
+                    {
+                        *selection = Some(lore_core::taxonomy::CurriculumSelection {
+                            curriculum_id: curriculum.id.clone(),
+                            node_id: None,
+                        });
+                    }
                 }
-            }
-        });
+            });
+    });
     if let Some(selection) = selection {
         let curriculum = curricula.iter().find(|c| c.id == selection.curriculum_id);
         let current = curriculum
@@ -648,20 +681,23 @@ fn curriculum_filter_localized(
             } else {
                 all_nodes
             });
-        egui::ComboBox::from_id_salt("search-curriculum-node")
-            .selected_text(widgets::truncate(current, 32))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selection.node_id, None, all_nodes);
-                if let Some(curriculum) = curriculum {
-                    for (depth, node) in lore_core::flatten_curriculum(curriculum) {
-                        ui.selectable_value(
-                            &mut selection.node_id,
-                            Some(node.id.clone()),
-                            format!("{}{} · {}", "  ".repeat(depth), node.label, node.id),
-                        );
+        let current_label = widgets::truncate(current, 32);
+        wrapped_combo(ui, &current_label, |ui| {
+            egui::ComboBox::from_id_salt("search-curriculum-node")
+                .selected_text(current_label.clone())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selection.node_id, None, all_nodes);
+                    if let Some(curriculum) = curriculum {
+                        for (depth, node) in lore_core::flatten_curriculum(curriculum) {
+                            ui.selectable_value(
+                                &mut selection.node_id,
+                                Some(node.id.clone()),
+                                format!("{}{} · {}", "  ".repeat(depth), node.label, node.id),
+                            );
+                        }
                     }
-                }
-            });
+                });
+        });
     }
     before != *selection
 }

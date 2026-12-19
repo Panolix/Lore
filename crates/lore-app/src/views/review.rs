@@ -187,17 +187,17 @@ impl LoreApp {
                     visible.len()
                 };
                 widgets::content(ui, |ui| {
-                    self.render_lens_bar(
+                    let mode = self.review_mode;
+                    let mut approve_all = false;
+                    let mut switch_mode = false;
+                    let mut refresh = false;
+                    self.render_lens_header(
                         ui,
                         &[
                             (Screen::Review, t(lang, "Prüfung", "Review")),
                             (Screen::Health, t(lang, "Qualität", "Health")),
                         ],
-                    );
-                    widgets::page_header(
-                        ui,
-                        t(lang, "Prüfung", "Review"),
-                        Some(if self.review_mode == ReviewMode::Content {
+                        Some(if mode == ReviewMode::Content {
                             t(
                                 lang,
                                 "KI-Bildtexte und Zusammenfassungen bleiben hier bis zur Freigabe.",
@@ -211,7 +211,7 @@ impl LoreApp {
                             )
                         }),
                         |ui| {
-                            if self.review_mode == ReviewMode::Content
+                            if mode == ReviewMode::Content
                                 && !items.is_empty()
                                 && widgets::primary_button(
                                     ui,
@@ -219,12 +219,11 @@ impl LoreApp {
                                 )
                                 .clicked()
                             {
-                                self.review_confirmation =
-                                    Some(ReviewConfirmation::Content(items.clone()));
+                                approve_all = true;
                             }
                             if widgets::secondary_button(
                                 ui,
-                                if self.review_mode == ReviewMode::Content {
+                                if mode == ReviewMode::Content {
                                     t(lang, "Vorschläge", "Suggestions")
                                 } else {
                                     t(lang, "Bildtexte & Zusammenfassungen", "Captions & summaries")
@@ -232,25 +231,32 @@ impl LoreApp {
                             )
                             .clicked()
                             {
-                                self.review_mode = if self.review_mode == ReviewMode::Content {
-                                    ReviewMode::Suggestions
-                                } else {
-                                    ReviewMode::Content
-                                };
+                                switch_mode = true;
                             }
                             if widgets::ghost_button(ui, t(lang, "Aktualisieren", "Refresh"))
                                 .clicked()
                             {
-                                action = Some(if self.review_mode == ReviewMode::Content {
-                                    Action::Refresh
-                                } else {
-                                    Action::RefreshSuggestions
-                                });
+                                refresh = true;
                             }
                         },
                     );
-
-                    ui.add_space(theme::SPACE_LG);
+                    if approve_all {
+                        self.review_confirmation = Some(ReviewConfirmation::Content(items.clone()));
+                    }
+                    if switch_mode {
+                        self.review_mode = if mode == ReviewMode::Content {
+                            ReviewMode::Suggestions
+                        } else {
+                            ReviewMode::Content
+                        };
+                    }
+                    if refresh {
+                        action = Some(if mode == ReviewMode::Content {
+                            Action::Refresh
+                        } else {
+                            Action::RefreshSuggestions
+                        });
+                    }
 
                     if self.vault_work.pending.is_some() {
                         ui.horizontal(|ui| {

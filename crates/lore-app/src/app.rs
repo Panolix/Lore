@@ -4333,17 +4333,38 @@ impl LoreApp {
         }
     }
 
-    pub(crate) fn render_lens_bar(&mut self, ui: &mut egui::Ui, tabs: &[(Screen, &str)]) {
+    pub(crate) fn render_lens_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        tabs: &[(Screen, &str)],
+        subtitle: Option<&str>,
+        actions: impl FnOnce(&mut egui::Ui),
+    ) {
         let mut target: Option<Screen> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
             for &(screen, label) in tabs {
-                if widgets::tab(ui, label, self.screen == screen).clicked() && self.screen != screen {
+                if widgets::tab(ui, label, self.screen == screen).clicked()
+                    && self.screen != screen
+                {
                     target = Some(screen);
                 }
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                actions(ui);
+            });
         });
-        ui.add_space(theme::SPACE_SM);
+        if let Some(sub) = subtitle {
+            ui.add_space(theme::SPACE_XS);
+            ui.label(
+                egui::RichText::new(sub)
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_MUTED),
+            );
+        }
+        ui.add_space(theme::SPACE_MD);
+
         if let Some(screen) = target {
             self.navigate(screen);
         }
@@ -4437,7 +4458,8 @@ impl LoreApp {
             .exact_height(24.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
+                    .fill(theme::BG_APP)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {

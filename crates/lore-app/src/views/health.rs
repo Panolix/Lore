@@ -28,36 +28,30 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                    self.render_lens_bar(
+                    self.render_lens_header(
                         ui,
                         &[
                             (Screen::Review, t(lang, "Prüfung", "Review")),
                             (Screen::Health, t(lang, "Qualität", "Health")),
                         ],
+                        Some(t(
+                            lang,
+                            "Extraktionsqualität pro Material: OCR-Konfidenz, Seiten- und Aufgabenfolgen, Einheitengröße und abgeschnittene Enden.",
+                            "Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings.",
+                        )),
+                        |ui| {
+                            if widgets::secondary_button(
+                                ui,
+                                t(lang, "Erneut prüfen", "Recheck"),
+                            )
+                            .clicked()
+                            {
+                                recheck = true;
+                            }
+                        },
                     );
-                widgets::page_header(
-                    ui,
-                    t(lang, "Qualität", "Health"),
-                    Some(t(
-                        lang,
-                        "Extraktionsqualität pro Material: OCR-Konfidenz, Seiten- und Aufgabenfolgen, Einheitengröße und abgeschnittene Enden.",
-                        "Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings.",
-                    )),
-                    |ui| {
-                        if widgets::secondary_button(
-                            ui,
-                            t(lang, "Erneut prüfen", "Recheck"),
-                        )
-                        .clicked()
-                        {
-                            recheck = true;
-                        }
-                    },
-                );
 
-                ui.add_space(theme::SPACE_LG);
-
-                if let Some(error) = &self.health_error {
+                    if let Some(error) = &self.health_error {
                     ui.colored_label(
                         theme::RED,
                         match lang {

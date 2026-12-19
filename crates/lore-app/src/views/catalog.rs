@@ -33,66 +33,67 @@ impl LoreApp {
             )
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
-                    self.render_lens_bar(
+                    let has_catalog = self.catalog.is_some();
+                    self.render_lens_header(
                         ui,
                         &[
                             (Screen::Library, t(lang, "Materialien", "Materials")),
                             (Screen::Catalog, t(lang, "Katalog", "Catalog")),
                         ],
+                        Some(t(
+                            lang,
+                            "Optionaler Übersichtsindex: ordnet Kapitel buchübergreifend zu Themen. Extrahierte Texte, Abbildungen und Export-Pakete bleiben unverändert.",
+                            "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
+                        )),
+                        |ui| {
+                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
+                                .clicked()
+                            {
+                                open_folder = true;
+                            }
+                            let label = if has_catalog {
+                                t(lang, "Aktualisieren", "Refresh")
+                            } else {
+                                t(lang, "Erstellen", "Build")
+                            };
+                            if ui
+                                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
+                                .inner
+                                .clicked()
+                            {
+                                build = true;
+                            }
+                            if has_catalog {
+                                widgets::overflow_menu(
+                                    ui,
+                                    "catalog-actions",
+                                    t(
+                                        lang,
+                                        "Optionale Katalogaktionen",
+                                        "Optional catalog actions",
+                                    ),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(t(
+                                                    lang,
+                                                    "Optionale KI-Themenübersichten erstellen",
+                                                    "Write optional AI topic summaries",
+                                                )),
+                                            )
+                                            .clicked()
+                                        {
+                                            synthesize = true;
+                                            ui.close();
+                                        }
+                                    },
+                                );
+                            }
+                        },
                     );
-                widgets::page_header(
-                    ui,
-                    t(lang, "Katalog", "Catalog"),
-                    Some(t(
-                        lang,
-                        "Optionaler Übersichtsindex: ordnet Kapitel buchübergreifend zu Themen. Extrahierte Texte, Abbildungen und Export-Pakete bleiben unverändert.",
-                        "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
-                    )),
-                    |ui| {
-                        if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked() {
-                            open_folder = true;
-                        }
-                        let label = if self.catalog.is_some() {
-                            t(lang, "Aktualisieren", "Refresh")
-                        } else {
-                            t(lang, "Erstellen", "Build")
-                        };
-                        if ui
-                            .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
-                            .inner
-                            .clicked()
-                        {
-                            build = true;
-                        }
-                        if self.catalog.is_some() {
-                            widgets::overflow_menu(
-                                ui,
-                                "catalog-actions",
-                                t(lang, "Optionale Katalogaktionen", "Optional catalog actions"),
-                                |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new(t(
-                                                lang,
-                                                "Optionale KI-Themenübersichten erstellen",
-                                                "Write optional AI topic summaries",
-                                            )),
-                                        )
-                                        .clicked()
-                                    {
-                                        synthesize = true;
-                                        ui.close();
-                                    }
-                                },
-                            );
-                        }
-                    },
-                );
 
-                ui.add_space(theme::SPACE_LG);
-
-                catalog_busy(ui, &self.catalog_work);
+                    catalog_busy(ui, &self.catalog_work);
 
                 let Some(catalog) = &self.catalog else {
                     widgets::empty_state(
