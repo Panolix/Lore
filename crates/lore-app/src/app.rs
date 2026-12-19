@@ -3927,17 +3927,16 @@ impl LoreApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, search, library, jobs, models, settings, catalog, review, escape) = ctx
+        let (open, search, library, search_pillar, review_pillar, settings, jobs, escape) = ctx
             .input_mut(|input| {
                 (
                     input.consume_key(Modifiers::COMMAND, Key::O),
                     input.consume_key(Modifiers::COMMAND, Key::K),
                     input.consume_key(Modifiers::COMMAND, Key::Num1),
                     input.consume_key(Modifiers::COMMAND, Key::Num2),
-                    input.consume_key(Modifiers::COMMAND, Key::Num4),
                     input.consume_key(Modifiers::COMMAND, Key::Num3),
-                    input.consume_key(Modifiers::COMMAND, Key::Num5),
-                    input.consume_key(Modifiers::COMMAND, Key::Num6),
+                    input.consume_key(Modifiers::COMMAND, Key::Comma),
+                    input.consume_key(Modifiers::COMMAND, Key::J),
                     input.key_pressed(Key::Escape),
                 )
             });
@@ -3952,29 +3951,20 @@ impl LoreApp {
                 );
             }
         }
-        if search {
-            self.screen = Screen::Search;
-            self.focus_search = true;
+        if search || search_pillar {
+            self.navigate(Screen::Search);
         }
         if library {
-            self.screen = Screen::Library;
+            self.navigate(Screen::Library);
         }
-        if jobs {
-            self.screen = Screen::Jobs;
-        }
-        if models {
-            self.screen = Screen::Models;
+        if review_pillar {
+            self.navigate(Screen::Review);
         }
         if settings {
-            self.screen = Screen::Settings;
+            self.navigate(Screen::Settings);
         }
-        if catalog {
-            self.screen = Screen::Catalog;
-            self.refresh_catalog();
-        }
-        if review {
-            self.screen = Screen::Review;
-            self.review_items = None;
+        if jobs {
+            self.navigate(Screen::Jobs);
         }
         if escape {
             let mut consumed = false;
@@ -4160,6 +4150,11 @@ impl LoreApp {
             .iter()
             .filter(|j| j.state == JobState::Running)
             .count();
+        let failed_jobs = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == JobState::Failed)
+            .count();
 
         let mut target_screen: Option<Screen> = None;
         let mut close_book = false;
@@ -4304,6 +4299,42 @@ impl LoreApp {
                             if widgets::chip(ui, self.screen == Screen::Jobs, lbl)
                                 .on_hover_text(t(lang, "Laufende Aufträge öffnen", "Open running jobs"))
                                 .clicked()
+                            {
+                                target_screen = Some(Screen::Jobs);
+                            }
+                        } else if failed_jobs > 0 {
+                            let lbl = if ultra {
+                                format!("!{failed_jobs}")
+                            } else {
+                                match lang {
+                                    i18n::UiLanguage::De => format!("{failed_jobs} Fehler"),
+                                    i18n::UiLanguage::En => format!("{failed_jobs} failed"),
+                                }
+                            };
+                            if widgets::tinted_chip(
+                                ui,
+                                lbl,
+                                theme::RED,
+                                theme::tint(theme::RED, 42),
+                                theme::tint(theme::RED, 64),
+                            )
+                            .on_hover_text(t(
+                                lang,
+                                "Fehlgeschlagene Aufträge öffnen",
+                                "Open failed jobs",
+                            ))
+                            .clicked()
+                            {
+                                target_screen = Some(Screen::Jobs);
+                            }
+                        } else if !self.jobs.is_empty() && !ultra {
+                            if widgets::chip(
+                                ui,
+                                self.screen == Screen::Jobs,
+                                t(lang, "Aufträge", "Jobs"),
+                            )
+                            .on_hover_text(t(lang, "Aufträge öffnen", "Open jobs"))
+                            .clicked()
                             {
                                 target_screen = Some(Screen::Jobs);
                             }
@@ -5431,10 +5462,12 @@ impl LoreApp {
         if install {
             self.start_runtime_download(recommended);
             self.runtime_prompt = false;
-            self.screen = Screen::Models;
+            self.settings_section = SettingsSection::Models;
+            self.navigate(Screen::Settings);
         } else if models {
             self.runtime_prompt = false;
-            self.screen = Screen::Models;
+            self.settings_section = SettingsSection::Models;
+            self.navigate(Screen::Settings);
         } else if cancel || !open {
             self.runtime_prompt = false;
         }

@@ -1,4 +1,4 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Vec2};
 
 use crate::app::{LoreApp, SettingsSection};
 use crate::i18n::{self, t};
@@ -97,7 +97,7 @@ impl LoreApp {
                                                 );
                                                 ui.add_space(theme::SPACE_MD);
                                                 ui.horizontal(|ui| {
-                                                    if widgets::primary_button(
+                                                    if widgets::secondary_button(
                                                         ui,
                                                         t(lang, "Tresor wechseln…", "Change vault…"),
                                                     )
@@ -975,14 +975,13 @@ impl LoreApp {
                                                     t(lang, "Tastenkürzel", "Keyboard"),
                                                 );
                                                 for (keys, action) in [
+                                                    (format!("{}1", crate::app::mod_key()), t(lang, "Bibliothek", "Library")),
+                                                    (format!("{}2", crate::app::mod_key()), t(lang, "Suche", "Search")),
+                                                    (format!("{}3", crate::app::mod_key()), t(lang, "Prüfung", "Review")),
+                                                    (format!("{},", crate::app::mod_key()), t(lang, "Einstellungen", "Settings")),
                                                     (format!("{}K", crate::app::mod_key()), t(lang, "Suche", "Search")),
                                                     (format!("{}O", crate::app::mod_key()), t(lang, "Material hinzufügen", "Add a material")),
-                                                    (format!("{}1", crate::app::mod_key()), t(lang, "Bibliothek", "Library")),
-                                                    (format!("{}2", crate::app::mod_key()), t(lang, "Aufträge", "Jobs")),
-                                                    (format!("{}3", crate::app::mod_key()), t(lang, "Einstellungen", "Settings")),
-                                                    (format!("{}4", crate::app::mod_key()), t(lang, "Modelle", "Models")),
-                                                    (format!("{}5", crate::app::mod_key()), t(lang, "Katalog", "Catalog")),
-                                                    (format!("{}6", crate::app::mod_key()), t(lang, "Prüfung", "Review")),
+                                                    (format!("{}J", crate::app::mod_key()), t(lang, "Aufträge", "Jobs")),
                                                     ("↑ / ↓".to_string(), t(lang, "Vorheriges oder nächstes Material", "Previous or next material")),
                                                     ("← / →".to_string(), t(lang, "Vorherige oder nächste Seite", "Previous or next page")),
                                                     ("Esc".to_string(), t(lang, "Ansicht oder Dialog schließen", "Close panel or dialog")),
@@ -1012,18 +1011,55 @@ impl LoreApp {
                                         SettingsSection::About => {
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "About Lore");
-                                                kv(ui, "Version", env!("CARGO_PKG_VERSION"));
-                                                kv(ui, "Extraction", "Docling / PyMuPDF via Python sidecar");
-                                                kv(ui, "Store", "SQLite · rebuildable cache");
-                                                kv(ui, "Search", "Keyword + semantic · reranked");
-                                                kv(ui, "GPU", &self.machine.gpu);
-                                                kv(ui, "Backend", &self.machine.llama_cpp_build);
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Über Lore", "About Lore"),
+                                                );
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Version", "Version"),
+                                                    env!("CARGO_PKG_VERSION"),
+                                                );
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Extraktion", "Extraction"),
+                                                    t(
+                                                        lang,
+                                                        "Docling / PyMuPDF über Python-Sidecar",
+                                                        "Docling / PyMuPDF via Python sidecar",
+                                                    ),
+                                                );
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Speicher", "Store"),
+                                                    t(
+                                                        lang,
+                                                        "SQLite · neu aufbaubarer Cache",
+                                                        "SQLite · rebuildable cache",
+                                                    ),
+                                                );
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Suche", "Search"),
+                                                    t(
+                                                        lang,
+                                                        "Stichwort + semantisch · Reranking",
+                                                        "Keyword + semantic · reranked",
+                                                    ),
+                                                );
+                                                kv(ui, t(lang, "GPU", "GPU"), &self.machine.gpu);
+                                                kv(
+                                                    ui,
+                                                    t(lang, "Backend", "Backend"),
+                                                    &self.machine.llama_cpp_build,
+                                                );
                                                 ui.add_space(12.0);
                                                 ui.label(
-                                                    RichText::new(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Die gesamte Verarbeitung läuft lokal. Embedding- und Reranker-Modelle bleiben für die Sitzung geladen; Hilfs- und OCR-Modelle laufen bei Bedarf.",
                                                         "All processing runs locally. The embedding and reranker stay loaded for the session; helper and OCR models run on demand.",
-                                                    )
+                                                    ))
                                                     .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_SOFT),
                                                 );
@@ -1032,10 +1068,13 @@ impl LoreApp {
                                             ui.add_space(10.0);
                                             widgets::card(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                widgets::section_label(ui, "Sidecar");
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Sidecar", "Sidecar"),
+                                                );
                                                 kv(
                                                     ui,
-                                                    "Folder",
+                                                    t(lang, "Ordner", "Folder"),
                                                     &self.sidecar.dir().display().to_string(),
                                                 );
                                                 kv(
@@ -1044,32 +1083,22 @@ impl LoreApp {
                                                     &self.sidecar.python().display().to_string(),
                                                 );
                                                 let (fg, bg) = if self.sidecar.available() {
-                                                    (
-                                                        theme::GREEN,
-                                                        Color32::from_rgba_unmultiplied(
-                                                            0x22, 0xc5, 0x5e, 0x20,
-                                                        ),
-                                                    )
+                                                    (theme::GREEN, theme::tint(theme::GREEN, 32))
                                                 } else {
-                                                    (
-                                                        theme::RED,
-                                                        Color32::from_rgba_unmultiplied(
-                                                            0xef, 0x44, 0x44, 0x26,
-                                                        ),
-                                                    )
+                                                    (theme::RED, theme::tint(theme::RED, 32))
                                                 };
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Status")
+                                                        RichText::new(t(lang, "Status", "Status"))
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT_SOFT),
                                                     );
                                                     widgets::pill(
                                                         ui,
                                                         if self.sidecar.available() {
-                                                            "available"
+                                                            t(lang, "verfügbar", "available")
                                                         } else {
-                                                            "missing"
+                                                            t(lang, "fehlt", "missing")
                                                         },
                                                         fg,
                                                         bg,
@@ -1083,7 +1112,12 @@ impl LoreApp {
                                                     );
                                                 }
                                                 ui.add_space(8.0);
-                                                if widgets::secondary_button(ui, "Check again").clicked() {
+                                                if widgets::secondary_button(
+                                                    ui,
+                                                    t(lang, "Erneut prüfen", "Check again"),
+                                                )
+                                                .clicked()
+                                                {
                                                     reprobe = true;
                                                 }
                                             });

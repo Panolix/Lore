@@ -247,37 +247,6 @@ fn header(
                 ("book-actions", book.id),
                 t(lang, "Weitere Aktionen", "More actions"),
                 |ui| {
-                    if ui
-                        .button(t(lang, "Details bearbeiten", "Edit details"))
-                        .clicked()
-                    {
-                        detail.extractor = book.extractor;
-                        detail.editing = true;
-                        ui.close();
-                    }
-                    ui.menu_button(t(lang, "Vorschläge", "Suggestions"), |ui| {
-                        if ui
-                            .button(t(lang, "Metadaten vorschlagen", "Suggest metadata"))
-                            .clicked()
-                        {
-                            *action = DetailAction::AssistMetadata;
-                            ui.close();
-                        }
-                        if ui
-                            .button(t(lang, "Tags aus Überschriften", "Tags from headings"))
-                            .clicked()
-                        {
-                            *action = DetailAction::SuggestTags;
-                            ui.close();
-                        }
-                        if ui
-                            .button(t(lang, "Lehrplan-Tags (Modell)", "Curriculum tags (model)"))
-                            .clicked()
-                        {
-                            *action = DetailAction::SuggestSemanticTags;
-                            ui.close();
-                        }
-                    });
                     if ui.button(t(lang, "Ordner öffnen", "Open folder")).clicked() {
                         *action = DetailAction::OpenFolder;
                         ui.close();
@@ -303,6 +272,33 @@ fn header(
                         .clicked()
                     {
                         *action = DetailAction::Reextract;
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t(lang, "Vorschläge", "Suggestions"))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    if ui
+                        .button(t(lang, "Metadaten vorschlagen", "Suggest metadata"))
+                        .clicked()
+                    {
+                        *action = DetailAction::AssistMetadata;
+                        ui.close();
+                    }
+                    if ui
+                        .button(t(lang, "Tags aus Überschriften", "Tags from headings"))
+                        .clicked()
+                    {
+                        *action = DetailAction::SuggestTags;
+                        ui.close();
+                    }
+                    if ui
+                        .button(t(lang, "Lehrplan-Tags (Modell)", "Curriculum tags (model)"))
+                        .clicked()
+                    {
+                        *action = DetailAction::SuggestSemanticTags;
                         ui.close();
                     }
                     ui.separator();
@@ -594,84 +590,192 @@ fn text_tab(
     }
 
     ui.add_space(theme::SPACE_SM);
+
+    let scan_id = ui.make_persistent_id(egui::Id::new("book-page-image"));
+    let mut scan_state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), scan_id, false);
     if has_page_image {
-        egui::CollapsingHeader::new(
-            RichText::new(t(lang, "Quellbild", "Source image"))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_SOFT),
-        )
-        .id_salt("book-page-image")
-        .show(ui, |ui| {
-            widgets::media_frame(ui, |ui| {
-                if let Some(texture) = images.get(ctx, &image_path, 1600) {
-                    let size = texture.size_vec2();
-                    let max_h = (ui.available_height() * 0.45).clamp(160.0, 420.0);
-                    let max_w = ui.available_width().min(720.0);
-                    let scale = (max_w / size.x.max(1.0)).min(max_h / size.y.max(1.0));
-                    ui.add(
-                        egui::Image::new(&texture)
-                            .max_size(Vec2::new(size.x * scale, size.y * scale))
-                            .corner_radius(6),
-                    );
-                } else if images.failed(&image_path, 1600) {
-                    ui.label(
-                        RichText::new(t(
-                            lang,
-                            "Seitenbild konnte nicht gelesen werden",
-                            "Page image could not be read",
-                        ))
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_SOFT),
-                    );
+        ui.horizontal(|ui| {
+            scan_state.show_toggle_button(ui, |ui, openness, response| {
+                let color = if response.hovered() {
+                    theme::TEXT
                 } else {
-                    ui.label(
-                        RichText::new(t(lang, "Vorschau lädt…", "Loading preview…"))
+                    theme::TEXT_SOFT
+                };
+                let stroke = Stroke::new(1.6_f32, color);
+                let center = response.rect.center();
+                let angle = std::f32::consts::FRAC_PI_2 * openness;
+                let (sin, cos) = angle.sin_cos();
+                let rotate = |p: Vec2| Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+                let tip = center + rotate(Vec2::new(3.0, 0.0));
+                let upper = center + rotate(Vec2::new(-2.5, -4.0));
+                let lower = center + rotate(Vec2::new(-2.5, 4.0));
+                ui.painter().line_segment([upper, tip], stroke);
+                ui.painter().line_segment([tip, lower], stroke);
+            });
+            let label = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(t(lang, "Quellbild", "Source image"))
                             .size(theme::FONT_CAPTION)
                             .color(theme::TEXT_SOFT),
-                    );
-                }
-            });
-            ui.add_space(theme::SPACE_XS);
-            ui.horizontal(|ui| {
-                if widgets::ghost_button(ui, t(lang, "In Originalgröße öffnen", "Open full size"))
-                    .clicked()
-                {
-                    crate::app::reveal(&image_path);
-                }
-            });
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if label.clicked() {
+                scan_state.toggle(ui);
+            }
         });
-        ui.add_space(theme::SPACE_SM);
+        scan_state.store(ui.ctx());
     }
+    let scan_open = has_page_image && scan_state.is_open();
+    let wide_scan = scan_open && ui.available_width() >= 900.0;
 
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::NONE)
-        .corner_radius(theme::RADIUS_LG)
-        .inner_margin(egui::Margin::same(theme::SPACE_XL as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let max_height = (ui.available_height() - 8.0).max(180.0);
-            ScrollArea::vertical()
-                .id_salt("book-text")
-                .auto_shrink([false, false])
-                .max_height(max_height)
-                .show(ui, |ui| {
-                    ui.set_max_width(theme::MEASURE);
-                    if text.trim().is_empty() {
-                        widgets::empty_state(
-                            ui,
-                            t(lang, "Kein OCR-Text auf dieser Seite", "No OCR text on this page"),
-                            t(
-                                lang,
-                                "Das Seitenbild enthält keinen erkannten Text – vermutlich ein Foto, ein Deckblatt oder eine Leerseite.",
-                                "The page image is the source; this may be a photo, a blank page or a cover.",
-                            ),
-                        );
-                    } else {
-                        render_preview(ui, &text, lang);
-                    }
-                });
+    let mut draw_scan = |ui: &mut Ui, fit_height: Option<f32>| {
+        widgets::media_frame(ui, |ui| {
+            if let Some(texture) = images.get(ctx, &image_path, 1600) {
+                let size = texture.size_vec2();
+                let max_w = ui.available_width().min(720.0);
+                let scale = match fit_height {
+                    Some(max_h) => (max_w / size.x.max(1.0)).min(max_h / size.y.max(1.0)),
+                    None => max_w / size.x.max(1.0),
+                };
+                ui.add(
+                    egui::Image::new(&texture)
+                        .max_size(Vec2::new(size.x * scale, size.y * scale))
+                        .corner_radius(6),
+                );
+            } else if images.failed(&image_path, 1600) {
+                ui.label(
+                    RichText::new(t(
+                        lang,
+                        "Seitenbild konnte nicht gelesen werden",
+                        "Page image could not be read",
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+                );
+            } else {
+                ui.label(
+                    RichText::new(t(lang, "Vorschau lädt…", "Loading preview…"))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_SOFT),
+                );
+            }
         });
+        ui.add_space(theme::SPACE_XS);
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, t(lang, "In Originalgröße öffnen", "Open full size"))
+                .clicked()
+            {
+                crate::app::reveal(&image_path);
+            }
+        });
+    };
+
+    let draw_text = |ui: &mut Ui| {
+        if text.trim().is_empty() {
+            widgets::empty_state(
+                ui,
+                t(lang, "Kein OCR-Text auf dieser Seite", "No OCR text on this page"),
+                t(
+                    lang,
+                    "Das Seitenbild enthält keinen erkannten Text – vermutlich ein Foto, ein Deckblatt oder eine Leerseite.",
+                    "The page image is the source; this may be a photo, a blank page or a cover.",
+                ),
+            );
+        } else {
+            render_preview(ui, &text, lang);
+        }
+    };
+
+    if wide_scan {
+        ui.add_space(theme::SPACE_SM);
+        let body_h = ui.available_height().max(260.0);
+        let gap = theme::SPACE_MD;
+        let total_w = ui.available_width();
+        let left_w = ((total_w - gap) * 0.45).floor().max(240.0);
+        let right_w = (total_w - gap - left_w).max(240.0);
+        let margin = theme::SPACE_MD;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, body_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(theme::RADIUS_LG)
+                        .inner_margin(egui::Margin::same(margin as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let inner_h = (body_h - 2.0 * margin).max(120.0);
+                            ui.set_min_height(inner_h);
+                            ScrollArea::vertical()
+                                .id_salt("book-scan-scroll")
+                                .auto_shrink([false, false])
+                                .max_height(inner_h)
+                                .show(ui, |ui| {
+                                    draw_scan(ui, None);
+                                });
+                        });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, body_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(theme::RADIUS_LG)
+                        .inner_margin(egui::Margin::same(margin as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let inner_h = (body_h - 2.0 * margin).max(120.0);
+                            ui.set_min_height(inner_h);
+                            ScrollArea::vertical()
+                                .id_salt("book-text-scroll")
+                                .auto_shrink([false, false])
+                                .max_height(inner_h)
+                                .show(ui, |ui| {
+                                    ui.set_max_width(
+                                        ui.available_width().min(theme::MEASURE),
+                                    );
+                                    draw_text(ui);
+                                });
+                        });
+                },
+            );
+        });
+    } else {
+        if scan_open {
+            ui.add_space(theme::SPACE_SM);
+            let max_h = (ui.available_height() * 0.45).clamp(160.0, 420.0);
+            draw_scan(ui, Some(max_h));
+            ui.add_space(theme::SPACE_SM);
+        }
+
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .stroke(Stroke::NONE)
+            .corner_radius(theme::RADIUS_LG)
+            .inner_margin(egui::Margin::same(theme::SPACE_XL as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let max_height = (ui.available_height() - 8.0).max(180.0);
+                ScrollArea::vertical()
+                    .id_salt("book-text")
+                    .auto_shrink([false, false])
+                    .max_height(max_height)
+                    .show(ui, |ui| {
+                        ui.set_max_width(theme::MEASURE);
+                        draw_text(ui);
+                    });
+            });
+    }
 }
 
 fn render_preview(ui: &mut Ui, text: &str, lang: i18n::UiLanguage) {
@@ -752,14 +856,14 @@ fn structure_tab(
     lang: i18n::UiLanguage,
 ) {
     ui.horizontal_wrapped(|ui| {
-        if widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure")).clicked() {
-            detail.structure_save = true;
-        }
         if widgets::ghost_button(ui, t(lang, "Kapitel hinzufügen", "Add chapter")).clicked() {
             detail.structure.chapters.push(lore_core::ChapterBoundary {
                 start_page: 1,
                 title: String::new(),
             });
+        }
+        if widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure")).clicked() {
+            detail.structure_save = true;
         }
     });
     ui.add_space(6.0);
@@ -971,8 +1075,9 @@ fn summaries_tab(ui: &mut Ui, detail: &mut crate::app::Detail, lang: i18n::UiLan
     ui.add_space(8.0);
 
     if detail.summaries.is_empty() {
-        widgets::empty_state(
+        widgets::empty_state_icon(
             ui,
+            widgets::Icon::Library,
             t(lang, "Noch keine Zusammenfassungen", "No summaries yet"),
             t(
                 lang,
@@ -1195,8 +1300,9 @@ fn figures_tab(
     lang: i18n::UiLanguage,
 ) {
     if detail.figures.is_empty() {
-        widgets::empty_state(
+        widgets::empty_state_icon(
             ui,
+            widgets::Icon::Library,
             t(lang, "Keine Abbildungen gefunden", "No figures found"),
             t(
                 lang,

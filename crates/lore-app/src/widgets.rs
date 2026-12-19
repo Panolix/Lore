@@ -805,6 +805,58 @@ fn empty_state_inner(ui: &mut Ui, icon: Option<Icon>, title: &str, body: &str) {
     });
 }
 
+/// Status-toned chip with animated hover and focus ring (e.g. failed jobs).
+pub fn tinted_chip(
+    ui: &mut Ui,
+    label: impl Into<String>,
+    fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+) -> Response {
+    let label = label.into();
+    let font = FontId::proportional(theme::FONT_CAPTION);
+    let probe = ui.painter().layout_no_wrap(label.clone(), font.clone(), fg);
+    let size = Vec2::new(probe.size().x + 20.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let enabled = response.enabled();
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        enabled && response.hovered(),
+        0.12,
+    );
+    let bg = theme::lerp_color(fill, hover_fill, hover_t);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0_f32, fg),
+        StrokeKind::Inside,
+    );
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, fg);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, fg);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label.as_str())
+    });
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 /// Underline tabs. One row, no counts in bubbles, selected state is a rule.
 pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let font = FontId::proportional(theme::FONT_BODY);

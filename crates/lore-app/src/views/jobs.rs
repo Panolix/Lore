@@ -39,6 +39,15 @@ impl LoreApp {
                         .to_string()
                     };
 
+                    ui.horizontal(|ui| {
+                        if widgets::ghost_button(ui, t(lang, "← Bibliothek", "← Library"))
+                            .clicked()
+                        {
+                            self.navigate(Screen::Library);
+                        }
+                    });
+                    ui.add_space(theme::SPACE_SM);
+
                     widgets::page_header(
                         ui,
                         t(lang, "Aufträge", "Jobs"),
@@ -52,11 +61,6 @@ impl LoreApp {
                                 .clicked()
                             {
                                 self.jobs.retain(|job| job.state == JobState::Running);
-                            }
-                            if widgets::ghost_button(ui, t(lang, "← Bibliothek", "← Library"))
-                                .clicked()
-                            {
-                                self.navigate(Screen::Library);
                             }
                         },
                     );
@@ -74,8 +78,9 @@ impl LoreApp {
                                 crate::app::mod_key()
                             ),
                         };
-                        widgets::empty_state(
+                        widgets::empty_state_icon(
                             ui,
+                            widgets::Icon::Jobs,
                             t(lang, "Noch keine Aufträge", "No jobs yet"),
                             &body,
                         );

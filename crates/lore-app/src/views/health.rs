@@ -68,8 +68,9 @@ impl LoreApp {
                 }
 
                 if reports.is_empty() {
-                    widgets::empty_state(
+                    widgets::empty_state_icon(
                         ui,
+                        widgets::Icon::Health,
                         t(lang, "Noch nichts zu prüfen", "Nothing to check yet"),
                         t(
                             lang,

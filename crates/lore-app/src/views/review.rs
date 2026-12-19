@@ -189,7 +189,6 @@ impl LoreApp {
                 widgets::content(ui, |ui| {
                     let mode = self.review_mode;
                     let mut approve_all = false;
-                    let mut switch_mode = false;
                     let mut refresh = false;
                     self.render_lens_header(
                         ui,
@@ -221,18 +220,6 @@ impl LoreApp {
                             {
                                 approve_all = true;
                             }
-                            if widgets::secondary_button(
-                                ui,
-                                if mode == ReviewMode::Content {
-                                    t(lang, "Vorschläge", "Suggestions")
-                                } else {
-                                    t(lang, "Bildtexte & Zusammenfassungen", "Captions & summaries")
-                                },
-                            )
-                            .clicked()
-                            {
-                                switch_mode = true;
-                            }
                             if widgets::ghost_button(ui, t(lang, "Aktualisieren", "Refresh"))
                                 .clicked()
                             {
@@ -243,13 +230,6 @@ impl LoreApp {
                     if approve_all {
                         self.review_confirmation = Some(ReviewConfirmation::Content(items.clone()));
                     }
-                    if switch_mode {
-                        self.review_mode = if mode == ReviewMode::Content {
-                            ReviewMode::Suggestions
-                        } else {
-                            ReviewMode::Content
-                        };
-                    }
                     if refresh {
                         action = Some(if mode == ReviewMode::Content {
                             Action::Refresh
@@ -257,6 +237,33 @@ impl LoreApp {
                             Action::RefreshSuggestions
                         });
                     }
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                        if widgets::chip(
+                            ui,
+                            self.review_mode == ReviewMode::Content,
+                            t(
+                                lang,
+                                "Bildtexte & Zusammenfassungen",
+                                "Captions & Summaries",
+                            ),
+                        )
+                        .clicked()
+                        {
+                            self.review_mode = ReviewMode::Content;
+                        }
+                        if widgets::chip(
+                            ui,
+                            self.review_mode == ReviewMode::Suggestions,
+                            t(lang, "Vorschläge", "Suggestions"),
+                        )
+                        .clicked()
+                        {
+                            self.review_mode = ReviewMode::Suggestions;
+                        }
+                    });
+                    ui.add_space(theme::SPACE_SM);
 
                     if self.vault_work.pending.is_some() {
                         ui.horizontal(|ui| {

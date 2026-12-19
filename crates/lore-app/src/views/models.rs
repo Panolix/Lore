@@ -1,7 +1,7 @@
 use egui::{Align, Layout, RichText, ScrollArea};
 use lore_core::models::{self, ModelRole, ModelSpec};
 
-use crate::app::LoreApp;
+use crate::app::{LoreApp, Screen, SettingsSection};
 use crate::i18n::{self, t};
 use crate::theme;
 use crate::widgets;
@@ -63,8 +63,37 @@ impl LoreApp {
             }
         };
 
+        if !embedded {
+            ui.horizontal(|ui| {
+                if widgets::ghost_button(ui, t(lang, "← Einstellungen", "← Settings")).clicked()
+                {
+                    self.settings_section = SettingsSection::Models;
+                    self.navigate(Screen::Settings);
+                }
+            });
+            ui.add_space(theme::SPACE_SM);
+        }
+
         if embedded {
             ui.horizontal(|ui| {
+                let description = if ui.available_width() >= 1020.0 {
+                    t(
+                        lang,
+                        "Lokale GGUF-Modelle. Bei Bedarf geladen; Suchmodelle bleiben für schnelle Anfragen warm im Speicher.",
+                        "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "Lokale GGUF-Modelle, bei Bedarf geladen.",
+                        "Local GGUF models, loaded on demand.",
+                    )
+                };
+                ui.label(
+                    RichText::new(description)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::primary_button(ui, &setup_label).clicked() {
                         setup_recommended = true;
@@ -109,12 +138,9 @@ impl LoreApp {
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(format!(
-                            "{} · {}",
-                            machine_os, self.machine.llama_cpp_build
-                        ))
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
+                        RichText::new(format!("{} · {}", machine_os, self.machine.llama_cpp_build))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_MUTED),
                     );
                     ui.label(
                         RichText::new(&self.machine.gpu)
@@ -149,12 +175,7 @@ impl LoreApp {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for spec in &recommended {
-                    widgets::badge(
-                        ui,
-                        &spec.label,
-                        theme::ACCENT,
-                        theme::ACCENT_SOFT,
-                    );
+                    widgets::badge(ui, &spec.label, theme::ACCENT, theme::ACCENT_SOFT);
                 }
             });
 
@@ -286,8 +307,7 @@ impl LoreApp {
             ui.add_space(6.0);
 
             for spec in visible {
-                let is_recommended =
-                    recommended_ids.contains(&spec.id.as_str());
+                let is_recommended = recommended_ids.contains(&spec.id.as_str());
                 self.model_card(ui, spec, is_recommended);
             }
 
@@ -439,7 +459,7 @@ impl LoreApp {
                             .size(theme::FONT_SMALL)
                             .color(theme::GREEN),
                         );
-                    } else if widgets::primary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
+                    } else if widgets::secondary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
                         use_clicked = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -640,7 +660,7 @@ impl LoreApp {
                         .size(theme::FONT_SMALL)
                         .color(theme::GREEN),
                     );
-                } else if widgets::primary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
+                } else if widgets::secondary_button(ui, t(lang, "Verwenden", "Use")).clicked() {
                     use_clicked = true;
                 }
             } else if let Some(download) = &download {
