@@ -58,12 +58,15 @@ pub const SPACE_SM: f32 = 8.0;
 pub const SPACE_MD: f32 = 12.0;
 pub const SPACE_LG: f32 = 16.0;
 pub const SPACE_XL: f32 = 24.0;
+#[allow(dead_code)]
 pub const SPACE_XXL: f32 = 32.0;
 
 /// Long-form text never spans the whole window. 68 characters at body size.
 pub const MEASURE: f32 = 720.0;
-/// Centred page column on wide displays.
+/// Centred page column on wide displays (reading, forms, settings).
 pub const CONTENT_MAX: f32 = 1080.0;
+/// Wider workspace column for grids and side-by-side split panes.
+pub const CONTENT_WIDE: f32 = 1320.0;
 /// Canonical modal width tiers so every dialog shares balanced proportions.
 pub const DIALOG_COMPACT: f32 = 420.0;
 pub const DIALOG_FORM: f32 = 520.0;
@@ -97,26 +100,89 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static CUSTOM_WEIGHTS_READY: AtomicBool = AtomicBool::new(false);
+const MEDIUM_FAMILY_NAME: &str = "inter-medium";
+const SEMIBOLD_FAMILY_NAME: &str = "inter-semibold";
+
+pub fn medium_family() -> FontFamily {
+    if CUSTOM_WEIGHTS_READY.load(Ordering::Relaxed) {
+        FontFamily::Name(MEDIUM_FAMILY_NAME.into())
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+pub fn semibold_family() -> FontFamily {
+    if CUSTOM_WEIGHTS_READY.load(Ordering::Relaxed) {
+        FontFamily::Name(SEMIBOLD_FAMILY_NAME.into())
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+pub fn medium_text(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).font(FontId::new(size, medium_family()))
+}
+
+pub fn semibold_text(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).font(FontId::new(size, semibold_family()))
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
     // Inter for everything proportional; it is legible at small sizes and has
-    // tabular figures, which keeps table columns aligned.
+    // tabular figures, which keeps table columns aligned. Static Medium (500)
+    // and SemiBold (600) instances give egui real typographic weight hierarchy.
     fonts.font_data.insert(
         "inter".to_owned(),
         std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
             "../assets/InterVariable.ttf"
         ))),
     );
+    fonts.font_data.insert(
+        "inter-medium".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/InterMedium.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/InterSemiBold.ttf"
+        ))),
+    );
+
+    let fallback_tail = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
 
     if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
         family.insert(0, "inter".to_owned());
     }
+    let mut medium_chain = vec!["inter-medium".to_owned(), "inter".to_owned()];
+    medium_chain.extend(fallback_tail.clone());
+    fonts
+        .families
+        .insert(FontFamily::Name(MEDIUM_FAMILY_NAME.into()), medium_chain);
+
+    let mut semibold_chain = vec!["inter-semibold".to_owned(), "inter".to_owned()];
+    semibold_chain.extend(fallback_tail);
+    fonts.families.insert(
+        FontFamily::Name(SEMIBOLD_FAMILY_NAME.into()),
+        semibold_chain,
+    );
+
     if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
         // Keep the bundled monospace for code, but fall back to Inter for prose.
         family.push("inter".to_owned());
     }
 
+    CUSTOM_WEIGHTS_READY.store(true, Ordering::Relaxed);
     ctx.set_fonts(fonts);
 }
 
@@ -152,41 +218,41 @@ pub fn apply(ctx: &egui::Context) {
     };
 
     visuals.widgets.noninteractive = widget(Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED);
-    visuals.widgets.inactive = widget(BUTTON_BG, BUTTON_BG, TEXT);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
+    visuals.widgets.inactive = widget(PANEL, BORDER, TEXT);
+    visuals.widgets.inactive.weak_bg_fill = BUTTON_BG;
     visuals.widgets.hovered = egui::style::WidgetVisuals {
-        expansion: 1.0,
-        ..widget(BUTTON_BG_HOVER, BUTTON_BG_HOVER, TEXT)
+        expansion: 0.0,
+        ..widget(PANEL_ELEVATED, BORDER_SOFT, TEXT)
     };
+    visuals.widgets.hovered.weak_bg_fill = BUTTON_BG_HOVER;
     visuals.widgets.active = widget(ACCENT_ACTIVE, ACCENT_ACTIVE, TEXT);
-    visuals.widgets.open = widget(BUTTON_BG, BORDER_SOFT, TEXT);
+    visuals.widgets.open = widget(PANEL_ELEVATED, BORDER_SOFT, TEXT);
     visuals.hyperlink_color = ACCENT_HOVER;
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.interact_size = egui::vec2(28.0, 30.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size = egui::vec2(28.0, 28.0);
     style.spacing.slider_width = 150.0;
     style.spacing.menu_margin = egui::Margin::same(SPACE_SM as i8);
     style.spacing.window_margin = egui::Margin::same(SPACE_LG as i8);
     // Scroll handles inherit the text colour by default, which draws a bright
     // white bar down the side of every list. Use the quiet surface colour.
     style.spacing.scroll.foreground_color = false;
-    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating = false;
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(FONT_TITLE, FontFamily::Proportional),
+        FontId::new(FONT_TITLE, semibold_family()),
     );
     style.text_styles.insert(
         TextStyle::Body,
         FontId::new(FONT_BODY, FontFamily::Proportional),
     );
-    style.text_styles.insert(
-        TextStyle::Button,
-        FontId::new(FONT_SMALL, FontFamily::Proportional),
-    );
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::new(FONT_SMALL, medium_family()));
     style.text_styles.insert(
         TextStyle::Small,
         FontId::new(FONT_CAPTION, FontFamily::Proportional),

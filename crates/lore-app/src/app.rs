@@ -4179,17 +4179,17 @@ impl LoreApp {
                 let compact = width < 760.0;
                 let ultra = width < 660.0;
                 let min_slot_w = if ultra {
-                    64.0
+                    82.0
                 } else if compact {
-                    72.0
+                    94.0
                 } else {
-                    84.0
+                    108.0
                 };
 
                 let left_rect =
                     Rect::from_min_max(full.min, egui::pos2(full.left() + 140.0, full.max.y));
                 let right_rect =
-                    Rect::from_min_max(egui::pos2(full.right() - 260.0, full.min.y), full.max);
+                    Rect::from_min_max(egui::pos2(full.right() - 280.0, full.min.y), full.max);
 
                 // 1. LEFT: Brand icon + "Lore"
                 ui.scope_builder(
@@ -4197,27 +4197,37 @@ impl LoreApp {
                         .max_rect(left_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
-                        if let Some(tex) = &self.brand_icon {
-                            ui.add(
-                                egui::Image::new((tex.id(), Vec2::splat(18.0)))
-                                    .corner_radius(CornerRadius::same(4)),
-                            );
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let brand_resp = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if let Some(tex) = &self.brand_icon {
+                                    ui.add(
+                                        egui::Image::new((tex.id(), Vec2::splat(24.0)))
+                                            .corner_radius(CornerRadius::same(5)),
+                                    );
+                                }
+                                ui.label(theme::semibold_text("Lore", 15.5).color(theme::TEXT));
+                            })
+                            .response
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if brand_resp.clicked() {
+                            if self.screen == Screen::Library && self.selected.is_some() {
+                                close_book = true;
+                            } else {
+                                target_screen = Some(Screen::Library);
+                            }
                         }
-                        ui.label(
-                            egui::RichText::new("Lore")
-                                .size(theme::FONT_BODY)
-                                .strong()
-                                .color(theme::TEXT),
-                        );
                     },
                 );
 
-                // 2. CENTER: 3-pillar segmented control, centered on the full bar.
+                // 2. CENTER: 3-pillar segmented control with icons, centered on the full bar.
                 let l_lib = t(lang, "Bibliothek", "Library");
                 let l_search = t(lang, "Suche", "Search");
                 let l_review = t(lang, "Prüfung", "Review");
 
-                let font_id = egui::TextStyle::Button.resolve(ui.style());
+                let font_id = egui::FontId::new(theme::FONT_SMALL, theme::semibold_family());
                 let slot_w = [l_lib, l_search, l_review]
                     .iter()
                     .map(|s| {
@@ -4225,11 +4235,12 @@ impl LoreApp {
                             .layout_no_wrap((*s).to_string(), font_id.clone(), Color32::WHITE)
                             .size()
                             .x
-                            + 20.0
+                            + 19.0
+                            + 24.0
                     })
                     .fold(min_slot_w, f32::max);
-                // 3 equal slots + 2 gaps (2px) + 2 inner margins (3px) + 2 borders (1px)
-                let pill_w = 3.0 * slot_w + 4.0 + 6.0 + 2.0;
+                // 3 equal slots + 2 gaps (3px) + 2 inner margins (3px) + 2 borders (1px)
+                let pill_w = 3.0 * slot_w + 6.0 + 6.0 + 2.0;
                 // 28 px pillar_tab + 3 px top/bottom inner margin = 34 px pill height
                 // (8 px breathing room above and below inside the 50 px bar).
                 let center_rect = Rect::from_center_size(full.center(), Vec2::new(pill_w, 34.0));
@@ -4249,21 +4260,45 @@ impl LoreApp {
                         egui::Frame::NONE
                             .fill(theme::BG_APP)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(99))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                             .inner_margin(Margin::same(3))
                             .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if widgets::pillar_tab(ui, l_lib, is_lib, slot_w).clicked() {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if widgets::pillar_tab_icon(
+                                    ui,
+                                    Icon::Library,
+                                    l_lib,
+                                    is_lib,
+                                    slot_w,
+                                )
+                                .clicked()
+                                {
                                     if self.screen == Screen::Library && self.selected.is_some() {
                                         close_book = true;
                                     } else {
                                         target_screen = Some(Screen::Library);
                                     }
                                 }
-                                if widgets::pillar_tab(ui, l_search, is_search, slot_w).clicked() {
+                                if widgets::pillar_tab_icon(
+                                    ui,
+                                    Icon::Search,
+                                    l_search,
+                                    is_search,
+                                    slot_w,
+                                )
+                                .clicked()
+                                {
                                     target_screen = Some(Screen::Search);
                                 }
-                                if widgets::pillar_tab(ui, l_review, is_review, slot_w).clicked() {
+                                if widgets::pillar_tab_icon(
+                                    ui,
+                                    Icon::Review,
+                                    l_review,
+                                    is_review,
+                                    slot_w,
+                                )
+                                .clicked()
+                                {
                                     target_screen = Some(Screen::Review);
                                 }
                             });
@@ -4278,7 +4313,8 @@ impl LoreApp {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
 
-                        let settings_active = matches!(self.screen, Screen::Settings | Screen::Models);
+                        let settings_active =
+                            matches!(self.screen, Screen::Settings | Screen::Models);
                         let settings_tip = t(lang, "Einstellungen & Modelle", "Settings & Models");
                         if widgets::icon_tab(ui, Icon::Settings, settings_tip, settings_active)
                             .on_hover_text(settings_tip)
@@ -4296,9 +4332,15 @@ impl LoreApp {
                                     i18n::UiLanguage::En => format!("{running_jobs} active"),
                                 }
                             };
-                            if widgets::chip(ui, self.screen == Screen::Jobs, lbl)
-                                .on_hover_text(t(lang, "Laufende Aufträge öffnen", "Open running jobs"))
-                                .clicked()
+                            if widgets::jobs_chip(
+                                ui,
+                                self.screen == Screen::Jobs,
+                                true,
+                                false,
+                                &lbl,
+                            )
+                            .on_hover_text(t(lang, "Laufende Aufträge öffnen", "Open running jobs"))
+                            .clicked()
                             {
                                 target_screen = Some(Screen::Jobs);
                             }
@@ -4311,12 +4353,12 @@ impl LoreApp {
                                     i18n::UiLanguage::En => format!("{failed_jobs} failed"),
                                 }
                             };
-                            if widgets::tinted_chip(
+                            if widgets::jobs_chip(
                                 ui,
-                                lbl,
-                                theme::RED,
-                                theme::tint(theme::RED, 42),
-                                theme::tint(theme::RED, 64),
+                                self.screen == Screen::Jobs,
+                                false,
+                                true,
+                                &lbl,
                             )
                             .on_hover_text(t(
                                 lang,
@@ -4327,17 +4369,19 @@ impl LoreApp {
                             {
                                 target_screen = Some(Screen::Jobs);
                             }
-                        } else if !self.jobs.is_empty() && !ultra {
-                            if widgets::chip(
+                        } else if !self.jobs.is_empty()
+                            && !ultra
+                            && widgets::jobs_chip(
                                 ui,
                                 self.screen == Screen::Jobs,
+                                false,
+                                false,
                                 t(lang, "Aufträge", "Jobs"),
                             )
                             .on_hover_text(t(lang, "Aufträge öffnen", "Open jobs"))
                             .clicked()
-                            {
-                                target_screen = Some(Screen::Jobs);
-                            }
+                        {
+                            target_screen = Some(Screen::Jobs);
                         }
 
                         let add_label = if compact {
@@ -4381,8 +4425,7 @@ impl LoreApp {
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
             for &(screen, label) in tabs {
-                if widgets::tab(ui, label, self.screen == screen).clicked()
-                    && self.screen != screen
+                if widgets::tab(ui, label, self.screen == screen).clicked() && self.screen != screen
                 {
                     target = Some(screen);
                 }
@@ -5830,7 +5873,7 @@ impl eframe::App for LoreApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.07, 0.07, 0.07, 1.0]
+        [11.0 / 255.0, 13.0 / 255.0, 18.0 / 255.0, 1.0]
     }
 }
 

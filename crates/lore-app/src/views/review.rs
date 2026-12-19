@@ -212,7 +212,7 @@ impl LoreApp {
                         |ui| {
                             if mode == ReviewMode::Content
                                 && !items.is_empty()
-                                && widgets::primary_button(
+                                && widgets::accent_soft_button(
                                     ui,
                                     format!("{} ({open})", t(lang, "Alle freigeben", "Approve all")),
                                 )
@@ -1075,7 +1075,7 @@ fn review_card(
 
         ui.horizontal(|ui| {
             widgets::pill(ui, &label_owned, fg, theme::tint(fg, 0x22));
-            ui.label(RichText::new(&item.title).size(theme::FONT_H2).strong());
+            ui.label(theme::semibold_text(&item.title, theme::FONT_H2).color(theme::TEXT));
         });
         ui.add_space(theme::SPACE_XS);
         ui.label(
@@ -1122,7 +1122,7 @@ fn review_card(
         if !editing {
             ui.add_space(theme::SPACE_MD);
             ui.horizontal(|ui| {
-                if widgets::primary_button(ui, t(lang, "Freigeben", "Approve")).clicked() {
+                if widgets::accent_soft_button(ui, t(lang, "Freigeben", "Approve")).clicked() {
                     *action = Some(Action::Approve(item.clone()));
                 }
                 if widgets::secondary_button(ui, t(lang, "Bearbeiten", "Edit")).clicked() {
@@ -1162,7 +1162,7 @@ fn review_body(
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, t(lang, "Speichern", "Save")).clicked() {
+            if widgets::accent_soft_button(ui, t(lang, "Speichern", "Save")).clicked() {
                 *action = Some(Action::Save(item.clone(), app.review_draft.clone()));
             }
             if widgets::secondary_button(ui, t(lang, "Abbrechen", "Cancel")).clicked() {
@@ -1228,7 +1228,7 @@ fn suggestion_card(
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, t(lang, "Übernehmen", "Approve")).clicked() {
+            if widgets::accent_soft_button(ui, t(lang, "Übernehmen", "Approve")).clicked() {
                 *action = Some(Action::ApproveSuggestion(item.clone()));
             }
             if widgets::secondary_button(ui, t(lang, "Ablehnen", "Reject")).clicked() {

@@ -46,23 +46,6 @@ impl LoreApp {
                             "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
                         )),
                         |ui| {
-                            let label = if has_catalog {
-                                t(lang, "Aktualisieren", "Refresh")
-                            } else {
-                                t(lang, "Erstellen", "Build")
-                            };
-                            if ui
-                                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
-                                .inner
-                                .clicked()
-                            {
-                                build = true;
-                            }
-                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
-                                .clicked()
-                            {
-                                open_folder = true;
-                            }
                             if has_catalog {
                                 widgets::overflow_menu(
                                     ui,
@@ -89,6 +72,23 @@ impl LoreApp {
                                         }
                                     },
                                 );
+                            }
+                            let label = if has_catalog {
+                                t(lang, "Aktualisieren", "Refresh")
+                            } else {
+                                t(lang, "Erstellen", "Build")
+                            };
+                            if ui
+                                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
+                                .inner
+                                .clicked()
+                            {
+                                build = true;
+                            }
+                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
+                                .clicked()
+                            {
+                                open_folder = true;
                             }
                         },
                     );
@@ -393,9 +393,9 @@ fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook, lang: i18
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width().min(1000.0));
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&book.title).size(theme::FONT_H2).strong());
+            ui.label(theme::semibold_text(&book.title, theme::FONT_H2).color(theme::TEXT));
             ui.label(
-                RichText::new(&book.slug)
+                RichText::new(format!("· {}", book.slug))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
@@ -547,8 +547,8 @@ mod tests {
     use super::*;
     use crate::catalog_worker::{CatalogOperation, CatalogState};
     use egui_kittest::{
-        kittest::{NodeT, Queryable},
         Harness,
+        kittest::{NodeT, Queryable},
     };
 
     #[test]

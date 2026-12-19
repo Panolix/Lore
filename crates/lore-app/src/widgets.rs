@@ -16,6 +16,14 @@ pub enum Icon {
     Health,
     Models,
     Settings,
+    Text,
+    Figures,
+    Summaries,
+    Structure,
+    BookOpen,
+    Folder,
+    Copy,
+    Sparkle,
 }
 
 pub fn status_colors(status: lore_core::BookStatus) -> (Color32, Color32) {
@@ -62,7 +70,7 @@ fn paint_button(
     height: f32,
     width: Option<f32>,
 ) -> Response {
-    let font = FontId::proportional(theme::FONT_SMALL);
+    let font = FontId::new(theme::FONT_SMALL, theme::medium_family());
     let probe = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), fg);
@@ -259,7 +267,7 @@ pub fn overflow_menu(
     });
 }
 
-/// The one primary action on a screen.
+/// The one primary action on a screen (top bar CTA, modal confirm, empty-state onboarding).
 pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
         ui,
@@ -269,14 +277,30 @@ pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::ACCENT,
         theme::ACCENT_HOVER,
         Stroke::NONE,
-        32.0,
+        30.0,
+        None,
+    )
+}
+
+/// High-emphasis screen-level action that stays visually subordinate to the single
+/// solid sky-blue primary CTA (`+ Material`) in the top bar.
+pub fn accent_soft_button(ui: &mut Ui, label: impl Into<String>) -> Response {
+    paint_button(
+        ui,
+        &label.into(),
+        theme::ACCENT_HOVER,
+        theme::TEXT,
+        theme::ACCENT_FAINT,
+        theme::ACCENT_SOFT,
+        Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x88)),
+        30.0,
         None,
     )
 }
 
 /// 28 px tall primary button aligned with `pillar_tab` and `icon_tab` in the top bar.
 pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let font_id = FontId::new(theme::FONT_SMALL, theme::semibold_family());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, theme::ON_ACCENT);
@@ -325,16 +349,16 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
     response
 }
 
-/// A normal action beside a primary one. Filled, not outlined.
+/// A normal action beside a primary one. Elevated dark-slate with a crisp hairline.
 pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
         ui,
         &label.into(),
         theme::TEXT,
         theme::TEXT,
-        theme::BUTTON_BG,
+        theme::PANEL_ELEVATED,
         theme::BUTTON_BG_HOVER,
-        Stroke::NONE,
+        Stroke::new(1.0_f32, theme::BORDER_SOFT),
         30.0,
         None,
     )
@@ -391,12 +415,40 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
 }
 
 /// Painted segmented pillar button with animated hover, focus ring, and accesskit state.
+#[allow(dead_code)]
 pub fn pillar_tab(ui: &mut Ui, label: &str, active: bool, slot_width: f32) -> Response {
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    pillar_tab_inner(ui, None, label, active, slot_width)
+}
+
+/// Painted segmented pillar button with a crisp inline vector icon.
+pub fn pillar_tab_icon(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    slot_width: f32,
+) -> Response {
+    pillar_tab_inner(ui, Some(icon), label, active, slot_width)
+}
+
+fn pillar_tab_inner(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    active: bool,
+    slot_width: f32,
+) -> Response {
+    let font_id = if active {
+        FontId::new(theme::FONT_SMALL, theme::semibold_family())
+    } else {
+        FontId::new(theme::FONT_SMALL, theme::medium_family())
+    };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, Color32::WHITE);
-    let size = Vec2::new((galley.size().x + 20.0).max(slot_width), 28.0);
+    let icon_gap = if icon.is_some() { 19.0 } else { 0.0 };
+    let content_w = galley.size().x + icon_gap;
+    let size = Vec2::new((content_w + 24.0).max(slot_width), 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     response
@@ -410,35 +462,219 @@ pub fn pillar_tab(ui: &mut Ui, label: &str, active: bool, slot_width: f32) -> Re
             0.12,
         );
         let bg = if active {
-            theme::PANEL_ELEVATED
+            theme::lerp_color(theme::PANEL_ELEVATED, theme::ACCENT_FAINT, 0.55)
         } else {
-            theme::lerp_color(Color32::TRANSPARENT, theme::tint(theme::TEXT, 14), hover_t)
+            theme::lerp_color(Color32::TRANSPARENT, theme::tint(theme::TEXT, 12), hover_t)
         };
         let fg = if active {
             theme::TEXT
         } else {
             theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
         };
+        let icon_color = if active {
+            theme::ACCENT_HOVER
+        } else {
+            theme::lerp_color(theme::TEXT_SOFT, theme::TEXT_MUTED, hover_t)
+        };
 
-        ui.painter().rect_filled(rect, CornerRadius::same(99), bg);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        if active {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x55)),
+                StrokeKind::Inside,
+            );
+        }
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect.expand(1.0),
-                CornerRadius::same(99),
+                CornerRadius::same(theme::RADIUS_SM),
                 Stroke::new(1.5_f32, theme::ACCENT),
                 StrokeKind::Outside,
             );
         }
 
-        let text_pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
+        let start_x = rect.center().x - content_w * 0.5;
+        if let Some(icon) = icon {
+            paint_icon_sized(
+                ui.painter(),
+                Pos2::new(start_x + 6.5, rect.center().y),
+                icon,
+                icon_color,
+                0.72,
+            );
+        }
+        let text_pos = egui::pos2(start_x + icon_gap, rect.center().y - galley.size().y * 0.5);
         ui.painter()
             .galley_with_override_text_color(text_pos, galley, fg);
     }
 
     response
+}
+
+/// Top-bar jobs status pill with a subtle live indicator ring/dot.
+pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: &str) -> Response {
+    let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
+    let fg = if failed {
+        theme::RED
+    } else if active {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let dot_space = if running || failed { 16.0 } else { 0.0 };
+    let size = Vec2::new(galley.size().x + dot_space + 20.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.12);
+    let base_bg = if failed {
+        theme::tint(theme::RED, 0x20)
+    } else if active {
+        theme::ACCENT_FAINT
+    } else {
+        theme::PANEL_ELEVATED
+    };
+    let hover_bg = if failed {
+        theme::tint(theme::RED, 0x36)
+    } else if active {
+        theme::ACCENT_SOFT
+    } else {
+        theme::BUTTON_BG_HOVER
+    };
+    let bg = theme::lerp_color(base_bg, hover_bg, hover_t);
+    let border = if failed {
+        theme::tint(theme::RED, 0x80)
+    } else if active {
+        theme::ACCENT
+    } else {
+        theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+
+    let start_x = rect.center().x - (galley.size().x + dot_space) * 0.5;
+    if running {
+        let center = Pos2::new(start_x + 5.5, rect.center().y);
+        ui.painter()
+            .circle_stroke(center, 5.0, Stroke::new(1.5_f32, theme::BORDER_SOFT));
+        let t = (ui.input(|i| i.time) * 3.2) as f32;
+        let pts: Vec<Pos2> = (0..=10)
+            .map(|k| {
+                let a = t + (k as f32 / 10.0) * std::f32::consts::PI * 1.1;
+                Pos2::new(center.x + a.cos() * 5.0, center.y + a.sin() * 5.0)
+            })
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(pts, Stroke::new(1.7_f32, theme::ACCENT)));
+    } else if failed {
+        ui.painter()
+            .circle_filled(Pos2::new(start_x + 5.0, rect.center().y), 3.2, theme::RED);
+    }
+
+    let text_color = theme::lerp_color(fg, theme::TEXT, hover_t * 0.8);
+    ui.painter().galley(
+        Pos2::new(start_x + dot_space, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, label));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Crisp custom checkbox matching the cool-slate sky-blue palette.
+pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
+    let font = FontId::new(theme::FONT_SMALL, theme::medium_family());
+    let enabled = ui.is_enabled();
+    let fg = if enabled {
+        if *checked {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        }
+    } else {
+        theme::TEXT_SOFT.gamma_multiply(0.6)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let box_sz = 15.0_f32;
+    let gap = 7.0_f32;
+    let size = Vec2::new(box_sz + gap + galley.size().x, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() && enabled {
+        *checked = !*checked;
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let check_rect = egui::Rect::from_min_size(
+        Pos2::new(rect.left(), rect.center().y - box_sz * 0.5),
+        Vec2::splat(box_sz),
+    );
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hov"),
+        enabled && response.hovered(),
+        0.10,
+    );
+    if *checked {
+        let fill = if enabled {
+            theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
+        } else {
+            theme::ACCENT.gamma_multiply(0.45)
+        };
+        ui.painter()
+            .rect_filled(check_rect, CornerRadius::same(4), fill);
+        let c = check_rect.center();
+        ui.painter().add(egui::Shape::line(
+            vec![
+                Pos2::new(c.x - 3.6, c.y + 0.1),
+                Pos2::new(c.x - 1.0, c.y + 2.7),
+                Pos2::new(c.x + 3.8, c.y - 2.6),
+            ],
+            Stroke::new(1.8_f32, theme::ON_ACCENT),
+        ));
+    } else {
+        let border = if enabled {
+            theme::lerp_color(theme::BORDER_SOFT, theme::TEXT_MUTED, hover_t)
+        } else {
+            theme::BORDER.gamma_multiply(0.6)
+        };
+        ui.painter()
+            .rect_filled(check_rect, CornerRadius::same(4), theme::PANEL);
+        ui.painter().rect_stroke(
+            check_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.2_f32, border),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + box_sz + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, *checked, label));
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Compact 28×28 painted icon button with active state (reuses private 4-arg `paint_icon` + `Icon`).
@@ -484,7 +720,7 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
 /// Toggleable filter/option chip with animated selection and focus ring.
 pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
     let label = label.into();
-    let font = FontId::proportional(theme::FONT_CAPTION);
+    let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
     let probe = ui
         .painter()
         .layout_no_wrap(label.clone(), font.clone(), theme::TEXT);
@@ -504,11 +740,19 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
         .ctx()
         .animate_bool_with_time(response.id.with("select"), selected, 0.14);
 
-    let hover_bg = theme::lerp_color(theme::BUTTON_BG, theme::BUTTON_BG_HOVER, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
     let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
     let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
-    let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.8));
+    let text_color = theme::lerp_color(
+        theme::TEXT_MUTED,
+        if selected {
+            theme::ACCENT_HOVER
+        } else {
+            theme::TEXT
+        },
+        select_t.max(hover_t * 0.8),
+    );
 
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
@@ -563,7 +807,16 @@ pub fn section_label(ui: &mut Ui, text: &str) {
 
 /// Centres a bounded column so text never runs the width of the window.
 pub fn content(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let width = ui.available_width().min(theme::CONTENT_MAX);
+    content_bounded(ui, theme::CONTENT_MAX, add);
+}
+
+/// Centres a wider workspace column for grids and side-by-side split views.
+pub fn content_wide(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    content_bounded(ui, theme::CONTENT_WIDE, add);
+}
+
+fn content_bounded(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width().min(max_width);
     let pad = ((ui.available_width() - width) * 0.5).max(0.0);
     ui.horizontal_top(|ui| {
         if pad > 0.0 {
@@ -586,7 +839,7 @@ pub fn page_header(
     actions: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong());
+        ui.label(theme::semibold_text(title, theme::FONT_DISPLAY).color(theme::TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions(ui)
         });
@@ -732,25 +985,42 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
 // ------------------------------------------------------------------ labels
 
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
-    let font = FontId::proportional(theme::FONT_MICRO);
+    let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 19.0);
+    let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
+}
+
+/// Status pill with a crisp leading dot, shared by Library cards and the Book header.
+pub fn status_pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
+    let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
+    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
+    let size = Vec2::new(galley.size().x + 26.0, 21.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(99), bg);
+    ui.painter()
+        .circle_filled(Pos2::new(rect.left() + 9.5, rect.center().y), 3.0, fg);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 17.5, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
 }
 
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
-    let font = FontId::proportional(theme::FONT_CAPTION);
+    let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
     let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
 
+#[allow(dead_code)]
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
     empty_state_inner(ui, None, title, body);
 }
@@ -787,12 +1057,7 @@ fn empty_state_inner(ui: &mut Ui, icon: Option<Icon>, title: &str, body: &str) {
                             paint_icon(ui.painter(), center, icon, theme::TEXT_MUTED);
                             ui.add_space(theme::SPACE_SM);
                         }
-                        ui.label(
-                            RichText::new(title)
-                                .size(theme::FONT_BODY)
-                                .strong()
-                                .color(theme::TEXT),
-                        );
+                        ui.label(theme::semibold_text(title, theme::FONT_BODY).color(theme::TEXT));
                         ui.add_space(theme::SPACE_XS);
                         ui.label(
                             RichText::new(body)
@@ -806,6 +1071,7 @@ fn empty_state_inner(ui: &mut Ui, icon: Option<Icon>, title: &str, body: &str) {
 }
 
 /// Status-toned chip with animated hover and focus ring (e.g. failed jobs).
+#[allow(dead_code)]
 pub fn tinted_chip(
     ui: &mut Ui,
     label: impl Into<String>,
@@ -859,11 +1125,26 @@ pub fn tinted_chip(
 
 /// Underline tabs. One row, no counts in bubbles, selected state is a rule.
 pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let font = FontId::proportional(theme::FONT_BODY);
+    tab_inner(ui, None, label, selected)
+}
+
+/// Underline tab with a crisp inline vector icon.
+pub fn tab_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    tab_inner(ui, Some(icon), label, selected)
+}
+
+fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
+    let font = if selected {
+        FontId::new(theme::FONT_BODY, theme::semibold_family())
+    } else {
+        FontId::new(theme::FONT_BODY, theme::medium_family())
+    };
     let probe = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT);
-    let size = Vec2::new(probe.size().x + 20.0, 34.0);
+    let icon_gap = if icon.is_some() { 20.0 } else { 0.0 };
+    let content_w = probe.size().x + icon_gap;
+    let size = Vec2::new(content_w + 22.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     let hover_t = ui.ctx().animate_bool_with_time(
@@ -882,20 +1163,32 @@ pub fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
     }
 
     let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.7));
+    let icon_color = theme::lerp_color(
+        theme::TEXT_SOFT,
+        theme::ACCENT_HOVER,
+        select_t.max(hover_t * 0.5),
+    );
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, text_color);
+    let start_x = rect.center().x - content_w * 0.5;
+    if let Some(icon) = icon {
+        paint_icon_sized(
+            ui.painter(),
+            Pos2::new(start_x + 7.0, rect.center().y),
+            icon,
+            icon_color,
+            0.72,
+        );
+    }
     ui.painter().galley(
-        Pos2::new(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        ),
+        Pos2::new(start_x + icon_gap, rect.center().y - galley.size().y * 0.5),
         galley,
         text_color,
     );
 
     if select_t > 0.01 {
-        let max_w = rect.width() - 20.0;
+        let max_w = rect.width() - 16.0;
         let line_w = max_w * select_t;
         let underline = egui::Rect::from_center_size(
             Pos2::new(rect.center().x, rect.bottom() - 1.0),
@@ -934,14 +1227,27 @@ pub fn book_card(ui: &mut Ui, book: &lore_core::Book, selected: bool) -> Respons
 }
 
 /// Localized vertical cover card for the Library grid. Returns the click response.
+#[allow(dead_code)]
 pub fn book_card_localized(
     ui: &mut Ui,
     book: &lore_core::Book,
     selected: bool,
     lang: lore_core::UiLanguage,
 ) -> Response {
+    book_card_with_progress(ui, book, selected, lang, None)
+}
+
+/// Cover card for the 3-column Library grid with optional active-job progress bar.
+pub fn book_card_with_progress(
+    ui: &mut Ui,
+    book: &lore_core::Book,
+    selected: bool,
+    lang: lore_core::UiLanguage,
+    active_progress: Option<f32>,
+) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 148.0), Sense::click());
+    let card_h = 160.0_f32;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::click());
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -954,7 +1260,7 @@ pub fn book_card_localized(
         .animate_bool_with_time(response.id.with("select"), selected, 0.14);
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_SOFT, select_t);
+    let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
     let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
     let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
 
@@ -967,25 +1273,26 @@ pub fn book_card_localized(
         StrokeKind::Inside,
     );
 
-    let left = rect.left() + 14.0;
-    let top = rect.top() + 12.0;
+    let pad_x = 16.0;
+    let left = rect.left() + pad_x;
+    let top = rect.top() + 14.0;
 
-    // Top row: format badge on the left, status pill on the right.
+    // Top row: format badge on the left, tinted dot status pill on the right.
     let format_label = format_badge_label(&book.source_file);
     let badge_galley = ui.painter().layout_no_wrap(
         format_label,
-        FontId::proportional(theme::FONT_MICRO),
+        FontId::new(theme::FONT_MICRO, theme::medium_family()),
         theme::TEXT_MUTED,
     );
     let badge_rect = egui::Rect::from_min_size(
         Pos2::new(left, top),
-        Vec2::new(badge_galley.size().x + 14.0, 20.0),
+        Vec2::new(badge_galley.size().x + 14.0, 21.0),
     );
     ui.painter()
-        .rect_filled(badge_rect, CornerRadius::same(4), theme::BG_APP);
+        .rect_filled(badge_rect, CornerRadius::same(5), theme::PANEL_ELEVATED);
     ui.painter().rect_stroke(
         badge_rect,
-        CornerRadius::same(4),
+        CornerRadius::same(5),
         Stroke::new(1.0_f32, theme::BORDER),
         StrokeKind::Inside,
     );
@@ -998,37 +1305,50 @@ pub fn book_card_localized(
         theme::TEXT_MUTED,
     );
 
-    let (status_fg, status_bg) = status_colors(book.status);
-    let status_text = crate::i18n::status_label(lang, book.status).to_uppercase();
+    let (status_fg, status_bg, status_text) = if let Some(progress) = active_progress {
+        let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let lbl = match lang {
+            crate::i18n::UiLanguage::De => format!("EXTRAKTION ({pct}%)"),
+            crate::i18n::UiLanguage::En => format!("EXTRACTING ({pct}%)"),
+        };
+        (theme::ACCENT, theme::ACCENT_SOFT, lbl)
+    } else {
+        let (fg, bg) = status_colors(book.status);
+        (
+            fg,
+            bg,
+            crate::i18n::status_label(lang, book.status).to_uppercase(),
+        )
+    };
     let status_galley = ui.painter().layout_no_wrap(
         status_text,
-        FontId::proportional(theme::FONT_MICRO),
+        FontId::new(theme::FONT_MICRO, theme::medium_family()),
         status_fg,
     );
-    let pill_w = status_galley.size().x + 28.0;
+    let pill_w = status_galley.size().x + 26.0;
     let pill_rect = egui::Rect::from_min_size(
-        Pos2::new(rect.right() - 14.0 - pill_w, top),
-        Vec2::new(pill_w, 20.0),
+        Pos2::new(rect.right() - pad_x - pill_w, top),
+        Vec2::new(pill_w, 21.0),
     );
     ui.painter()
-        .rect_filled(pill_rect, CornerRadius::same(6), status_bg);
+        .rect_filled(pill_rect, CornerRadius::same(99), status_bg);
     ui.painter().circle_filled(
-        Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y),
+        Pos2::new(pill_rect.left() + 9.5, pill_rect.center().y),
         3.0,
         status_fg,
     );
     ui.painter().galley(
         Pos2::new(
-            pill_rect.left() + 18.0,
+            pill_rect.left() + 17.5,
             pill_rect.center().y - status_galley.size().y * 0.5,
         ),
         status_galley,
         status_fg,
     );
 
-    // Middle body: title wrapped to at most two lines, then quiet metadata pills.
-    let body_width = (rect.width() - 28.0).max(60.0);
-    let title_font = FontId::proportional(theme::FONT_BODY);
+    // Body: SemiBold 1-2 line title + quiet full-word stats directly underneath.
+    let body_width = (rect.width() - pad_x * 2.0).max(60.0);
+    let title_font = FontId::new(15.5, theme::semibold_family());
     let line_h = ui
         .painter()
         .layout(
@@ -1039,7 +1359,7 @@ pub fn book_card_localized(
         )
         .size()
         .y;
-    let max_title_h = line_h * 2.0 + 0.5;
+    let max_title_h = line_h * 2.0 + 1.0;
     let mut title_galley = ui.painter().layout(
         book.title.clone(),
         title_font.clone(),
@@ -1061,11 +1381,43 @@ pub fn book_card_localized(
             }
         }
     }
-    let title_top = rect.top() + 44.0;
+    let title_top = rect.top() + 48.0;
     let title_h = title_galley.size().y;
     ui.painter()
         .galley(Pos2::new(left, title_top), title_galley, theme::TEXT);
 
+    let stats = match lang {
+        crate::i18n::UiLanguage::De => {
+            if book.figure_count > 0 {
+                format!(
+                    "{} Seiten · {} Passagen · {} Abb.",
+                    book.page_count, book.chunk_count, book.figure_count
+                )
+            } else {
+                format!("{} Seiten · {} Passagen", book.page_count, book.chunk_count)
+            }
+        }
+        crate::i18n::UiLanguage::En => {
+            if book.figure_count > 0 {
+                format!(
+                    "{} pages · {} passages · {} fig.",
+                    book.page_count, book.chunk_count, book.figure_count
+                )
+            } else {
+                format!("{} pages · {} passages", book.page_count, book.chunk_count)
+            }
+        }
+    };
+    let stats_galley = ui.painter().layout_no_wrap(
+        truncate_to_width(&stats, body_width, theme::FONT_CAPTION),
+        FontId::proportional(theme::FONT_CAPTION),
+        theme::TEXT_MUTED,
+    );
+    let stats_y = title_top + title_h + 6.0;
+    ui.painter()
+        .galley(Pos2::new(left, stats_y), stats_galley, theme::TEXT_MUTED);
+
+    // Footer: subject/grade/language micro-pills anchored cleanly near the bottom.
     let mut tags: Vec<String> = Vec::new();
     let subject = book.subject.trim();
     if !subject.is_empty() {
@@ -1080,64 +1432,59 @@ pub fn book_card_localized(
         tags.push(language.to_uppercase());
     }
 
-    let tag_font = FontId::proportional(theme::FONT_MICRO);
+    let tag_font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let mut tag_x = left;
-    let tag_y = title_top + title_h + 8.0;
-    let tag_limit = rect.right() - 14.0;
+    let footer_bottom = if active_progress.is_some() {
+        rect.bottom() - 22.0
+    } else {
+        rect.bottom() - 14.0
+    };
+    let tag_y = footer_bottom - 20.0;
+    let tag_limit = rect.right() - pad_x;
     for tag in tags {
         let tag = truncate(&tag, 18);
         let galley = ui
             .painter()
             .layout_no_wrap(tag, tag_font.clone(), theme::TEXT_MUTED);
-        let pill_w = galley.size().x + 12.0;
+        let pill_w = galley.size().x + 14.0;
         if tag_x + pill_w > tag_limit {
             break;
         }
-        let pill_rect = egui::Rect::from_min_size(Pos2::new(tag_x, tag_y), Vec2::new(pill_w, 19.0));
+        let pill_rect = egui::Rect::from_min_size(Pos2::new(tag_x, tag_y), Vec2::new(pill_w, 20.0));
         ui.painter()
-            .rect_filled(pill_rect, CornerRadius::same(4), theme::BG_APP);
+            .rect_filled(pill_rect, CornerRadius::same(5), theme::PANEL_ELEVATED);
+        ui.painter().rect_stroke(
+            pill_rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0_f32, theme::BORDER),
+            StrokeKind::Inside,
+        );
         ui.painter().galley(
             Pos2::new(
-                pill_rect.left() + 6.0,
+                pill_rect.left() + 7.0,
                 pill_rect.center().y - galley.size().y * 0.5,
             ),
             galley,
             theme::TEXT_MUTED,
         );
-        tag_x = pill_rect.right() + 5.0;
+        tag_x = pill_rect.right() + 6.0;
     }
 
-    // Footer: divider-free compact stats pinned to the bottom.
-    let stats = match lang {
-        crate::i18n::UiLanguage::De => {
-            if book.figure_count > 0 {
-                format!(
-                    "{} S. · {} Pass. · {} Abb.",
-                    book.page_count, book.chunk_count, book.figure_count
-                )
-            } else {
-                format!("{} S. · {} Pass.", book.page_count, book.chunk_count)
-            }
+    if let Some(progress) = active_progress {
+        let track = egui::Rect::from_min_size(
+            Pos2::new(left, rect.bottom() - 12.0),
+            Vec2::new(body_width, 4.0),
+        );
+        ui.painter()
+            .rect_filled(track, CornerRadius::same(2), theme::PANEL_ELEVATED);
+        let clamped = progress.clamp(0.0, 1.0);
+        if clamped > 0.002 {
+            let filled =
+                egui::Rect::from_min_size(track.min, Vec2::new(track.width() * clamped, 4.0));
+            ui.painter()
+                .rect_filled(filled, CornerRadius::same(2), theme::ACCENT);
         }
-        crate::i18n::UiLanguage::En => {
-            if book.figure_count > 0 {
-                format!(
-                    "{} p. · {} pass. · {} fig.",
-                    book.page_count, book.chunk_count, book.figure_count
-                )
-            } else {
-                format!("{} p. · {} pass.", book.page_count, book.chunk_count)
-            }
-        }
-    };
-    let stats = truncate_to_width(&stats, body_width, theme::FONT_CAPTION);
-    ui.painter().text(
-        Pos2::new(left, rect.bottom() - 12.0),
-        Align2::LEFT_BOTTOM,
-        stats,
-        FontId::proportional(theme::FONT_CAPTION),
-        theme::TEXT_SOFT,
-    );
+    }
 
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -1222,127 +1569,191 @@ fn truncate_to_width(text: &str, width: f32, size: f32) -> String {
 
 /// Public wrapper so view code can paint the same vector icons used by chrome controls.
 pub fn paint_inline_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
-    paint_icon(painter, center, icon, color);
+    paint_icon_sized(painter, center, icon, color, 0.72);
 }
 
 fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
+    paint_icon_sized(painter, center, icon, color, 0.92);
+}
+
+fn paint_icon_sized(painter: &egui::Painter, center: Pos2, icon: Icon, color: Color32, s: f32) {
+    let p = |dx: f32, dy: f32| Pos2::new(center.x + dx * s, center.y + dy * s);
+    let sw = (1.65_f32 * s).max(1.25);
+    let stroke = Stroke::new(sw, color);
     match icon {
         Icon::Library => {
-            for index in 0..3 {
-                let x = center.x - 7.0 + index as f32 * 5.0;
-                let rect =
-                    egui::Rect::from_min_size(Pos2::new(x, center.y - 7.0), Vec2::new(4.0, 14.0));
-                painter.rect_filled(rect, CornerRadius::same(1), color);
+            // Clean 3-spine shelf icon matching the precision target chrome.
+            for (dx, top, rot) in [(-6.5, -7.0, 0.0), (-2.0, -7.5, 0.0), (2.2, -6.2, 1.8)] {
+                painter.add(egui::Shape::line(
+                    vec![
+                        p(dx, top),
+                        p(dx + 3.2, top),
+                        p(dx + 3.2 + rot, 6.2),
+                        p(dx + rot, 6.2),
+                        p(dx, top),
+                    ],
+                    stroke,
+                ));
             }
-            let shelf = egui::Rect::from_min_size(
-                Pos2::new(center.x - 10.0, center.y + 8.0),
-                Vec2::new(20.0, 1.8),
-            );
-            painter.rect_filled(shelf, CornerRadius::same(1), color);
+            painter.line_segment([p(-8.8, 8.2), p(8.8, 8.2)], stroke);
         }
         Icon::Jobs => {
-            let body = egui::Rect::from_center_size(center, Vec2::new(17.0, 12.0));
-            painter.rect_stroke(
-                body,
-                CornerRadius::same(2),
-                Stroke::new(1.7_f32, color),
-                StrokeKind::Inside,
-            );
-            let handle =
-                egui::Rect::from_center_size(center + Vec2::new(0.0, -8.0), Vec2::new(8.0, 4.0));
-            painter.rect_stroke(
-                handle,
-                CornerRadius::same(1),
-                Stroke::new(1.7_f32, color),
-                StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [
-                    center + Vec2::new(-8.5, -1.0),
-                    center + Vec2::new(8.5, -1.0),
-                ],
-                Stroke::new(1.4_f32, color),
-            );
+            let body = egui::Rect::from_center_size(center, Vec2::new(16.0 * s, 11.5 * s));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            let handle = egui::Rect::from_center_size(p(0.0, -7.2), Vec2::new(7.0 * s, 3.6 * s));
+            painter.rect_stroke(handle, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            painter.line_segment([p(-8.0, -0.8), p(8.0, -0.8)], Stroke::new(sw * 0.85, color));
         }
         Icon::Search => {
-            painter.circle_stroke(
-                center + Vec2::new(-1.5, -1.5),
-                6.5,
-                Stroke::new(1.9_f32, color),
-            );
-            painter.line_segment(
-                [center + Vec2::new(3.0, 3.0), center + Vec2::new(7.4, 7.4)],
-                Stroke::new(1.9_f32, color),
-            );
+            painter.circle_stroke(p(-1.4, -1.4), 6.2 * s, stroke);
+            painter.line_segment([p(3.2, 3.2), p(7.6, 7.6)], stroke);
         }
         Icon::Catalog => {
-            for (index, height) in [14.0, 10.0, 12.0].into_iter().enumerate() {
-                let x = center.x - 6.0 + index as f32 * 6.0;
-                let rect =
-                    egui::Rect::from_center_size(Pos2::new(x, center.y), Vec2::new(4.0, height));
-                painter.rect_filled(rect, CornerRadius::same(1), color);
+            for (dx, h) in [(-5.5, 13.0), (0.0, 9.5), (5.5, 11.5)] {
+                let rect = egui::Rect::from_center_size(p(dx, 0.0), Vec2::new(3.6 * s, h * s));
+                painter.rect_stroke(rect, CornerRadius::same(1), stroke, StrokeKind::Inside);
             }
         }
         Icon::Review => {
-            painter.circle_stroke(center, 8.0, Stroke::new(1.8_f32, color));
+            // Clipboard-check icon matching the target navigation bar.
+            let body = egui::Rect::from_min_max(p(-6.2, -6.5), p(6.2, 8.0));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            let clip = egui::Rect::from_center_size(p(0.0, -7.0), Vec2::new(6.0 * s, 3.0 * s));
+            painter.rect_filled(clip, CornerRadius::same(1), color);
             painter.add(egui::Shape::line(
-                vec![
-                    center + Vec2::new(-4.2, 0.0),
-                    center + Vec2::new(-1.2, 3.2),
-                    center + Vec2::new(4.6, -3.4),
-                ],
-                Stroke::new(1.8_f32, color),
+                vec![p(-3.0, 1.2), p(-0.8, 3.6), p(3.4, -1.2)],
+                stroke,
             ));
         }
         Icon::Health => {
-            painter.circle_stroke(center, 8.0, Stroke::new(1.7_f32, color));
-            painter.line_segment(
-                [center + Vec2::new(-4.5, 0.0), center + Vec2::new(-1.0, 0.0)],
-                Stroke::new(1.7_f32, color),
-            );
-            painter.line_segment(
-                [center + Vec2::new(-1.0, 0.0), center + Vec2::new(0.0, -3.8)],
-                Stroke::new(1.7_f32, color),
-            );
-            painter.line_segment(
-                [center + Vec2::new(0.0, -3.8), center + Vec2::new(1.5, 3.0)],
-                Stroke::new(1.7_f32, color),
-            );
-            painter.line_segment(
-                [center + Vec2::new(1.5, 3.0), center + Vec2::new(2.5, 0.0)],
-                Stroke::new(1.7_f32, color),
-            );
-            painter.line_segment(
-                [center + Vec2::new(2.5, 0.0), center + Vec2::new(5.0, 0.0)],
-                Stroke::new(1.7_f32, color),
-            );
+            painter.circle_stroke(center, 7.8 * s, stroke);
+            painter.add(egui::Shape::line(
+                vec![
+                    p(-4.5, 0.0),
+                    p(-1.4, 0.0),
+                    p(-0.2, -3.6),
+                    p(1.4, 3.2),
+                    p(2.6, 0.0),
+                    p(4.8, 0.0),
+                ],
+                stroke,
+            ));
         }
         Icon::Models => {
-            let rect = egui::Rect::from_center_size(center, Vec2::new(16.0, 16.0));
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(3),
-                Stroke::new(1.4_f32, color),
-                StrokeKind::Inside,
-            );
-            for index in 0..3 {
-                let y = center.y - 4.0 + index as f32 * 4.0;
-                painter.line_segment(
-                    [Pos2::new(center.x - 5.0, y), Pos2::new(center.x + 5.0, y)],
-                    Stroke::new(1.2_f32, color),
-                );
+            let rect = egui::Rect::from_center_size(center, Vec2::splat(15.0 * s));
+            painter.rect_stroke(rect, CornerRadius::same(3), stroke, StrokeKind::Inside);
+            for dy in [-3.8, 0.0, 3.8] {
+                painter.line_segment([p(-4.5, dy), p(4.5, dy)], Stroke::new(sw * 0.85, color));
             }
-            painter.circle_filled(Pos2::new(center.x + 5.0, center.y - 5.0), 1.6, color);
+            painter.circle_filled(p(4.8, -4.8), 1.6 * s, color);
         }
         Icon::Settings => {
-            for (index, knob) in [0.0_f32, 8.0, -4.0].into_iter().enumerate() {
-                let y = center.y - 6.5 + index as f32 * 6.5;
+            // Crisp gear icon matching the target chrome.
+            painter.circle_stroke(center, 5.2 * s, stroke);
+            painter.circle_stroke(center, 2.2 * s, Stroke::new(sw * 0.9, color));
+            for k in 0..8 {
+                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+                let (sa, ca) = a.sin_cos();
                 painter.line_segment(
-                    [Pos2::new(center.x - 8.5, y), Pos2::new(center.x + 8.5, y)],
-                    Stroke::new(1.6_f32, color),
+                    [p(ca * 5.6, sa * 5.6), p(ca * 8.0, sa * 8.0)],
+                    Stroke::new(sw * 1.15, color),
                 );
-                painter.circle_filled(Pos2::new(center.x + knob, y), 2.3, color);
             }
+        }
+        Icon::Text => {
+            let page = egui::Rect::from_min_max(p(-6.0, -7.6), p(6.0, 7.6));
+            painter.rect_stroke(page, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            for dy in [-3.2, 0.0, 3.2] {
+                let end = if dy > 2.0 { 1.8 } else { 3.2 };
+                painter.line_segment([p(-3.2, dy), p(end, dy)], Stroke::new(sw * 0.85, color));
+            }
+        }
+        Icon::Figures => {
+            let frame = egui::Rect::from_min_max(p(-7.2, -5.8), p(7.2, 5.8));
+            painter.rect_stroke(frame, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.circle_filled(p(-3.2, -2.0), 1.3 * s, color);
+            painter.add(egui::Shape::line(
+                vec![
+                    p(-6.0, 4.4),
+                    p(-1.5, 0.2),
+                    p(1.6, 3.0),
+                    p(3.8, 0.8),
+                    p(6.2, 4.4),
+                ],
+                Stroke::new(sw * 0.85, color),
+            ));
+        }
+        Icon::Summaries => {
+            let sheet = egui::Rect::from_min_max(p(-6.2, -7.0), p(6.2, 7.0));
+            painter.rect_stroke(sheet, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment([p(-3.2, -2.6), p(3.2, -2.6)], Stroke::new(sw * 0.85, color));
+            painter.line_segment([p(-3.2, 0.8), p(3.2, 0.8)], Stroke::new(sw * 0.85, color));
+            painter.line_segment([p(-3.2, 4.0), p(1.0, 4.0)], Stroke::new(sw * 0.85, color));
+        }
+        Icon::Structure => {
+            let top = egui::Rect::from_center_size(p(0.0, -5.0), Vec2::new(5.5 * s, 3.6 * s));
+            let bl = egui::Rect::from_center_size(p(-4.6, 4.8), Vec2::new(4.8 * s, 3.6 * s));
+            let br = egui::Rect::from_center_size(p(4.6, 4.8), Vec2::new(4.8 * s, 3.6 * s));
+            for r in [top, bl, br] {
+                painter.rect_stroke(r, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            }
+            painter.line_segment([p(0.0, -3.2), p(0.0, 0.2)], stroke);
+            painter.line_segment([p(-4.6, 0.2), p(4.6, 0.2)], stroke);
+            painter.line_segment([p(-4.6, 0.2), p(-4.6, 3.0)], stroke);
+            painter.line_segment([p(4.6, 0.2), p(4.6, 3.0)], stroke);
+        }
+        Icon::BookOpen => {
+            painter.add(egui::Shape::line(
+                vec![
+                    p(0.0, -4.5),
+                    p(-7.2, -5.8),
+                    p(-7.2, 5.2),
+                    p(0.0, 6.4),
+                    p(0.0, -4.5),
+                ],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![p(0.0, -4.5), p(7.2, -5.8), p(7.2, 5.2), p(0.0, 6.4)],
+                stroke,
+            ));
+        }
+        Icon::Folder => {
+            painter.add(egui::Shape::line(
+                vec![
+                    p(-7.2, -5.6),
+                    p(-1.8, -5.6),
+                    p(0.0, -3.4),
+                    p(7.2, -3.4),
+                    p(7.2, 5.8),
+                    p(-7.2, 5.8),
+                    p(-7.2, -5.6),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Copy => {
+            let back = egui::Rect::from_min_max(p(-6.2, -6.2), p(2.4, 2.6));
+            let front = egui::Rect::from_min_max(p(-2.2, -2.4), p(6.4, 6.4));
+            painter.rect_stroke(back, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            painter.rect_filled(front, CornerRadius::same(1), theme::PANEL_ELEVATED);
+            painter.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Inside);
+        }
+        Icon::Sparkle => {
+            painter.add(egui::Shape::line(
+                vec![
+                    p(0.0, -7.2),
+                    p(1.9, -1.9),
+                    p(7.2, 0.0),
+                    p(1.9, 1.9),
+                    p(0.0, 7.2),
+                    p(-1.9, 1.9),
+                    p(-7.2, 0.0),
+                    p(-1.9, -1.9),
+                    p(0.0, -7.2),
+                ],
+                stroke,
+            ));
         }
     }
 }
@@ -1441,9 +1852,9 @@ pub fn highlighted_job(
         return job;
     }
     let highlight = egui::TextFormat {
-        font_id: font,
+        font_id: FontId::new(size, theme::medium_family()),
         color: theme::TEXT,
-        background: theme::tint(theme::ACCENT, 0x70),
+        background: theme::tint(theme::ACCENT, 0x46),
         ..Default::default()
     };
     let mut cursor = 0usize;
@@ -1467,11 +1878,18 @@ fn markdown_table_rows(markdown: &str) -> Vec<Vec<String>> {
         if !line.starts_with('|') {
             continue;
         }
+        // Ignore degenerate lone OCR pipes like "|" that carry no table cells.
+        if line.matches('|').count() < 2 {
+            continue;
+        }
         let inner = line.trim_matches('|');
         let cells: Vec<String> = inner
             .split('|')
             .map(|cell| cell.trim().to_string())
             .collect();
+        if cells.iter().all(String::is_empty) {
+            continue;
+        }
         let is_separator = !cells.is_empty()
             && cells.iter().all(|cell| {
                 !cell.is_empty() && cell.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
@@ -1545,8 +1963,8 @@ pub fn markdown_table(ui: &mut Ui, markdown: &str, terms: &[String]) -> bool {
 mod tests {
     use super::*;
     use egui_kittest::{
-        kittest::{NodeT, Queryable},
         Harness,
+        kittest::{NodeT, Queryable},
     };
 
     #[test]
@@ -1591,16 +2009,20 @@ mod tests {
                 },
                 true,
             );
-            assert!(!harness
-                .get_by_role(egui::accesskit::Role::Button)
-                .accesskit_node()
-                .is_disabled());
+            assert!(
+                !harness
+                    .get_by_role(egui::accesskit::Role::Button)
+                    .accesskit_node()
+                    .is_disabled()
+            );
             *harness.state_mut() = false;
             harness.run();
-            assert!(harness
-                .get_by_role(egui::accesskit::Role::Button)
-                .accesskit_node()
-                .is_disabled());
+            assert!(
+                harness
+                    .get_by_role(egui::accesskit::Role::Button)
+                    .accesskit_node()
+                    .is_disabled()
+            );
         }
     }
 

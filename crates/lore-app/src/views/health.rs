@@ -130,25 +130,62 @@ impl LoreApp {
                                 // Wrapped header: long titles and narrow windows
                                 // move the badge/action to the next line instead
                                 // of painting the Open button over the title.
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(widgets::truncate(&report.title, 90))
-                                            .size(theme::FONT_H2)
-                                            .strong(),
-                                    );
-                                    widgets::badge(
-                                        ui,
-                                        &label,
-                                        color,
-                                        theme::tint(color, 0x20),
-                                    );
-                                    if let Some(book_id) = matched_book_id
-                                        && widgets::ghost_button(ui, t(lang, "Öffnen", "Open"))
+                                if ui.available_width() >= 540.0 {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            theme::semibold_text(
+                                                widgets::truncate(&report.title, 72),
+                                                theme::FONT_H2,
+                                            )
+                                            .color(theme::TEXT),
+                                        );
+                                        widgets::badge(
+                                            ui,
+                                            &label,
+                                            color,
+                                            theme::tint(color, 0x20),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if let Some(book_id) = matched_book_id
+                                                    && widgets::secondary_button(
+                                                        ui,
+                                                        t(lang, "Öffnen", "Open"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    open_target = Some((book_id, None));
+                                                }
+                                            },
+                                        );
+                                    });
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            theme::semibold_text(
+                                                widgets::truncate(&report.title, 72),
+                                                theme::FONT_H2,
+                                            )
+                                            .color(theme::TEXT),
+                                        );
+                                        widgets::badge(
+                                            ui,
+                                            &label,
+                                            color,
+                                            theme::tint(color, 0x20),
+                                        );
+                                        if let Some(book_id) = matched_book_id
+                                            && widgets::secondary_button(
+                                                ui,
+                                                t(lang, "Öffnen", "Open"),
+                                            )
                                             .clicked()
-                                    {
-                                        open_target = Some((book_id, None));
-                                    }
-                                });
+                                        {
+                                            open_target = Some((book_id, None));
+                                        }
+                                    });
+                                }
                                 ui.add_space(theme::SPACE_XS);
                                 ui.label(
                                     RichText::new(match lang {

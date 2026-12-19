@@ -542,7 +542,7 @@ impl LoreApp {
                                                                     "Build search vectors",
                                                                 );
                                                                 let clicked = if need_vectors {
-                                                                    widgets::primary_button(ui, btn)
+                                                                    widgets::accent_soft_button(ui, btn)
                                                                         .clicked()
                                                                 } else {
                                                                     widgets::secondary_button(ui, btn)
@@ -562,7 +562,7 @@ impl LoreApp {
                                                             widgets::secondary_button(ui, rebuild_lbl)
                                                                 .clicked()
                                                         } else {
-                                                            widgets::primary_button(ui, rebuild_lbl)
+                                                            widgets::accent_soft_button(ui, rebuild_lbl)
                                                                 .clicked()
                                                         };
                                                         if rebuild_clicked {

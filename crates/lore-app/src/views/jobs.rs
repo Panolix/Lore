@@ -96,8 +96,7 @@ impl LoreApp {
 
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new(&job.title)
-                                                .size(theme::FONT_H2)
+                                            theme::semibold_text(&job.title, theme::FONT_H2)
                                                 .color(theme::TEXT),
                                         );
                                         ui.with_layout(
@@ -125,7 +124,7 @@ impl LoreApp {
                                                         theme::tint(theme::TEXT_MUTED, 0x1f),
                                                     ),
                                                 };
-                                                widgets::pill(ui, label, fg, bg);
+                                                widgets::status_pill(ui, label, fg, bg);
                                                 if job.state == JobState::Running
                                                     && self.cancel_jobs.contains_key(&job.run)
                                                     && widgets::ghost_button(
@@ -150,35 +149,41 @@ impl LoreApp {
                                     widgets::progress_bar(ui, job.progress, color);
                                     ui.add_space(theme::SPACE_SM);
 
-                                    if job.total > 0 {
-                                        ui.horizontal(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(clean_ansi(&job.message))
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                        if job.total > 0 {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
                                                         RichText::new(match lang {
-                                                            i18n::UiLanguage::De => {
-                                                                format!("{}/{} Seiten", job.page, job.total)
-                                                            }
-                                                            i18n::UiLanguage::En => {
-                                                                format!("{}/{} pages", job.page, job.total)
-                                                            }
+                                                            i18n::UiLanguage::De => format!(
+                                                                "{:.0}% · {}/{} Seiten",
+                                                                job.progress * 100.0,
+                                                                job.page,
+                                                                job.total
+                                                            ),
+                                                            i18n::UiLanguage::En => format!(
+                                                                "{:.0}% · {}/{} pages",
+                                                                job.progress * 100.0,
+                                                                job.page,
+                                                                job.total
+                                                            ),
                                                         })
                                                         .size(theme::FONT_CAPTION)
                                                         .color(theme::TEXT_SOFT),
                                                     );
                                                 },
                                             );
-                                        });
-                                    }
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(clean_ansi(&job.message))
-                                                .size(theme::FONT_CAPTION)
-                                                .color(theme::TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
+                                        }
+                                    });
                                 });
                                 ui.add_space(theme::SPACE_MD);
                             }

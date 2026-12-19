@@ -95,7 +95,7 @@ impl LoreApp {
                         .color(theme::TEXT_MUTED),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::primary_button(ui, &setup_label).clicked() {
+                    if widgets::accent_soft_button(ui, &setup_label).clicked() {
                         setup_recommended = true;
                     }
                     if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked()
@@ -114,7 +114,7 @@ impl LoreApp {
                     "Local GGUF models. Loaded on demand; interactive search keeps its models warm between queries.",
                 )),
                 |ui| {
-                    if widgets::primary_button(ui, &setup_label).clicked() {
+                    if widgets::accent_soft_button(ui, &setup_label).clicked() {
                         setup_recommended = true;
                     }
                     if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder")).clicked()
@@ -132,9 +132,11 @@ impl LoreApp {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(t(lang, "Dieser Rechner", "This machine"))
-                            .size(theme::FONT_H2)
-                            .strong(),
+                        theme::semibold_text(
+                            t(lang, "Dieser Rechner", "This machine"),
+                            theme::FONT_H2,
+                        )
+                        .color(theme::TEXT),
                     );
                     ui.add_space(2.0);
                     ui.label(
@@ -323,9 +325,11 @@ impl LoreApp {
         let recommended_runtime = lore_core::runtime::recommended(&self.machine);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(t(lang, "llama.cpp-Runtime", "llama.cpp runtime"))
-                    .size(theme::FONT_H2)
-                    .strong(),
+                theme::semibold_text(
+                    t(lang, "llama.cpp-Runtime", "llama.cpp runtime"),
+                    theme::FONT_H2,
+                )
+                .color(theme::TEXT),
             );
             match active_runtime {
                 Some(spec) => {
@@ -385,7 +389,7 @@ impl LoreApp {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
+                ui.label(theme::semibold_text(&spec.label, theme::FONT_H2).color(theme::TEXT));
                 if recommended {
                     widgets::badge(
                         ui,
@@ -547,7 +551,7 @@ impl LoreApp {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&spec.label).size(theme::FONT_H2).strong());
+                ui.label(theme::semibold_text(&spec.label, theme::FONT_H2).color(theme::TEXT));
                 if recommended {
                     widgets::badge(
                         ui,

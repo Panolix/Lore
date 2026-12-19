@@ -16,14 +16,14 @@ impl LoreApp {
                     .fill(theme::BG)
                     .inner_margin(egui::Margin::symmetric(
                         theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
+                        theme::SPACE_LG as i8,
                     )),
             )
             .show(ctx, |ui| {
                 if let Some(id) = self.selected {
-                    widgets::content(ui, |ui| self.book_detail(ui, ctx, id));
+                    widgets::content_wide(ui, |ui| self.book_detail(ui, ctx, id));
                 } else {
-                    widgets::content(ui, |ui| self.library_home(ui));
+                    widgets::content_wide(ui, |ui| self.library_home(ui));
                 }
             });
     }
@@ -99,85 +99,69 @@ impl LoreApp {
 
         let mut cancel_run: Option<u64> = None;
         let mut open_jobs = false;
-        let shown = running.len().min(2);
-        let overflow = running.len().saturating_sub(shown);
+        let primary_job = running[0];
+        let avg_progress = primary_job.progress.clamp(0.0, 1.0);
+        let summary = if running.len() == 1 {
+            format!(
+                "{}: {}",
+                t(lang, "1 Auftrag aktiv", "1 job active"),
+                widgets::truncate(&primary_job.title, 54)
+            )
+        } else {
+            let names = running
+                .iter()
+                .take(2)
+                .map(|j| widgets::truncate(&j.title, 34))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            match lang {
+                i18n::UiLanguage::De => format!("{} Aufträge aktiv: {names}", running.len()),
+                i18n::UiLanguage::En => format!("{} jobs active: {names}", running.len()),
+            }
+        };
+        let can_cancel = self.cancel_jobs.contains_key(&primary_job.run);
 
-        widgets::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} ({})",
-                        t(lang, "Laufende Aufträge", "Running jobs"),
-                        running.len()
-                    ))
-                    .size(theme::FONT_SMALL)
-                    .strong()
-                    .color(theme::ACCENT),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let link_lbl = match lang {
-                        i18n::UiLanguage::De if overflow > 0 => {
-                            format!("+{overflow} weitere · Alle anzeigen →")
-                        }
-                        i18n::UiLanguage::De => "Alle Aufträge →".to_string(),
-                        i18n::UiLanguage::En if overflow > 0 => {
-                            format!("+{overflow} more · View all →")
-                        }
-                        i18n::UiLanguage::En => "All jobs →".to_string(),
-                    };
-                    if widgets::ghost_button(ui, &link_lbl).clicked() {
-                        open_jobs = true;
-                    }
-                });
-            });
-            ui.add_space(theme::SPACE_XS);
-
-            for job in running.iter().take(shown) {
-                let can_cancel = self.cancel_jobs.contains_key(&job.run);
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+            .corner_radius(theme::RADIUS_MD)
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(widgets::truncate(&job.title, 48))
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT),
-                    );
+                    ui.label(theme::medium_text(summary, theme::FONT_SMALL).color(theme::TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                        if widgets::ghost_button(ui, t(lang, "Alle Aufträge →", "All jobs →"))
+                            .clicked()
+                        {
+                            open_jobs = true;
+                        }
                         if can_cancel
                             && widgets::ghost_button(ui, t(lang, "Abbrechen", "Cancel")).clicked()
                         {
-                            cancel_run = Some(job.run);
+                            cancel_run = Some(primary_job.run);
                         }
-                        let meta = if job.total > 0 {
-                            format!(
-                                "{:.0}% · {}/{}",
-                                job.progress * 100.0,
-                                job.page,
-                                job.total
-                            )
-                        } else if !job.message.is_empty() {
-                            widgets::truncate(&job.message, 32)
-                        } else {
-                            format!("{:.0}%", job.progress * 100.0)
-                        };
+                        ui.allocate_ui(Vec2::new(120.0, 12.0), |ui| {
+                            ui.vertical_centered(|ui| {
+                                widgets::progress_bar(ui, avg_progress, theme::ACCENT);
+                            });
+                        });
                         ui.label(
-                            egui::RichText::new(meta)
-                                .size(theme::FONT_CAPTION)
-                                .monospace()
-                                .color(theme::TEXT_MUTED),
+                            RichText::new(format!("{:.0}%", avg_progress * 100.0))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::ACCENT),
                         );
                     });
                 });
-                widgets::progress_bar(ui, job.progress, theme::ACCENT);
-                ui.add_space(theme::SPACE_XS);
-            }
-        });
+            });
         ui.add_space(theme::SPACE_MD);
 
-        if let Some(run) = cancel_run {
-            if let Some(flag) = self.cancel_jobs.get(&run) {
-                if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    self.set_toast(t(lang, "Wird abgebrochen…", "Canceling…"), false);
-                }
-            }
+        if let Some(run) = cancel_run
+            && let Some(flag) = self.cancel_jobs.get(&run)
+            && !flag.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.set_toast(t(lang, "Wird abgebrochen…", "Canceling…"), false);
         }
         if open_jobs {
             self.navigate(Screen::Jobs);
@@ -193,10 +177,11 @@ impl LoreApp {
         let mut chips = vec![(
             LibraryChip::All,
             self.library_subject.is_none() && self.library_grade.is_none(),
-            format!("{} ({total})", t(lang, "Alle Materialien", "All materials")),
+            format!("{} ({total})", t(lang, "Alle", "All")),
         )];
         for category in categories {
-            let selected_subject = self.library_subject.as_deref() == Some(category.subject.as_str());
+            let selected_subject =
+                self.library_subject.as_deref() == Some(category.subject.as_str());
             chips.push((
                 LibraryChip::Subject(category.subject.clone()),
                 selected_subject && self.library_grade.is_none(),
@@ -236,55 +221,57 @@ impl LoreApp {
     }
 
     fn library_search_input(&mut self, ui: &mut egui::Ui, lang: i18n::UiLanguage) {
-        // Reserve a fixed 220x28 slot with an explicit left-to-right layout so
-        // the icon stays on the left even when the toolbar row is RTL.
-        ui.allocate_ui_with_layout(
-            Vec2::new(220.0, 28.0),
-            Layout::left_to_right(Align::Center),
+        // Reserve a crisp 248x28 slot with explicit LTR layout so the icon stays
+        // anchored left and the box shares the exact baseline height of chips/dropdowns.
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(248.0, 28.0), egui::Sense::hover());
+        let mut focused = false;
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::PANEL);
+
+        let icon_center = egui::pos2(rect.left() + 14.0, rect.center().y);
+        widgets::paint_inline_icon(
+            ui.painter(),
+            icon_center,
+            widgets::Icon::Search,
+            theme::TEXT_MUTED,
+        );
+
+        let edit_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 28.0, rect.top() + 3.0),
+            egui::pos2(rect.right() - 10.0, rect.bottom() - 3.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(edit_rect)
+                .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let mut focused = false;
-                let frame = egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                            widgets::paint_inline_icon(
-                                ui.painter(),
-                                icon_rect.center(),
-                                widgets::Icon::Search,
-                                theme::TEXT_MUTED,
-                            );
-                            let response = ui.add_sized(
-                                [186.0, 20.0],
-                                egui::TextEdit::singleline(&mut self.filter)
-                                    .frame(false)
-                                    .hint_text(t(
-                                        lang,
-                                        "In dieser Kategorie suchen",
-                                        "Filter in category…",
-                                    ))
-                                    .margin(Vec2::new(0.0, 0.0))
-                                    .vertical_align(Align::Center),
-                            );
-                            focused = response.has_focus();
-                        });
-                    });
-                let border = if focused {
-                    Stroke::new(1.5_f32, theme::ACCENT)
-                } else {
-                    Stroke::new(1.0_f32, theme::BORDER_SOFT)
-                };
-                ui.painter().rect_stroke(
-                    frame.response.rect,
-                    CornerRadius::same(theme::RADIUS_SM),
-                    border,
-                    StrokeKind::Inside,
+                let response = ui.add_sized(
+                    edit_rect.size(),
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .frame(false)
+                        .font(egui::FontId::proportional(theme::FONT_CAPTION))
+                        .hint_text(t(
+                            lang,
+                            "In dieser Kategorie suchen…",
+                            "Filter in category…",
+                        ))
+                        .margin(Vec2::ZERO)
+                        .vertical_align(Align::Center),
                 );
+                focused = response.has_focus();
             },
+        );
+
+        let border = if focused {
+            Stroke::new(1.5_f32, theme::ACCENT)
+        } else {
+            Stroke::new(1.0_f32, theme::BORDER)
+        };
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            border,
+            StrokeKind::Inside,
         );
     }
 
@@ -295,13 +282,21 @@ impl LoreApp {
         matching: usize,
         total: usize,
     ) {
-        egui::ComboBox::from_id_salt("sort-books")
-            .selected_text(RichText::new(self.sort_by.label_in(lang)).size(theme::FONT_SMALL))
-            .show_ui(ui, |ui| {
-                for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                    ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
-                }
-            });
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
+            egui::ComboBox::from_id_salt("sort-books")
+                .height(220.0)
+                .selected_text(
+                    theme::medium_text(self.sort_by.label_in(lang), theme::FONT_CAPTION)
+                        .color(theme::TEXT),
+                )
+                .show_ui(ui, |ui| {
+                    for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
+                        ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
+                    }
+                });
+        });
         if !self.filter.trim().is_empty()
             || self.library_subject.is_some()
             || self.library_grade.is_some()
@@ -349,9 +344,9 @@ impl LoreApp {
             })
             .sum::<f32>()
             + theme::SPACE_XS * chips.len().saturating_sub(1) as f32;
-        // Room for the 220 px search field, the sort dropdown, the match count,
+        // Room for the 248 px search field, the sort dropdown, the match count,
         // and the spacing between the two clusters.
-        let controls_width = 220.0 + 150.0 + 80.0 + theme::SPACE_SM * 3.0;
+        let controls_width = 248.0 + 150.0 + 80.0 + theme::SPACE_SM * 3.0;
         let wide = ui.available_width() >= chips_width + controls_width + theme::SPACE_MD;
 
         if wide {
@@ -431,27 +426,40 @@ impl LoreApp {
             ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let gap = theme::SPACE_MD;
-                let min_card_w = 248.0_f32;
+                let gap = theme::SPACE_LG;
+                let min_card_w = 308.0_f32;
                 let avail = ui.available_width();
-                let cols = ((avail + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
-                let card_w = if visible.len() < cols {
-                    280.0_f32.min(avail)
-                } else {
-                    ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(200.0)
-                };
+                let cols = ((avail + gap) / (min_card_w + gap)).floor().clamp(1.0, 3.0) as usize;
+                let card_w =
+                    ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(240.0);
 
                 for row in visible.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for book in row {
+                            let active_progress = self
+                                .jobs
+                                .iter()
+                                .find(|job| {
+                                    job.state == JobState::Running
+                                        && (job.title == book.title
+                                            || job.title.contains(&book.slug)
+                                            || job.title.contains(&book.title))
+                                })
+                                .map(|job| job.progress);
                             let response = ui
                                 .allocate_ui_with_layout(
-                                    Vec2::new(card_w, 148.0),
+                                    Vec2::new(card_w, 160.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(card_w);
-                                        widgets::book_card_localized(ui, book, false, lang)
+                                        widgets::book_card_with_progress(
+                                            ui,
+                                            book,
+                                            false,
+                                            lang,
+                                            active_progress,
+                                        )
                                     },
                                 )
                                 .inner;
@@ -470,27 +478,22 @@ impl LoreApp {
     }
     fn empty_library(&mut self, ui: &mut egui::Ui, add: &mut bool) {
         let lang = self.ui_language;
-        ui.add_space(theme::SPACE_XXL);
+        widgets::empty_state_icon(
+            ui,
+            widgets::Icon::Library,
+            t(
+                lang,
+                "Noch nichts in der Bibliothek",
+                "Nothing in the library yet",
+            ),
+            t(
+                lang,
+                "Ziehe PDF-, Word-, PowerPoint- oder Bilddateien hierher – oder einen ganzen Ordner. Alles läuft lokal auf deinem Rechner.",
+                "Drop PDF, Word, PowerPoint or image files here — or a whole folder. Everything runs locally on your machine.",
+            ),
+        );
+        ui.add_space(theme::SPACE_MD);
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(t(
-                    lang,
-                    "Noch nichts in der Bibliothek",
-                    "Nothing in the library yet",
-                ))
-                .size(theme::FONT_TITLE),
-            );
-            ui.add_space(theme::SPACE_SM);
-            ui.label(
-                RichText::new(t(
-                    lang,
-                    "Ziehe PDF-, Word-, PowerPoint- oder Bilddateien hierher – oder einen ganzen Ordner. Alles läuft lokal auf deinem Rechner.",
-                    "Drop PDF, Word, PowerPoint or image files here — or a whole folder. Everything runs locally on your machine.",
-                ))
-                .size(theme::FONT_SMALL)
-                .color(theme::TEXT_MUTED),
-            );
-            ui.add_space(theme::SPACE_LG);
             if widgets::primary_button(ui, t(lang, "Material hinzufügen", "Add material")).clicked()
             {
                 *add = true;

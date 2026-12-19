@@ -1,6 +1,6 @@
 pub use lore_core::UiLanguage;
 use lore_core::{
-    models::ModelRole, Book, BookStatus, Extractor, HealthIssue, SourceFormat, Stage, StageStatus,
+    Book, BookStatus, Extractor, HealthIssue, SourceFormat, Stage, StageStatus, models::ModelRole,
 };
 
 /// Select between idiomatic German and English UI strings.
@@ -289,6 +289,8 @@ pub fn kind_badge_label(lang: UiLanguage, kind: &str) -> String {
         (UiLanguage::De, "assessment") => "Test / Klausur".into(),
         (UiLanguage::De, "table") => "Tabelle".into(),
         (UiLanguage::De, "figure") => "Abbildung".into(),
+        (UiLanguage::De, "chapter") => "Kapitel".into(),
+        (UiLanguage::De, "section") => "Abschnitt".into(),
         (UiLanguage::De, "chapter summary") => "Kapitelzusammenfassung".into(),
         (UiLanguage::De, "section summary") => "Abschnittszusammenfassung".into(),
         (UiLanguage::De, "media description") => "Medienbeschreibung".into(),
