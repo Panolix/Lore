@@ -384,37 +384,103 @@ def _looks_garbled_text(blocks: list[dict]) -> bool:
     return False
 
 
+def _page_has_oversized_picture(page_no: int, page_area: float, pictures: list[dict] | None) -> bool:
+    """True when a single detected picture spans most of the page (e.g. tilted text cards)."""
+    if page_area <= 0 or not pictures:
+        return False
+    for item in pictures:
+        if not isinstance(item, dict) or int(item.get("page") or 0) != page_no:
+            continue
+        bbox = item.get("bbox") or []
+        if len(bbox) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (float(value) for value in bbox)
+        except (TypeError, ValueError):
+            continue
+        area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+        if area / page_area >= 0.60:
+            return True
+    return False
+
+
 def needs_tesseract_fallback(
     blocks: list[dict],
     threshold: int = 40,
     native_chars: int = 0,
     used_full_page_ocr: bool = False,
+    has_oversized_picture: bool = False,
 ) -> bool:
-    """True when an extractor returned (almost) no text or garbled encoding.
+    """True when an extractor missed text, returned garbled encoding, or collapsed a page.
 
-    Docling's layout model drops the three dense glossary columns on some
-    pages. A page below the same 40-character threshold the health report uses
-    is retried with Tesseract instead of being stored empty.
-
-    It also occasionally drops text boxes from a page that has a usable PDF
-    text layer. For non-table pages, compare against the native layer; a large
-    shortfall is retried with Tesseract. When Docling already ran full-page
-    OCR (`used_full_page_ocr=True`), do not compare against a potentially noisy
-    pre-baked PDF OCR layer. Tables are excluded because replacing Docling's
-    structured cells with OCR text would lose their structure.
+    Sparse pages whose extracted text matches a genuinely sparse PDF text layer
+    (e.g. chapter openers with 29/32 characters) are NOT retried blindly. On
+    the other hand, extreme shortfalls (<20% of a substantial native text layer)
+    or pages collapsed into one oversized picture still trigger fallback even
+    when full-page OCR already ran. Tables are excluded because replacing
+    Docling's structured cells with OCR text would lose their structure.
     """
     chars = sum(len(block.get("text", "")) for block in blocks)
-    if chars < threshold:
+    if _looks_garbled_text(blocks):
         return True
     if any(block.get("table") for block in blocks):
         return False
-    if _looks_garbled_text(blocks):
+    if chars < threshold:
+        # Respect genuinely sparse pages (photo chapter openers, covers) when
+        # Docling already captured most of the PDF text layer.
+        if (
+            chars > 0
+            and 10 <= native_chars < 100
+            and chars >= native_chars * 0.65
+            and not has_oversized_picture
+        ):
+            return False
+        return True
+    if has_oversized_picture and chars < 250 and native_chars >= 250:
         return True
     if used_full_page_ocr:
+        # Avoid false-positive overwrites against a slightly different pre-baked
+        # OCR layer, while still catching catastrophic layout drops (e.g. 1-19%).
+        if native_chars >= 200 and chars < native_chars * 0.20:
+            return True
         return False
     if native_chars < 100:
         return False
     return chars < native_chars * 0.75
+
+
+def _should_accept_tesseract_fallback(
+    docling_chars: int,
+    ocr_blocks: list[dict] | None,
+    ocr_confidence: float | None,
+    native_chars: int = 0,
+    has_oversized_picture: bool = False,
+) -> bool:
+    """Gate Tesseract replacement so photo noise cannot clobber clean short text."""
+    if not ocr_blocks:
+        return False
+    ocr_chars = sum(len(block.get("text", "")) for block in ocr_blocks)
+    if ocr_chars <= 0:
+        return False
+    # Never replace existing text with low-confidence noise (which would also
+    # trigger search exclusion below 50%).
+    if docling_chars > 0 and ocr_confidence is not None and ocr_confidence < 55.0:
+        return False
+    if docling_chars == 0 and ocr_confidence is not None and ocr_confidence < 45.0:
+        return False
+    if docling_chars < 40:
+        if 10 <= native_chars < 100 and docling_chars >= native_chars * 0.65:
+            # Keep Docling on sparse pages unless Tesseract is both confident
+            # and substantially more complete.
+            return (
+                ocr_confidence is None or ocr_confidence >= 75.0
+            ) and ocr_chars > max(docling_chars + 15, int(native_chars * 1.1))
+        return True
+    if has_oversized_picture and docling_chars < 250 and ocr_chars >= docling_chars * 2:
+        return ocr_confidence is None or ocr_confidence >= 60.0
+    return ocr_chars > docling_chars and (
+        ocr_confidence is None or ocr_confidence >= 60.0
+    )
 
 
 def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
@@ -1470,12 +1536,17 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     )
 
 
-def _sample_page_indices(first_page: int, last_page: int, limit: int = 5) -> list[int]:
+def _sample_page_indices(first_page: int, last_page: int, limit: int = 12) -> list[int]:
     total = last_page - first_page + 1
     if total <= limit:
         return list(range(first_page, last_page + 1))
     step = (total - 1) / max(1, limit - 1)
     return sorted({first_page + round(i * step) for i in range(limit)})
+
+
+_OCR_CREATOR_RE = re.compile(
+    r"(ocrmypdf|tesseract|rapidocr|abbyy|omnipage|paperless|ocr)", re.IGNORECASE
+)
 
 
 def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, bool]:
@@ -1484,6 +1555,11 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
     sample = _sample_page_indices(first_page, last_page)
     scanned = 0
     noisy_or_hidden = 0
+    meta = getattr(doc, "metadata", None) or {}
+    meta_blob = " ".join(
+        str(meta.get(key) or "") for key in ("creator", "producer", "keywords")
+    )
+    ocr_generated_meta = bool(_OCR_CREATOR_RE.search(meta_blob))
     for page_no in sample:
         try:
             page = doc[page_no - 1]
@@ -1517,7 +1593,7 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
         except Exception:
             continue
     is_scanned = scanned > 0 and scanned >= (len(sample) + 1) // 2
-    return is_scanned, noisy_or_hidden > 0
+    return is_scanned, (noisy_or_hidden > 0 or (is_scanned and ocr_generated_meta))
 
 
 def _render_docling_pdf_pictures(
@@ -1627,6 +1703,125 @@ def _is_toc_like_page(blocks: list[dict]) -> bool:
     return False
 
 
+def _dedupe_repeated_heading(text: str) -> str:
+    """Collapse exact double-rendered display headings ('Title Title' -> 'Title')."""
+    stripped = text.strip()
+    words = stripped.split()
+    if len(words) >= 4 and len(words) % 2 == 0:
+        half = len(words) // 2
+        if words[:half] == words[half:]:
+            return " ".join(words[:half])
+    return text
+
+
+def _fix_column_y_order(blocks: list[dict], page_width: float) -> list[dict]:
+    """Stabilize reading order for adjacent blocks stacked in the same column.
+
+    Layout models occasionally emit two vertically adjacent paragraphs or list
+    lines in the same column out of Y order (e.g. a task before the paragraph
+    directly above it, or 1989 before 1976/1980). Only maximal contiguous runs
+    whose bounding boxes share substantial horizontal overlap are sorted;
+    column transitions and wide spanning blocks are left untouched.
+    """
+    if len(blocks) < 2 or page_width <= 0:
+        return blocks
+
+    def rect(block: dict) -> tuple[float, float, float, float] | None:
+        bbox = block.get("bbox") or []
+        if len(bbox) != 4:
+            return None
+        try:
+            x0, y0, x1, y1 = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            return None
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return (x0, y0, x1, y1)
+
+    def same_column(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+        wa, wb = a[2] - a[0], b[2] - b[0]
+        if wa >= page_width * 0.70 or wb >= page_width * 0.70:
+            return False
+        overlap = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+        return overlap >= min(wa, wb) * 0.65
+
+    out: list[dict] = []
+    run_items: list[tuple[dict, tuple[float, float, float, float]]] = []
+
+    def flush_run() -> None:
+        if len(run_items) > 1:
+            # Preserve heading-before-body order and fix true Y inversions (>4pt).
+            run_items.sort(key=lambda pair: (round(pair[1][1] / 4.0) * 4.0, pair[1][0]))
+        out.extend(item for item, _ in run_items)
+        run_items.clear()
+
+    for block in blocks:
+        r = rect(block) if block.get("type") != "table" else None
+        if r is None:
+            flush_run()
+            out.append(block)
+            continue
+        if not run_items or same_column(run_items[0][1], r):
+            run_items.append((block, r))
+        else:
+            flush_run()
+            run_items.append((block, r))
+    flush_run()
+    return out
+
+
+def _is_layout_fragmented(blocks: list[dict], is_toc: bool = False) -> bool:
+    """Detect pages where OCR sliced tilted cards or heavily overlapped blocks.
+
+    Word confidence alone misses tilted text cards that Tesseract slices into
+    dozens of vertical sub-columns (often reporting >90% confidence). Flagging
+    these pages lets Vision Rescue recover clean reading order.
+    """
+    if is_toc:
+        return False
+    non_table = [b for b in blocks if b.get("type") != "table" and str(b.get("text") or "").strip()]
+    if len(non_table) < 6:
+        return False
+    lengths = sorted(len(str(b.get("text") or "").strip()) for b in non_table)
+    median_len = lengths[len(lengths) // 2]
+    # Vertical slicing signature (e.g. tilted cards segmented into short strips).
+    if len(non_table) >= 35 and median_len < 55:
+        fragments = sum(
+            1
+            for b in non_table
+            if (str(b.get("text") or "").strip()[:1].islower())
+            or str(b.get("text") or "").strip().endswith("-")
+        )
+        if fragments >= 10:
+            return True
+    # Heavy overlapping non-table bounding boxes (>=4 pairs >35% min-area overlap).
+    rects: list[tuple[float, float, float, float]] = []
+    for b in non_table:
+        bb = b.get("bbox") or []
+        if len(bb) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (float(v) for v in bb)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            rects.append((x0, y0, x1, y1))
+    overlap_pairs = 0
+    for i in range(len(rects)):
+        ax0, ay0, ax1, ay1 = rects[i]
+        a_area = (ax1 - ax0) * (ay1 - ay0)
+        for j in range(i + 1, len(rects)):
+            bx0, by0, bx1, by1 = rects[j]
+            b_area = (bx1 - bx0) * (by1 - by0)
+            ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+            iy = max(0.0, min(ay1, by1) - max(ay0, by0))
+            if ix > 0 and iy > 0 and (ix * iy) / min(a_area, b_area) > 0.35:
+                overlap_pairs += 1
+                if overlap_pairs >= 4:
+                    return True
+    return False
+
+
 def _is_ocr_noise_block(text: str) -> bool:
     """Filter halftone photo/collage OCR hallucination blocks without dropping real formulas."""
     stripped = text.strip()
@@ -1643,11 +1838,20 @@ def _is_ocr_noise_block(text: str) -> bool:
         flips = sum(1 for a, b in zip(clean, clean[1:]) if a.islower() and b.isupper())
         if flips >= 3:
             return True
-    stray_symbols = sum(1 for ch in stripped if ch in "\\|~^")
+    stray_symbols = sum(1 for ch in stripped if ch in "\\|~^{}")
     single_or_symbol = sum(
         1 for tok in tokens if sum(1 for ch in tok if ch.isalpha()) <= 1
     )
     if stray_symbols >= 2 and single_or_symbol * 2 >= len(tokens):
+        return True
+    short_tokens = sum(
+        1 for tok in tokens if sum(1 for ch in tok if ch.isalnum()) <= 2
+    )
+    if (
+        len(tokens) >= 8
+        and short_tokens / len(tokens) >= 0.70
+        and not any(ch in "=+-*/$" for ch in stripped)
+    ):
         return True
     return False
 
@@ -1812,6 +2016,53 @@ def _is_valid_docling_heading(text: str, is_toc: bool) -> bool:
         return False
     if stripped.endswith(".") and not re.match(r"^\d{1,2}\.\s", stripped):
         return False
+    # Inline glossary/definition/date labels ending with "*:" or a short
+    # single-word/date label ending with ":" ("Term*:", "23. Mai 1949:") are
+    # not section headings. Colons inside a title ("Example: The Cold War")
+    # and structural headings ("Summary:", "Exercises:", "Key terms:") stay valid.
+    if stripped.endswith("*:"):
+        return False
+    if stripped.endswith(":"):
+        stem = stripped[:-1].strip()
+        if re.match(r"^\d{1,2}\.\s*[A-Za-zÄÖÜäöüß]+\s+\d{4}$", stem):
+            return False
+        if re.match(r"^\d{4}(?:\s*[-–/]\s*\d{2,4})?$", stem):
+            return False
+        if (
+            len(stem.split()) <= 2
+            and stem.lower()
+            not in {
+                "summary",
+                "zusammenfassung",
+                "exercises",
+                "exercise",
+                "aufgaben",
+                "aufgabe",
+                "übungen",
+                "übung",
+                "glossary",
+                "glossar",
+                "lexikon",
+                "vocabulary",
+                "wortschatz",
+                "key terms",
+                "wichtige begriffe",
+                "objectives",
+                "lernziele",
+                "review",
+                "fazit",
+                "note",
+                "hinweis",
+                "tip",
+                "tipp",
+                "tasks",
+                "questions",
+                "fragen",
+                "methods",
+                "methode",
+            }
+        ):
+            return False
     if _heading_noise_reason(stripped):
         return False
     return True
@@ -1915,6 +2166,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     by_page = {int(page["page"]): page for page in payload.get("pages", [])}
     docling_forced_ocr = bool(payload.get("force_ocr", False))
 
+    raw_pictures = payload.get("pictures")
     pages: list[dict] = []
     rendered = 0
     ocr_pages = 0
@@ -1922,6 +2174,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     for index in range(first_page, last_page + 1):
         page = doc[index - 1]
         height = float(page.rect.height)
+        page_area = float(page.rect.width) * height
         raw = by_page.get(index)
         blocks: list[dict] = []
 
@@ -2010,6 +2263,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         # pages, compare the native character count and retry when coverage is
         # poor. Tables keep Docling's structured cells.
         native_chars = len(page.get_text("text").strip())
+        oversized_picture = _page_has_oversized_picture(index, page_area, raw_pictures)
         confidence = None
         ocr_dpi = None
         if (
@@ -2019,6 +2273,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 blocks,
                 native_chars=native_chars,
                 used_full_page_ocr=docling_forced_ocr,
+                has_oversized_picture=oversized_picture,
             )
         ):
             docling_chars = sum(len(block["text"]) for block in blocks)
@@ -2037,8 +2292,13 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     for block in ocr_blocks
                     if not _is_ocr_noise_block(block.get("text", ""))
                 ]
-            ocr_chars = sum(len(block.get("text", "")) for block in ocr_blocks or [])
-            if ocr_blocks and (docling_chars < 40 or ocr_chars > docling_chars):
+            if _should_accept_tesseract_fallback(
+                docling_chars,
+                ocr_blocks,
+                confidence,
+                native_chars=native_chars,
+                has_oversized_picture=oversized_picture,
+            ):
                 blocks = ocr_blocks
                 fallback_pages += 1
                 emit(
@@ -2053,18 +2313,35 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                         "used Tesseract for this page"
                     ),
                 )
+            else:
+                # Tesseract was rejected (e.g. photo noise or lower quality);
+                # do not record its rejected confidence/dpi against Docling's output.
+                confidence = None
+                ocr_dpi = None
 
         # Repair line-break hyphen artifacts once for every extractor path
         # (Docling, Tesseract fallback and native blocks) before headings are
-        # validated and compared with the PDF outline.
+        # validated and compared with the PDF outline. Also filter obvious
+        # photo-noise blocks emitted by Docling/Tesseract on sparse pages.
+        if blocks and not any(block.get("type") == "table" for block in blocks):
+            blocks = [
+                block
+                for block in blocks
+                if block.get("type") == "table"
+                or not _is_ocr_noise_block(str(block.get("text") or ""))
+            ]
         for block in blocks:
             if block.get("type") != "table":
                 block["text"] = join_soft_hyphenation(str(block.get("text") or ""))
+                if block.get("heading"):
+                    block["text"] = _dedupe_repeated_heading(block["text"])
+        blocks = _fix_column_y_order(blocks, float(page.rect.width))
 
         # Preserve validated Docling headings (`section_header` / `title`), while
         # letting explicit curriculum patterns (`Unit X`, `Grammar file`, `3.1 ...`)
         # set canonical levels when present.
         is_toc = _is_toc_like_page(blocks)
+        layout_fragmented = _is_layout_fragmented(blocks, is_toc=is_toc)
         for block, (ocr_heading, ocr_level) in zip(blocks, classify_ocr_blocks(blocks)):
             if ocr_heading:
                 block["heading"] = True
@@ -2123,6 +2400,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "printed_from_pdf": printed_from_pdf,
                 "ocr_confidence": confidence,
                 "ocr_dpi": ocr_dpi,
+                "layout_fragmented": layout_fragmented,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(height, 1),
@@ -2423,6 +2701,7 @@ def _apply_outline_headings(
 
 
 _TOC_NUMBERED = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
+_TOC_NUMBER_ONLY = re.compile(r"^\s*(\d{1,2})[.)]\s*$")
 _TOC_PAGE_ONLY = re.compile(r"^\s*(\d{1,3})\s*$")
 _TOC_TRAILING_PAGE = re.compile(r"^(.*?\S)\s+(\d{1,3})\s*$")
 
@@ -2431,9 +2710,10 @@ def _parse_numbered_toc_lines(lines: list[str]) -> list[dict]:
     """Extract numbered top-level chapter entries from table-of-contents lines.
 
     Works on native PDF text lines (preferred) or block lines. A chapter entry
-    is a numbered line (``1.``/``1)``) plus wrapped continuation lines followed
-    by a page number line (or an inline page number). Only entries with a real
-    title are kept; duplicates by chapter number keep the first occurrence.
+    is a numbered line (``1.``/``1)``, or standalone ``8.`` followed by a title
+    line) plus wrapped continuation lines followed by a page number line (or an
+    inline page number). Only entries with a real title are kept; duplicates by
+    chapter number keep the first occurrence.
     """
     entries: list[dict] = []
     index = 0
@@ -2442,10 +2722,30 @@ def _parse_numbered_toc_lines(lines: list[str]) -> list[dict]:
         raw = str(lines[index] or "").strip()
         index += 1
         match = _TOC_NUMBERED.match(raw)
-        if not match:
-            continue
-        number = int(match.group(1))
-        rest = match.group(2).strip()
+        if match:
+            number = int(match.group(1))
+            rest = match.group(2).strip()
+        else:
+            num_only = _TOC_NUMBER_ONLY.match(raw)
+            if not num_only:
+                continue
+            number = int(num_only.group(1))
+            # Look ahead to the next non-empty line for the wrapped title;
+            # reject bare numbers followed immediately by another number/page.
+            look = index
+            while look < total and not str(lines[look] or "").strip():
+                look += 1
+            if look >= total:
+                continue
+            candidate = str(lines[look] or "").strip()
+            if (
+                _TOC_PAGE_ONLY.match(candidate)
+                or _TOC_NUMBERED.match(candidate)
+                or _TOC_NUMBER_ONLY.match(candidate)
+            ):
+                continue
+            rest = candidate
+            index = look + 1
         if not rest or not (rest[0].isalpha() or rest[0] in "\"'„“‚‘«»("):
             continue
         title_lines = [rest]
@@ -2455,6 +2755,7 @@ def _parse_numbered_toc_lines(lines: list[str]) -> list[dict]:
             title_lines = [trailing.group(1).strip()]
             printed_page = int(trailing.group(2))
         if printed_page is None:
+            saw_separator = False
             while index < total and len(title_lines) < 5:
                 line = str(lines[index] or "").strip()
                 index += 1
@@ -2464,15 +2765,35 @@ def _parse_numbered_toc_lines(lines: list[str]) -> list[dict]:
                 if page_only:
                     printed_page = int(page_only.group(1))
                     break
-                if _TOC_NUMBERED.match(line):
+                if _TOC_NUMBERED.match(line) or _TOC_NUMBER_ONLY.match(line):
                     index -= 1
                     break
                 trailing = _TOC_TRAILING_PAGE.match(line)
                 if trailing and sum(ch.isalpha() for ch in trailing.group(1)) >= 3:
+                    # If a separator was seen after a complete title, a line
+                    # carrying its own page number is the first subsection
+                    # after a missing chapter page number.
+                    prev_text = title_lines[-1].rstrip()
+                    if (
+                        saw_separator
+                        and len(prev_text.split()) >= 2
+                        and not prev_text.endswith(("-", "–", "—", ":", ",", "/"))
+                    ):
+                        index -= 1
+                        break
                     title_lines.append(trailing.group(1).strip())
                     printed_page = int(trailing.group(2))
                     break
                 if sum(ch.isalpha() for ch in line) < 2:
+                    # Standalone OCR garbage from a chapter thumbnail between
+                    # the title and its subsection list (e.g. "V"): stop before
+                    # swallowing the first subsection entry.
+                    prev_text = title_lines[-1].rstrip()
+                    if len(prev_text.split()) >= 2 and not prev_text.endswith(
+                        ("-", "–", "—", ":", ",", "/")
+                    ):
+                        break
+                    saw_separator = True
                     continue
                 title_lines.append(line)
         title = " ".join(" ".join(part.split()) for part in title_lines if part).strip()
@@ -2651,10 +2972,12 @@ def _build_chapter_openers(doc, pages: list[dict]) -> list[dict]:
                 "page": scan_page,
                 "title": entry["title"],
                 "source": "toc",
+                "number": entry.get("number"),
                 "bbox": None,
             }
 
     display_openers = _detect_display_openers(pages, skip_pages=toc_pages)
+    unmatched_displays: list[dict] = []
     for display in display_openers:
         page_no = display["page"]
         if page_no in openers:
@@ -2687,6 +3010,51 @@ def _build_chapter_openers(doc, pages: list[dict]) -> list[dict]:
                 "page": page_no,
                 "title": matched["title"],
                 "source": "toc",
+                "number": matched.get("number"),
+                "bbox": display.get("bbox"),
+            }
+            unmatched_entries.remove(matched)
+        else:
+            unmatched_displays.append(display)
+
+    # Sequence-interpolation pass: if an unmatched sparse divider page sits
+    # strictly between two numbered chapter openers (e.g. Ch. 1 and Ch. 3) and
+    # exactly one unmatched TOC chapter number fits strictly between them,
+    # assign that clean TOC title instead of OCR noise from the decorative font.
+    for display in unmatched_displays:
+        page_no = display["page"]
+        lo_num = max(
+            (
+                int(o["number"])
+                for p, o in openers.items()
+                if p < page_no and o.get("number") is not None
+            ),
+            default=None,
+        )
+        hi_num = min(
+            (
+                int(o["number"])
+                for p, o in openers.items()
+                if p > page_no and o.get("number") is not None
+            ),
+            default=None,
+        )
+        between = (
+            [
+                entry
+                for entry in unmatched_entries
+                if lo_num < int(entry["number"]) < hi_num
+            ]
+            if lo_num is not None and hi_num is not None and lo_num < hi_num
+            else []
+        )
+        if len(between) == 1:
+            matched = between[0]
+            openers[page_no] = {
+                "page": page_no,
+                "title": matched["title"],
+                "source": "toc",
+                "number": matched.get("number"),
                 "bbox": display.get("bbox"),
             }
             unmatched_entries.remove(matched)
@@ -2695,6 +3063,7 @@ def _build_chapter_openers(doc, pages: list[dict]) -> list[dict]:
                 "page": page_no,
                 "title": display["title"],
                 "source": "display",
+                "number": _leading_chapter_number(display["title"]),
                 "bbox": display.get("bbox"),
             }
 
@@ -2759,10 +3128,32 @@ def _substantive_opener_paragraph(block: dict) -> bool:
 def _chapter_opener_blocks(
     page: dict, title: str, bbox: list[float] | None
 ) -> tuple[list[dict], list[tuple[bool, int]]]:
+    raw_blocks = list(page.get("blocks") or [])
+    non_noise_blocks = [
+        block
+        for block in raw_blocks
+        if not _is_ocr_noise_block(str(block.get("text") or ""))
+    ]
+    total_chars = sum(
+        len("".join(str(block.get("text") or "").split()))
+        for block in non_noise_blocks
+    )
+    if total_chars >= 400:
+        # Pages that open a substantial section (e.g. an index/register,
+        # methods overview or intro spread) carry real short entries without
+        # sentence punctuation. Keep all non-noise blocks instead of dropping them.
+        kept = non_noise_blocks
+    else:
+        kept = [
+            block
+            for block in non_noise_blocks
+            if _substantive_opener_paragraph(block)
+        ]
+    norm_title = _normalize_outline_text(title)
     kept = [
         block
-        for block in (page.get("blocks") or [])
-        if _substantive_opener_paragraph(block)
+        for block in kept
+        if _normalize_outline_text(str(block.get("text") or "")) != norm_title
     ]
     title_block = {
         "text": title,
@@ -2777,7 +3168,12 @@ def _chapter_opener_blocks(
         "source_provenance": [],
     }
     blocks = [title_block, *kept]
-    classifications = [(True, 1)] + [(False, 0) for _ in kept]
+    classifications = [(True, 1)] + [
+        (bool(block.get("heading")), int(block.get("level") or 0))
+        if total_chars >= 400 and block.get("type") != "table"
+        else (False, 0)
+        for block in kept
+    ]
     return blocks, classifications
 
 
@@ -2878,11 +3274,24 @@ def _finalize(run: ExtractRun) -> int:
     page_offset = int(statistics.median(offsets)) if len(offsets) >= 3 else None
     if page_offset is not None:
         # The offset is more reliable than one noisy OCR margin, but never
-        # overwrite a real PDF page label (roman front matter, custom labels).
+        # overwrite a real PDF page label (roman front matter, custom labels),
+        # and do not fabricate a printed page number on a sparse back cover.
         for page in pages:
             if page.get("printed_from_pdf"):
                 continue
-            printed = int(page["page"]) + page_offset
+            page_no = int(page["page"])
+            page_text_chars = sum(
+                len(str(block.get("text") or "").strip())
+                for block in (page.get("blocks") or [])
+            )
+            if (
+                page_no == source_pages
+                and not page.get("printed_page")
+                and page_text_chars < 80
+            ):
+                page["printed_page"] = None
+                continue
+            printed = page_no + page_offset
             page["printed_page"] = str(printed) if printed > 0 else None
 
     title = args.title or (doc.metadata or {}).get("title") or pdf.stem
@@ -3056,6 +3465,7 @@ def _finalize(run: ExtractRun) -> int:
                 "ocr": ocr,
                 "ocr_confidence": page.get("ocr_confidence"),
                 "ocr_dpi": page.get("ocr_dpi"),
+                "layout_fragmented": bool(page.get("layout_fragmented", False)),
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),
@@ -3241,6 +3651,13 @@ def drop_decorative_figures(records: list[dict]) -> list[dict]:
         # Wide, short wordmarks ("bpb: Bundeszentrale ...") are logos too.
         if width <= 320 and height <= 140 and height > 0 and width / height >= 1.8:
             continue
+        # Ultra-thin uncaptioned strips spanning the page width/height (e.g.
+        # spiral-notebook headers or border ornaments) are decorative banners.
+        if not str(record.get("caption") or "").strip():
+            if height > 0 and height <= 140 and width / height >= 7.5:
+                continue
+            if width > 0 and width <= 140 and height / width >= 7.5:
+                continue
         kept.append(record)
     return kept
 

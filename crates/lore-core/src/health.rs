@@ -79,6 +79,8 @@ struct PageLabel {
     #[serde(default)]
     ocr_confidence: Option<f64>,
     #[serde(default)]
+    layout_fragmented: bool,
+    #[serde(default)]
     width: f64,
     #[serde(default)]
     height: f64,
@@ -259,6 +261,29 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             units: Vec::new(),
             fix: Some(
                 "Inspect the page in Library → Pages and use Repair page with vision on text pages, or re-extract at 300 dpi with the right language pack. Pages below 50% confidence are excluded from the search index."
+                    .into(),
+            ),
+        });
+    }
+
+    let fragmented: Vec<String> = labels
+        .iter()
+        .filter(|label| !label.chapter_opener && label.layout_fragmented)
+        .map(|label| label.page.to_string())
+        .collect();
+    if !fragmented.is_empty() {
+        issues.push(HealthIssue {
+            code: "layout_fragmented".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} page(s) show fragmented or overlapping layout blocks (e.g. tilted cards)",
+                fragmented.len()
+            ),
+            count: fragmented.len(),
+            pages: fragmented,
+            units: Vec::new(),
+            fix: Some(
+                "Run `lore rescue` (e.g. with a vision OCR model such as paddleocr-vl-1.6-q8) to recover clean reading order on those pages."
                     .into(),
             ),
         });
@@ -558,6 +583,7 @@ pub fn rescue_candidate_pages(book_dir: &std::path::Path, threshold: f64) -> Res
             !label.chapter_opener
                 && (label.needs_ocr
                     || label.chars < 40
+                    || label.layout_fragmented
                     || label
                         .ocr_confidence
                         .is_some_and(|confidence| confidence < threshold))
@@ -841,6 +867,18 @@ mod tests {
         .unwrap();
         let pages = low_confidence_page_numbers(dir.path(), 50.0).unwrap();
         assert_eq!(pages, HashSet::from([1, 4]));
+    }
+
+    #[test]
+    fn rescue_candidates_include_fragmented_layout_pages_even_with_high_confidence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":2000,"ocr_confidence":95.0,"layout_fragmented":false},{"page":240,"chars":3000,"ocr_confidence":93.1,"layout_fragmented":true}]}"#,
+        )
+        .unwrap();
+        let candidates = rescue_candidate_pages(dir.path(), 50.0).unwrap();
+        assert_eq!(candidates, vec![240]);
     }
 
     #[test]

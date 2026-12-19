@@ -276,11 +276,37 @@ impl<'a> Builder<'a> {
                 .next()
                 .is_some_and(|ch| ch.is_alphabetic() && ch.is_lowercase())
             {
-                prev.pop();
-                prev.push_str(text);
-                // `len` above already counted this block; only the popped hyphen goes.
-                self.chars = self.chars.saturating_sub(1);
-                self.body_chars = self.body_chars.saturating_sub(1);
+                let first_word: String = text
+                    .chars()
+                    .take_while(|ch| ch.is_alphabetic())
+                    .collect::<String>()
+                    .to_lowercase();
+                if matches!(
+                    first_word.as_str(),
+                    "und"
+                        | "oder"
+                        | "bis"
+                        | "bzw"
+                        | "sowie"
+                        | "wie"
+                        | "als"
+                        | "vom"
+                        | "zum"
+                        | "zur"
+                        | "and"
+                        | "or"
+                ) {
+                    prev.push(' ');
+                    prev.push_str(text);
+                    self.chars += 1;
+                    self.body_chars += 1;
+                } else {
+                    prev.pop();
+                    prev.push_str(text);
+                    // `len` above already counted this block; only the popped hyphen goes.
+                    self.chars = self.chars.saturating_sub(1);
+                    self.body_chars = self.body_chars.saturating_sub(1);
+                }
                 if let Some(id) = &block.block_id {
                     self.block_ids.push(id.clone());
                 }
@@ -352,8 +378,15 @@ impl<'a> Builder<'a> {
         let kind = if self.kind == "explanation" && looks_like_exercise(&text) {
             "exercise"
         } else if self.kind == "explanation"
+            && self
+                .section
+                .as_deref()
+                .is_some_and(is_worked_example_heading)
+        {
+            "solution"
+        } else if self.kind == "explanation"
             && self.table_chars > 0
-            && self.table_chars == self.body_chars
+            && self.table_chars * 3 >= self.body_chars * 2
         {
             "table"
         } else {
@@ -1020,6 +1053,12 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
         .take_while(|ch| ch.is_alphabetic())
         .collect::<String>()
         .to_lowercase();
+    // Method-guide step labels ("1. Schritt: ...", "Step 1: ...") are not
+    // standalone exercise numbers; treating them as exercises creates
+    // duplicate page-scoped labels when paired with task "1 ...".
+    if matches!(first_word.as_str(), "schritt" | "step" | "phase" | "etappe") {
+        return None;
+    }
     if is_task_verb(&first_word) {
         return Some(digits);
     }
@@ -1253,6 +1292,23 @@ fn is_solution_heading(text: &str) -> bool {
     .any(|word| actual.contains(*word))
 }
 
+fn is_worked_example_heading(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    [
+        "beispielhafte beantwortung",
+        "musterlösung",
+        "musterloesung",
+        "beispielantwort",
+        "beispiel einer textanalyse",
+        "sample answer",
+        "model answer",
+        "worked example",
+        "example answer",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     let text = format!(
         "{} {}",
@@ -1265,6 +1321,11 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     // but "Aufgabenheft" and "Lösungsmenge" do not.
     if chapter.is_some_and(is_solution_heading) || section.is_some_and(is_solution_heading) {
         "solution"
+    } else if section.is_some_and(is_worked_example_heading) {
+        // Worked examples may mention "Fragen"/"questions" in their heading;
+        // defer to Builder::flush so the example itself becomes "solution"
+        // while subsequent numbered tasks stay "exercise".
+        "explanation"
     } else if has_any_token(
         &words,
         &[
@@ -1319,6 +1380,12 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "vokabeln",
             "glossary",
             "glossar",
+            "lexikon",
+            "register",
+            "index",
+            "dictionary",
+            "worterklärungen",
+            "worterklaerungen",
             "begriffe",
             "fachbegriffe",
             "definitions",
@@ -1999,5 +2066,88 @@ mod tests {
         let chunks = chunk_book("de", &[page(1, blocks)], &ChunkOptions::default());
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].text.matches("Wortteil").count(), 250);
+    }
+
+    #[test]
+    fn coordinating_word_after_trailing_hyphen_is_not_glued() {
+        let pages = vec![page(
+            1,
+            vec![
+                heading("Wirtschaft", 2),
+                body("Auswirkungen der Staats-"),
+                body("und Wirtschaftspolitik in Deutschland."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].text.contains("Staats- und Wirtschaftspolitik"));
+        assert!(!chunks[0].text.contains("Staatsund"));
+    }
+
+    #[test]
+    fn method_step_line_does_not_create_duplicate_exercise_label() {
+        let pages = vec![page(
+            60,
+            vec![
+                heading("Methode", 2),
+                body("1 Bearbeitet mithilfe der Arbeitsschritte die Berlinkrise."),
+                body(
+                    "1. Schritt: Problem erkennen Verschafft euch einen Überblick über das Material.",
+                ),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        let labeled: Vec<&str> = chunks
+            .iter()
+            .filter_map(|c| c.exercise_label.as_deref())
+            .collect();
+        assert_eq!(labeled, vec!["p60.1"]);
+    }
+
+    #[test]
+    fn register_lexikon_and_index_classify_as_vocabulary() {
+        assert_eq!(
+            classify(Some("Register / Verzeichnis der Worterklärungen*"), None),
+            "vocabulary"
+        );
+        assert_eq!(classify(None, Some("Lexikon")), "vocabulary");
+        assert_eq!(classify(None, Some("Subject Index")), "vocabulary");
+        assert_eq!(classify(None, Some("Dictionary")), "vocabulary");
+    }
+
+    #[test]
+    fn table_chunk_with_short_intro_classifies_as_table() {
+        let pages = vec![page(
+            56,
+            vec![
+                heading("Konsumgüter", 2),
+                body("Pkw:"),
+                table_block("| Jahr | Anteil |\n| --- | --- |\n| 1955 | 0,2% |\n| 1978 | 34% |"),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "table");
+    }
+
+    #[test]
+    fn worked_example_headings_classify_as_solution_not_exercise() {
+        let pages = vec![page(
+            51,
+            vec![
+                heading(
+                    "Beispielhafte Beantwortung der Fragen an den Text Q1 Zu Frage a:",
+                    2,
+                ),
+                body("Q1 stellt die Ereignisse erheblich anders dar als die Darstellung im Buch."),
+                body("1 Erläutert, welche Meinung ihr über das Ereignis gewonnen hättet."),
+                body("2 Versucht mit Q2 selbst eine Textanalyse."),
+            ],
+        )];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks[0].kind, "solution");
+        assert_eq!(chunks[1].kind, "exercise");
+        assert_eq!(chunks[2].kind, "exercise");
+        assert_eq!(chunks[1].exercise_label.as_deref(), Some("p51.1"));
+        assert_eq!(chunks[2].exercise_label.as_deref(), Some("p51.2"));
     }
 }

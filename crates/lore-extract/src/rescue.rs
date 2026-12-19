@@ -95,7 +95,12 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
         }
         let bytes = std::fs::read(&image_path)?;
         let text = client
-            .describe_image(&bytes, "image/png", &rescue_prompt(book, *page), 900)
+            .describe_image(
+                &bytes,
+                "image/png",
+                &rescue_prompt_for(model, book, *page),
+                900,
+            )
             .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
         let text = clean_rescue(&text);
         if !rescue_text_ok(&text) {
@@ -127,6 +132,16 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     }
     progress(candidates.len(), candidates.len(), "rescue complete");
     Ok(outcome)
+}
+
+fn rescue_prompt_for(model: &str, book: &Book, page: u32) -> String {
+    // Dedicated OCR VLMs like PaddleOCR-VL expect short task-prefix prompts;
+    // general instruction-tuned VLMs take the full transcription instruction.
+    if model.to_lowercase().contains("paddleocr") {
+        "OCR:".to_string()
+    } else {
+        rescue_prompt(book, page)
+    }
 }
 
 fn rescue_prompt(book: &Book, page: u32) -> String {
@@ -359,5 +374,12 @@ mod tests {
         .unwrap();
         assert_eq!(explicit.candidates, 1);
         assert_eq!(explicit.written, 1);
+    }
+
+    #[test]
+    fn rescue_prompt_adapts_for_paddleocr_models() {
+        let book = Book::new("b", "History 9", None, "History", Some(9), "de", "sha");
+        assert_eq!(rescue_prompt_for("paddleocr-vl-1.6-q8", &book, 4), "OCR:");
+        assert!(rescue_prompt_for("qwen3vl-8b-instruct-q4", &book, 4).contains("transcribing"));
     }
 }

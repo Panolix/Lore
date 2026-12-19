@@ -14,11 +14,14 @@ from lore_extract import docling_backend, docling_worker
 from lore_extract.main import (
     _apply_outline_headings,
     _build_outline_map,
+    _chapter_opener_blocks,
     _demote_overlapping_headings,
     _detect_display_openers,
     _drop_page_background_pictures,
     _margin_page_candidate,
+    _page_has_oversized_picture,
     _parse_numbered_toc_lines,
+    _should_accept_tesseract_fallback,
     compact_table,
     detect_printed_page,
     drop_decorative_figures,
@@ -903,6 +906,361 @@ class ChapterStructureTests(unittest.TestCase):
         kept = _drop_page_background_pictures(pictures, pages)
         self.assertEqual([item["page"] for item in kept], [1, 10])
         self.assertEqual(kept[1]["bbox"], [60.0, 300.0, 300.0, 500.0])
+
+
+class AccuracyRegressionTests(unittest.TestCase):
+    def test_auto_ocr_languages_prefer_latin_for_german_and_mixed_latin(self):
+        self.assertEqual(docling_worker.auto_ocr_languages("deu"), ["latin"])
+        self.assertEqual(docling_worker.auto_ocr_languages("deu+eng"), ["latin"])
+        self.assertEqual(docling_worker.auto_ocr_languages("eng"), ["en"])
+        self.assertEqual(docling_worker.auto_ocr_languages("fra"), ["latin"])
+        self.assertEqual(docling_worker.auto_ocr_languages("rus+eng"), ["cyrillic"])
+        self.assertEqual(docling_worker.auto_ocr_languages(""), [])
+
+    def test_document_index_exports_toc_row_major_and_index_column_major(self):
+        def cell(row, col, text):
+            return SimpleNamespace(
+                start_row_offset_idx=row, start_col_offset_idx=col, text=text
+            )
+
+        toc_item = SimpleNamespace(
+            label="document_index",
+            data=SimpleNamespace(
+                num_cols=2,
+                table_cells=[
+                    cell(0, 0, "Die Potsdamer Konferenz"),
+                    cell(0, 1, "8"),
+                    cell(1, 0, "„Republik Schwarzenberg“"),
+                    cell(1, 1, "12"),
+                ],
+            ),
+        )
+        self.assertEqual(
+            docling_worker.text_of(toc_item, object()),
+            "Die Potsdamer Konferenz 8\n„Republik Schwarzenberg“ 12",
+        )
+
+        index_item = SimpleNamespace(
+            label="document_index",
+            data=SimpleNamespace(
+                num_cols=3,
+                table_cells=[
+                    cell(0, 0, "Aachen 12"),
+                    cell(1, 0, "Berlin 15"),
+                    cell(0, 1, "Hagen 40"),
+                    cell(1, 1, "Mainz 55"),
+                    cell(0, 2, "Sachsen 88"),
+                ],
+            ),
+        )
+        self.assertEqual(
+            docling_worker.text_of(index_item, object()),
+            "Aachen 12\nBerlin 15\n\nHagen 40\nMainz 55\n\nSachsen 88",
+        )
+
+    def test_sparse_page_matching_native_layer_skips_blind_tesseract_fallback(self):
+        # Chapter 4 photo opener: Docling got 29 chars vs 32 native chars.
+        self.assertFalse(
+            needs_tesseract_fallback(
+                [{"text": "Lösungsversuche ür de Nahen e"}],
+                native_chars=32,
+                used_full_page_ocr=True,
+            )
+        )
+        # Empty Docling page still triggers fallback.
+        self.assertTrue(
+            needs_tesseract_fallback([], native_chars=32, used_full_page_ocr=True)
+        )
+        # Catastrophic shortfall (<20% of native) triggers fallback even with full-page OCR.
+        self.assertTrue(
+            needs_tesseract_fallback(
+                [{"text": "x" * 42}], native_chars=3306, used_full_page_ocr=True
+            )
+        )
+        # Page collapsed into one oversized picture triggers fallback.
+        self.assertTrue(
+            _page_has_oversized_picture(
+                240, 600.0 * 800.0, [{"page": 240, "bbox": [0.0, 20.0, 590.0, 770.0]}]
+            )
+        )
+        self.assertTrue(
+            needs_tesseract_fallback(
+                [{"text": "x" * 111}],
+                native_chars=6651,
+                used_full_page_ocr=True,
+                has_oversized_picture=True,
+            )
+        )
+
+    def test_tesseract_replacement_rejects_low_confidence_photo_noise(self):
+        # p.134: 30.8% noise must NOT replace Docling's 29-char heading.
+        self.assertFalse(
+            _should_accept_tesseract_fallback(
+                docling_chars=29,
+                ocr_blocks=[{"text": "Er BREE u N " * 10}],
+                ocr_confidence=30.8,
+                native_chars=32,
+            )
+        )
+        # p.1 cover: 0% garbage must NOT replace empty/short page.
+        self.assertFalse(
+            _should_accept_tesseract_fallback(
+                docling_chars=0,
+                ocr_blocks=[{"text": "papennere eel SOLLE"}],
+                ocr_confidence=0.0,
+                native_chars=92,
+            )
+        )
+        # Genuine recovery with high confidence IS accepted.
+        self.assertTrue(
+            _should_accept_tesseract_fallback(
+                docling_chars=42,
+                ocr_blocks=[{"text": "Real index entry line. " * 20}],
+                ocr_confidence=94.0,
+                native_chars=3306,
+            )
+        )
+
+    def test_chapter_opener_preserves_substantial_index_or_methods_content(self):
+        blocks = [
+            {"type": "paragraph", "text": f"Eintrag {i} 12, 14" , "heading": False, "level": 0}
+            for i in range(40)
+        ]
+        kept, classes = _chapter_opener_blocks(
+            {"blocks": blocks}, "Register / Index", [0.0, 0.0, 100.0, 30.0]
+        )
+        self.assertEqual(kept[0]["text"], "Register / Index")
+        self.assertEqual(classes[0], (True, 1))
+        self.assertEqual(len(kept), 41)
+
+    def test_glossary_trailing_colon_rejected_as_heading_and_banner_dropped(self):
+        from lore_extract.main import _is_valid_docling_heading
+
+        self.assertFalse(_is_valid_docling_heading("Alliierter Kontrollrat*:", is_toc=False))
+        self.assertFalse(_is_valid_docling_heading("23. Mai 1949:", is_toc=False))
+        self.assertFalse(_is_valid_docling_heading("CDU:", is_toc=False))
+        self.assertTrue(_is_valid_docling_heading("Exercises:", is_toc=False))
+        self.assertTrue(_is_valid_docling_heading("Summary:", is_toc=False))
+        self.assertTrue(_is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False))
+        self.assertTrue(_is_valid_docling_heading("Example: The Cold War", is_toc=False))
+
+        records = [
+            {"page": 65, "width": 1216, "height": 117, "caption": ""},  # spiral strip
+            {"page": 66, "width": 1216, "height": 117, "caption": "Timeline strip"},  # captioned
+            {"page": 40, "width": 800, "height": 600, "caption": ""},  # real photo
+        ]
+        kept = drop_decorative_figures(records)
+        self.assertEqual([(item["page"], item["height"]) for item in kept], [(66, 117), (40, 600)])
+
+    def test_cross_page_docling_text_item_splits_by_charspan(self):
+        class Bbox:
+            def to_top_left_origin(self, _h):
+                return SimpleNamespace(l=10.0, t=20.0, r=100.0, b=40.0)
+
+        item = SimpleNamespace(
+            label="text",
+            text="Wg Folgen der Kriege aufklären.",
+            self_ref="#/texts/111",
+            prov=[
+                SimpleNamespace(
+                    page_no=7,
+                    charspan=(0, 2),
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 7},
+                ),
+                SimpleNamespace(
+                    page_no=8,
+                    charspan=(3, 31),
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 8},
+                ),
+            ],
+        )
+        document = SimpleNamespace(
+            pages={
+                7: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+                8: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+            },
+            iterate_items=lambda: iter([(item, 0)]),
+        )
+        pages = docling_worker.normalize(document)
+        self.assertEqual([(p["page"], [b["text"] for b in p["blocks"]]) for p in pages], [
+            (7, ["Wg"]),
+            (8, ["Folgen der Kriege aufklären."]),
+        ])
+
+    def test_is_scanned_ocr_pdf_flags_ocrmypdf_metadata_on_scanned_pages(self):
+        from lore_extract.main import _is_scanned_ocr_pdf
+
+        class Rect:
+            width = 600.0
+            height = 840.0
+
+        class FakePage:
+            rect = Rect()
+
+            def get_images(self, full=True):
+                return [(1, 0, 2500, 3500)]
+
+            def get_image_rects(self, _xref):
+                return [Rect()]
+
+            def get_fonts(self):
+                return [(1, "ttf", "Type0", "NotoSans", "F1", "Identity-H")]
+
+            def get_text(self, _mode):
+                return "Clean digital-looking OCR layer. " * 20
+
+        class FakeDoc(list):
+            metadata = {"creator": "OCRmyPDF 17.15 / RapidOCR"}
+
+        is_scanned, noisy = _is_scanned_ocr_pdf(FakeDoc([FakePage()]), 1, 1)
+        self.assertTrue(is_scanned)
+        self.assertTrue(noisy)
+
+    def test_dedupe_repeated_heading_and_same_column_y_order(self):
+        from lore_extract.main import (
+            _dedupe_repeated_heading,
+            _fix_column_y_order,
+            _is_layout_fragmented,
+        )
+
+        self.assertEqual(
+            _dedupe_repeated_heading(
+                "Leben wie die US-Amerikaner? Leben wie die US-Amerikaner?"
+            ),
+            "Leben wie die US-Amerikaner?",
+        )
+        self.assertEqual(_dedupe_repeated_heading("Die Mauer bleibt"), "Die Mauer bleibt")
+
+        blocks = [
+            {"type": "paragraph", "text": "1989 49 Milliarden", "bbox": [78.0, 722.0, 165.0, 735.0]},
+            {"type": "paragraph", "text": "1976 5 Milliarden", "bbox": [78.0, 700.0, 165.0, 713.0]},
+            {"type": "paragraph", "text": "1980 30 Milliarden", "bbox": [78.0, 711.0, 165.0, 724.0]},
+            {"type": "paragraph", "text": "Col2 top", "bbox": [220.0, 100.0, 420.0, 200.0]},
+        ]
+        ordered = _fix_column_y_order(blocks, 612.0)
+        self.assertEqual(
+            [b["text"] for b in ordered],
+            ["1976 5 Milliarden", "1980 30 Milliarden", "1989 49 Milliarden", "Col2 top"],
+        )
+
+        sliced = [
+            {
+                "type": "paragraph",
+                "text": "fragmented line-" if i % 2 == 0 else "continued text",
+                "bbox": [40.0, float(i * 15), 200.0, float(i * 15 + 12)],
+            }
+            for i in range(40)
+        ]
+        self.assertTrue(_is_layout_fragmented(sliced))
+        self.assertTrue(_is_layout_fragmented(sliced, is_toc=True) is False)
+
+    def test_toc_handles_standalone_number_separator_and_sequence_interpolation(self):
+        from lore_extract.main import _build_chapter_openers
+
+        lines = [
+            "Inhaltsverzeichnis",
+            "1. The Wall -",
+            "A Symbol of Division",
+            "6",
+            "2. Europe on the Move",
+            "V",
+            "Longing for Europe",
+            "66",
+            "3. USA and Europe 108",
+            "8.",
+            "Truth or",
+            "Manipulation?",
+            "212",
+        ]
+        entries = _parse_numbered_toc_lines(lines)
+        self.assertEqual(
+            [(e["number"], e["title"], e["printed_page"]) for e in entries],
+            [
+                (1, "1. The Wall - A Symbol of Division", 6),
+                (2, "2. Europe on the Move", None),
+                (3, "3. USA and Europe", 108),
+                (8, "8. Truth or Manipulation?", 212),
+            ],
+        )
+
+        class FakeDoc:
+            def __getitem__(self, idx):
+                text = "\n".join(lines) if idx == 5 else ""
+                return SimpleNamespace(get_text=lambda _mode: text)
+
+        pages = [
+            {
+                "page": 6,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "4",
+                "blocks": [{"type": "heading", "text": "Inhaltsverzeichnis\n1. The Wall 6"}],
+            },
+            {
+                "page": 8,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "6",
+                "blocks": [{"type": "heading", "text": "1. The Wall", "bbox": [40, 50, 400, 100]}],
+            },
+            {
+                "page": 66,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "64",
+                "blocks": [{"type": "heading", "text": "Ia Alifpruch", "bbox": [210, 60, 390, 105]}],
+            },
+            {
+                "page": 110,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "108",
+                "blocks": [{"type": "heading", "text": "3. USA and Europe", "bbox": [80, 65, 420, 135]}],
+            },
+            {
+                "page": 214,
+                "width": 600.0,
+                "height": 842.0,
+                "printed_page": "212",
+                "blocks": [{"type": "heading", "text": "8. Truth or Manipulazion?", "bbox": [25, 60, 460, 105]}],
+            },
+        ]
+        openers = _build_chapter_openers(FakeDoc(), pages)
+        self.assertEqual(
+            [(o["page"], o["title"]) for o in openers],
+            [
+                (8, "1. The Wall - A Symbol of Division"),
+                (66, "2. Europe on the Move"),
+                (110, "3. USA and Europe"),
+                (214, "8. Truth or Manipulation?"),
+            ],
+        )
+
+    def test_ocr_runtime_uses_registered_ep_devices_when_available(self):
+        fake_ort = SimpleNamespace(
+            get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            get_ep_devices=lambda: [SimpleNamespace(ep_name="CPUExecutionProvider")],
+        )
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}):
+            self.assertEqual(
+                docling_worker.ocr_runtime(
+                    SimpleNamespace(ocr_engine="rapidocr", device="cuda")
+                ),
+                "onnxruntime-cpu",
+            )
+        fake_ort_gpu = SimpleNamespace(
+            get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            get_ep_devices=lambda: [SimpleNamespace(ep_name="CUDAExecutionProvider")],
+        )
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort_gpu}):
+            self.assertEqual(
+                docling_worker.ocr_runtime(
+                    SimpleNamespace(ocr_engine="rapidocr", device="cuda")
+                ),
+                "onnxruntime-cuda",
+            )
 
 
 if __name__ == "__main__":

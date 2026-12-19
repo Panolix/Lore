@@ -11,7 +11,7 @@ Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion are dual-licensed as above, without additional terms or conditions.
 Publisher material and model weights are not covered by Lore's source license.
 
-## Release and dependency policy (v1.0.2)
+## Release and dependency policy (v1.0.3)
 
 Lore's repository and source code are public under MIT OR Apache-2.0. The Windows installer and macOS DMG (`Lore.app`) produced by the tag workflow are
 published on the GitHub Releases page. Both self-contained installers bundle

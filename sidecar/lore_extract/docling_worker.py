@@ -169,6 +169,32 @@ def rapidocr_languages(value: str, backend: str) -> list[str]:
     return codes
 
 
+def auto_ocr_languages(value: str) -> list[str]:
+    """Choose the best RapidOCR ONNX language model for `ocr_engine="auto"`.
+
+    Mixed Latin-script and non-English Latin languages (e.g. German) use the
+    `latin` script recognizer because it preserves German low quotes (`„`),
+    umlauts, `ß`, and embedded English terms better and faster than `de` in
+    our A/B tests, while avoiding RapidOCR's default Chinese (`ch`) model.
+    Pure English keeps `en`.
+    """
+    codes = []
+    for part in str(value or "").replace("+", " ").split():
+        code = part.strip()
+        if code.lower() in SKIP_OCR_LANGUAGES:
+            continue
+        code = TESSERACT_TO_PPOCR.get(code.lower(), code)
+        if code and code not in codes:
+            codes.append(code)
+    if not codes:
+        return []
+    if all(code == "en" for code in codes):
+        return ["en"]
+    if all(code in LATIN_PPOCR for code in codes):
+        return ["latin"]
+    return [codes[0]]
+
+
 def ocr_runtime(args) -> str:
     """Best-effort report of the backend/device requested for OCR.
 
@@ -193,7 +219,13 @@ def ocr_runtime(args) -> str:
             )
         import onnxruntime
 
-        has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+        if hasattr(onnxruntime, "get_ep_devices"):
+            has_cuda = any(
+                "CUDA" in str(getattr(dev, "ep_name", ""))
+                for dev in onnxruntime.get_ep_devices()
+            )
+        else:
+            has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
         return "onnxruntime-cuda" if device != "cpu" and has_cuda else "onnxruntime-cpu"
     except Exception:
         return engine
@@ -236,6 +268,79 @@ def _heading_level(
     return 2
 
 
+_INDEX_PAGE_RE = re.compile(r"^\d{1,4}(?:\s*f{1,2}\.?)?$")
+
+
+def _document_index_text(item, document) -> str:
+    """Extract readable text from Docling `document_index` (TOC / Register) items.
+
+    Docling 2.158 emits TOC and multi-column alphabetical index regions as
+    `TableItem` with `label="document_index"` and empty `.text`. Using
+    `data.table_cells` directly recovers every entry without Docling's huge
+    Markdown column padding: 2-column page-number TOCs emit row-major lines
+    (`Title 12`), while multi-column indexes emit column-major to preserve
+    alphabetical reading order.
+    """
+    data = getattr(item, "data", None)
+    cells = getattr(data, "table_cells", None) if data is not None else None
+    num_cols = int(getattr(data, "num_cols", 0) or 0) if data is not None else 0
+    if cells:
+        by_pos: dict[tuple[int, int], str] = {}
+        rows_seen: set[int] = set()
+        cols_seen: set[int] = set()
+        for cell in cells:
+            row = int(getattr(cell, "start_row_offset_idx", 0) or 0)
+            col = int(getattr(cell, "start_col_offset_idx", 0) or 0)
+            val = _dehyphenate(" ".join(str(getattr(cell, "text", "") or "").split()))
+            if not val:
+                continue
+            by_pos.setdefault((row, col), val)
+            rows_seen.add(row)
+            cols_seen.add(col)
+        if not by_pos:
+            return ""
+        effective_cols = num_cols or (max(cols_seen) + 1)
+        if effective_cols == 2:
+            right_vals = [val for (_, col), val in by_pos.items() if col == 1]
+            page_hits = sum(1 for val in right_vals if _INDEX_PAGE_RE.match(val))
+            if right_vals and page_hits * 2 >= len(right_vals):
+                lines = []
+                for row in sorted(rows_seen):
+                    left = by_pos.get((row, 0), "")
+                    right = by_pos.get((row, 1), "")
+                    line = f"{left} {right}".strip()
+                    if line:
+                        lines.append(line)
+                return "\n".join(lines)
+        columns = []
+        for col in sorted(cols_seen):
+            col_lines = [
+                by_pos[(row, col)] for row in sorted(rows_seen) if (row, col) in by_pos
+            ]
+            if col_lines:
+                columns.append("\n".join(col_lines))
+        return "\n\n".join(columns)
+    if hasattr(item, "export_to_markdown"):
+        try:
+            raw = item.export_to_markdown(document)
+        except TypeError:
+            raw = item.export_to_markdown()
+        lines = []
+        for raw_line in str(raw or "").splitlines():
+            stripped = raw_line.strip()
+            if not stripped or re.fullmatch(r"[\|\-:\s]+", stripped):
+                continue
+            if stripped.startswith("|") and stripped.endswith("|"):
+                parts = [" ".join(part.split()) for part in stripped[1:-1].split("|")]
+                parts = [part for part in parts if part]
+                if parts:
+                    lines.append(_dehyphenate(" ".join(parts)))
+            else:
+                lines.append(_dehyphenate(" ".join(stripped.split())))
+        return "\n".join(lines)
+    return _dehyphenate(str(getattr(item, "text", "") or "").strip())
+
+
 def text_of(item, document) -> str:
     label = label_of(item)
     if label == "table":
@@ -244,6 +349,8 @@ def text_of(item, document) -> str:
         except TypeError:
             # Older Docling releases take no document argument.
             return item.export_to_markdown().strip()
+    if label == "document_index":
+        return _document_index_text(item, document)
     return _dehyphenate(str(getattr(item, "text", "") or "").strip())
 
 
@@ -335,26 +442,85 @@ def build_converter(args):
     if args.ocr and args.ocr_engine == "tesseract":
         from docling.datamodel.pipeline_options import TesseractCliOcrOptions
 
-        pipeline.ocr_options = TesseractCliOcrOptions(
-            lang=[part for part in args.ocr_language.split("+") if part],
-            tesseract_cmd=args.tesseract,
-            path=args.tessdata,
-            force_full_page_ocr=bool(getattr(args, "force_ocr", False)),
-        )
+        # Docling's Tesseract CLI probes installed languages with
+        # `tesseract --list-langs`, which reads TESSDATA_PREFIX instead of `path`.
+        if getattr(args, "tessdata", None):
+            os.environ["TESSDATA_PREFIX"] = str(Path(args.tessdata).resolve())
+        opts_kwargs = {
+            "lang": [part for part in args.ocr_language.split("+") if part],
+            "tesseract_cmd": args.tesseract,
+            "path": args.tessdata,
+        }
+        try:
+            from docling.datamodel.pipeline_options import OcrMode
+
+            opts_kwargs["mode"] = (
+                OcrMode.FULL_PAGE
+                if getattr(args, "force_ocr", False)
+                else OcrMode.DEFAULT
+            )
+        except ImportError:
+            opts_kwargs["force_full_page_ocr"] = bool(getattr(args, "force_ocr", False))
+        pipeline.ocr_options = TesseractCliOcrOptions(**opts_kwargs)
     elif args.ocr and args.ocr_engine in {"rapidocr", "rapidocr-torch"}:
         from docling.datamodel.pipeline_options import RapidOcrOptions
 
         backend = "torch" if args.ocr_engine == "rapidocr-torch" else "onnxruntime"
         if backend == "torch":
             _allow_legacy_rapidocr_torch_weights()
-        pipeline.ocr_options = RapidOcrOptions(
-            backend=backend,
-            lang=rapidocr_languages(args.ocr_language, backend),
-            force_full_page_ocr=bool(getattr(args, "force_ocr", False)),
-            print_verbose=False,
-        )
+        force_ocr = bool(getattr(args, "force_ocr", False))
+        opts_kwargs = {
+            "backend": backend,
+            "lang": rapidocr_languages(args.ocr_language, backend),
+            "print_verbose": False,
+        }
+        try:
+            from docling.datamodel.pipeline_options import OcrMode
 
-    return DocumentConverter(
+            opts_kwargs["mode"] = OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT
+            opts_kwargs["replace_broken_text_layer"] = force_ocr
+        except ImportError:
+            opts_kwargs["force_full_page_ocr"] = force_ocr
+        pipeline.ocr_options = RapidOcrOptions(**opts_kwargs)
+    elif args.ocr and args.ocr_engine == "auto":
+        force_ocr = bool(getattr(args, "force_ocr", False))
+        auto_langs = auto_ocr_languages(getattr(args, "ocr_language", ""))
+        if auto_langs:
+            try:
+                from docling.datamodel.pipeline_options import OcrMode, RapidOcrOptions
+
+                pipeline.ocr_options = RapidOcrOptions(
+                    backend="onnxruntime",
+                    lang=auto_langs,
+                    mode=OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT,
+                    replace_broken_text_layer=force_ocr,
+                    print_verbose=False,
+                )
+            except Exception:
+                from docling.datamodel.pipeline_options import OcrAutoOptions
+
+                auto_kwargs: dict = {"lang": auto_langs}
+                try:
+                    from docling.datamodel.pipeline_options import OcrMode
+
+                    auto_kwargs["mode"] = (
+                        OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT
+                    )
+                    auto_kwargs["replace_broken_text_layer"] = force_ocr
+                except ImportError:
+                    auto_kwargs["force_full_page_ocr"] = force_ocr
+                pipeline.ocr_options = OcrAutoOptions(**auto_kwargs)
+        elif force_ocr:
+            try:
+                from docling.datamodel.pipeline_options import OcrAutoOptions, OcrMode
+
+                pipeline.ocr_options = OcrAutoOptions(
+                    mode=OcrMode.FULL_PAGE, replace_broken_text_layer=True
+                )
+            except Exception:
+                pass
+
+    converter = DocumentConverter(
         allowed_formats=[
             InputFormat.PDF,
             InputFormat.DOCX,
@@ -366,6 +532,17 @@ def build_converter(args):
             InputFormat.IMAGE: ImageFormatOption(pipeline_options=pipeline),
         },
     )
+    # Record whether full-page OCR is actually active on the converter so
+    # callers never confuse an unconfigured default with full-page OCR.
+    ocr_opts = getattr(pipeline, "ocr_options", None)
+    mode_val = getattr(ocr_opts, "mode", None)
+    mode_name = getattr(mode_val, "value", str(mode_val or "")).lower()
+    converter._lore_effective_force_ocr = bool(
+        args.ocr
+        and (mode_name == "full_page" or bool(getattr(ocr_opts, "force_full_page_ocr", False)))
+    )
+    converter._lore_effective_ocr_lang = list(getattr(ocr_opts, "lang", []) or [])
+    return converter
 
 
 def normalize(document) -> list[dict]:
@@ -384,6 +561,68 @@ def normalize(document) -> list[dict]:
         prov = getattr(item, "prov", None) or []
         if not prov:
             continue
+        text = text_of(item, document)
+        if not text:
+            continue
+
+        # Docling occasionally attaches spans from page N+1 to a text item
+        # started on page N (multiple `prov` entries with distinct `page_no`).
+        # Split non-table items by `charspan` so text never bleeds onto the
+        # wrong page.
+        distinct_pages = {int(entry.page_no) for entry in prov if getattr(entry, "page_no", None) is not None}
+        if (
+            label != "table"
+            and label != "document_index"
+            and len(distinct_pages) > 1
+            and all(
+                isinstance(getattr(entry, "charspan", None), (list, tuple))
+                and len(entry.charspan) == 2
+                for entry in prov
+            )
+        ):
+            raw_text = str(getattr(item, "text", "") or "")
+            emitted_any = False
+            for entry in prov:
+                pno = int(entry.page_no)
+                start_idx, end_idx = int(entry.charspan[0]), int(entry.charspan[1])
+                part_text = _dehyphenate(raw_text[start_idx:end_idx].strip())
+                if not part_text:
+                    continue
+                target_page = pages.get(pno)
+                if target_page is None:
+                    size = document.pages[pno].size
+                    target_page = {
+                        "page": pno,
+                        "width": round(float(size.width), 1),
+                        "height": round(float(size.height), 1),
+                        "blocks": [],
+                    }
+                    pages[pno] = target_page
+                try:
+                    top_left = entry.bbox.to_top_left_origin(float(target_page["height"]))
+                    p_coords = [top_left.l, top_left.t, top_left.r, top_left.b]
+                except Exception:
+                    p_coords = [0.0, 0.0, 0.0, 0.0]
+                target_page["blocks"].append(
+                    {
+                        "text": part_text,
+                        "bbox": [round(float(value), 1) for value in p_coords],
+                        "label": label,
+                        "heading": False,
+                        "level": 0,
+                        "table": False,
+                        "source_ref": str(getattr(item, "self_ref", "") or "") or None,
+                        "source_provenance": [
+                            entry.model_dump(mode="json")
+                            if hasattr(entry, "model_dump")
+                            else {}
+                        ],
+                    }
+                )
+                emitted_any = True
+            if emitted_any:
+                continue
+
         first = prov[0]
         page_no = int(first.page_no)
         page = pages.get(page_no)
@@ -396,10 +635,6 @@ def normalize(document) -> list[dict]:
                 "blocks": [],
             }
             pages[page_no] = page
-
-        text = text_of(item, document)
-        if not text:
-            continue
 
         bbox = first.bbox
         try:
@@ -414,6 +649,23 @@ def normalize(document) -> list[dict]:
             if heading
             else 0
         )
+        if label == "document_index" and "\n\n" in text:
+            fields = source_fields(item)
+            for chunk in (part.strip() for part in text.split("\n\n")):
+                if not chunk:
+                    continue
+                page["blocks"].append(
+                    {
+                        "text": chunk,
+                        "bbox": [round(float(value), 1) for value in coords],
+                        "label": label,
+                        "heading": False,
+                        "level": 0,
+                        "table": False,
+                        **fields,
+                    }
+                )
+            continue
         page["blocks"].append(
             {
                 "text": text,
@@ -548,14 +800,21 @@ def convert(args) -> dict:
                 # keeps the Rust runner's stall watchdog fed.
                 print(f"lore-progress {stop} {last}", file=sys.stderr, flush=True)
 
+    raw_force = getattr(converter, "_lore_effective_force_ocr", None)
+    effective_force_ocr = (
+        raw_force if isinstance(raw_force, bool) else bool(getattr(args, "force_ocr", False))
+    )
+    raw_langs = getattr(converter, "_lore_effective_ocr_lang", None)
+    effective_langs = list(raw_langs) if isinstance(raw_langs, (list, tuple)) else []
     return {
         "tool": f"docling {docling_version()}",
         "pages": sorted(pages, key=lambda page: page["page"]),
         "pictures": pictures,
-        "force_ocr": bool(getattr(args, "force_ocr", False)),
+        "force_ocr": effective_force_ocr,
         "ocr_engine": getattr(args, "ocr_engine", "auto"),
         "ocr_device": getattr(args, "device", "auto"),
         "ocr_runtime": ocr_runtime(args),
+        "effective_ocr_lang": effective_langs,
     }
 
 
