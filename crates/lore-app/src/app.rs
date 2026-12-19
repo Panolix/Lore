@@ -1897,6 +1897,7 @@ impl LoreApp {
         // The pipeline resolves the saved book override before the vault default.
         request.docling_device = self.vault_config.docling_device.clone();
         request.docling_ocr = self.vault_config.docling_ocr.clone();
+        request.ocr_language = self.vault_config.resolved_ocr_language();
         request.first_page = pages.map(|(first, _)| first);
         request.last_page = pages.map(|(_, last)| last);
         request.force = force;

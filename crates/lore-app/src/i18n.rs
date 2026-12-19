@@ -264,6 +264,19 @@ pub fn docling_ocr_label(lang: UiLanguage, value: &str) -> &'static str {
     }
 }
 
+pub fn ocr_language_label(lang: UiLanguage, value: &str) -> &'static str {
+    match (lang, value) {
+        (UiLanguage::De, "deu+eng") => "Zweisprachig (Deutsch + Englisch)",
+        (UiLanguage::De, "deu") => "Deutsch (deu)",
+        (UiLanguage::De, "eng") => "Englisch (eng)",
+        (UiLanguage::De, _) => "Automatisch (nach Materialsprache)",
+        (UiLanguage::En, "deu+eng") => "Bilingual (German + English)",
+        (UiLanguage::En, "deu") => "German (deu)",
+        (UiLanguage::En, "eng") => "English (eng)",
+        (UiLanguage::En, _) => "Auto (match material language)",
+    }
+}
+
 pub fn model_role_label(lang: UiLanguage, role: ModelRole) -> &'static str {
     match (lang, role) {
         (UiLanguage::De, ModelRole::Embedding) => "Suche & Embeddings",

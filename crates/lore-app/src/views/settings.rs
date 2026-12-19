@@ -369,6 +369,57 @@ impl LoreApp {
                                                     ui.label(
                                                         RichText::new(t(
                                                             lang,
+                                                            "OCR-Sprache",
+                                                            "OCR language",
+                                                        ))
+                                                        .size(theme::FONT_BODY),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            egui::ComboBox::from_id_salt(
+                                                                "vault-ocr-language",
+                                                            )
+                                                            .selected_text(i18n::ocr_language_label(
+                                                                lang,
+                                                                &self.vault_config.ocr_language,
+                                                            ))
+                                                            .show_ui(ui, |ui| {
+                                                                for value in
+                                                                    lore_core::config::OCR_LANGUAGES
+                                                                {
+                                                                    if ui
+                                                                        .selectable_value(
+                                                                            &mut self
+                                                                                .vault_config
+                                                                                .ocr_language,
+                                                                            value.to_string(),
+                                                                            i18n::ocr_language_label(lang, value),
+                                                                        )
+                                                                        .changed()
+                                                                    {
+                                                                        dirty = true;
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                    );
+                                                });
+                                                ui.label(
+                                                    RichText::new(t(
+                                                        lang,
+                                                        "Für zweisprachige Schulbücher (z. B. Englisch mit deutschen Hinweisen oder Vokabeln) „Zweisprachig (Deutsch + Englisch)“ wählen, damit Umlaute erhalten bleiben.",
+                                                        "For bilingual textbooks (e.g. English books with German instructions or vocabulary), pick Bilingual (German + English) so umlauts stay intact.",
+                                                    ))
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_SOFT),
+                                                );
+
+                                                ui.add_space(14.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(t(
+                                                            lang,
                                                             "Seitenbild-DPI",
                                                             "Page image DPI",
                                                         ))

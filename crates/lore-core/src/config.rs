@@ -172,6 +172,11 @@ pub struct VaultConfig {
     /// resolved device is CUDA and PyTorch is available.
     #[serde(default = "default_docling_ocr")]
     pub docling_ocr: String,
+    /// OCR language pack preference: `auto` follows the material language,
+    /// while `deu+eng` keeps both German umlauts and English text on bilingual
+    /// textbooks.
+    #[serde(default = "default_ocr_language")]
+    pub ocr_language: String,
     /// The assistant proposes edits; it never applies them without approval.
     #[serde(default)]
     pub assistant_enabled: bool,
@@ -198,6 +203,7 @@ impl Default for VaultConfig {
             extractor: default_extractor(),
             docling_device: default_docling_device(),
             docling_ocr: default_docling_ocr(),
+            ocr_language: default_ocr_language(),
             assistant_enabled: false,
             mcp_enabled: false,
         }
@@ -240,8 +246,20 @@ impl VaultConfig {
         if !is_valid_docling_ocr(&config.docling_ocr) {
             config.docling_ocr = default_docling_ocr();
         }
+        if !is_valid_ocr_language(&config.ocr_language) {
+            config.ocr_language = default_ocr_language();
+        }
         config.version = 2;
         config
+    }
+
+    pub fn resolved_ocr_language(&self) -> Option<String> {
+        let value = self.ocr_language.trim();
+        if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(value.to_string())
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -306,6 +324,16 @@ pub const DOCLING_OCR_ENGINES: [&str; 4] = ["auto", "rapidocr", "rapidocr-torch"
 
 pub fn is_valid_docling_ocr(value: &str) -> bool {
     DOCLING_OCR_ENGINES.contains(&value)
+}
+
+pub const OCR_LANGUAGES: [&str; 4] = ["auto", "deu+eng", "deu", "eng"];
+
+fn default_ocr_language() -> String {
+    "auto".to_string()
+}
+
+pub fn is_valid_ocr_language(value: &str) -> bool {
+    OCR_LANGUAGES.contains(&value)
 }
 
 /// Some Windows editors write a UTF-8 BOM; TOML does not accept it.
@@ -378,6 +406,31 @@ summarizer_model = "qwen3.5-9b-q4"
         assert!(is_valid_docling_ocr("rapidocr"));
         assert!(is_valid_docling_ocr("tesseract"));
         assert!(!is_valid_docling_ocr("onnxruntime"));
+    }
+
+    #[test]
+    fn ocr_language_choice_roundtrips_and_resolves_bilingual() {
+        let default = VaultConfig::default();
+        assert_eq!(default.ocr_language, "auto");
+        assert_eq!(default.resolved_ocr_language(), None);
+
+        let bilingual = VaultConfig {
+            ocr_language: "deu+eng".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            bilingual.resolved_ocr_language().as_deref(),
+            Some("deu+eng")
+        );
+        let parsed: VaultConfig = toml::from_str(&toml::to_string(&bilingual).unwrap()).unwrap();
+        assert_eq!(parsed.ocr_language, "deu+eng");
+
+        let invalid: VaultConfig =
+            toml::from_str("version = 2\nocr_language = \"invalid\"\n").unwrap();
+        let repaired = VaultConfig::repair_model_ids(invalid);
+        assert_eq!(repaired.ocr_language, "auto");
+        assert!(is_valid_ocr_language("deu+eng"));
+        assert!(!is_valid_ocr_language("klingon"));
     }
 
     #[test]
