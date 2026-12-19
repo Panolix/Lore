@@ -41,10 +41,21 @@ impl LoreApp {
             return;
         }
 
+        let source_path =
+            lore_core::source_path(&self.vault.book_dir(&book.slug), &book.source_file)
+                .ok()
+                .filter(|path| path.is_file());
         let mut action = DetailAction::None;
         let mut copy: Option<String> = None;
 
-        header(ui, &book, &mut detail, &mut action, lang);
+        header(
+            ui,
+            &book,
+            &mut detail,
+            source_path.is_some(),
+            &mut action,
+            lang,
+        );
         ui.add_space(theme::SPACE_SM);
 
         let tab_row = ui.horizontal(|ui| {
@@ -223,6 +234,13 @@ impl LoreApp {
                 self.selected = None;
                 self.detail = None;
             }
+            DetailAction::OpenSource => {
+                if let Some(path) = source_path
+                    && let Err(error) = crate::app::open_file(&path)
+                {
+                    self.set_toast(error, true);
+                }
+            }
             DetailAction::OpenFolder => crate::app::reveal(&self.vault.book_dir(&book.slug)),
             DetailAction::Export => self.open_export_dialog(Some(book.slug.clone()), None, None),
             DetailAction::Delete => self.confirm_delete = Some(book.id),
@@ -239,20 +257,28 @@ fn header(
     ui: &mut Ui,
     book: &Book,
     detail: &mut crate::app::Detail,
+    has_source: bool,
     action: &mut DetailAction,
     lang: i18n::UiLanguage,
 ) {
     // Compact single-header layout matching Target Image 2:
     // Left: [← Bibliothek] beside format/status pills, SemiBold title, 1-line metadata.
-    // Right: [Details bearbeiten] [•••].
+    // Right: [PDF öffnen] [Details bearbeiten] [•••].
     // Fixed column allocations keep the row snug so `right_to_left` never expands vertically.
     let total_w = ui.available_width();
     let back_label = t(lang, "← Bibliothek", "← Library");
+    let open_label = i18n::open_source_label(lang, detail.source_format);
     let edit_label = t(lang, "Details bearbeiten", "Edit details");
     let btn_font = FontId::new(theme::FONT_SMALL, theme::medium_family());
     let back_w = ui
         .painter()
         .layout_no_wrap(back_label.to_string(), btn_font.clone(), theme::TEXT)
+        .size()
+        .x
+        + 24.0;
+    let open_w = ui
+        .painter()
+        .layout_no_wrap(open_label.to_string(), btn_font.clone(), theme::TEXT)
         .size()
         .x
         + 24.0;
@@ -262,7 +288,7 @@ fn header(
         .size()
         .x
         + 24.0;
-    let right_w = edit_w + 8.0 + 32.0;
+    let right_w = open_w + 8.0 + edit_w + 8.0 + 32.0;
     let gap = theme::SPACE_MD;
     let center_w = (total_w - back_w - right_w - gap * 2.0).max(160.0);
 
@@ -420,6 +446,26 @@ fn header(
                     detail.extractor = book.extractor;
                     detail.editing = true;
                 }
+                if has_source {
+                    if widgets::secondary_button(ui, open_label)
+                        .on_hover_text(t(
+                            lang,
+                            "Tresor-Kopie im Standardprogramm öffnen",
+                            "Open the vault copy in your default application",
+                        ))
+                        .clicked()
+                    {
+                        *action = DetailAction::OpenSource;
+                    }
+                } else {
+                    ui.add_enabled_ui(false, |ui| widgets::secondary_button(ui, open_label))
+                        .inner
+                        .on_disabled_hover_text(t(
+                            lang,
+                            "Quelldatei nicht im Tresor enthalten",
+                            "Source file is not included in the vault",
+                        ));
+                }
             },
         );
     });
@@ -461,9 +507,12 @@ fn header(
                 let hidden: Vec<&str> = visible_tags[4..].iter().map(|s| s.as_str()).collect();
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!("+{} more", hidden.len()))
-                            .size(theme::FONT_MICRO)
-                            .color(theme::TEXT_SOFT),
+                        RichText::new(match lang {
+                            i18n::UiLanguage::De => format!("+{} weitere", hidden.len()),
+                            i18n::UiLanguage::En => format!("+{} more", hidden.len()),
+                        })
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
                     )
                     .sense(Sense::hover()),
                 )
@@ -2296,5 +2345,108 @@ mod extractor_tests {
             harness.run();
             assert_eq!(*harness.state(), choice);
         }
+    }
+}
+
+#[cfg(test)]
+mod header_open_source_tests {
+    use super::header;
+    use crate::app::{Detail, DetailAction, DetailTab};
+    use crate::i18n::{self, UiLanguage};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use lore_core::{Book, SourceFormat, StructureFile};
+
+    fn sample_book_and_detail(format: SourceFormat) -> (Book, Detail) {
+        let mut book = Book::new("demo", "Demo Book", None, "Math", Some(10), "en", "abc");
+        book.source_file = match format {
+            SourceFormat::Pdf => "source.pdf".to_string(),
+            SourceFormat::Docx => "source.docx".to_string(),
+            SourceFormat::Pptx => "source.pptx".to_string(),
+            SourceFormat::Image => "source.png".to_string(),
+        };
+        let detail = Detail {
+            book_id: book.id,
+            source_format: format,
+            tab: DetailTab::Text,
+            pages: Vec::new(),
+            page: 1,
+            printed_pages: Default::default(),
+            structure: StructureFile::default(),
+            detected_chapters: Vec::new(),
+            structure_save: false,
+            stages: Vec::new(),
+            figures: Vec::new(),
+            summaries: Vec::new(),
+            request_caption: None,
+            request_summaries: None,
+            request_rescue: None,
+            figure_editing: false,
+            figure_draft: String::new(),
+            summary_editing: None,
+            summary_draft: String::new(),
+            summary_approve: None,
+            summary_save: None,
+            summary_restore: None,
+            summary_restore_revision: None,
+            title: book.title.clone(),
+            subject: book.subject.clone(),
+            grade: "10".to_string(),
+            language: book.language.clone(),
+            material_type: String::new(),
+            tags: Vec::new(),
+            extractor: None,
+            open_figure: None,
+            editing: false,
+        };
+        (book, detail)
+    }
+
+    #[test]
+    fn open_source_labels_match_formats_and_languages() {
+        let cases = [
+            (SourceFormat::Pdf, "PDF öffnen", "Open PDF"),
+            (SourceFormat::Docx, "DOCX öffnen", "Open DOCX"),
+            (SourceFormat::Pptx, "PPTX öffnen", "Open PPTX"),
+            (SourceFormat::Image, "Bild öffnen", "Open image"),
+        ];
+        for (format, de, en) in cases {
+            assert_eq!(i18n::open_source_label(UiLanguage::De, format), de);
+            assert_eq!(i18n::open_source_label(UiLanguage::En, format), en);
+        }
+    }
+
+    #[test]
+    fn header_open_source_emits_action_when_present_and_disables_when_missing() {
+        let (book, detail) = sample_book_and_detail(SourceFormat::Pdf);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1000.0, 200.0))
+            .build_ui_state(
+                |ui, (detail, action): &mut (Detail, DetailAction)| {
+                    header(ui, &book, detail, true, action, UiLanguage::En);
+                },
+                (detail, DetailAction::None),
+            );
+        harness.run();
+        let open_btn = harness.get_by_label("Open PDF");
+        assert!(!open_btn.accesskit_node().is_disabled());
+        open_btn.click();
+        harness.run();
+        assert!(matches!(harness.state().1, DetailAction::OpenSource));
+
+        let (book_missing, detail_missing) = sample_book_and_detail(SourceFormat::Pptx);
+        let mut harness_missing = Harness::builder()
+            .with_size(egui::vec2(1000.0, 200.0))
+            .build_ui_state(
+                |ui, (detail, action): &mut (Detail, DetailAction)| {
+                    header(ui, &book_missing, detail, false, action, UiLanguage::De);
+                },
+                (detail_missing, DetailAction::None),
+            );
+        harness_missing.run();
+        let node = harness_missing.get_by_label("PPTX öffnen");
+        assert!(node.accesskit_node().is_disabled());
     }
 }

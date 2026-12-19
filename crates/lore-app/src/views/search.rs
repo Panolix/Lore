@@ -1091,11 +1091,7 @@ fn hit_context_inner(
         .next()
         .and_then(|page| page.parse::<u32>().ok());
     let source_path = hit_source_file(vault, &hit.book_slug, &hit.source_file);
-    let file_label = if hit.source_location.format == lore_core::SourceFormat::Pdf {
-        t(lang, "PDF öffnen", "Open PDF")
-    } else {
-        t(lang, "Datei öffnen", "Open file")
-    };
+    let file_label = i18n::open_source_label(lang, hit.source_location.format);
     let citation = i18n::citation_label(
         lang,
         hit.source_location.format,

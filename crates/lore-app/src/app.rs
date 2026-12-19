@@ -521,6 +521,7 @@ pub(crate) struct Toast {
 pub(crate) enum DetailAction {
     None,
     Back,
+    OpenSource,
     OpenFolder,
     Export,
     Delete,
@@ -839,7 +840,11 @@ impl LoreApp {
             app.set_toast(message, true);
         } else if repaired && !fresh_vault {
             app.set_toast(
-                "Missing model replaced with the best one installed for this machine",
+                t(
+                    app.ui_language,
+                    "Fehlendes Modell wurde durch das beste installierte Modell ersetzt",
+                    "Missing model replaced with the best one installed for this machine",
+                ),
                 false,
             );
         }
@@ -951,7 +956,18 @@ impl LoreApp {
             Ok(curricula) => self.search_taxonomies = curricula,
             Err(error) => {
                 self.search_taxonomies.clear();
-                self.set_toast(format!("Curriculum filters unavailable: {error}"), true);
+                let lang = self.ui_language;
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        t(
+                            lang,
+                            "Lehrplanfilter nicht verfügbar",
+                            "Curriculum filters unavailable"
+                        )
+                    ),
+                    true,
+                );
             }
         }
         self.stats = self.store.stats().unwrap_or_default();
@@ -1032,7 +1048,14 @@ impl LoreApp {
         open_figure: Option<String>,
     ) {
         if !self.books.iter().any(|book| book.id == book_id) {
-            self.set_toast("Material no longer exists", true);
+            self.set_toast(
+                t(
+                    self.ui_language,
+                    "Material existiert nicht mehr",
+                    "Material no longer exists",
+                ),
+                true,
+            );
             return;
         }
         self.open_detail_target(book_id, tab, open_figure, true);
@@ -1108,7 +1131,14 @@ impl LoreApp {
     /// re-run the quality check so the issue list reflects the result.
     pub(crate) fn apply_health_fix(&mut self, book_id: i64, code: &str) {
         let Some(book) = self.books.iter().find(|book| book.id == book_id).cloned() else {
-            self.set_toast("Material no longer exists", true);
+            self.set_toast(
+                t(
+                    self.ui_language,
+                    "Material existiert nicht mehr",
+                    "Material no longer exists",
+                ),
+                true,
+            );
             self.recheck_health();
             return;
         };
@@ -1279,11 +1309,24 @@ impl LoreApp {
                 }
                 SearchEvent::RuntimeDeleted { id, result } => {
                     self.reset_model_servers();
+                    let lang = self.ui_language;
                     match result {
-                        Ok(()) => self.set_toast(format!("{id} deleted"), false),
-                        Err(error) => {
-                            self.set_toast(format!("Could not delete {id}: {error}"), true)
-                        }
+                        Ok(()) => self.set_toast(
+                            match lang {
+                                i18n::UiLanguage::De => format!("{id} gelöscht"),
+                                i18n::UiLanguage::En => format!("{id} deleted"),
+                            },
+                            false,
+                        ),
+                        Err(error) => self.set_toast(
+                            match lang {
+                                i18n::UiLanguage::De => {
+                                    format!("{id} konnte nicht gelöscht werden: {error}")
+                                }
+                                i18n::UiLanguage::En => format!("Could not delete {id}: {error}"),
+                            },
+                            true,
+                        ),
                     }
                 }
             }
@@ -1291,17 +1334,31 @@ impl LoreApp {
     }
 
     fn queue_catalog(&mut self, operation: CatalogOperation) -> Result<String, String> {
+        let lang = self.ui_language;
         if matches!(operation, CatalogOperation::Build) && self.catalog_work.defer_rebuild() {
             // Bulk review keeps one follow-up behind the active catalog writer.
-            return Ok("Catalog rebuild queued".into());
+            return Ok(t(
+                lang,
+                "Katalog-Neuaufbau eingereiht",
+                "Catalog rebuild queued",
+            )
+            .into());
         }
         if self.catalog_work.pending.is_some() {
-            return Err("Wait for current catalog work to finish".into());
+            return Err(t(
+                lang,
+                "Warte, bis die laufende Katalogaufgabe beendet ist",
+                "Wait for current catalog work to finish",
+            )
+            .into());
         }
         let queued = operation.clone();
         let id = self.catalog_worker.submit(self.vault.clone(), operation)?;
         self.catalog_work.begin(id, &queued);
-        Ok(format!("{} in the background", queued.label()))
+        Ok(match lang {
+            i18n::UiLanguage::De => format!("{} (im Hintergrund)", queued.label()),
+            i18n::UiLanguage::En => format!("{} in the background", queued.label()),
+        })
     }
 
     pub(crate) fn load_catalog(&mut self) {
@@ -1410,17 +1467,29 @@ impl LoreApp {
         let mut rebuild_catalog = false;
         let mut finished_ingest = false;
 
+        let lang = self.ui_language;
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 UiEvent::StageStarted { run, stage } => {
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         let (base, message) = match stage {
-                            lore_core::Stage::Extract => (0.0, "extracting"),
-                            lore_core::Stage::Figures => (0.78, "collecting figures"),
-                            lore_core::Stage::Chunk => (0.82, "chunking"),
-                            lore_core::Stage::Embed => (0.85, "indexing"),
-                            lore_core::Stage::Caption => (0.80, "describing figures"),
-                            lore_core::Stage::Summarize => (0.85, "summarizing"),
+                            lore_core::Stage::Extract => {
+                                (0.0, t(lang, "extrahiere Text", "extracting"))
+                            }
+                            lore_core::Stage::Figures => {
+                                (0.78, t(lang, "sammle Abbildungen", "collecting figures"))
+                            }
+                            lore_core::Stage::Chunk => {
+                                (0.82, t(lang, "bilde Passagen", "chunking"))
+                            }
+                            lore_core::Stage::Embed => (0.85, t(lang, "indexiere", "indexing")),
+                            lore_core::Stage::Caption => (
+                                0.80,
+                                t(lang, "beschreibe Abbildungen", "describing figures"),
+                            ),
+                            lore_core::Stage::Summarize => {
+                                (0.85, t(lang, "fasse zusammen", "summarizing"))
+                            }
                         };
                         job.progress = job.progress.max(base);
                         job.message = message.to_string();
@@ -1446,7 +1515,9 @@ impl LoreApp {
                             }
                             ExtractEvent::Warn { page, message, .. } => {
                                 job.message = match page {
-                                    Some(page) => format!("page {page}: {message}"),
+                                    Some(page) => {
+                                        format!("{} {page}: {message}", t(lang, "Seite", "page"))
+                                    }
                                     None => message,
                                 };
                             }
@@ -1474,12 +1545,27 @@ impl LoreApp {
                         job.progress = 1.0;
                         job.page = pages;
                         job.total = pages;
-                        job.message = format!(
-                            "{} · {} · {}",
-                            plural(pages as usize, "page"),
-                            plural(chunks, "passage"),
-                            plural(figures, "figure")
-                        );
+                        job.message = match lang {
+                            i18n::UiLanguage::De => format!(
+                                "{} · {} · {}",
+                                i18n::count_noun(
+                                    lang,
+                                    pages as usize,
+                                    "Seite",
+                                    "Seiten",
+                                    "page",
+                                    "pages",
+                                ),
+                                i18n::count_passages(lang, chunks),
+                                i18n::count_figures(lang, figures),
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "{} · {} · {}",
+                                plural(pages as usize, "page"),
+                                plural(chunks, "passage"),
+                                plural(figures, "figure")
+                            ),
+                        };
                     }
                     reload = true;
                     ctx.request_repaint();
@@ -1501,11 +1587,23 @@ impl LoreApp {
                 }
                 UiEvent::AlreadyPresent { run, title } => {
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
-                        job.message =
-                            widgets::truncate(&format!("Already in vault · {title}"), 160);
+                        job.message = widgets::truncate(
+                            &match lang {
+                                i18n::UiLanguage::De => format!("Bereits im Tresor · {title}"),
+                                i18n::UiLanguage::En => format!("Already in vault · {title}"),
+                            },
+                            160,
+                        );
                     }
                     self.set_toast(
-                        format!("Already in vault as {title} — no re-extraction"),
+                        match lang {
+                            i18n::UiLanguage::De => {
+                                format!("Bereits im Tresor als {title} — keine erneute Extraktion")
+                            }
+                            i18n::UiLanguage::En => {
+                                format!("Already in vault as {title} — no re-extraction")
+                            }
+                        },
                         false,
                     );
                     ctx.request_repaint();
@@ -1523,9 +1621,10 @@ impl LoreApp {
                     self.cancel_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Canceled;
-                        job.message = "Canceled by user".to_string();
+                        job.message =
+                            t(lang, "Vom Benutzer abgebrochen", "Canceled by user").to_string();
                     }
-                    self.set_toast("Canceled", false);
+                    self.set_toast(t(lang, "Abgebrochen", "Canceled"), false);
                     reload = true;
                 }
                 UiEvent::ModelJobCanceled { run } => {
@@ -1533,9 +1632,10 @@ impl LoreApp {
                     self.semantic_tag_jobs.remove(&run);
                     if let Some(job) = self.jobs.iter_mut().find(|job| job.run == run) {
                         job.state = JobState::Canceled;
-                        job.message = "Canceled by user".to_string();
+                        job.message =
+                            t(lang, "Vom Benutzer abgebrochen", "Canceled by user").to_string();
                     }
-                    self.set_toast("Canceled", false);
+                    self.set_toast(t(lang, "Abgebrochen", "Canceled"), false);
                     reload = true;
                 }
                 UiEvent::ModelJob {
@@ -1656,8 +1756,16 @@ impl LoreApp {
     /// Re-run extraction for a book from its vault copy. The source hash makes
     /// this idempotent, and `force` bypasses the "already ready" shortcut.
     pub(crate) fn reingest_book(&mut self, book: &Book) {
+        let lang = self.ui_language;
         if self.jobs.iter().any(|job| job.state == JobState::Running) {
-            self.set_toast("Wait for the running job to finish first", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis der laufende Auftrag beendet ist",
+                    "Wait for the running job to finish first",
+                ),
+                true,
+            );
             return;
         }
         let book_dir = self.vault.book_dir(&book.slug);
@@ -1669,7 +1777,14 @@ impl LoreApp {
             }
         };
         if !source.is_file() {
-            self.set_toast("The vault copy of this material is missing", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Die Tresor-Kopie dieses Materials fehlt",
+                    "The vault copy of this material is missing",
+                ),
+                true,
+            );
             return;
         }
         // Preserve a partial ingest range recorded by the original extraction.
@@ -1712,16 +1827,28 @@ impl LoreApp {
         pages: Option<(u32, u32)>,
         force: bool,
     ) {
+        let lang = self.ui_language;
         if !self.deleting_models.is_empty()
             || !self.semantic_tag_jobs.is_empty()
             || self.model_job_running()
         {
-            self.set_toast("Wait for current model work to finish", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis die laufende Modellaufgabe beendet ist",
+                    "Wait for current model work to finish",
+                ),
+                true,
+            );
             return;
         }
         if !self.sidecar.available() {
             self.set_toast(
-                "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
+                t(
+                    lang,
+                    "Kein Python 3.11+ mit PyMuPDF gefunden. Führe unter macOS scripts/setup-macos.sh aus oder setze LORE_PYTHON / erstelle sidecar/.venv.",
+                    "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
+                ),
                 true,
             );
             return;
@@ -2392,12 +2519,20 @@ impl LoreApp {
         }
     }
     pub(crate) fn switch_vault(&mut self, root: PathBuf) {
+        let lang = self.ui_language;
         if !self.deleting_models.is_empty()
             || self.catalog_work.mutation
             || self.vault_work.pending.is_some()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
         {
-            self.set_toast("Wait for running jobs before switching vaults", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte auf laufende Aufträge, bevor du den Tresor wechselst",
+                    "Wait for running jobs before switching vaults",
+                ),
+                true,
+            );
             return;
         }
 
@@ -2439,12 +2574,17 @@ impl LoreApp {
     }
 
     pub(crate) fn delete_book(&mut self, id: i64) {
+        let lang = self.ui_language;
         if self.semantic_tag_jobs.values().any(|book| *book == id)
             || self.vault_work.pending.is_some()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
         {
             self.set_toast(
-                "Wait for running jobs or vault writes before deleting this material",
+                t(
+                    lang,
+                    "Bitte warte auf laufende Aufträge oder Tresor-Schreibvorgänge, bevor du dieses Material löschst",
+                    "Wait for running jobs or vault writes before deleting this material",
+                ),
                 true,
             );
             return;
@@ -2457,7 +2597,14 @@ impl LoreApp {
             && let Err(error) = std::fs::remove_dir_all(&folder)
         {
             self.set_toast(
-                format!("Could not remove {}: {error}", folder.display()),
+                match lang {
+                    i18n::UiLanguage::De => {
+                        format!("{} konnte nicht entfernt werden: {error}", folder.display())
+                    }
+                    i18n::UiLanguage::En => {
+                        format!("Could not remove {}: {error}", folder.display())
+                    }
+                },
                 true,
             );
             return;
@@ -2473,13 +2620,24 @@ impl LoreApp {
         self.pending_detail_target = None;
         self.images = ImageCache::default();
         self.reload();
-        self.set_toast(format!("Removed “{}”", book.title), false);
+        self.set_toast(
+            match lang {
+                i18n::UiLanguage::De => format!("„{}“ entfernt", book.title),
+                i18n::UiLanguage::En => format!("Removed “{}”", book.title),
+            },
+            false,
+        );
     }
 
     pub(crate) fn suggest_tags(&mut self, book: &Book) {
+        let lang = self.ui_language;
         if self.semantic_tag_jobs.values().any(|id| *id == book.id) {
             self.set_toast(
-                "Wait for semantic tags to finish before regenerating suggestions",
+                t(
+                    lang,
+                    "Bitte warte, bis die semantischen Tags fertig sind, bevor du neue Vorschläge erzeugst",
+                    "Wait for semantic tags to finish before regenerating suggestions",
+                ),
                 true,
             );
             return;
@@ -2487,7 +2645,11 @@ impl LoreApp {
         let files = lore_core::list_curricula(&self.vault).unwrap_or_default();
         if files.is_empty() {
             self.set_toast(
-                "No curriculum stored. Import one in Settings → Index → Curriculum.",
+                t(
+                    lang,
+                    "Kein Lehrplan gespeichert. Importiere einen unter Einstellungen → Suchindex → Lehrplan.",
+                    "No curriculum stored. Import one in Settings → Index → Curriculum.",
+                ),
                 true,
             );
             return;
@@ -2507,7 +2669,14 @@ impl LoreApp {
                     .and_then(|path| lore_core::load_curriculum(path).ok())
             });
         let Some(curriculum) = curriculum else {
-            self.set_toast("Could not read the stored curriculum", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Der gespeicherte Lehrplan konnte nicht gelesen werden",
+                    "Could not read the stored curriculum",
+                ),
+                true,
+            );
             return;
         };
         match lore_core::suggest_for_book(&self.vault, &self.store, &curriculum, &book.slug) {
@@ -2517,11 +2686,18 @@ impl LoreApp {
                 self.suggestion_book = Some(book.slug.clone());
                 self.screen = Screen::Review;
                 self.set_toast(
-                    format!(
-                        "{} tag suggestions from {} — review them in Suggestions",
-                        file.suggestions.len(),
-                        curriculum.id
-                    ),
+                    match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{} Tag-Vorschläge aus {} — unter Vorschläge prüfen",
+                            file.suggestions.len(),
+                            curriculum.id
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "{} tag suggestions from {} — review them in Suggestions",
+                            file.suggestions.len(),
+                            curriculum.id
+                        ),
+                    },
                     false,
                 );
             }
@@ -2530,9 +2706,14 @@ impl LoreApp {
     }
 
     pub(crate) fn request_semantic_tags(&mut self, book: &Book) {
+        let lang = self.ui_language;
         if self.semantic_tag_jobs.values().any(|id| *id == book.id) {
             self.set_toast(
-                "Semantic tags are already being generated for this material",
+                t(
+                    lang,
+                    "Semantische Tags werden für dieses Material bereits erstellt",
+                    "Semantic tags are already being generated for this material",
+                ),
                 false,
             );
             return;
@@ -2677,18 +2858,30 @@ impl LoreApp {
     }
 
     fn start_semantic_tags(&mut self, book_id: i64, path: PathBuf, minimum_similarity: f32) {
+        let lang = self.ui_language;
         if self.jobs.iter().any(|job| job.state == JobState::Running)
             || !self.deleting_models.is_empty()
             || self.semantic_tag_jobs.values().any(|id| *id == book_id)
         {
-            self.set_toast("Wait for the current model operation to finish", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis die laufende Modellaufgabe beendet ist",
+                    "Wait for the current model operation to finish",
+                ),
+                true,
+            );
             return;
         }
         let Some(spec) = models::by_id(&self.vault_config.embedding_model)
             .filter(|spec| spec.role == ModelRole::Embedding && spec.installed(&self.models_dir))
         else {
             self.set_toast(
-                "Install/select an embedding model before requesting semantic tags",
+                t(
+                    lang,
+                    "Installiere und wähle zuerst ein Embedding-Modell für semantische Tags",
+                    "Install/select an embedding model before requesting semantic tags",
+                ),
                 true,
             );
             return;
@@ -2709,7 +2902,7 @@ impl LoreApp {
             page: 0,
             total: 0,
             state: JobState::Running,
-            message: "starting embedding model".into(),
+            message: t(lang, "starte Embedding-Modell", "starting embedding model").into(),
         });
         let vault = self.vault.clone();
         let models_dir = self.models_dir.clone();
@@ -2746,14 +2939,21 @@ impl LoreApp {
                     },
                 )
                 .map_err(|e| e.to_string())?;
-                Ok(format!(
-                    "{} pending tag candidates · {} · review All matches",
-                    file.suggestions
-                        .iter()
-                        .filter(|s| s.status == "suggested")
-                        .count(),
-                    spec.label
-                ))
+                let pending = file
+                    .suggestions
+                    .iter()
+                    .filter(|s| s.status == "suggested")
+                    .count();
+                Ok(match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{pending} offene Tag-Kandidaten · {} · Alle Treffer prüfen",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => format!(
+                        "{pending} pending tag candidates · {} · review All matches",
+                        spec.label
+                    ),
+                })
             })();
             let event = match result {
                 Ok(message) => UiEvent::ModelJobDone { run, message },
@@ -2762,101 +2962,161 @@ impl LoreApp {
             let _ = tx.send(event);
         });
         self.set_toast(
-            "Generating semantic candidates with the embedding model; review is still required",
+            t(
+                lang,
+                "Erzeuge semantische Kandidaten mit dem Embedding-Modell; Prüfung bleibt erforderlich",
+                "Generating semantic candidates with the embedding model; review is still required",
+            ),
             false,
         );
     }
 
     pub(crate) fn rebuild_index(&mut self) {
-        self.submit_vault("Rebuilding keyword index…", |_vault, store, _ctx| {
-            let count = store.rebuild_fts().map_err(|error| error.to_string())?;
-            Ok(VaultOutcome {
-                changed: count,
-                failed: 0,
-                message: format!("Keyword index rebuilt · {count} passages"),
-                reload: true,
-                review_dirty: false,
-                catalog_dirty: false,
-                search_dirty: false,
-            })
-        });
+        let lang = self.ui_language;
+        self.submit_vault(
+            t(
+                lang,
+                "Stichwortindex wird neu aufgebaut…",
+                "Rebuilding keyword index…",
+            ),
+            move |_vault, store, _ctx| {
+                let count = store.rebuild_fts().map_err(|error| error.to_string())?;
+                Ok(VaultOutcome {
+                    changed: count,
+                    failed: 0,
+                    message: match lang {
+                        i18n::UiLanguage::De => {
+                            format!("Stichwortindex neu aufgebaut · {count} Passagen")
+                        }
+                        i18n::UiLanguage::En => {
+                            format!("Keyword index rebuilt · {count} passages")
+                        }
+                    },
+                    reload: true,
+                    review_dirty: false,
+                    catalog_dirty: false,
+                    search_dirty: false,
+                })
+            },
+        );
     }
 
     pub(crate) fn rescan_vault(&mut self) {
-        self.submit_vault("Rescanning vault…", |vault, store, ctx| {
-            let control = ctx.control();
-            let mut progress = |fraction: f32, message: &str| {
-                ctx.progress(Some(fraction), message);
-            };
-            let report = lore_core::rescan_with_control(
-                vault,
-                store,
-                &|| control.is_current(),
-                &mut progress,
-            )
-            .map_err(|error| error.to_string())?;
-            let message = if report.canceled {
-                format!(
-                    "Rescan stopped after {} books, {} passages",
-                    report.books, report.chunks
+        let lang = self.ui_language;
+        self.submit_vault(
+            t(lang, "Tresor wird neu eingelesen…", "Rescanning vault…"),
+            move |vault, store, ctx| {
+                let control = ctx.control();
+                let mut progress = |fraction: f32, message: &str| {
+                    ctx.progress(Some(fraction), message);
+                };
+                let report = lore_core::rescan_with_control(
+                    vault,
+                    store,
+                    &|| control.is_current(),
+                    &mut progress,
                 )
-            } else {
-                format!(
-                    "Rescanned {} books, {} passages",
-                    report.books, report.chunks
-                )
-            };
-            Ok(VaultOutcome {
-                changed: report.books,
-                failed: 0,
-                message,
-                reload: true,
-                review_dirty: true,
-                catalog_dirty: false,
-                search_dirty: true,
-            })
-        });
+                .map_err(|error| error.to_string())?;
+                let message = match (lang, report.canceled) {
+                    (i18n::UiLanguage::De, true) => format!(
+                        "Einlesen gestoppt nach {} Materialien, {} Passagen",
+                        report.books, report.chunks
+                    ),
+                    (i18n::UiLanguage::De, false) => format!(
+                        "{} Materialien, {} Passagen neu eingelesen",
+                        report.books, report.chunks
+                    ),
+                    (i18n::UiLanguage::En, true) => format!(
+                        "Rescan stopped after {} books, {} passages",
+                        report.books, report.chunks
+                    ),
+                    (i18n::UiLanguage::En, false) => format!(
+                        "Rescanned {} books, {} passages",
+                        report.books, report.chunks
+                    ),
+                };
+                Ok(VaultOutcome {
+                    changed: report.books,
+                    failed: 0,
+                    message,
+                    reload: true,
+                    review_dirty: true,
+                    catalog_dirty: false,
+                    search_dirty: true,
+                })
+            },
+        );
     }
 
     /// Copy the human-owned vault files into a new timestamped folder next to
     /// the chosen parent. Refuses to run while any job or stage is active so the
     /// manifest describes one consistent snapshot.
     pub(crate) fn start_vault_backup(&mut self, parent: PathBuf) {
+        let lang = self.ui_language;
         if self.vault_work.pending.is_some()
             || self.catalog_work.pending.is_some()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
             || !self.deleting_models.is_empty()
             || !self.semantic_tag_jobs.is_empty()
         {
-            self.set_toast("Wait for current work to finish before backing up", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis laufende Aufgaben vor der Sicherung beendet sind",
+                    "Wait for current work to finish before backing up",
+                ),
+                true,
+            );
             return;
         }
         let destination = parent.join(lore_core::backup_folder_name());
-        self.submit_vault("Backing up vault…", move |vault, store, ctx| {
-            if store
-                .has_running_work()
-                .map_err(|error| error.to_string())?
-            {
-                return Err("a job or stage is still running; wait for it to finish".to_string());
-            }
-            ctx.progress(None, format!("copying to {}", destination.display()));
-            let report =
-                lore_core::backup_vault(vault, &destination).map_err(|error| error.to_string())?;
-            Ok(VaultOutcome {
-                changed: report.files,
-                failed: 0,
-                message: format!(
-                    "Backup: {} file(s) · {} · {}",
-                    report.files,
-                    lore_core::models::human_bytes(report.bytes),
-                    report.out.display()
-                ),
-                reload: false,
-                review_dirty: false,
-                catalog_dirty: false,
-                search_dirty: false,
-            })
-        });
+        self.submit_vault(
+            t(lang, "Tresor wird gesichert…", "Backing up vault…"),
+            move |vault, store, ctx| {
+                if store
+                    .has_running_work()
+                    .map_err(|error| error.to_string())?
+                {
+                    return Err(t(
+                        lang,
+                        "Ein Auftrag oder Schritt läuft noch; bitte zuerst warten",
+                        "a job or stage is still running; wait for it to finish",
+                    )
+                    .to_string());
+                }
+                ctx.progress(
+                    None,
+                    match lang {
+                        i18n::UiLanguage::De => format!("kopiere nach {}", destination.display()),
+                        i18n::UiLanguage::En => format!("copying to {}", destination.display()),
+                    },
+                );
+                let report = lore_core::backup_vault(vault, &destination)
+                    .map_err(|error| error.to_string())?;
+                Ok(VaultOutcome {
+                    changed: report.files,
+                    failed: 0,
+                    message: match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Sicherung: {} · {} · {}",
+                            i18n::count_files(lang, report.files),
+                            lore_core::models::human_bytes(report.bytes),
+                            report.out.display()
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Backup: {} file(s) · {} · {}",
+                            report.files,
+                            lore_core::models::human_bytes(report.bytes),
+                            report.out.display()
+                        ),
+                    },
+                    reload: false,
+                    review_dirty: false,
+                    catalog_dirty: false,
+                    search_dirty: false,
+                })
+            },
+        );
     }
 
     pub(crate) fn submit_vault<F>(&mut self, message: impl Into<String>, task: F) -> Option<u64>
@@ -2866,7 +3126,14 @@ impl LoreApp {
             + 'static,
     {
         if self.vault_work.pending.is_some() {
-            self.set_toast("Wait for the current vault operation to finish", true);
+            self.set_toast(
+                t(
+                    self.ui_language,
+                    "Bitte warte, bis die laufende Tresor-Aktion beendet ist",
+                    "Wait for the current vault operation to finish",
+                ),
+                true,
+            );
             return None;
         }
         match self.vault_worker.submit(
@@ -2905,7 +3172,14 @@ impl LoreApp {
             || self.vault_work.pending.is_some()
             || self.jobs.iter().any(|job| job.state == JobState::Running)
         {
-            self.set_toast("Wait for current model work to finish", true);
+            self.set_toast(
+                t(
+                    self.ui_language,
+                    "Bitte warte, bis die laufende Modellaufgabe beendet ist",
+                    "Wait for current model work to finish",
+                ),
+                true,
+            );
             true
         } else {
             false
@@ -2982,8 +3256,16 @@ impl LoreApp {
     /// selected when their download finishes, so nothing points at a file that
     /// is not on disk yet.
     pub(crate) fn setup_recommended(&mut self) {
+        let lang = self.ui_language;
         if !self.deleting_models.is_empty() {
-            self.set_toast("Wait for current model work to finish", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis die laufende Modellaufgabe beendet ist",
+                    "Wait for current model work to finish",
+                ),
+                true,
+            );
             return;
         }
         let recommended = models::recommended_set(self.machine.memory_mb());
@@ -3005,13 +3287,26 @@ impl LoreApp {
         self.reset_model_servers();
 
         if missing == 0 {
-            self.set_toast("Recommended models are installed and selected", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Empfohlene Modelle sind installiert und ausgewählt",
+                    "Recommended models are installed and selected",
+                ),
+                false,
+            );
         } else {
             self.set_toast(
-                format!(
-                    "Downloading {missing} model(s) · {} — selected when ready",
-                    models::human_bytes(bytes)
-                ),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "Lade {missing} Modell(e) herunter · {} — wird nach Fertigstellung ausgewählt",
+                        models::human_bytes(bytes)
+                    ),
+                    i18n::UiLanguage::En => format!(
+                        "Downloading {missing} model(s) · {} — selected when ready",
+                        models::human_bytes(bytes)
+                    ),
+                },
                 false,
             );
         }
@@ -3032,6 +3327,7 @@ impl LoreApp {
 
     /// Run figure captioning for one book in the background.
     pub(crate) fn start_caption(&mut self, book: Book, force: bool) {
+        let lang = self.ui_language;
         if self.model_job_busy() {
             return;
         }
@@ -3041,33 +3337,77 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("Captioning is already running for this material", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Für dieses Material werden bereits Bildtexte erzeugt",
+                    "Captioning is already running for this material",
+                ),
+                false,
+            );
             return;
         }
 
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
-            self.set_toast("Selected captioning model is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Bildtext-Modell ist nicht im Katalog",
+                    "Selected captioning model is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         let figures =
             read_figures(&self.vault.book_dir(&book.slug).join("figures.json")).unwrap_or_default();
         if figures.is_empty() {
-            self.set_toast("No figures to caption in this material", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Keine Abbildungen zum Beschreiben in diesem Material",
+                    "No figures to caption in this material",
+                ),
+                false,
+            );
             return;
         }
         if !force && figures.iter().all(|figure| figure.caption.is_some()) {
-            self.set_toast("Every figure already has a caption", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Jede Abbildung hat bereits eine Beschreibung",
+                    "Every figure already has a caption",
+                ),
+                false,
+            );
             return;
         }
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => {
+                        format!(
+                            "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                            spec.label
+                        )
+                    }
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
         }
         if spec.mmproj_path(&self.models_dir).is_none() {
-            self.set_toast(format!("{} has no vision projector", spec.id), true);
+            self.set_toast(
+                match lang {
+                    i18n::UiLanguage::De => format!("{} hat keinen Vision-Projektor", spec.id),
+                    i18n::UiLanguage::En => format!("{} has no vision projector", spec.id),
+                },
+                true,
+            );
             return;
         }
         let Some(binary) = self.require_llama_server() else {
@@ -3149,17 +3489,40 @@ impl LoreApp {
     /// the repair path for vaults ingested before llama.cpp or the embedding
     /// model was installed; normal ingest embeds automatically.
     pub(crate) fn build_search_index(&mut self) {
+        let lang = self.ui_language;
         if self.jobs.iter().any(|job| job.state == JobState::Running) {
-            self.set_toast("Wait for the running job to finish first", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis der laufende Auftrag beendet ist",
+                    "Wait for the running job to finish first",
+                ),
+                true,
+            );
             return;
         }
         let Some(spec) = models::by_id(&self.vault_config.embedding_model) else {
-            self.set_toast("Selected embedding model is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Embedding-Modell ist nicht im Katalog",
+                    "Selected embedding model is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
@@ -3189,7 +3552,14 @@ impl LoreApp {
             .cloned()
             .collect();
         if missing.is_empty() {
-            self.set_toast("Search index is already built", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Der Suchindex ist bereits vollständig aufgebaut",
+                    "Search index is already built",
+                ),
+                false,
+            );
             return;
         }
 
@@ -3203,7 +3573,7 @@ impl LoreApp {
             page: 0,
             total: 0,
             state: JobState::Running,
-            message: "starting embedding model".to_string(),
+            message: t(lang, "starte Embedding-Modell", "starting embedding model").to_string(),
         });
 
         let tx = self.tx.clone();
@@ -3261,11 +3631,19 @@ impl LoreApp {
 
     /// Write cross-book topic overviews for the existing catalog.
     pub(crate) fn start_catalog_synthesis(&mut self, force: bool) {
+        let lang = self.ui_language;
         if self.model_job_busy() {
             return;
         }
         if self.catalog_work.pending.is_some() {
-            self.set_toast("Wait for current catalog work to finish", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis die laufende Katalogaufgabe beendet ist",
+                    "Wait for current catalog work to finish",
+                ),
+                false,
+            );
             return;
         }
         let title = "Catalog synthesis".to_string();
@@ -3274,17 +3652,39 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("Catalog synthesis is already running", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Katalog-Zusammenfassung läuft bereits",
+                    "Catalog synthesis is already running",
+                ),
+                false,
+            );
             return;
         }
 
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
-            self.set_toast("Selected summarizer is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Modell ist nicht im Katalog",
+                    "Selected summarizer is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
@@ -3322,6 +3722,7 @@ impl LoreApp {
     /// Ask the local helper for metadata. The reply becomes a proposal; it is
     /// never applied to the book without approval.
     pub(crate) fn start_metadata_assist(&mut self, book: Book) {
+        let lang = self.ui_language;
         if self.model_job_busy() {
             return;
         }
@@ -3331,16 +3732,38 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("A metadata suggestion is already running", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Ein Metadatenvorschlag läuft bereits",
+                    "A metadata suggestion is already running",
+                ),
+                false,
+            );
             return;
         }
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
-            self.set_toast("Selected helper model is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Hilfsmodell ist nicht im Katalog",
+                    "Selected helper model is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
@@ -3421,6 +3844,7 @@ impl LoreApp {
     }
 
     pub(crate) fn start_summaries(&mut self, book: Book, force: bool) {
+        let lang = self.ui_language;
         if self.model_job_busy() {
             return;
         }
@@ -3430,12 +3854,26 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("Summaries are already running for this material", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Für dieses Material werden bereits Zusammenfassungen erstellt",
+                    "Summaries are already running for this material",
+                ),
+                false,
+            );
             return;
         }
 
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
-            self.set_toast("Selected summarizer is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Modell ist nicht im Katalog",
+                    "Selected summarizer is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         if !force
@@ -3445,12 +3883,27 @@ impl LoreApp {
                 .join("summaries.json")
                 .is_file()
         {
-            self.set_toast("Summaries already exist — use Regenerate", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Zusammenfassungen existieren bereits — nutze „Neu erzeugen“",
+                    "Summaries already exist — use Regenerate",
+                ),
+                false,
+            );
             return;
         }
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
@@ -3541,6 +3994,7 @@ impl LoreApp {
     /// the changed vectors. This is the safe alternative to re-extracting a
     /// single page, which would invalidate block-level corrections.
     pub(crate) fn start_page_rescue(&mut self, book: Book, page: u32) {
+        let lang = self.ui_language;
         if self.model_job_busy() {
             return;
         }
@@ -3550,7 +4004,13 @@ impl LoreApp {
             .join("pages")
             .join(format!("page-{page:04}.png"));
         if !image.is_file() {
-            self.set_toast(format!("No page image for page {page}"), true);
+            self.set_toast(
+                match lang {
+                    i18n::UiLanguage::De => format!("Kein Seitenbild für Seite {page}"),
+                    i18n::UiLanguage::En => format!("No page image for page {page}"),
+                },
+                true,
+            );
             return;
         }
         let title = format!("Repair page {page} · {}", book.title);
@@ -3559,22 +4019,50 @@ impl LoreApp {
             .iter()
             .any(|job| job.state == JobState::Running && job.title == title)
         {
-            self.set_toast("That page is already being repaired", false);
+            self.set_toast(
+                t(
+                    lang,
+                    "Diese Seite wird bereits repariert",
+                    "That page is already being repaired",
+                ),
+                false,
+            );
             return;
         }
         let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
-            self.set_toast("Selected helper model is not in the catalog", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Das gewählte Hilfsmodell ist nicht im Katalog",
+                    "Selected helper model is not in the catalog",
+                ),
+                true,
+            );
             return;
         };
         if !spec.installed(&self.models_dir) {
             self.set_toast(
-                format!("{} is not downloaded. Open Models.", spec.label),
+                match lang {
+                    i18n::UiLanguage::De => format!(
+                        "{} ist nicht heruntergeladen. Öffne Einstellungen → Modelle.",
+                        spec.label
+                    ),
+                    i18n::UiLanguage::En => {
+                        format!("{} is not downloaded. Open Models.", spec.label)
+                    }
+                },
                 true,
             );
             return;
         }
         if spec.mmproj_path(&self.models_dir).is_none() {
-            self.set_toast(format!("{} has no vision projector", spec.id), true);
+            self.set_toast(
+                match lang {
+                    i18n::UiLanguage::De => format!("{} hat keinen Vision-Projektor", spec.id),
+                    i18n::UiLanguage::En => format!("{} has no vision projector", spec.id),
+                },
+                true,
+            );
             return;
         }
         let Some(binary) = self.require_llama_server() else {
@@ -3687,12 +4175,26 @@ impl LoreApp {
                 }
             }
         });
-        self.set_toast("Repairing one page with the helper model", false);
+        self.set_toast(
+            t(
+                lang,
+                "Repariere eine Seite mit dem Hilfsmodell",
+                "Repairing one page with the helper model",
+            ),
+            false,
+        );
     }
 
     pub(crate) fn start_model_download(&mut self, spec: &'static lore_core::ModelSpec) {
         if self.deleting_models.contains(&spec.id) {
-            self.set_toast("Wait for this model to finish deleting", true);
+            self.set_toast(
+                t(
+                    self.ui_language,
+                    "Bitte warte, bis dieses Modell fertig gelöscht ist",
+                    "Wait for this model to finish deleting",
+                ),
+                true,
+            );
             return;
         }
         if self.downloads.contains_key(&spec.id) {
@@ -3737,6 +4239,7 @@ impl LoreApp {
     fn reap_downloads(&mut self) {
         let ids: Vec<String> = self.downloads.keys().cloned().collect();
 
+        let lang = self.ui_language;
         for id in ids {
             let state = self.downloads.get(&id).map(|download| download.state());
             match state {
@@ -3748,25 +4251,55 @@ impl LoreApp {
                             let _ = self.vault_config.save(&self.vault.config_path());
                             self.reset_model_servers();
                             let note = if spec.role == ModelRole::Embedding {
-                                " · run `lore embed` to rebuild vectors"
+                                t(
+                                    lang,
+                                    " · `lore embed` ausführen, um Vektoren neu aufzubauen",
+                                    " · run `lore embed` to rebuild vectors",
+                                )
                             } else {
                                 ""
                             };
                             self.set_toast(
-                                format!("{} downloaded · selected{note}", spec.label),
+                                match lang {
+                                    i18n::UiLanguage::De => {
+                                        format!("{} heruntergeladen · ausgewählt{note}", spec.label)
+                                    }
+                                    i18n::UiLanguage::En => {
+                                        format!("{} downloaded · selected{note}", spec.label)
+                                    }
+                                },
                                 false,
                             );
                         } else {
-                            self.set_toast(format!("{id} downloaded"), false);
+                            self.set_toast(
+                                match lang {
+                                    i18n::UiLanguage::De => format!("{id} heruntergeladen"),
+                                    i18n::UiLanguage::En => format!("{id} downloaded"),
+                                },
+                                false,
+                            );
                         }
                     } else {
-                        self.set_toast(format!("{id} downloaded"), false);
+                        self.set_toast(
+                            match lang {
+                                i18n::UiLanguage::De => format!("{id} heruntergeladen"),
+                                i18n::UiLanguage::En => format!("{id} downloaded"),
+                            },
+                            false,
+                        );
                     }
                 }
                 Some(DownloadState::Cancelled) => {
                     self.downloads.remove(&id);
                     self.select_after_download.remove(&id);
-                    self.set_toast("Download cancelled · partial file kept for resume", false);
+                    self.set_toast(
+                        t(
+                            lang,
+                            "Download abgebrochen · Teildatei zum Fortsetzen behalten",
+                            "Download cancelled · partial file kept for resume",
+                        ),
+                        false,
+                    );
                 }
                 Some(DownloadState::Failed(error)) => {
                     self.downloads.remove(&id);
@@ -3823,6 +4356,7 @@ impl LoreApp {
     fn reap_runtime_downloads(&mut self) {
         let ids: Vec<String> = self.runtime_downloads.keys().cloned().collect();
 
+        let lang = self.ui_language;
         for id in ids {
             let state = self
                 .runtime_downloads
@@ -3837,10 +4371,21 @@ impl LoreApp {
                     let activated = lore_core::runtime::activate(spec).is_ok();
                     self.reset_model_servers();
                     self.set_toast(
-                        if activated {
-                            format!("{} installed · now used for semantic search", spec.label)
-                        } else {
-                            format!("{} installed · choose Use to switch to it", spec.label)
+                        match (lang, activated) {
+                            (i18n::UiLanguage::De, true) => format!(
+                                "{} installiert · jetzt aktiv für semantische Suche",
+                                spec.label
+                            ),
+                            (i18n::UiLanguage::De, false) => format!(
+                                "{} installiert · wähle „Verwenden“, um zu wechseln",
+                                spec.label
+                            ),
+                            (i18n::UiLanguage::En, true) => {
+                                format!("{} installed · now used for semantic search", spec.label)
+                            }
+                            (i18n::UiLanguage::En, false) => {
+                                format!("{} installed · choose Use to switch to it", spec.label)
+                            }
                         },
                         false,
                     );
@@ -3848,7 +4393,11 @@ impl LoreApp {
                 Some(DownloadState::Cancelled) => {
                     self.runtime_downloads.remove(&id);
                     self.set_toast(
-                        "Runtime download cancelled · partial file kept for resume",
+                        t(
+                            lang,
+                            "Runtime-Download abgebrochen · Teildatei zum Fortsetzen behalten",
+                            "Runtime download cancelled · partial file kept for resume",
+                        ),
                         false,
                     );
                 }
@@ -3862,22 +4411,44 @@ impl LoreApp {
     }
 
     pub(crate) fn use_runtime(&mut self, spec: &lore_core::runtime::RuntimeSpec) {
+        let lang = self.ui_language;
         match lore_core::runtime::activate(spec) {
             Ok(()) => {
                 self.reset_model_servers();
-                self.set_toast(format!("{} selected for llama.cpp", spec.label), false);
+                self.set_toast(
+                    match lang {
+                        i18n::UiLanguage::De => format!("{} für llama.cpp ausgewählt", spec.label),
+                        i18n::UiLanguage::En => format!("{} selected for llama.cpp", spec.label),
+                    },
+                    false,
+                );
             }
             Err(error) => self.set_toast(error.to_string(), true),
         }
     }
 
     pub(crate) fn delete_runtime(&mut self, spec: &lore_core::runtime::RuntimeSpec) {
+        let lang = self.ui_language;
         if self.jobs.iter().any(|job| job.state == JobState::Running) {
-            self.set_toast("Wait for running jobs before deleting a runtime", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte auf laufende Aufträge, bevor du eine Runtime löschst",
+                    "Wait for running jobs before deleting a runtime",
+                ),
+                true,
+            );
             return;
         }
         if self.runtime_downloads.contains_key(&spec.id) {
-            self.set_toast("Wait for active runtime downloads before deleting", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte auf aktive Runtime-Downloads vor dem Löschen",
+                    "Wait for active runtime downloads before deleting",
+                ),
+                true,
+            );
             return;
         }
         // Deletion runs on the search worker after the active router request
@@ -3887,10 +4458,18 @@ impl LoreApp {
             self.set_toast(error, true);
         } else {
             self.set_toast(
-                format!(
-                    "Deleting {} · waiting for any active search to finish",
-                    spec.label
-                ),
+                match lang {
+                    i18n::UiLanguage::De => {
+                        format!(
+                            "Lösche {} · warte auf Beendigung aktiver Suchen",
+                            spec.label
+                        )
+                    }
+                    i18n::UiLanguage::En => format!(
+                        "Deleting {} · waiting for any active search to finish",
+                        spec.label
+                    ),
+                },
                 false,
             );
         }
@@ -3907,8 +4486,16 @@ impl LoreApp {
     }
 
     pub(crate) fn use_model(&mut self, spec: &lore_core::ModelSpec) {
+        let lang = self.ui_language;
         if self.deleting_models.contains(&spec.id) {
-            self.set_toast("Wait for this model to finish deleting", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis dieses Modell fertig gelöscht ist",
+                    "Wait for this model to finish deleting",
+                ),
+                true,
+            );
             return;
         }
         self.apply_selection(spec);
@@ -3916,11 +4503,21 @@ impl LoreApp {
         match self.vault_config.save(&self.vault.config_path()) {
             Ok(()) => {
                 let note = if spec.role == ModelRole::Embedding {
-                    " · run `lore embed` to rebuild vectors"
+                    t(
+                        lang,
+                        " · `lore embed` ausführen, um Vektoren neu aufzubauen",
+                        " · run `lore embed` to rebuild vectors",
+                    )
                 } else {
                     ""
                 };
-                self.set_toast(format!("{} selected{note}", spec.label), false);
+                self.set_toast(
+                    match lang {
+                        i18n::UiLanguage::De => format!("{} ausgewählt{note}", spec.label),
+                        i18n::UiLanguage::En => format!("{} selected{note}", spec.label),
+                    },
+                    false,
+                );
             }
             Err(error) => self.set_toast(error.to_string(), true),
         }
@@ -3946,7 +4543,11 @@ impl LoreApp {
                 self.add_book_dialog();
             } else {
                 self.set_toast(
-                    "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
+                    t(
+                        self.ui_language,
+                        "Kein Python 3.11+ mit PyMuPDF gefunden. Führe unter macOS scripts/setup-macos.sh aus oder setze LORE_PYTHON / erstelle sidecar/.venv.",
+                        "No Python 3.11+ with PyMuPDF found. On macOS run scripts/setup-macos.sh, or set LORE_PYTHON / create sidecar/.venv.",
+                    ),
                     true,
                 );
             }
@@ -4110,7 +4711,14 @@ impl LoreApp {
             if path.is_dir() {
                 let files = collect_folder_sources(&path);
                 if files.is_empty() {
-                    self.set_toast("No supported materials found in that folder", true);
+                    self.set_toast(
+                        t(
+                            self.ui_language,
+                            "Keine unterstützten Materialien in diesem Ordner gefunden",
+                            "No supported materials found in that folder",
+                        ),
+                        true,
+                    );
                     continue;
                 }
                 for file in files {
@@ -4122,7 +4730,11 @@ impl LoreApp {
                 queued += 1;
             } else {
                 self.set_toast(
-                    "Unsupported material: choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP",
+                    t(
+                        self.ui_language,
+                        "Nicht unterstütztes Format: wähle PDF, DOCX, PPTX, PNG, JPEG, TIFF oder BMP",
+                        "Unsupported material: choose PDF, DOCX, PPTX, PNG, JPEG, TIFF or BMP",
+                    ),
                     true,
                 );
             }
@@ -4600,12 +5212,24 @@ impl LoreApp {
     }
 
     pub(crate) fn pick_and_import_bundle(&mut self) {
+        let lang = self.ui_language;
         if self.vault_write_busy() {
-            self.set_toast("Wait for the current vault operation to finish", true);
+            self.set_toast(
+                t(
+                    lang,
+                    "Bitte warte, bis die laufende Tresor-Aktion beendet ist",
+                    "Wait for the current vault operation to finish",
+                ),
+                true,
+            );
             return;
         }
         let Some(bundle_dir) = rfd::FileDialog::new()
-            .set_title("Choose an exported Lore bundle folder")
+            .set_title(t(
+                lang,
+                "Exportierten Lore-Paketordner wählen",
+                "Choose an exported Lore bundle folder",
+            ))
             .pick_folder()
         else {
             return;
@@ -4622,18 +5246,36 @@ impl LoreApp {
     }
 
     fn start_import_bundle(&mut self, bundle_dir: PathBuf, force: bool, expected_books: usize) {
+        let lang = self.ui_language;
         self.submit_vault(
-            format!("Importing bundle ({} material(s))…", expected_books),
+            match lang {
+                i18n::UiLanguage::De => {
+                    format!(
+                        "Importiere Paket ({})…",
+                        i18n::count_materials(lang, expected_books)
+                    )
+                }
+                i18n::UiLanguage::En => {
+                    format!("Importing bundle ({expected_books} material(s))…")
+                }
+            },
             move |vault, store, _ctx| {
                 let report = lore_core::import(&bundle_dir, vault, store, force)
                     .map_err(|error| error.to_string())?;
                 Ok(VaultOutcome {
                     changed: report.books,
                     failed: 0,
-                    message: format!(
-                        "Imported {} material(s), {} unit(s)",
-                        report.books, report.units
-                    ),
+                    message: match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{}, {} importiert",
+                            i18n::count_materials(lang, report.books),
+                            i18n::count_units(lang, report.units)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Imported {} material(s), {} unit(s)",
+                            report.books, report.units
+                        ),
+                    },
                     reload: true,
                     review_dirty: true,
                     catalog_dirty: true,
@@ -5046,7 +5688,11 @@ impl LoreApp {
                 let target = resolve_export_path(&base, &self.export_name);
                 if target.exists() && is_non_empty_dir(&target) {
                     self.set_toast(
-                        "Export folder already exists and is not empty; pick a new folder name",
+                        t(
+                            lang,
+                            "Exportordner existiert bereits und ist nicht leer; wähle einen neuen Ordnernamen",
+                            "Export folder already exists and is not empty; pick a new folder name",
+                        ),
                         true,
                     );
                 } else {
@@ -5054,7 +5700,14 @@ impl LoreApp {
                     open = false;
                 }
             } else {
-                self.set_toast("Choose a destination folder first", true);
+                self.set_toast(
+                    t(
+                        lang,
+                        "Bitte wähle zuerst einen Zielordner",
+                        "Choose a destination folder first",
+                    ),
+                    true,
+                );
             }
         }
         self.export_open = open;
@@ -5320,13 +5973,27 @@ impl LoreApp {
 
         if confirmed {
             if self.downloads.contains_key(&spec.id) {
-                self.set_toast("Cancel the download before deleting it", true);
+                self.set_toast(
+                    t(
+                        lang,
+                        "Brich den Download vor dem Löschen ab",
+                        "Cancel the download before deleting it",
+                    ),
+                    true,
+                );
                 self.confirm_model_delete = None;
                 return;
             }
 
             if self.jobs.iter().any(|job| job.state == JobState::Running) {
-                self.set_toast("Wait for running jobs before deleting models", true);
+                self.set_toast(
+                    t(
+                        lang,
+                        "Bitte warte auf laufende Aufträge, bevor du Modelle löschst",
+                        "Wait for running jobs before deleting models",
+                    ),
+                    true,
+                );
                 self.confirm_model_delete = None;
                 return;
             }
@@ -5338,10 +6005,16 @@ impl LoreApp {
                     bytes,
                 ) {
                     Ok(()) => self.set_toast(
-                        format!(
-                            "Deleting {} · waiting for any active search to finish",
-                            spec.label
-                        ),
+                        match lang {
+                            i18n::UiLanguage::De => format!(
+                                "Lösche {} · warte auf Beendigung aktiver Suchen",
+                                spec.label
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "Deleting {} · waiting for any active search to finish",
+                                spec.label
+                            ),
+                        },
                         false,
                     ),
                     Err(error) => {
@@ -5626,20 +6299,34 @@ impl LoreApp {
             self.confirm_orphan_cleanup = false;
             if failures == 0 {
                 self.set_toast(
-                    format!(
-                        "Removed unused model files · {} freed",
-                        lore_core::models::human_bytes(freed)
-                    ),
+                    match lang {
+                        i18n::UiLanguage::De => format!(
+                            "Ungenutzte Modelldateien entfernt · {} freigegeben",
+                            lore_core::models::human_bytes(freed)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Removed unused model files · {} freed",
+                            lore_core::models::human_bytes(freed)
+                        ),
+                    },
                     false,
                 );
             } else {
                 self.set_toast(
-                    format!(
-                        "Removed {} of {} files · {} freed",
-                        orphans.len() - failures,
-                        orphans.len(),
-                        lore_core::models::human_bytes(freed)
-                    ),
+                    match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{} von {} Dateien entfernt · {} freigegeben",
+                            orphans.len() - failures,
+                            orphans.len(),
+                            lore_core::models::human_bytes(freed)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Removed {} of {} files · {} freed",
+                            orphans.len() - failures,
+                            orphans.len(),
+                            lore_core::models::human_bytes(freed)
+                        ),
+                    },
                     true,
                 );
             }
@@ -5674,32 +6361,63 @@ impl LoreApp {
                     None
                 };
 
+                let lang = self.ui_language;
                 let message = match alternative {
                     Some(pick) => {
                         self.apply_selection(pick);
                         let _ = self.vault_config.save(&self.vault.config_path());
                         self.reset_model_servers();
-                        format!(
-                            "Deleted {} · {} freed · {} selected",
-                            spec.label,
-                            lore_core::models::human_bytes(bytes),
-                            pick.label
-                        )
+                        match lang {
+                            i18n::UiLanguage::De => format!(
+                                "{} gelöscht · {} freigegeben · {} ausgewählt",
+                                spec.label,
+                                lore_core::models::human_bytes(bytes),
+                                pick.label
+                            ),
+                            i18n::UiLanguage::En => format!(
+                                "Deleted {} · {} freed · {} selected",
+                                spec.label,
+                                lore_core::models::human_bytes(bytes),
+                                pick.label
+                            ),
+                        }
                     }
-                    None if was_selected => format!(
-                        "Deleted {} · {} freed · select another model",
-                        spec.label,
-                        lore_core::models::human_bytes(bytes)
-                    ),
-                    None => format!(
-                        "Deleted {} · {} freed",
-                        spec.label,
-                        lore_core::models::human_bytes(bytes)
-                    ),
+                    None if was_selected => match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{} gelöscht · {} freigegeben · anderes Modell wählen",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Deleted {} · {} freed · select another model",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                    },
+                    None => match lang {
+                        i18n::UiLanguage::De => format!(
+                            "{} gelöscht · {} freigegeben",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                        i18n::UiLanguage::En => format!(
+                            "Deleted {} · {} freed",
+                            spec.label,
+                            lore_core::models::human_bytes(bytes)
+                        ),
+                    },
                 };
                 self.set_toast(message, false);
             }
-            Err(error) => self.set_toast(format!("Could not delete {}: {error}", spec.label), true),
+            Err(error) => self.set_toast(
+                match self.ui_language {
+                    i18n::UiLanguage::De => {
+                        format!("{} konnte nicht gelöscht werden: {error}", spec.label)
+                    }
+                    i18n::UiLanguage::En => format!("Could not delete {}: {error}", spec.label),
+                },
+                true,
+            ),
         }
     }
 
@@ -5821,6 +6539,7 @@ impl eframe::App for LoreApp {
             return;
         }
 
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("lore-ui-lang"), self.ui_language));
         self.poll_search();
         self.poll_inspection();
         self.poll_vault();
@@ -5842,7 +6561,18 @@ impl eframe::App for LoreApp {
             config.ui_scale = self.ui_scale;
             self.saved_ui_scale = self.ui_scale;
             if let Err(error) = config.save() {
-                self.set_toast(format!("Could not save interface scale: {error}"), true);
+                let lang = self.ui_language;
+                self.set_toast(
+                    match lang {
+                        i18n::UiLanguage::De => {
+                            format!("Darstellungsgröße konnte nicht gespeichert werden: {error}")
+                        }
+                        i18n::UiLanguage::En => {
+                            format!("Could not save interface scale: {error}")
+                        }
+                    },
+                    true,
+                );
             }
         }
         self.upload_dialog(ctx);

@@ -134,6 +134,19 @@ pub fn reader_tab_label(lang: UiLanguage, format: SourceFormat) -> &'static str 
     }
 }
 
+pub fn open_source_label(lang: UiLanguage, format: SourceFormat) -> &'static str {
+    match (lang, format) {
+        (UiLanguage::De, SourceFormat::Pdf) => "PDF öffnen",
+        (UiLanguage::De, SourceFormat::Docx) => "DOCX öffnen",
+        (UiLanguage::De, SourceFormat::Pptx) => "PPTX öffnen",
+        (UiLanguage::De, SourceFormat::Image) => "Bild öffnen",
+        (UiLanguage::En, SourceFormat::Pdf) => "Open PDF",
+        (UiLanguage::En, SourceFormat::Docx) => "Open DOCX",
+        (UiLanguage::En, SourceFormat::Pptx) => "Open PPTX",
+        (UiLanguage::En, SourceFormat::Image) => "Open image",
+    }
+}
+
 pub fn citation_label(
     lang: UiLanguage,
     format: SourceFormat,
@@ -308,6 +321,7 @@ pub fn kind_badge_label(lang: UiLanguage, kind: &str) -> String {
 pub fn material_type_label(lang: UiLanguage, material_type: &str) -> String {
     match (lang, material_type.trim().to_ascii_lowercase().as_str()) {
         (UiLanguage::De, "book") => "Buch".into(),
+        (UiLanguage::De, "textbook") => "Lehrbuch".into(),
         (UiLanguage::De, "worksheet") => "Arbeitsblatt".into(),
         (UiLanguage::De, "guide") => "Leitfaden".into(),
         (UiLanguage::De, "curriculum") => "Lehrplan".into(),

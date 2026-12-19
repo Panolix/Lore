@@ -136,7 +136,11 @@ fn paint_button(
     }
 
     let accessible_label = if matches!(label, "✕" | "×") {
-        "Close"
+        let lang = ui
+            .ctx()
+            .data(|d| d.get_temp::<crate::i18n::UiLanguage>(egui::Id::new("lore-ui-lang")))
+            .unwrap_or(crate::i18n::UiLanguage::En);
+        crate::i18n::t(lang, "Schließen", "Close")
     } else {
         label
     };
@@ -396,7 +400,11 @@ pub fn icon_button(ui: &mut Ui, glyph: &str) -> Response {
 
 /// Vector-rendered close button used consistently across all modals and previews.
 pub fn close_button(ui: &mut Ui) -> Response {
-    icon_button(ui, "×").on_hover_text("Close (Esc)")
+    let lang = ui
+        .ctx()
+        .data(|d| d.get_temp::<crate::i18n::UiLanguage>(egui::Id::new("lore-ui-lang")))
+        .unwrap_or(crate::i18n::UiLanguage::En);
+    icon_button(ui, "×").on_hover_text(crate::i18n::t(lang, "Schließen (Esc)", "Close (Esc)"))
 }
 
 /// Destructive actions only, and only behind a confirmation.
