@@ -811,6 +811,31 @@ fn query_edit_localized(
     response
 }
 
+fn format_score_label(hit: &lore_core::SearchHit, lang: i18n::UiLanguage) -> String {
+    if let Some(dense) = hit.dense_score {
+        let cos_pct = (dense.clamp(0.0, 1.0) * 100.0).round() as i32;
+        if hit.score > 0.0 && hit.score < 0.1 {
+            format!(
+                "RRF {:.3} · {}% {}",
+                hit.score,
+                cos_pct,
+                t(lang, "Semantisch", "Semantic")
+            )
+        } else {
+            format!(
+                "Rerank {:.2} · {}% {}",
+                hit.score,
+                cos_pct,
+                t(lang, "Semantisch", "Semantic")
+            )
+        }
+    } else if hit.score < 0.0 {
+        format!("BM25 {:.1}", -hit.score)
+    } else {
+        format!("Score: {:.2}", hit.score)
+    }
+}
+
 fn hit_row(
     ui: &mut Ui,
     hit: &lore_core::SearchHit,
@@ -886,13 +911,9 @@ fn hit_row(
                 .wrap(),
             );
 
-            // Score metadata footer (real scores only).
-            let mut score_parts = vec![format!("Score: {:.2}", hit.score)];
-            if hit.dense_score.is_some() {
-                score_parts.push(t(lang, "Semantisch", "Semantic").to_string());
-            }
+            // Score metadata footer (mode-aware, real scores only).
             ui.label(
-                RichText::new(score_parts.join(" · "))
+                RichText::new(format_score_label(hit, lang))
                     .size(theme::FONT_MICRO)
                     .color(theme::TEXT_SOFT),
             );
@@ -1666,5 +1687,40 @@ mod tests {
         set_value(&harness, id, ActionData::Value("latest".into()));
         harness.run();
         assert_eq!(harness.state(), "latest");
+    }
+
+    #[test]
+    fn score_label_distinguishes_bm25_rrf_and_rerank() {
+        let make = |score: f64, dense_score: Option<f32>| lore_core::SearchHit {
+            chunk_id: "c1".into(),
+            book_id: 1,
+            book_slug: "book".into(),
+            book_title: "Book".into(),
+            chapter: None,
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            printed_pages: Some("1".into()),
+            exercise_label: None,
+            text: "text".into(),
+            snippet: "text".into(),
+            score,
+            dense_score,
+            source_file: "source.pdf".into(),
+            source_location: lore_core::SourceFormat::Pdf.location("1", Some("1")),
+        };
+
+        assert_eq!(
+            super::format_score_label(&make(-12.34, None), crate::i18n::UiLanguage::De),
+            "BM25 12.3"
+        );
+        assert_eq!(
+            super::format_score_label(&make(0.0327, Some(0.742)), crate::i18n::UiLanguage::De),
+            "RRF 0.033 · 74% Semantisch"
+        );
+        assert_eq!(
+            super::format_score_label(&make(1.85, Some(0.68)), crate::i18n::UiLanguage::En),
+            "Rerank 1.85 · 68% Semantic"
+        );
     }
 }

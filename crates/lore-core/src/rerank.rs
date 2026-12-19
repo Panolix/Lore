@@ -16,9 +16,22 @@ const MAX_DOCUMENT_CHARS: usize = 2000;
 /// then the text, capped so one long chunk cannot exceed the model's context window.
 pub fn document(hit: &SearchHit) -> String {
     let mut text = String::new();
-    if let Some(context) = hit.section.as_deref().or(hit.chapter.as_deref()) {
-        text.push_str(context);
-        text.push('\n');
+    match (hit.chapter.as_deref(), hit.section.as_deref()) {
+        (Some(ch), Some(sec)) if !ch.trim().is_empty() && !sec.trim().is_empty() && ch != sec => {
+            text.push_str(ch.trim());
+            text.push_str(" — ");
+            text.push_str(sec.trim());
+            text.push('\n');
+        }
+        (_, Some(sec)) if !sec.trim().is_empty() => {
+            text.push_str(sec.trim());
+            text.push('\n');
+        }
+        (Some(ch), _) if !ch.trim().is_empty() => {
+            text.push_str(ch.trim());
+            text.push('\n');
+        }
+        _ => {}
     }
     if !hit.book_title.trim().is_empty() {
         text.push_str(hit.book_title.trim());
@@ -104,11 +117,12 @@ mod tests {
     #[test]
     fn documents_carry_section_context_and_are_capped() {
         let mut source = hit("a");
+        source.chapter = Some("Brüche".into());
         source.section = Some("Kapitel 4".into());
         source.book_title = "Mathematik 6".into();
         source.text = "x".repeat(5000);
         let document = document(&source);
-        assert!(document.starts_with("Kapitel 4\nMathematik 6\n"));
+        assert!(document.starts_with("Brüche — Kapitel 4\nMathematik 6\n"));
         assert_eq!(document.chars().count(), MAX_DOCUMENT_CHARS);
     }
 

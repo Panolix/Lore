@@ -1209,25 +1209,24 @@ impl Store {
     }
 
     pub fn delete_book(&self, id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         if self.fts {
-            let _ = self.conn.execute(
+            tx.execute(
                 "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
                 params![id],
-            );
+            )?;
         }
         if self.trigram_fts {
-            let _ = self.conn.execute(
+            tx.execute(
                 "DELETE FROM chunks_trigram_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
                 params![id],
-            );
+            )?;
         }
         if self.media_fts {
-            let _ = self
-                .conn
-                .execute("DELETE FROM media_fts WHERE book_id = ?1", params![id]);
+            tx.execute("DELETE FROM media_fts WHERE book_id = ?1", params![id])?;
         }
-        self.conn
-            .execute("DELETE FROM books WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM books WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2561,6 +2560,8 @@ impl Store {
     }
 
     /// Search figure captions and approved media descriptions via `media_fts`.
+    /// Requires all query terms first, relaxing to OR only when no caption
+    /// matches every term.
     pub fn search_media(
         &self,
         query: &str,
@@ -2570,10 +2571,25 @@ impl Store {
         if !self.media_fts || limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
-        let match_query = fts_query(query);
-        if match_query.is_empty() {
+        let terms = query_terms(query);
+        if terms.is_empty() {
             return Ok(Vec::new());
         }
+        let all_terms = fts_terms_query(&terms, " AND ");
+        let hits = self.query_media_fts(&all_terms, filters, limit)?;
+        if !hits.is_empty() || terms.len() <= 1 {
+            return Ok(hits);
+        }
+        let any_terms = fts_terms_query(&terms, " OR ");
+        self.query_media_fts(&any_terms, filters, limit)
+    }
+
+    fn query_media_fts(
+        &self,
+        match_query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<MediaHit>> {
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT media_fts.media_id, media_fts.book_id, b.slug, b.title,
@@ -2772,29 +2788,213 @@ impl Store {
 /// Function words that add noise to a natural-language question. They are
 /// only dropped when the query has at least one meaningful term left.
 const QUERY_STOPWORDS: &[&str] = &[
-    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines",
-    "und", "oder", "aber", "ist", "sind", "war", "waren", "wird", "werden", "wurde", "wurden",
-    "wie", "was", "wer", "wo", "wann", "warum", "wieso", "welche", "welcher", "welches", "mit",
-    "von", "zu", "im", "in", "am", "an", "auf", "für", "als", "auch", "es", "sich", "bei", "aus",
-    "nach", "über", "durch", "dass", "ob", "man", "kann", "können", "muss", "müssen", "hat",
-    "haben", "the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are", "was",
-    "were", "be", "been", "with", "what", "how", "why", "which", "who", "whom", "when", "where",
-    "does", "do", "did", "from", "by", "at", "as", "that", "this", "these", "those", "it",
+    // German function words, pronouns, modals and question meta-words
+    "der",
+    "die",
+    "das",
+    "den",
+    "dem",
+    "des",
+    "ein",
+    "eine",
+    "einen",
+    "einem",
+    "einer",
+    "eines",
+    "und",
+    "oder",
+    "aber",
+    "ist",
+    "sind",
+    "war",
+    "waren",
+    "wird",
+    "werden",
+    "wurde",
+    "wurden",
+    "wie",
+    "was",
+    "wer",
+    "wo",
+    "wann",
+    "warum",
+    "wieso",
+    "welche",
+    "welcher",
+    "welches",
+    "mit",
+    "von",
+    "vom",
+    "zu",
+    "zum",
+    "zur",
+    "im",
+    "in",
+    "am",
+    "an",
+    "auf",
+    "für",
+    "als",
+    "auch",
+    "es",
+    "sich",
+    "bei",
+    "beim",
+    "aus",
+    "nach",
+    "über",
+    "durch",
+    "dass",
+    "ob",
+    "man",
+    "kann",
+    "können",
+    "muss",
+    "müssen",
+    "hat",
+    "haben",
+    "du",
+    "dir",
+    "dich",
+    "dein",
+    "deine",
+    "ihr",
+    "euch",
+    "euer",
+    "unser",
+    "unsere",
+    "wir",
+    "ich",
+    "mir",
+    "mich",
+    "zwischen",
+    "unter",
+    "vor",
+    "ohne",
+    "bis",
+    "nicht",
+    "kein",
+    "keine",
+    "noch",
+    "nur",
+    "schon",
+    "sagt",
+    "sagte",
+    "gibt",
+    "geben",
+    "funktioniert",
+    "unterschied",
+    // English function words, pronouns, modals and question meta-words
+    "the",
+    "a",
+    "an",
+    "of",
+    "to",
+    "in",
+    "on",
+    "for",
+    "and",
+    "or",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "with",
+    "what",
+    "how",
+    "why",
+    "which",
+    "who",
+    "whom",
+    "when",
+    "where",
+    "does",
+    "do",
+    "did",
+    "from",
+    "by",
+    "at",
+    "as",
+    "that",
+    "this",
+    "these",
+    "those",
+    "it",
+    "you",
+    "your",
+    "his",
+    "her",
+    "their",
+    "our",
+    "my",
+    "can",
+    "could",
+    "would",
+    "should",
+    "will",
+    "about",
+    "into",
+    "between",
+    "than",
+    "then",
+    "say",
+    "says",
+    "said",
+    "see",
+    "make",
+    "get",
+    "use",
+    "talk",
+    "tell",
+    "describe",
+    "difference",
+    "instead",
+];
+
+const NUMBER_LABEL_WORDS: &[&str] = &[
+    "unit",
+    "chapter",
+    "kapitel",
+    "part",
+    "teil",
+    "page",
+    "seite",
+    "task",
+    "exercise",
+    "aufgabe",
+    "übung",
+    "section",
+    "abschnitt",
+    "lesson",
+    "lektion",
+    "grade",
+    "klasse",
 ];
 
 /// Meaningful query words used by keyword search and UI match highlighting.
-/// Splits on punctuation, drops single characters, removes common function
+/// Splits on punctuation, drops single characters (except single digits right
+/// after a label word like `Unit 2` or `Aufgabe 3`), removes common function
 /// words when content words remain, and deduplicates case-insensitively.
 pub fn query_terms(query: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut terms = Vec::new();
-    for term in query.split(|c: char| !c.is_alphanumeric()) {
-        if term.chars().count() < 2 {
+    let raw: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (index, term) in raw.iter().enumerate() {
+        let keep_single_digit = term.chars().count() == 1
+            && term.chars().all(|c| c.is_ascii_digit())
+            && index > 0
+            && NUMBER_LABEL_WORDS.contains(&raw[index - 1].to_lowercase().as_str());
+        if term.chars().count() < 2 && !keep_single_digit {
             continue;
         }
         let key = term.to_lowercase();
         if seen.insert(key) {
-            terms.push(term.to_string());
+            terms.push((*term).to_string());
         }
     }
     let content: Vec<String> = terms
@@ -2819,12 +3019,6 @@ fn trigram_terms_query(terms: &[String], joiner: &str) -> String {
         .map(|term| format!("\"{}\"", term.replace('"', "")))
         .collect::<Vec<_>>()
         .join(joiner)
-}
-
-/// Prefix matching for media captions/descriptions; any term may match.
-fn fts_query(query: &str) -> String {
-    let terms = query_terms(query);
-    fts_terms_query(&terms, " OR ")
 }
 
 fn parse_media_id_kind_position(media_id: &str) -> (&'static str, u32) {
@@ -2856,11 +3050,30 @@ fn chunk_from_row(row: &Row<'_>) -> rusqlite::Result<Chunk> {
     })
 }
 
+/// Truncate a plain-text snippet on a word boundary when possible.
+fn clean_snippet(text: &str, max_chars: usize) -> String {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_none() {
+        return prefix;
+    }
+    if let Some((idx, _)) = prefix
+        .char_indices()
+        .rev()
+        .find(|(idx, ch)| ch.is_whitespace() && *idx >= max_chars / 2)
+    {
+        format!("{} …", prefix[..idx].trim_end())
+    } else {
+        format!("{prefix} …")
+    }
+}
+
 fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
     let source_file: String = row.get(11)?;
     let format = source_format_from_row(&source_file, 11)?;
     let text: String = row.get(10)?;
-    let snippet = text.chars().take(220).collect();
+    let snippet = clean_snippet(&text, 220);
     Ok(SearchHit {
         chunk_id: row.get(0)?,
         book_id: row.get(1)?,
@@ -2947,7 +3160,7 @@ fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
 fn fuse_hybrid_results(
     mut keyword: Vec<SearchHit>,
     keyword_empty: bool,
-    semantic: Vec<SearchHit>,
+    mut semantic: Vec<SearchHit>,
     limit: usize,
     dense_floor: f32,
 ) -> Result<Vec<SearchHit>> {
@@ -2961,6 +3174,11 @@ fn fuse_hybrid_results(
             .filter_map(|hit| hit.dense_score)
             .fold(f32::NEG_INFINITY, f32::max);
         if best_dense < dense_floor {
+            return Ok(Vec::new());
+        }
+        // Drop weak low-similarity tail hits instead of filling the list with noise.
+        semantic.retain(|hit| hit.dense_score.is_some_and(|score| score >= dense_floor));
+        if semantic.is_empty() {
             return Ok(Vec::new());
         }
     }
@@ -4097,42 +4315,14 @@ mod tests {
         });
         semantic.truncate(candidates);
         let keyword_empty = keyword.is_empty();
-        if keyword_empty {
-            let best_dense = semantic
-                .iter()
-                .filter_map(|(_, hit)| hit.dense_score)
-                .fold(f32::NEG_INFINITY, f32::max);
-            if best_dense < MIN_HYBRID_DENSE_SIMILARITY {
-                return Vec::new();
-            }
-        }
-        let mut fused: HashMap<String, (SearchHit, f32)> = HashMap::new();
-        for (rank, hit) in keyword.into_iter().enumerate() {
-            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
-            entry.1 += 1.0 / (60.0 + rank as f32);
-        }
-        for (rank, hit) in semantic.into_iter().map(|(_, hit)| hit).enumerate() {
-            let dense = hit.dense_score;
-            let entry = fused.entry(hit.chunk_id.clone()).or_insert((hit, 0.0));
-            entry.1 += 1.0 / (60.0 + rank as f32);
-            if dense.is_some() {
-                entry.0.dense_score = dense;
-            }
-        }
-        let mut hits = fused
-            .into_values()
-            .map(|(mut hit, score)| {
-                hit.score = score as f64;
-                hit
-            })
-            .collect::<Vec<_>>();
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-        });
-        hits.truncate(limit);
-        hits
+        fuse_hybrid_results(
+            keyword,
+            keyword_empty,
+            semantic.into_iter().map(|(_, hit)| hit).collect(),
+            limit,
+            MIN_HYBRID_DENSE_SIMILARITY,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -4435,6 +4625,23 @@ mod tests {
             )
             .unwrap();
         let hits = store
+            .search_hybrid_with_floor(
+                "nomatch",
+                &SearchFilters::default(),
+                20,
+                "test",
+                Some(&[1.0, 0.0]),
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.chunk_id.as_str())
+                .collect::<Vec<_>>(),
+            ["positive", "zero"]
+        );
+        // With the default floor, the weak zero-similarity tail hit is filtered out.
+        let filtered = store
             .search_hybrid(
                 "nomatch",
                 &SearchFilters::default(),
@@ -4444,10 +4651,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            hits.iter()
+            filtered
+                .iter()
                 .map(|hit| hit.chunk_id.as_str())
                 .collect::<Vec<_>>(),
-            ["positive", "zero"]
+            ["positive"]
         );
         // A zero query has no meaningful dense signal, so the conservative
         // no-keyword gate abstains even though a zero vector is a valid row.
@@ -4796,5 +5004,174 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after[0].chunk_id, "c3");
+    }
+
+    #[test]
+    fn query_terms_drops_question_noise_and_keeps_unit_numbers() {
+        assert_eq!(
+            query_terms("How do you form the passive?"),
+            vec!["form", "passive"]
+        );
+        assert_eq!(
+            query_terms("What is the final task of Unit 2?"),
+            vec!["final", "task", "Unit", "2"]
+        );
+        assert_eq!(
+            query_terms("Unterschied zwischen BRD und DDR"),
+            vec!["BRD", "DDR"]
+        );
+        assert_eq!(
+            query_terms("Wie funktioniert eine Karikaturenanalyse?"),
+            vec!["Karikaturenanalyse"]
+        );
+    }
+
+    #[test]
+    fn fuse_hybrid_results_filters_weak_semantic_tail_when_keyword_empty() {
+        let make = |id: &str, dense: f32| SearchHit {
+            chunk_id: id.into(),
+            book_id: 1,
+            book_slug: "book".into(),
+            book_title: "Book".into(),
+            chapter: None,
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            printed_pages: None,
+            exercise_label: None,
+            text: "text".into(),
+            snippet: "text".into(),
+            score: 0.0,
+            dense_score: Some(dense),
+            source_file: "source.pdf".into(),
+            source_location: crate::SourceFormat::Pdf.location("1", None),
+        };
+        let semantic = vec![
+            make("strong", 0.62),
+            make("border", 0.45),
+            make("weak", 0.21),
+        ];
+        let fused = fuse_hybrid_results(Vec::new(), true, semantic, 10, 0.45).unwrap();
+        let ids: Vec<&str> = fused.iter().map(|h| h.chunk_id.as_str()).collect();
+        assert_eq!(ids, vec!["strong", "border"]);
+    }
+
+    #[test]
+    fn clean_snippet_breaks_on_word_boundary() {
+        let s = clean_snippet("Alpha beta gamma delta epsilon zeta eta", 18);
+        assert!(s.ends_with(" …"));
+        assert!(!s.contains("del …"));
+        assert_eq!(clean_snippet("short text", 20), "short text");
+    }
+
+    #[test]
+    fn delete_book_cleans_fts_trigram_and_media_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.sqlite")).unwrap();
+        let book = Book::new("b", "History", None, "Geschichte", Some(9), "de", "sha1");
+        let id = store.upsert_book(&book).unwrap();
+        let chunk = Chunk {
+            chunk_id: "b-c1".into(),
+            chapter: Some("Ch 1".into()),
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 5,
+            text: "Mauerbau Berlin 1961".into(),
+            text_hash: "h1".into(),
+            printed_pages: Some("1".into()),
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "0.4.0".into(),
+            block_ids: Vec::new(),
+        };
+        store.replace_chunks(id, &[chunk]).unwrap();
+        store
+            .replace_figures(
+                id,
+                &[FigureRow {
+                    figure_id: "b-p0001-f01".into(),
+                    page: 1,
+                    path: "figures/p0001-f01.png".into(),
+                    width: 100,
+                    height: 100,
+                    caption: Some("Berliner Mauer Foto".into()),
+                    ai_draft: None,
+                    revisions: Vec::new(),
+                    reviewed: false,
+                    ai_generated: false,
+                    provenance: Default::default(),
+                }],
+            )
+            .unwrap();
+        store.sync_media_fts(id, &[]).unwrap();
+
+        store.delete_book(id).unwrap();
+        let fts_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM chunks_fts", [], |r| r.get(0))
+            .unwrap();
+        let tri_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM chunks_trigram_fts", [], |r| r.get(0))
+            .unwrap();
+        let media_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM media_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((fts_count, tri_count, media_count), (0, 0, 0));
+    }
+
+    #[test]
+    fn search_media_prefers_all_terms_before_or_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.sqlite")).unwrap();
+        let book = Book::new("b", "History", None, "Geschichte", Some(9), "de", "sha1");
+        let id = store.upsert_book(&book).unwrap();
+        store
+            .replace_figures(
+                id,
+                &[
+                    FigureRow {
+                        figure_id: "b-p0001-f01".into(),
+                        page: 1,
+                        path: "figures/f1.png".into(),
+                        width: 100,
+                        height: 100,
+                        caption: Some("Karikatur zur Berliner Mauer".into()),
+                        ai_draft: None,
+                        revisions: Vec::new(),
+                        reviewed: false,
+                        ai_generated: false,
+                        provenance: Default::default(),
+                    },
+                    FigureRow {
+                        figure_id: "b-p0002-f01".into(),
+                        page: 2,
+                        path: "figures/f2.png".into(),
+                        width: 100,
+                        height: 100,
+                        caption: Some("Karikatur zur Bundestagswahl".into()),
+                        ai_draft: None,
+                        revisions: Vec::new(),
+                        reviewed: false,
+                        ai_generated: false,
+                        provenance: Default::default(),
+                    },
+                ],
+            )
+            .unwrap();
+        store.sync_media_fts(id, &[]).unwrap();
+
+        let hits = store
+            .search_media("Karikatur Mauer", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].media_id, "b-p0001-f01");
+
+        let fallback = store
+            .search_media("Karikatur Marsmission", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(fallback.len(), 2);
     }
 }
