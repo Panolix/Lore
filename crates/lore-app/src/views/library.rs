@@ -236,53 +236,56 @@ impl LoreApp {
     }
 
     fn library_search_input(&mut self, ui: &mut egui::Ui, lang: i18n::UiLanguage) {
-        let mut focused = false;
-        let mut icon_center = None;
-        let frame = egui::Frame::NONE
-            .fill(theme::PANEL)
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                    icon_center = Some(icon_rect.center());
-                    widgets::paint_inline_icon(
-                        ui.painter(),
-                        icon_rect.center(),
-                        widgets::Icon::Search,
-                        theme::TEXT_MUTED,
-                    );
-                    let response = ui.add_sized(
-                        [186.0, 20.0],
-                        egui::TextEdit::singleline(&mut self.filter)
-                            .frame(false)
-                            .hint_text(t(
-                                lang,
-                                "In dieser Kategorie suchen",
-                                "Filter in category…",
-                            ))
-                            .margin(Vec2::new(0.0, 0.0))
-                            .vertical_align(Align::Center),
-                    );
-                    focused = response.has_focus();
-                });
-            });
-        let border = if focused {
-            Stroke::new(1.5_f32, theme::ACCENT)
-        } else {
-            Stroke::new(1.0_f32, theme::BORDER_SOFT)
-        };
-        ui.painter().rect_stroke(
-            frame.response.rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            border,
-            StrokeKind::Inside,
+        // Reserve a fixed 220x28 slot with an explicit left-to-right layout so
+        // the icon stays on the left even when the toolbar row is RTL.
+        ui.allocate_ui_with_layout(
+            Vec2::new(220.0, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let mut focused = false;
+                let frame = egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                            widgets::paint_inline_icon(
+                                ui.painter(),
+                                icon_rect.center(),
+                                widgets::Icon::Search,
+                                theme::TEXT_MUTED,
+                            );
+                            let response = ui.add_sized(
+                                [186.0, 20.0],
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .frame(false)
+                                    .hint_text(t(
+                                        lang,
+                                        "In dieser Kategorie suchen",
+                                        "Filter in category…",
+                                    ))
+                                    .margin(Vec2::new(0.0, 0.0))
+                                    .vertical_align(Align::Center),
+                            );
+                            focused = response.has_focus();
+                        });
+                    });
+                let border = if focused {
+                    Stroke::new(1.5_f32, theme::ACCENT)
+                } else {
+                    Stroke::new(1.0_f32, theme::BORDER_SOFT)
+                };
+                ui.painter().rect_stroke(
+                    frame.response.rect,
+                    CornerRadius::same(theme::RADIUS_SM),
+                    border,
+                    StrokeKind::Inside,
+                );
+            },
         );
-        if focused && let Some(center) = icon_center {
-            widgets::paint_inline_icon(ui.painter(), center, widgets::Icon::Search, theme::ACCENT);
-        }
     }
 
     fn library_sort_controls(

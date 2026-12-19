@@ -507,9 +507,17 @@ fn text_tab(
         .join(format!("page-{page:04}.png"));
     let has_page_image = image_path.is_file();
 
-    // Wrapped toolbar: page navigation and actions flow onto a second line in
-    // narrow windows instead of overlapping.
-    ui.horizontal_wrapped(|ui| {
+    let copy_label = match lang {
+        i18n::UiLanguage::De => format!(
+            "{} kopieren",
+            i18n::position_name(lang, detail.source_format)
+        ),
+        i18n::UiLanguage::En => {
+            format!("Copy {}", i18n::position_name(lang, detail.source_format))
+        }
+    };
+
+    let draw_nav = |ui: &mut Ui, detail: &mut crate::app::Detail| {
         ui.label(i18n::position_name(lang, detail.source_format));
         if widgets::ghost_button(ui, t(lang, "‹ Zurück", "‹ Prev")).clicked() && index > 0 {
             detail.page = detail.pages[index - 1].0;
@@ -538,45 +546,52 @@ fn text_tab(
         if let Some(printed) = &printed {
             ui.label(
                 RichText::new(format!(
-                    "{} {printed}",
+                    "· {} {printed}",
                     t(lang, "gedruckte Seite", "printed page")
                 ))
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),
             );
         }
-        if widgets::secondary_button(
-            ui,
-            match lang {
-                i18n::UiLanguage::De => {
-                    format!(
-                        "{} kopieren",
-                        i18n::position_name(lang, detail.source_format)
+    };
+
+    // On wide windows navigation stays left and page actions anchor to the
+    // right; on narrow/zoomed windows everything wraps onto a second line.
+    if ui.available_width() >= 680.0 {
+        ui.horizontal(|ui| {
+            draw_nav(ui, detail);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::secondary_button(ui, &copy_label).clicked() {
+                    *copy = Some(text.clone());
+                }
+                if has_page_image
+                    && widgets::ghost_button(
+                        ui,
+                        t(lang, "Seite per Vision reparieren", "Repair page with vision"),
                     )
+                    .clicked()
+                {
+                    detail.request_rescue = Some(page);
                 }
-                i18n::UiLanguage::En => {
-                    format!("Copy {}", i18n::position_name(lang, detail.source_format))
-                }
-            },
-        )
-        .clicked()
-        {
-            *copy = Some(text.clone());
-        }
-        if has_page_image
-            && widgets::ghost_button(
-                ui,
-                t(
-                    lang,
-                    "Seite per Vision reparieren",
-                    "Repair page with vision",
-                ),
-            )
-            .clicked()
-        {
-            detail.request_rescue = Some(page);
-        }
-    });
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            draw_nav(ui, detail);
+            if widgets::secondary_button(ui, &copy_label).clicked() {
+                *copy = Some(text.clone());
+            }
+            if has_page_image
+                && widgets::ghost_button(
+                    ui,
+                    t(lang, "Seite per Vision reparieren", "Repair page with vision"),
+                )
+                .clicked()
+            {
+                detail.request_rescue = Some(page);
+            }
+        });
+    }
 
     ui.add_space(theme::SPACE_SM);
     if has_page_image {

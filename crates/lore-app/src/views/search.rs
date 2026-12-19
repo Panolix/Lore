@@ -53,7 +53,6 @@ impl LoreApp {
                     }
 
                     let mut focused = false;
-                    let mut icon_center = None;
                     let bar = egui::Frame::NONE
                         .fill(theme::PANEL)
                         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
@@ -64,7 +63,6 @@ impl LoreApp {
 
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                icon_center = Some(icon_rect.center());
                                 widgets::paint_inline_icon(
                                     ui.painter(),
                                     icon_rect.center(),
@@ -110,14 +108,6 @@ impl LoreApp {
                         bar_stroke,
                         StrokeKind::Inside,
                     );
-                    if focused && let Some(center) = icon_center {
-                        widgets::paint_inline_icon(
-                            ui.painter(),
-                            center,
-                            widgets::Icon::Search,
-                            theme::ACCENT,
-                        );
-                    }
 
                     ui.add_space(theme::SPACE_SM);
 

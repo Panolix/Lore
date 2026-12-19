@@ -1,6 +1,6 @@
 pub use lore_core::UiLanguage;
 use lore_core::{
-    Book, BookStatus, Extractor, HealthIssue, SourceFormat, Stage, StageStatus, models::ModelRole,
+    models::ModelRole, Book, BookStatus, Extractor, HealthIssue, SourceFormat, Stage, StageStatus,
 };
 
 /// Select between idiomatic German and English UI strings.
@@ -424,6 +424,16 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
         "duplicate_unit_ids" => (
             format!("{} doppelte Einheiten-ID(s) in chunks.jsonl", issue.count),
             Some("Erzeuge die Einheiten neu; IDs sind inhaltsadressiert und müssen eindeutig sein.".into()),
+        ),
+        "layout_fragmented" => (
+            format!(
+                "{} Seite(n) mit fragmentierten oder überlappenden Layout-Blöcken (z. B. schräge Karten)",
+                issue.count
+            ),
+            Some(
+                "Nutze unter Bibliothek → Seiten „Seite per Vision reparieren“ (oder `lore rescue`), um eine saubere Lesereihenfolge wiederherzustellen."
+                    .into(),
+            ),
         ),
         _ => (issue.message.clone(), issue.fix.clone()),
     }
