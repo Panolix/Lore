@@ -470,6 +470,44 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     out
 }
 
+/// Canonical back-matter / standalone reference headings that start a new
+/// chapter when they open a page, without discarding the page's body content.
+fn is_back_matter_chapter_heading(text: &str) -> bool {
+    let lower = text
+        .trim()
+        .trim_start_matches(|ch: char| !ch.is_alphanumeric())
+        .to_lowercase();
+    if lower.is_empty() || lower.len() > 72 {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "register",
+        "verzeichnis der worterklärungen",
+        "verzeichnis der wörterklärungen",
+        "worterklärungen",
+        "glossar",
+        "glossary",
+        "lexikon",
+        "sachregister",
+        "personenregister",
+        "arbeiten mit methode",
+        "skills file",
+        "grammar file",
+        "dictionary",
+        "anhang",
+        "appendix",
+        "quellenverzeichnis",
+        "literaturverzeichnis",
+        "bildnachweis",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        lower == *prefix
+            || lower
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with([' ', '/', ':', '–', '-', '*']))
+    })
+}
+
 fn push_chunk_block(
     builder: &mut Builder<'_>,
     out: &mut Vec<Chunk>,
@@ -496,7 +534,9 @@ fn push_chunk_block(
         let opens_page = page.blocks[..block_index]
             .iter()
             .all(|earlier| earlier.text.trim().is_empty() || earlier.heading);
-        if block.level <= 1 && opens_page {
+        if block.level <= 1 && opens_page
+            || (block.level <= 2 && opens_page && is_back_matter_chapter_heading(text))
+        {
             builder.chapter = Some(text.to_string());
             builder.section = None;
         } else {
@@ -2301,5 +2341,38 @@ mod tests {
                 .all(|c| !c.text.contains("one hundred and fifty-three"))
         );
         assert!(chunks.iter().all(|c| c.tokens >= 15));
+    }
+
+    #[test]
+    fn back_matter_heading_at_page_start_starts_new_chapter_and_keeps_body() {
+        let pages = vec![
+            page(
+                214,
+                vec![
+                    heading("8. Wahrheit oder Manipulation?", 1),
+                    body("Kapiteltext zur Manipulation in den Medien und in der Werbung."),
+                ],
+            ),
+            page(
+                254,
+                vec![
+                    heading("Register / Verzeichnis der Worterklärungen", 2),
+                    body("Abrüstung 40f. Adenauer, Konrad 24f.* Blockbildung 32f. Bodenreform 22."),
+                ],
+            ),
+        ];
+        let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks[0].chapter.as_deref(),
+            Some("8. Wahrheit oder Manipulation?")
+        );
+        assert_eq!(
+            chunks[1].chapter.as_deref(),
+            Some("Register / Verzeichnis der Worterklärungen")
+        );
+        assert_eq!(chunks[1].section, None);
+        assert_eq!(chunks[1].kind, "vocabulary");
+        assert!(chunks[1].text.contains("Abrüstung 40f."));
     }
 }

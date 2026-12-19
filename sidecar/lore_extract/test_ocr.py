@@ -8,6 +8,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lore_extract.main import (
+    _heading_noise_reason,
     _ocr_blocks_from_rows,
     classify_ocr_blocks,
     find_tesseract,
@@ -238,6 +239,31 @@ class OcrLayoutTests(unittest.TestCase):
         self.assertFalse(is_spelled_page_number_footer("Sydney has more than 100 beaches"))
         self.assertFalse(is_spelled_page_number_footer("One hundred years ago in Australia"))
         self.assertFalse(is_spelled_page_number_footer("Unit 1"))
+
+    def test_url_headings_rejected_and_ultra_low_conf_fragments_dropped(self):
+        self.assertEqual(_heading_noise_reason("www.cornelsen.de www.vwv.de"), "url")
+        self.assertEqual(_heading_noise_reason("https://example.org/test"), "url")
+        self.assertIsNone(_heading_noise_reason("2. Europa im Aufbruch"))
+        self.assertIsNone(_heading_noise_reason("U.S. History"))
+
+        self.assertTrue(
+            is_ocr_garbage_block(
+                {
+                    "text": "i ee gemacht: RS Zins en a ae niten, Termin fı",
+                    "confidence": 0.232,
+                }
+            )
+        )
+        self.assertTrue(
+            is_ocr_garbage_block(
+                {"text": "per Post ee “ Er", "confidence": 0.32}
+            )
+        )
+        self.assertFalse(
+            is_ocr_garbage_block(
+                {"text": '„Wirtschaftswunder" im Westen', "confidence": 0.572}
+            )
+        )
 
 
 if __name__ == "__main__":

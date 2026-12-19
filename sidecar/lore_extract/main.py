@@ -436,10 +436,13 @@ def is_ocr_garbage_block(block: dict) -> bool:
             return True
 
     tokens = text.split()
-    # Very low confidence short fragments / symbol-heavy OCR blobs.
+    # Very low confidence OCR fragments / photo-texture hallucinations.
     if conf_val is not None and conf_val < 0.40:
+        if conf_val < 0.30:
+            return True
         alpha_ratio = sum(1 for ch in text if ch.isalpha()) / max(1, len(text))
-        if len(tokens) <= 4 or alpha_ratio < 0.65:
+        short_ratio = sum(1 for tok in tokens if len(tok) <= 2) / max(1, len(tokens))
+        if len(tokens) <= 6 or alpha_ratio < 0.65 or short_ratio >= 0.35:
             return True
 
     # Symbol soup: >= 4 tokens and at least half carry no letters or digits
@@ -2116,6 +2119,17 @@ def _heading_noise_reason(text: str) -> str | None:
     stripped = text.strip()
     if not stripped:
         return "empty"
+    if re.match(r"^(?:https?://|www\.)", stripped, re.IGNORECASE):
+        return "url"
+    raw_tokens = stripped.split()
+    if raw_tokens and all(
+        re.fullmatch(
+            r"(?:www\.)?[a-z0-9-]+\.(?:de|com|org|net|edu|gov|uk|at|ch|eu|info|io)(?:/\S*)?",
+            tok,
+        )
+        for tok in raw_tokens
+    ):
+        return "url"
     if stripped.endswith(("-", "–", "—")):
         return "trailing_hyphen"
     tokens = [token for token in stripped.split() if any(ch.isalpha() for ch in token)]
@@ -3595,6 +3609,11 @@ def _finalize(run: ExtractRun) -> int:
             block["heading"] = heading
             block["level"] = level
             if block.get("type") != "table":
+                if heading and _heading_noise_reason(block["text"]) == "url":
+                    heading = False
+                    level = 0
+                    block["heading"] = False
+                    block["level"] = 0
                 block["type"] = "heading" if heading else "paragraph"
             if ocr and opener is None and is_ocr_garbage_block(block):
                 continue
