@@ -18,14 +18,7 @@ impl LoreApp {
         let mut hit_actions = HitActions::default();
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_LG as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
                 widgets::content_wide(ui, |ui| {
                     let mut search_count_chip: Option<(String, String)> = None;
@@ -699,7 +692,10 @@ fn curriculum_filter_localized(
     let current_label = widgets::truncate(current, 28);
     wrapped_combo(ui, &current_label, |ui| {
         egui::ComboBox::from_id_salt("search-curriculum")
-            .selected_text(current_label.clone())
+            .selected_text(theme::medium_text(
+                current_label.clone(),
+                theme::FONT_CAPTION,
+            ))
             .show_ui(ui, |ui| {
                 ui.selectable_value(selection, None, all_curricula);
                 for curriculum in curricula {
@@ -737,7 +733,10 @@ fn curriculum_filter_localized(
         let current_label = widgets::truncate(current, 32);
         wrapped_combo(ui, &current_label, |ui| {
             egui::ComboBox::from_id_salt("search-curriculum-node")
-                .selected_text(current_label.clone())
+                .selected_text(theme::medium_text(
+                    current_label.clone(),
+                    theme::FONT_CAPTION,
+                ))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut selection.node_id, None, all_nodes);
                     if let Some(curriculum) = curriculum {

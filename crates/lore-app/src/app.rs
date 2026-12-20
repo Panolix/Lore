@@ -4995,6 +4995,10 @@ impl LoreApp {
         }
     }
 
+    /// Shared secondary navigation band for every lens (Bibliothek tabs,
+    /// Prüfung tabs). Callers render it at the top of the panel root, so tabs,
+    /// action buttons, subtitle and divider always sit in the same centred
+    /// workspace column as the body below, independent of the active tab.
     pub(crate) fn render_lens_header(
         &mut self,
         ui: &mut egui::Ui,
@@ -5003,35 +5007,37 @@ impl LoreApp {
         actions: impl FnOnce(&mut egui::Ui),
     ) {
         let mut target: Option<Screen> = None;
-        let row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-            for &(screen, label) in tabs {
-                if widgets::tab(ui, label, self.screen == screen).clicked() && self.screen != screen
-                {
-                    target = Some(screen);
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let current = self.screen;
+        widgets::content_wide(ui, |ui| {
+            let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                actions(ui);
+                for &(screen, label) in tabs {
+                    if widgets::tab(ui, label, current == screen).clicked() && current != screen {
+                        target = Some(screen);
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                    actions(ui);
+                });
             });
-        });
-        let line_y = row.response.rect.bottom() + 0.5;
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            line_y,
-            Stroke::new(1.0_f32, theme::BORDER),
-        );
-        ui.add_space(theme::SPACE_SM);
-        if let Some(sub) = subtitle {
-            ui.add_space(theme::SPACE_XS);
-            ui.label(
-                egui::RichText::new(sub)
-                    .size(theme::FONT_CAPTION)
-                    .color(theme::TEXT_MUTED),
+            let line_y = row.response.rect.bottom() + 0.5;
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                line_y,
+                Stroke::new(1.0_f32, theme::BORDER),
             );
-        }
-        ui.add_space(theme::SPACE_MD);
+            ui.add_space(theme::SPACE_SM);
+            if let Some(sub) = subtitle {
+                ui.add_space(theme::SPACE_XS);
+                ui.label(
+                    egui::RichText::new(sub)
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+            ui.add_space(theme::SPACE_MD);
+        });
 
         if let Some(screen) = target {
             self.navigate(screen);
@@ -5509,10 +5515,7 @@ impl LoreApp {
                 .id_salt("export-advanced")
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t(lang, "Zielsystem", "Harness")).size(theme::FONT_SMALL),
-                        );
+                    widgets::form_row(ui, label_w, t(lang, "Zielsystem", "Harness"), |ui| {
                         egui::ComboBox::from_id_salt("export-target")
                             .selected_text(match self.export_target {
                                 1 => "opencode",
@@ -5530,8 +5533,10 @@ impl LoreApp {
                             });
                     });
 
-                    ui.add_space(theme::SPACE_SM);
-                    ui.checkbox(
+                    ui.add_space(theme::SPACE_XS);
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+                    let _ = widgets::custom_checkbox(
+                        ui,
                         &mut self.export_exclude_ai,
                         t(
                             lang,
@@ -5539,7 +5544,8 @@ impl LoreApp {
                             "Exclude AI captions and summaries",
                         ),
                     );
-                    ui.checkbox(
+                    let _ = widgets::custom_checkbox(
+                        ui,
                         &mut self.export_images,
                         t(
                             lang,
@@ -5547,7 +5553,8 @@ impl LoreApp {
                             "Include page images and figure crops",
                         ),
                     );
-                    ui.checkbox(
+                    let _ = widgets::custom_checkbox(
+                        ui,
                         &mut self.export_embeddings,
                         t(
                             lang,
@@ -5555,7 +5562,8 @@ impl LoreApp {
                             "Include stored vectors",
                         ),
                     );
-                    ui.checkbox(
+                    let _ = widgets::custom_checkbox(
+                        ui,
                         &mut self.export_source,
                         t(
                             lang,

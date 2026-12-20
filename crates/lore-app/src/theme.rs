@@ -217,7 +217,9 @@ pub fn apply(ctx: &egui::Context) {
         expansion: 0.0,
     };
 
-    visuals.widgets.noninteractive = widget(Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED);
+    // Keep the structural hairline stroke visible: egui paints separators,
+    // markdown rules and collapsing-indent guides from this colour.
+    visuals.widgets.noninteractive = widget(Color32::TRANSPARENT, BORDER, TEXT_MUTED);
     visuals.widgets.inactive = widget(PANEL, BORDER, TEXT);
     visuals.widgets.inactive.weak_bg_fill = BUTTON_BG;
     visuals.widgets.hovered = egui::style::WidgetVisuals {

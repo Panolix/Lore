@@ -18,39 +18,29 @@ impl LoreApp {
         let reports = self.health_reports.take().unwrap_or_default();
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
-                widgets::content(ui, |ui| {
-                    self.render_lens_header(
-                        ui,
-                        &[
-                            (Screen::Review, t(lang, "Prüfung", "Review")),
-                            (Screen::Health, t(lang, "Qualität", "Health")),
-                        ],
-                        Some(t(
-                            lang,
-                            "Extraktionsqualität pro Material: OCR-Konfidenz, Seiten- und Aufgabenfolgen, Einheitengröße und abgeschnittene Enden.",
-                            "Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings.",
-                        )),
-                        |ui| {
-                            if widgets::secondary_button(
-                                ui,
-                                t(lang, "Erneut prüfen", "Recheck"),
-                            )
+                self.render_lens_header(
+                    ui,
+                    &[
+                        (Screen::Review, t(lang, "Prüfung", "Review")),
+                        (Screen::Health, t(lang, "Qualität", "Health")),
+                    ],
+                    Some(t(
+                        lang,
+                        "Extraktionsqualität pro Material: OCR-Konfidenz, Seiten- und Aufgabenfolgen, Einheitengröße und abgeschnittene Enden.",
+                        "Extraction quality per material: OCR confidence, page and exercise sequences, unit size and truncated endings.",
+                    )),
+                    |ui| {
+                        if widgets::secondary_button(ui, t(lang, "Erneut prüfen", "Recheck"))
                             .clicked()
-                            {
-                                recheck = true;
-                            }
-                        },
-                    );
+                        {
+                            recheck = true;
+                        }
+                    },
+                );
 
+                widgets::content_wide(ui, |ui| {
                     if let Some(error) = &self.health_error {
                     ui.colored_label(
                         theme::RED,

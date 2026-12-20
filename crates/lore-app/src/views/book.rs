@@ -59,7 +59,7 @@ impl LoreApp {
         ui.add_space(theme::SPACE_SM);
 
         let tab_row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
             let reader_label = i18n::reader_tab_label(lang, detail.source_format);
             if widgets::tab_icon(ui, Icon::Text, reader_label, detail.tab == DetailTab::Text)
                 .clicked()
@@ -950,9 +950,10 @@ fn text_tab(
                             ui.set_height(body_h - 2.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
 
-                            // Pane header
+                            // Pane header (same 16 px inset as the source pane so
+                            // both titles share one baseline).
                             egui::Frame::NONE
-                                .inner_margin(egui::Margin::symmetric(18, 10))
+                                .inner_margin(egui::Margin::symmetric(16, 10))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
@@ -1824,87 +1825,47 @@ fn metadata_modal(
         false,
         &mut open,
         |ui| {
-            egui::Grid::new("meta-grid")
-                .num_columns(2)
-                .spacing([theme::SPACE_MD, 9.0])
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(t(lang, "Titel", "Title"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut detail.title).desired_width(f32::INFINITY),
-                    );
-                    ui.end_row();
+            let label_w = 104.0;
+            ui.spacing_mut().item_spacing.y = 10.0;
 
+            widgets::form_row(ui, label_w, t(lang, "Titel", "Title"), |ui| {
+                let w = ui.available_width();
+                widgets::input_field(ui, &mut detail.title, "", w);
+            });
+            widgets::form_row(ui, label_w, t(lang, "Fach", "Subject"), |ui| {
+                let w = ui.available_width();
+                widgets::input_field(ui, &mut detail.subject, "", w);
+            });
+            widgets::form_row(ui, label_w, t(lang, "Klassenstufe", "Grade"), |ui| {
+                widgets::input_field(ui, &mut detail.grade, "9, 9/10 or 5-7", 210.0);
+            });
+            widgets::form_row(ui, label_w, t(lang, "Materialart", "Material type"), |ui| {
+                let w = ui.available_width();
+                widgets::input_field(
+                    ui,
+                    &mut detail.material_type,
+                    t(lang, "book, worksheet, guide…", "book, worksheet, guide…"),
+                    w,
+                );
+            });
+            widgets::form_row(ui, label_w, t(lang, "Sprache", "Language"), |ui| {
+                widgets::language_input_localized(ui, &mut detail.language, lang);
+            });
+            widgets::form_row(ui, label_w, t(lang, "Extraktor", "Extractor"), |ui| {
+                if detail.source_format == lore_core::SourceFormat::Pdf {
+                    extractor_selector_localized(ui, &mut detail.extractor, lang);
+                } else {
                     ui.label(
-                        RichText::new(t(lang, "Fach", "Subject"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
+                        RichText::new(t(
+                            lang,
+                            "Docling (für Office- und Bildmaterial erforderlich)",
+                            "Docling (required for Office/image materials)",
+                        ))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut detail.subject)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.end_row();
-
-                    ui.label(
-                        RichText::new(t(lang, "Klassenstufe", "Grade"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut detail.grade)
-                            .hint_text("9, 9/10 or 5-7")
-                            .desired_width(140.0),
-                    );
-                    ui.end_row();
-
-                    ui.label(
-                        RichText::new(t(lang, "Materialart", "Material type"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut detail.material_type)
-                            .hint_text(t(
-                                lang,
-                                "book, worksheet, guide…",
-                                "book, worksheet, guide…",
-                            ))
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.end_row();
-
-                    ui.label(
-                        RichText::new(t(lang, "Sprache", "Language"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    widgets::language_input_localized(ui, &mut detail.language, lang);
-                    ui.end_row();
-
-                    ui.label(
-                        RichText::new(t(lang, "Extraktor", "Extractor"))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    if detail.source_format == lore_core::SourceFormat::Pdf {
-                        extractor_selector_localized(ui, &mut detail.extractor, lang);
-                    } else {
-                        ui.label(
-                            RichText::new(t(
-                                lang,
-                                "Docling (für Office- und Bildmaterial erforderlich)",
-                                "Docling (required for Office/image materials)",
-                            ))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                        );
-                    }
-                    ui.end_row();
-                });
+                }
+            });
 
             ui.add_space(theme::SPACE_SM);
             ui.label(

@@ -26,14 +26,7 @@ impl LoreApp {
         let stats = self.stats.clone();
         let section = self.settings_section;
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
                     widgets::page_header(
@@ -462,17 +455,16 @@ impl LoreApp {
                                                 );
 
                                                 ui.add_space(14.0);
-                                                if ui
-                                                    .checkbox(
-                                                        &mut self.vault_config.page_images,
-                                                        RichText::new(t(
-                                                            lang,
-                                                            "Seitenbilder erzeugen",
-                                                            "Render page images",
-                                                        ))
-                                                        .size(theme::FONT_BODY),
-                                                    )
-                                                    .changed()
+                                                if widgets::custom_checkbox(
+                                                    ui,
+                                                    &mut self.vault_config.page_images,
+                                                    t(
+                                                        lang,
+                                                        "Seitenbilder erzeugen",
+                                                        "Render page images",
+                                                    ),
+                                                )
+                                                .changed()
                                                 {
                                                     dirty = true;
                                                 }
@@ -487,17 +479,16 @@ impl LoreApp {
                                                 );
 
                                                 ui.add_space(10.0);
-                                                if ui
-                                                    .checkbox(
-                                                        &mut self.vault_config.figures,
-                                                        RichText::new(t(
-                                                            lang,
-                                                            "Eingebettete Abbildungen zuschneiden",
-                                                            "Crop embedded figures",
-                                                        ))
-                                                        .size(theme::FONT_BODY),
-                                                    )
-                                                    .changed()
+                                                if widgets::custom_checkbox(
+                                                    ui,
+                                                    &mut self.vault_config.figures,
+                                                    t(
+                                                        lang,
+                                                        "Eingebettete Abbildungen zuschneiden",
+                                                        "Crop embedded figures",
+                                                    ),
+                                                )
+                                                .changed()
                                                 {
                                                     dirty = true;
                                                 }
@@ -727,17 +718,16 @@ impl LoreApp {
                                                     ),
                                                 );
                                                 ui.horizontal_wrapped(|ui| {
-                                                    if ui
-                                                        .checkbox(
-                                                            &mut self.vault_config.mcp_enabled,
-                                                            RichText::new(t(
-                                                                lang,
-                                                                "MCP-Server für KI-Agenten aktivieren",
-                                                                "Enable MCP server for AI agents",
-                                                            ))
-                                                            .size(theme::FONT_BODY),
-                                                        )
-                                                        .changed()
+                                                    if widgets::custom_checkbox(
+                                                        ui,
+                                                        &mut self.vault_config.mcp_enabled,
+                                                        t(
+                                                            lang,
+                                                            "MCP-Server für KI-Agenten aktivieren",
+                                                            "Enable MCP server for AI agents",
+                                                        ),
+                                                    )
+                                                    .changed()
                                                     {
                                                         dirty = true;
                                                     }

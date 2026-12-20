@@ -9,14 +9,7 @@ use crate::widgets;
 impl LoreApp {
     pub(crate) fn models_view(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| self.models_body(ui, false));
             });
@@ -257,7 +250,8 @@ impl LoreApp {
             self.runtime_section(ui);
         }
 
-        ui.checkbox(
+        let _ = widgets::custom_checkbox(
+            ui,
             &mut self.show_optional_models,
             t(
                 lang,

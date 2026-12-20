@@ -10,14 +10,7 @@ impl LoreApp {
         let lang = self.ui_language;
         let mut cancel_run = None;
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
                 widgets::content(ui, |ui| {
                     let running = self

@@ -621,9 +621,10 @@ pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response
     let box_sz = 15.0_f32;
     let gap = 7.0_f32;
     let size = Vec2::new(box_sz + gap + galley.size().x, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() && enabled {
         *checked = !*checked;
+        response.mark_changed();
     }
     if !ui.is_rect_visible(rect) {
         return response;
@@ -800,6 +801,18 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
 }
 
 // --------------------------------------------------------------- structure
+
+/// Shared outer panel frame for every screen: background, 24 px side gutters
+/// and a 16 px top inset. Keeping this in one place guarantees the first row of
+/// content sits at the same height on every screen.
+pub fn screen_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::BG)
+        .inner_margin(egui::Margin::symmetric(
+            theme::SPACE_XL as i8,
+            theme::SPACE_LG as i8,
+        ))
+}
 
 /// A small uppercase label that opens a group of controls.
 pub fn section_label(ui: &mut Ui, text: &str) {

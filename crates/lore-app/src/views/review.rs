@@ -140,14 +140,7 @@ impl LoreApp {
         let items = self.review_items.clone().unwrap_or_default();
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
                 let all_suggestions = self.suggestion_items.clone().unwrap_or_default();
                 let no_suggestions = all_suggestions.is_empty();
@@ -186,58 +179,56 @@ impl LoreApp {
                 } else {
                     visible.len()
                 };
-                widgets::content(ui, |ui| {
-                    let mode = self.review_mode;
-                    let mut approve_all = false;
-                    let mut refresh = false;
-                    self.render_lens_header(
-                        ui,
-                        &[
-                            (Screen::Review, t(lang, "Prüfung", "Review")),
-                            (Screen::Health, t(lang, "Qualität", "Health")),
-                        ],
-                        Some(if mode == ReviewMode::Content {
-                            t(
-                                lang,
-                                "KI-Bildtexte und Zusammenfassungen bleiben hier bis zur Freigabe.",
-                                "AI captions and summaries stay here until you approve them.",
+                let mode = self.review_mode;
+                let mut approve_all = false;
+                let mut refresh = false;
+                self.render_lens_header(
+                    ui,
+                    &[
+                        (Screen::Review, t(lang, "Prüfung", "Review")),
+                        (Screen::Health, t(lang, "Qualität", "Health")),
+                    ],
+                    Some(if mode == ReviewMode::Content {
+                        t(
+                            lang,
+                            "KI-Bildtexte und Zusammenfassungen bleiben hier bis zur Freigabe.",
+                            "AI captions and summaries stay here until you approve them.",
+                        )
+                    } else {
+                        t(
+                            lang,
+                            "Tag-Vorschläge und Assistenten-Entwürfe. Nichts wird vor deiner Freigabe übernommen.",
+                            "Tag suggestions and assistant proposals. Nothing is applied until approved.",
+                        )
+                    }),
+                    |ui| {
+                        if mode == ReviewMode::Content
+                            && !items.is_empty()
+                            && widgets::accent_soft_button(
+                                ui,
+                                format!("{} ({open})", t(lang, "Alle freigeben", "Approve all")),
                             )
-                        } else {
-                            t(
-                                lang,
-                                "Tag-Vorschläge und Assistenten-Entwürfe. Nichts wird vor deiner Freigabe übernommen.",
-                                "Tag suggestions and assistant proposals. Nothing is applied until approved.",
-                            )
-                        }),
-                        |ui| {
-                            if mode == ReviewMode::Content
-                                && !items.is_empty()
-                                && widgets::accent_soft_button(
-                                    ui,
-                                    format!("{} ({open})", t(lang, "Alle freigeben", "Approve all")),
-                                )
-                                .clicked()
-                            {
-                                approve_all = true;
-                            }
-                            if widgets::ghost_button(ui, t(lang, "Aktualisieren", "Refresh"))
-                                .clicked()
-                            {
-                                refresh = true;
-                            }
-                        },
-                    );
-                    if approve_all {
-                        self.review_confirmation = Some(ReviewConfirmation::Content(items.clone()));
-                    }
-                    if refresh {
-                        action = Some(if mode == ReviewMode::Content {
-                            Action::Refresh
-                        } else {
-                            Action::RefreshSuggestions
-                        });
-                    }
+                            .clicked()
+                        {
+                            approve_all = true;
+                        }
+                        if widgets::ghost_button(ui, t(lang, "Aktualisieren", "Refresh")).clicked() {
+                            refresh = true;
+                        }
+                    },
+                );
+                if approve_all {
+                    self.review_confirmation = Some(ReviewConfirmation::Content(items.clone()));
+                }
+                if refresh {
+                    action = Some(if mode == ReviewMode::Content {
+                        Action::Refresh
+                    } else {
+                        Action::RefreshSuggestions
+                    });
+                }
 
+                widgets::content_wide(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
                         if widgets::chip(
@@ -345,90 +336,135 @@ impl LoreApp {
                             return;
                         }
 
-                        ui.horizontal(|ui| {
-                            let all_books = t(lang, "Alle Materialien", "All books");
-                            let current_book = self
-                                .suggestion_book
-                                .as_ref()
-                                .and_then(|slug| {
-                                    book_options
-                                        .iter()
-                                        .find(|(candidate, _)| candidate == slug)
-                                        .map(|(_, title)| title.clone())
-                                })
-                                .unwrap_or_else(|| all_books.to_string());
+                        let all_books = t(lang, "Alle Materialien", "All books");
+                        let current_book = self
+                            .suggestion_book
+                            .as_ref()
+                            .and_then(|slug| {
+                                book_options
+                                    .iter()
+                                    .find(|(candidate, _)| candidate == slug)
+                                    .map(|(_, title)| title.clone())
+                            })
+                            .unwrap_or_else(|| all_books.to_string());
+                        let current_label = widgets::truncate(&current_book, 22);
+                        let headings_label =
+                            format!("{} ({heading_count})", t(lang, "Überschriften", "Headings"));
+                        let all_matches_label = format!(
+                            "{} ({})",
+                            t(lang, "Alle Treffer", "All matches"),
+                            suggestions.len()
+                        );
+                        let eligible: Vec<_> = visible
+                            .iter()
+                            .filter(|item| bulk_eligible(item))
+                            .cloned()
+                            .collect();
+                        let wide_toolbar = ui.available_width() >= 900.0;
+                        let draw_filters = |ui: &mut egui::Ui,
+                                            suggestion_book: &mut Option<String>,
+                                            suggestion_all: &mut bool| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
                             egui::ComboBox::from_id_salt("suggestion-book")
-                                .selected_text(
-                                    RichText::new(widgets::truncate(&current_book, 22))
-                                        .size(theme::FONT_CAPTION),
-                                )
+                                .selected_text(theme::medium_text(
+                                    current_label.clone(),
+                                    theme::FONT_CAPTION,
+                                ))
                                 .show_ui(ui, |ui| {
                                     if ui
-                                        .selectable_label(self.suggestion_book.is_none(), all_books)
+                                        .selectable_label(suggestion_book.is_none(), all_books)
                                         .clicked()
                                     {
-                                        self.suggestion_book = None;
+                                        *suggestion_book = None;
                                     }
                                     for (slug, title) in &book_options {
                                         if ui
                                             .selectable_label(
-                                                self.suggestion_book.as_ref() == Some(slug),
+                                                suggestion_book.as_ref() == Some(slug),
                                                 widgets::truncate(title, 40),
                                             )
                                             .clicked()
                                         {
-                                            self.suggestion_book = Some(slug.clone());
+                                            *suggestion_book = Some(slug.clone());
                                         }
                                     }
                                 });
+                            if widgets::chip(ui, !*suggestion_all, &headings_label).clicked() {
+                                *suggestion_all = false;
+                            }
+                            if widgets::chip(ui, *suggestion_all, &all_matches_label).clicked() {
+                                *suggestion_all = true;
+                            }
+                        };
+                        let draw_actions = |ui: &mut egui::Ui,
+                                            review_confirmation: &mut Option<ReviewConfirmation>,
+                                            action: &mut Option<Action>| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                            if !eligible.is_empty()
+                                && widgets::accent_soft_button(
+                                    ui,
+                                    format!(
+                                        "{} ({})",
+                                        t(lang, "Angezeigte freigeben", "Approve shown"),
+                                        eligible.len()
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                *review_confirmation =
+                                    Some(ReviewConfirmation::Suggestions(eligible.clone()));
+                            }
+                            if !visible.is_empty()
+                                && widgets::ghost_button(
+                                    ui,
+                                    t(lang, "Angezeigte ablehnen", "Reject shown"),
+                                )
+                                .clicked()
+                            {
+                                *action = Some(Action::Bulk(visible.clone(), false));
+                            }
+                        };
+
+                        if wide_toolbar {
+                            ui.horizontal(|ui| {
+                                draw_filters(
+                                    ui,
+                                    &mut self.suggestion_book,
+                                    &mut self.suggestion_all,
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        draw_actions(
+                                            ui,
+                                            &mut self.review_confirmation,
+                                            &mut action,
+                                        );
+                                    },
+                                );
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                draw_filters(
+                                    ui,
+                                    &mut self.suggestion_book,
+                                    &mut self.suggestion_all,
+                                );
+                            });
                             ui.add_space(6.0);
-                            if widgets::tab(
-                                ui,
-                                &format!("{} ({heading_count})", t(lang, "Überschriften", "Headings")),
-                                !self.suggestion_all,
-                            )
-                            .clicked()
-                            {
-                                self.suggestion_all = false;
-                            }
-                            if widgets::tab(
-                                ui,
-                                &format!("{} ({})", t(lang, "Alle Treffer", "All matches"), suggestions.len()),
-                                self.suggestion_all,
-                            )
-                            .clicked()
-                            {
-                                self.suggestion_all = true;
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let eligible: Vec<_> = visible.iter().filter(|item| bulk_eligible(item)).cloned().collect();
-                                    if !eligible.is_empty()
-                                        && widgets::secondary_button(
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        draw_actions(
                                             ui,
-                                            format!(
-                                                "{} ({})",
-                                                t(lang, "Angezeigte freigeben", "Approve shown"),
-                                                eligible.len()
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.review_confirmation = Some(ReviewConfirmation::Suggestions(eligible));
-                                    }
-                                    if !visible.is_empty()
-                                        && widgets::ghost_button(
-                                            ui,
-                                            t(lang, "Angezeigte ablehnen", "Reject shown"),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = Some(Action::Bulk(visible.clone(), false));
-                                    }
-                                },
-                            );
-                        });
+                                            &mut self.review_confirmation,
+                                            &mut action,
+                                        );
+                                    },
+                                );
+                            });
+                        }
                         ui.add_space(theme::SPACE_MD);
 
                         if visible.is_empty() {
@@ -1375,7 +1411,7 @@ fn suggestion_card(
     lang: i18n::UiLanguage,
 ) {
     widgets::card(ui, |ui| {
-        ui.set_width(ui.available_width().min(1100.0));
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (label, color) = match item.kind {
                 SuggestionKind::Tag => (t(lang, "Lehrplan-Tag", "curriculum tag"), theme::ACCENT),

@@ -23,76 +23,69 @@ impl LoreApp {
         let mut synthesize = false;
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_XL as i8,
-                    )),
-            )
+            .frame(widgets::screen_frame())
             .show(ctx, |ui| {
-                widgets::content(ui, |ui| {
-                    let has_catalog = self.catalog.is_some();
-                    self.render_lens_header(
-                        ui,
-                        &[
-                            (Screen::Library, t(lang, "Materialien", "Materials")),
-                            (Screen::Catalog, t(lang, "Katalog", "Catalog")),
-                        ],
-                        Some(t(
-                            lang,
-                            "Optionaler Übersichtsindex: ordnet Kapitel buchübergreifend zu Themen. Extrahierte Texte, Abbildungen und Export-Pakete bleiben unverändert.",
-                            "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
-                        )),
-                        |ui| {
-                            if has_catalog {
-                                widgets::overflow_menu(
-                                    ui,
-                                    "catalog-actions",
-                                    t(
-                                        lang,
-                                        "Optionale Katalogaktionen",
-                                        "Optional catalog actions",
-                                    ),
-                                    |ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !busy,
-                                                egui::Button::new(t(
-                                                    lang,
-                                                    "Optionale KI-Themenübersichten erstellen",
-                                                    "Write optional AI topic summaries",
-                                                )),
-                                            )
-                                            .clicked()
-                                        {
-                                            synthesize = true;
-                                            ui.close();
-                                        }
-                                    },
-                                );
-                            }
-                            let label = if has_catalog {
-                                t(lang, "Aktualisieren", "Refresh")
-                            } else {
-                                t(lang, "Erstellen", "Build")
-                            };
-                            if ui
-                                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
-                                .inner
-                                .clicked()
-                            {
-                                build = true;
-                            }
-                            if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
-                                .clicked()
-                            {
-                                open_folder = true;
-                            }
-                        },
-                    );
+                let has_catalog = self.catalog.is_some();
+                self.render_lens_header(
+                    ui,
+                    &[
+                        (Screen::Library, t(lang, "Materialien", "Materials")),
+                        (Screen::Catalog, t(lang, "Katalog", "Catalog")),
+                    ],
+                    Some(t(
+                        lang,
+                        "Optionaler Übersichtsindex: ordnet Kapitel buchübergreifend zu Themen. Extrahierte Texte, Abbildungen und Export-Pakete bleiben unverändert.",
+                        "Optional browsing index: groups chapters into cross-book topics. It never changes the extracted text, figures or export bundle.",
+                    )),
+                    |ui| {
+                        if has_catalog {
+                            widgets::overflow_menu(
+                                ui,
+                                "catalog-actions",
+                                t(
+                                    lang,
+                                    "Optionale Katalogaktionen",
+                                    "Optional catalog actions",
+                                ),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(t(
+                                                lang,
+                                                "Optionale KI-Themenübersichten erstellen",
+                                                "Write optional AI topic summaries",
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        synthesize = true;
+                                        ui.close();
+                                    }
+                                },
+                            );
+                        }
+                        let label = if has_catalog {
+                            t(lang, "Aktualisieren", "Refresh")
+                        } else {
+                            t(lang, "Erstellen", "Build")
+                        };
+                        if ui
+                            .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, label))
+                            .inner
+                            .clicked()
+                        {
+                            build = true;
+                        }
+                        if widgets::ghost_button(ui, t(lang, "Ordner öffnen", "Open folder"))
+                            .clicked()
+                        {
+                            open_folder = true;
+                        }
+                    },
+                );
 
+                widgets::content_wide(ui, |ui| {
                     catalog_busy(ui, &self.catalog_work);
 
                 let Some(catalog) = &self.catalog else {
@@ -391,7 +384,7 @@ fn catalog_busy(ui: &mut egui::Ui, state: &crate::catalog_worker::CatalogState) 
 
 fn catalog_book_card(ui: &mut egui::Ui, book: &lore_core::CatalogBook, lang: i18n::UiLanguage) {
     widgets::card(ui, |ui| {
-        ui.set_width(ui.available_width().min(1000.0));
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(theme::semibold_text(&book.title, theme::FONT_H2).color(theme::TEXT));
             ui.label(

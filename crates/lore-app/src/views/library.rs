@@ -10,29 +10,8 @@ use crate::widgets;
 
 impl LoreApp {
     pub(crate) fn library_view(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_XL as i8,
-                        theme::SPACE_LG as i8,
-                    )),
-            )
-            .show(ctx, |ui| {
-                if let Some(id) = self.selected {
-                    widgets::content_wide(ui, |ui| self.book_detail(ui, ctx, id));
-                } else {
-                    widgets::content_wide(ui, |ui| self.library_home(ui));
-                }
-            });
-    }
-
-    fn library_home(&mut self, ui: &mut egui::Ui) {
         let lang = self.ui_language;
-        let mut add = false;
         let mut export = false;
-
         let stats = self.stats.clone();
         let category =
             library_category_label(lang, self.library_subject.as_deref(), self.library_grade);
@@ -50,21 +29,46 @@ impl LoreApp {
             ),
         };
 
-        self.render_lens_header(
-            ui,
-            &[
-                (Screen::Library, t(lang, "Materialien", "Materials")),
-                (Screen::Catalog, t(lang, "Katalog", "Catalog")),
-            ],
-            Some(&subtitle),
-            |ui| {
-                if widgets::secondary_button(ui, t(lang, "Für KI exportieren", "Export for AI"))
-                    .clicked()
-                {
-                    export = true;
+        egui::CentralPanel::default()
+            .frame(widgets::screen_frame())
+            .show(ctx, |ui| {
+                if self.selected.is_none() {
+                    self.render_lens_header(
+                        ui,
+                        &[
+                            (Screen::Library, t(lang, "Materialien", "Materials")),
+                            (Screen::Catalog, t(lang, "Katalog", "Catalog")),
+                        ],
+                        Some(&subtitle),
+                        |ui| {
+                            if widgets::secondary_button(
+                                ui,
+                                t(lang, "Für KI exportieren", "Export for AI"),
+                            )
+                            .clicked()
+                            {
+                                export = true;
+                            }
+                        },
+                    );
                 }
-            },
-        );
+                widgets::content_wide(ui, |ui| {
+                    if let Some(id) = self.selected {
+                        self.book_detail(ui, ctx, id);
+                    } else {
+                        self.library_home(ui);
+                    }
+                });
+            });
+
+        if export {
+            self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
+        }
+    }
+
+    fn library_home(&mut self, ui: &mut egui::Ui) {
+        let mut add = false;
+
         self.render_running_jobs_banner(ui);
 
         if self.books.is_empty() {
@@ -80,9 +84,6 @@ impl LoreApp {
                 .library_grade
                 .map(|grade| grade.to_string())
                 .unwrap_or_default();
-        }
-        if export {
-            self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
         }
     }
 
