@@ -1289,7 +1289,7 @@ class AccuracyRegressionTests(unittest.TestCase):
             self.assertIsNone(docling_worker.default_accelerator_threads())
             run.assert_not_called()
         with (
-            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(sys, "platform", "linux"),
             mock.patch.object(docling_worker.subprocess, "run") as run,
         ):
             self.assertIsNone(docling_worker.default_accelerator_threads())
@@ -1301,6 +1301,60 @@ class AccuracyRegressionTests(unittest.TestCase):
             mock.patch.object(docling_worker.subprocess, "run", return_value=bad),
         ):
             self.assertIsNone(docling_worker.default_accelerator_threads())
+
+    def test_windows_accelerator_threads_use_physical_cores(self):
+        def env_without_thread_overrides():
+            return {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {"DOCLING_NUM_THREADS", "OMP_NUM_THREADS"}
+            }
+
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.dict(os.environ, env_without_thread_overrides(), clear=True),
+            mock.patch.object(
+                docling_worker, "_windows_physical_cores", return_value=8
+            ) as physical,
+            mock.patch.object(docling_worker.subprocess, "run") as run,
+        ):
+            self.assertEqual(docling_worker.default_accelerator_threads(), 8)
+            physical.assert_called_once_with()
+            run.assert_not_called()
+        for name in ("DOCLING_NUM_THREADS", "OMP_NUM_THREADS"):
+            with (
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.dict(os.environ, {name: "4"}),
+                mock.patch.object(
+                    docling_worker, "_windows_physical_cores", return_value=8
+                ) as physical,
+            ):
+                self.assertIsNone(docling_worker.default_accelerator_threads())
+                physical.assert_not_called()
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.dict(os.environ, env_without_thread_overrides(), clear=True),
+            mock.patch.object(
+                docling_worker, "_windows_physical_cores", return_value=None
+            ),
+        ):
+            self.assertIsNone(docling_worker.default_accelerator_threads())
+        for invalid in (0, 65):
+            with (
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.dict(os.environ, env_without_thread_overrides(), clear=True),
+                mock.patch.object(
+                    docling_worker, "_windows_physical_cores", return_value=invalid
+                ),
+            ):
+                self.assertIsNone(docling_worker.default_accelerator_threads())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows API only")
+    def test_windows_physical_cores_probe_reports_a_valid_count(self):
+        cores = docling_worker._windows_physical_cores()
+        self.assertIsNotNone(cores)
+        self.assertGreaterEqual(cores, 1)
+        self.assertLessEqual(cores, os.cpu_count() or 1)
 
     def test_docling_picture_rendering_keeps_order_and_filters_after_parallel_pass(self):
         from lore_extract import main as sidecar_main

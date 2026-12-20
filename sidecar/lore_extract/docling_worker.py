@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -406,20 +407,7 @@ def _allow_legacy_rapidocr_torch_weights() -> None:
     rapid_torch.torch = _TorchProxy()
 
 
-def default_accelerator_threads() -> int | None:
-    """CPU threads for Docling on Apple Silicon, or None for Docling's default.
-
-    Docling's AcceleratorOptions defaults to 4 threads for Torch, TableFormer
-    and RapidOCR CPU inference. On Apple Silicon the performance cluster
-    (`hw.perflevel0.physicalcpu`, e.g. 8 on an M1 Pro) does the work; using the
-    efficiency cores as well oversubscribes the CPU and is slower. Respect an
-    explicit DOCLING_NUM_THREADS / OMP_NUM_THREADS and leave other platforms to
-    Docling's own default.
-    """
-    if sys.platform != "darwin":
-        return None
-    if os.environ.get("DOCLING_NUM_THREADS") or os.environ.get("OMP_NUM_THREADS"):
-        return None
+def _macos_performance_cores() -> int | None:
     try:
         proc = subprocess.run(
             ["sysctl", "-n", "hw.perflevel0.physicalcpu"],
@@ -428,10 +416,78 @@ def default_accelerator_threads() -> int | None:
             timeout=2,
             check=False,
         )
-        value = int((proc.stdout or "").strip())
+        return int((proc.stdout or "").strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return value if 1 <= value <= 64 else None
+
+
+def _windows_physical_cores() -> int | None:
+    """Count physical CPU cores using GetLogicalProcessorInformationEx.
+
+    Each RelationProcessorCore record describes one physical core (its SMT
+    siblings are listed in GroupMask), so the record count is the physical core
+    count. Returns None when the Windows API or buffer layout is unavailable.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        query = kernel32.GetLogicalProcessorInformationEx
+        query.argtypes = [
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        query.restype = wintypes.BOOL
+        relation_processor_core = 0
+        required = wintypes.DWORD(0)
+        query(relation_processor_core, None, ctypes.byref(required))
+        if required.value <= 0:
+            return None
+        size = required.value
+        buffer = ctypes.create_string_buffer(size)
+        if not query(relation_processor_core, buffer, ctypes.byref(required)):
+            return None
+        data = buffer.raw[:size]
+        offset = 0
+        cores = 0
+        while offset + 8 <= len(data):
+            relationship, entry_size = struct.unpack_from("<II", data, offset)
+            if entry_size < 8:
+                return None
+            if relationship == relation_processor_core:
+                cores += 1
+            offset += entry_size
+        if offset != len(data):
+            return None
+        return cores if cores > 0 else None
+    except Exception:  # noqa: BLE001 - leave Docling's default when unavailable
+        return None
+
+
+def default_accelerator_threads() -> int | None:
+    """CPU threads for Docling inference, or None for Docling's default.
+
+    Docling's AcceleratorOptions defaults to 4 threads for Torch, TableFormer
+    and RapidOCR/ONNX CPU inference. On Apple Silicon the performance cluster
+    (`hw.perflevel0.physicalcpu`, e.g. 8 on an M1 Pro) does the work; using the
+    efficiency cores as well oversubscribes the CPU and is slower. On Windows,
+    Docling's recommended value is the physical core count (e.g. 8 threads on a
+    16-thread SMT desktop CPU); using every logical processor adds SMT
+    contention without extra throughput. Respect an explicit
+    DOCLING_NUM_THREADS / OMP_NUM_THREADS and leave other platforms to
+    Docling's own default.
+    """
+    if os.environ.get("DOCLING_NUM_THREADS") or os.environ.get("OMP_NUM_THREADS"):
+        return None
+    if sys.platform == "darwin":
+        value = _macos_performance_cores()
+    elif sys.platform == "win32":
+        value = _windows_physical_cores()
+    else:
+        return None
+    return value if value is not None and 1 <= value <= 64 else None
 
 
 def build_converter(args):

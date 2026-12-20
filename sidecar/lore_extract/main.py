@@ -1814,10 +1814,11 @@ def _render_worker_count(job_count: int) -> int:
 
     PyMuPDF's render/PNG encode is CPU bound and holds the GIL, so threads do
     not scale. Spawned sidecar subprocesses each open the PDF themselves and
-    write byte-identical PNGs. Enabled on macOS only; other platforms keep the
-    existing single-process path.
+    write byte-identical PNGs. Enabled on macOS and Windows; other platforms
+    keep the existing single-process path. Spawn safety comes from the
+    `__main__` guard in `lore_extract/__main__.py`.
     """
-    if sys.platform != "darwin" or job_count < 8:
+    if sys.platform not in {"darwin", "win32"} or job_count < 8:
         return 1
     cpus = os.cpu_count() or 1
     if cpus < 2:

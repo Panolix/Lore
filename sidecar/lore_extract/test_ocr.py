@@ -38,19 +38,20 @@ def word(block, paragraph, line, left, top, text, conf=95.0, width=40, height=20
 
 
 class OcrLayoutTests(unittest.TestCase):
-    def test_render_workers_parallelize_only_larger_macos_jobs(self):
-        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
+    def test_render_workers_parallelize_only_larger_macos_and_windows_jobs(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), mock.patch.object(
+                sys, "platform", platform
+            ), mock.patch.object(os, "cpu_count", return_value=10):
+                self.assertEqual(_render_worker_count(20), 8)
+                self.assertEqual(_render_worker_count(8), 8)
+                self.assertEqual(_render_worker_count(7), 1)
+            with self.subTest(platform=platform), mock.patch.object(
+                sys, "platform", platform
+            ), mock.patch.object(os, "cpu_count", return_value=None):
+                self.assertEqual(_render_worker_count(20), 1)
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(
             os, "cpu_count", return_value=10
-        ):
-            self.assertEqual(_render_worker_count(20), 8)
-            self.assertEqual(_render_worker_count(8), 8)
-            self.assertEqual(_render_worker_count(7), 1)
-        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(
-            os, "cpu_count", return_value=10
-        ):
-            self.assertEqual(_render_worker_count(20), 1)
-        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
-            os, "cpu_count", return_value=None
         ):
             self.assertEqual(_render_worker_count(20), 1)
 
