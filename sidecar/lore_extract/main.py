@@ -1595,6 +1595,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             message="Tesseract is not installed; scanned pages keep their page images only",
         )
 
+    render_pages: list[tuple[int, int]] = []
     for index, page in enumerate(doc, start=1):
         if index < first_page or index > last_page:
             continue
@@ -1673,12 +1674,12 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
         if args.page_images:
-            render_dpi = recommended_render_dpi(page, args.dpi)
-            pixmap = page.get_pixmap(dpi=render_dpi, alpha=False)
-            pixmap.save(page_dir / f"page-{index:04d}.png")
-            rendered += 1
+            render_pages.append((index, recommended_render_dpi(page, args.dpi)))
 
         emit(event="progress", page=index - first_page + 1, total=pages_total)
+
+    if args.page_images:
+        rendered = _render_page_images(doc, pdf, page_dir, render_pages)
 
     return _finalize(
         ExtractRun(
@@ -1770,18 +1771,161 @@ def _is_scanned_ocr_pdf(doc, first_page: int, last_page: int) -> tuple[bool, boo
     return is_scanned, (noisy_or_hidden > 0 or (is_scanned and ocr_generated_meta))
 
 
+_RENDER_FITZ = None
+_RENDER_DOC = None
+
+
+def _render_worker_init(pdf_path: str) -> None:
+    """Open a private PDF handle in a spawned rendering worker."""
+    global _RENDER_FITZ, _RENDER_DOC
+    module = load_pymupdf()
+    if module is None:
+        raise RuntimeError("PyMuPDF is not installed for this interpreter")
+    _RENDER_FITZ = module
+    _RENDER_DOC = module.open(pdf_path)
+
+
+def _render_page_job(job: tuple[int, int, str]) -> tuple[int, int]:
+    index, dpi, path = job
+    page = _RENDER_DOC[index - 1]
+    pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+    pixmap.save(path)
+    return pixmap.width, pixmap.height
+
+
+def _render_figure_job(
+    job: tuple[int, int, tuple[float, float, float, float], int, str],
+) -> tuple[int, int, int, str | None]:
+    job_index, page_no, bounds, dpi, path = job
+    try:
+        page = _RENDER_DOC[page_no - 1]
+        rect = _RENDER_FITZ.Rect(*bounds) & page.rect
+        pixmap = page.get_pixmap(clip=rect, dpi=dpi, alpha=False)
+        # Match the sequential path: tiny crops are rejected before writing.
+        if pixmap.width >= 48 and pixmap.height >= 48:
+            pixmap.save(path)
+        return job_index, pixmap.width, pixmap.height, None
+    except Exception as exc:  # noqa: BLE001 - reported per figure by the caller
+        return job_index, 0, 0, str(exc)
+
+
+def _render_worker_count(job_count: int) -> int:
+    """Number of rendering subprocesses (1 keeps the sequential loop).
+
+    PyMuPDF's render/PNG encode is CPU bound and holds the GIL, so threads do
+    not scale. Spawned sidecar subprocesses each open the PDF themselves and
+    write byte-identical PNGs. Enabled on macOS only; other platforms keep the
+    existing single-process path.
+    """
+    if sys.platform != "darwin" or job_count < 8:
+        return 1
+    cpus = os.cpu_count() or 1
+    if cpus < 2:
+        return 1
+    return max(1, min(8, cpus, job_count))
+
+
+def _render_page_images(
+    doc, pdf: Path, page_dir: Path, pages: list[tuple[int, int]]
+) -> int:
+    """Render reader page images for `(page_index, dpi)` pairs."""
+    if not pages:
+        return 0
+    page_dir.mkdir(parents=True, exist_ok=True)
+    jobs = [
+        (index, dpi, str(page_dir / f"page-{index:04d}.png"))
+        for index, dpi in pages
+    ]
+    workers = _render_worker_count(len(jobs))
+    if workers > 1:
+        try:
+            import multiprocessing
+
+            context = multiprocessing.get_context("spawn")
+            with context.Pool(
+                processes=workers,
+                initializer=_render_worker_init,
+                initargs=(str(pdf),),
+            ) as pool:
+                pool.map(_render_page_job, jobs, chunksize=1)
+            return len(jobs)
+        except Exception as exc:  # noqa: BLE001 - fall back to the exact loop
+            log(f"parallel page rendering failed ({exc}); rendering sequentially")
+    for index, dpi, path in jobs:
+        page = doc[index - 1]
+        pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+        pixmap.save(path)
+    return len(jobs)
+
+
+def _render_figure_crops(
+    doc,
+    pdf: Path | None,
+    candidates: list[dict],
+    fitz_module,
+) -> list[tuple[int, int, str | None]]:
+    """Render figure crops and return `(width, height, error)` in input order."""
+    if not candidates:
+        return []
+    payload = [
+        (
+            position,
+            int(candidate["page"]),
+            (
+                float(candidate["rect"].x0),
+                float(candidate["rect"].y0),
+                float(candidate["rect"].x1),
+                float(candidate["rect"].y1),
+            ),
+            int(candidate["dpi"]),
+            str(candidate["path"]),
+        )
+        for position, candidate in enumerate(candidates)
+    ]
+    workers = _render_worker_count(len(payload))
+    if workers > 1 and pdf is not None:
+        try:
+            import multiprocessing
+
+            context = multiprocessing.get_context("spawn")
+            with context.Pool(
+                processes=workers,
+                initializer=_render_worker_init,
+                initargs=(str(pdf),),
+            ) as pool:
+                rendered = pool.map(_render_figure_job, payload, chunksize=1)
+            rendered.sort(key=lambda row: row[0])
+            return [(width, height, error) for _, width, height, error in rendered]
+        except Exception as exc:  # noqa: BLE001 - fall back to the exact loop
+            log(f"parallel figure rendering failed ({exc}); rendering sequentially")
+    results: list[tuple[int, int, str | None]] = []
+    for _, page_no, bounds, dpi, path in payload:
+        try:
+            page = doc[page_no - 1]
+            rect = fitz_module.Rect(*bounds) & page.rect
+            pixmap = page.get_pixmap(clip=rect, dpi=dpi, alpha=False)
+            if pixmap.width >= 48 and pixmap.height >= 48:
+                pixmap.save(path)
+            results.append((pixmap.width, pixmap.height, None))
+        except Exception as exc:  # noqa: BLE001 - reported per figure by the caller
+            results.append((0, 0, str(exc)))
+    return results
+
+
 def _render_docling_pdf_pictures(
-    doc, raw_pictures: list[dict], figure_dir: Path, args
+    doc, raw_pictures: list[dict], figure_dir: Path, args, pdf: Path | None = None
 ) -> list[dict]:
     """Render crisp crops from the source PDF for pictures found by Docling."""
-    import fitz
+    fitz = load_pymupdf()
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is not installed for this interpreter")
 
-    records: list[dict] = []
     seen_boxes: set[tuple[int, int, int, int, int]] = set()
     by_page_count: dict[int, int] = {}
     figure_dir.mkdir(parents=True, exist_ok=True)
+    candidates: list[dict] = []
     for item in raw_pictures:
-        if len(records) >= args.max_figures:
+        if len(candidates) >= args.max_figures:
             break
         page_no = int(item.get("page") or 0)
         if page_no < 1 or page_no > doc.page_count:
@@ -1824,21 +1968,37 @@ def _render_docling_pdf_pictures(
         local = by_page_count.get(page_no, 0) + 1
         by_page_count[page_no] = local
         figure_id = f"p{page_no:04d}-f{local:02d}"
-        out_path = figure_dir / f"{figure_id}.png"
         try:
             fig_dpi = recommended_figure_dpi(page, rect, args.figure_dpi)
-            pixmap = page.get_pixmap(clip=rect, dpi=fig_dpi, alpha=False)
-            if pixmap.width < 48 or pixmap.height < 48:
-                continue
-            pixmap.save(out_path)
         except Exception as exc:
             log(f"docling figure {figure_id} failed: {exc}")
             continue
+        candidates.append(
+            {
+                "item": item,
+                "figure_id": figure_id,
+                "page": page_no,
+                "rect": rect,
+                "dpi": fig_dpi,
+                "path": figure_dir / f"{figure_id}.png",
+            }
+        )
 
+    records: list[dict] = []
+    rendered = _render_figure_crops(doc, pdf, candidates, fitz)
+    for candidate, (width, height, error) in zip(candidates, rendered):
+        figure_id = candidate["figure_id"]
+        if error is not None:
+            log(f"docling figure {figure_id} failed: {error}")
+            continue
+        if width < 48 or height < 48:
+            continue
+        rect = candidate["rect"]
+        item = candidate["item"]
         records.append(
             {
                 "figure_id": figure_id,
-                "page": page_no,
+                "page": candidate["page"],
                 "path": f"figures/{figure_id}.png",
                 "bbox": [
                     round(float(rect.x0), 1),
@@ -1846,8 +2006,8 @@ def _render_docling_pdf_pictures(
                     round(float(rect.x1), 1),
                     round(float(rect.y1), 1),
                 ],
-                "width": pixmap.width,
-                "height": pixmap.height,
+                "width": width,
+                "height": height,
                 "caption": item.get("caption"),
                 "ai_generated": False,
                 "reviewed": False,
@@ -2357,6 +2517,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     rendered = 0
     ocr_pages = 0
     fallback_pages = 0
+    render_pages: list[tuple[int, int]] = []
     for index in range(first_page, last_page + 1):
         page = doc[index - 1]
         height = float(page.rect.height)
@@ -2598,10 +2759,10 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
         if args.page_images:
-            render_dpi = recommended_render_dpi(page, args.dpi)
-            pixmap = page.get_pixmap(dpi=render_dpi, alpha=False)
-            pixmap.save(page_dir / f"page-{index:04d}.png")
-            rendered += 1
+            render_pages.append((index, recommended_render_dpi(page, args.dpi)))
+
+    if args.page_images:
+        rendered = _render_page_images(doc, pdf, page_dir, render_pages)
 
     if fallback_pages:
         emit(
@@ -2618,7 +2779,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     pictures = _drop_page_background_pictures(payload.get("pictures"), pages)
     if args.figures and pictures:
         rendered_figures = _render_docling_pdf_pictures(
-            doc, pictures, out / "figures", args
+            doc, pictures, out / "figures", args, pdf
         )
         if rendered_figures:
             figures_override = rendered_figures

@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lore_extract.main import (
     _heading_noise_reason,
     _ocr_blocks_from_rows,
+    _render_worker_count,
     classify_ocr_blocks,
     find_tesseract,
     is_ocr_garbage_block,
@@ -37,6 +38,22 @@ def word(block, paragraph, line, left, top, text, conf=95.0, width=40, height=20
 
 
 class OcrLayoutTests(unittest.TestCase):
+    def test_render_workers_parallelize_only_larger_macos_jobs(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
+            os, "cpu_count", return_value=10
+        ):
+            self.assertEqual(_render_worker_count(20), 8)
+            self.assertEqual(_render_worker_count(8), 8)
+            self.assertEqual(_render_worker_count(7), 1)
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(
+            os, "cpu_count", return_value=10
+        ):
+            self.assertEqual(_render_worker_count(20), 1)
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
+            os, "cpu_count", return_value=None
+        ):
+            self.assertEqual(_render_worker_count(20), 1)
+
     def test_user_local_tesseract_override_wins_over_path(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / "tesseract.exe"

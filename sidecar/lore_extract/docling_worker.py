@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -405,6 +406,34 @@ def _allow_legacy_rapidocr_torch_weights() -> None:
     rapid_torch.torch = _TorchProxy()
 
 
+def default_accelerator_threads() -> int | None:
+    """CPU threads for Docling on Apple Silicon, or None for Docling's default.
+
+    Docling's AcceleratorOptions defaults to 4 threads for Torch, TableFormer
+    and RapidOCR CPU inference. On Apple Silicon the performance cluster
+    (`hw.perflevel0.physicalcpu`, e.g. 8 on an M1 Pro) does the work; using the
+    efficiency cores as well oversubscribes the CPU and is slower. Respect an
+    explicit DOCLING_NUM_THREADS / OMP_NUM_THREADS and leave other platforms to
+    Docling's own default.
+    """
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get("DOCLING_NUM_THREADS") or os.environ.get("OMP_NUM_THREADS"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["sysctl", "-n", "hw.perflevel0.physicalcpu"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        value = int((proc.stdout or "").strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return value if 1 <= value <= 64 else None
+
+
 def build_converter(args):
     """Create a Docling converter with Lore's device, OCR and table choices."""
     os.environ.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
@@ -431,7 +460,11 @@ def build_converter(args):
     )
 
     pipeline = PdfPipelineOptions()
-    pipeline.accelerator_options = AcceleratorOptions(device=args.device)
+    accelerator_options: dict[str, object] = {"device": args.device}
+    threads = default_accelerator_threads()
+    if threads is not None:
+        accelerator_options["num_threads"] = threads
+    pipeline.accelerator_options = AcceleratorOptions(**accelerator_options)
     pipeline.table_structure_options = TableStructureOptions(
         mode=TableFormerMode(args.table_mode)
     )

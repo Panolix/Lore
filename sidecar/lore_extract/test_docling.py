@@ -1263,5 +1263,105 @@ class AccuracyRegressionTests(unittest.TestCase):
             )
 
 
+    def test_macos_accelerator_threads_use_performance_cores(self):
+        def env_without_thread_overrides():
+            return {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {"DOCLING_NUM_THREADS", "OMP_NUM_THREADS"}
+            }
+
+        completed = SimpleNamespace(stdout="8\n")
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.dict(os.environ, env_without_thread_overrides(), clear=True),
+            mock.patch.object(
+                docling_worker.subprocess, "run", return_value=completed
+            ) as run,
+        ):
+            self.assertEqual(docling_worker.default_accelerator_threads(), 8)
+            run.assert_called_once()
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.dict(os.environ, {"DOCLING_NUM_THREADS": "4"}),
+            mock.patch.object(docling_worker.subprocess, "run") as run,
+        ):
+            self.assertIsNone(docling_worker.default_accelerator_threads())
+            run.assert_not_called()
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(docling_worker.subprocess, "run") as run,
+        ):
+            self.assertIsNone(docling_worker.default_accelerator_threads())
+            run.assert_not_called()
+        bad = SimpleNamespace(stdout="not-a-number\n")
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.dict(os.environ, env_without_thread_overrides(), clear=True),
+            mock.patch.object(docling_worker.subprocess, "run", return_value=bad),
+        ):
+            self.assertIsNone(docling_worker.default_accelerator_threads())
+
+    def test_docling_picture_rendering_keeps_order_and_filters_after_parallel_pass(self):
+        from lore_extract import main as sidecar_main
+
+        class FakeRect:
+            def __init__(self, x0, y0, x1, y1):
+                self.x0, self.y0, self.x1, self.y1 = map(float, (x0, y0, x1, y1))
+
+            @property
+            def width(self):
+                return self.x1 - self.x0
+
+            @property
+            def height(self):
+                return self.y1 - self.y0
+
+            def __and__(self, other):
+                return self
+
+        class FakePage:
+            def __init__(self, width=600.0, height=800.0):
+                self.rect = FakeRect(0, 0, width, height)
+
+            def get_images(self, full=True):
+                return []
+
+        class FakeDoc:
+            page_count = 1
+
+            def __getitem__(self, index):
+                return FakePage()
+
+        pictures = [
+            {"page": 1, "bbox": [50, 50, 250, 200], "caption": "first"},
+            {"page": 1, "bbox": [300, 50, 500, 200], "caption": "tiny"},
+            {"page": 1, "bbox": [50, 300, 250, 500], "caption": "broken"},
+            {"page": 1, "bbox": [50, 50, 250, 200], "caption": "duplicate"},
+        ]
+        args = SimpleNamespace(max_figures=10, figure_dpi=170)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            sidecar_main, "load_pymupdf", return_value=SimpleNamespace(Rect=FakeRect)
+        ), mock.patch.object(
+            sidecar_main,
+            "_render_figure_crops",
+            return_value=[(200, 150, None), (40, 30, None), (0, 0, "boom")],
+        ) as render:
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                records = sidecar_main._render_docling_pdf_pictures(
+                    FakeDoc(), pictures, Path(folder), args, None
+                )
+        self.assertEqual(len(render.call_args.args[2]), 3)
+        self.assertEqual(
+            [record["figure_id"] for record in records],
+            ["p0001-f01"],
+        )
+        self.assertEqual(records[0]["caption"], "first")
+        self.assertEqual(records[0]["width"], 200)
+        self.assertEqual(records[0]["height"], 150)
+        self.assertIn("p0001-f03 failed: boom", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
