@@ -1151,6 +1151,16 @@ impl LoreApp {
                                                             .size(theme::FONT_CAPTION)
                                                             .color(theme::TEXT_MUTED),
                                                     );
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new(t(
+                                                            lang,
+                                                            "prüfe…",
+                                                            "checking…",
+                                                        ))
+                                                        .size(theme::FONT_CAPTION)
+                                                        .color(theme::TEXT_SOFT),
+                                                    );
                                                 }
                                                 ui.add_space(8.0);
                                                 if widgets::secondary_button(
@@ -1189,8 +1199,7 @@ impl LoreApp {
         }
 
         if reprobe {
-            self.sidecar = lore_extract::Sidecar::discover();
-            self.sidecar_probe = crate::app::probe_summary(&self.sidecar);
+            self.refresh_sidecar_probe(ctx.clone(), true);
         }
 
         if build_vectors {

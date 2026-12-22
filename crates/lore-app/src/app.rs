@@ -431,6 +431,10 @@ enum UiEvent {
         ok: bool,
         dir: Option<PathBuf>,
     },
+    SidecarProbe {
+        sidecar: Sidecar,
+        summary: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -726,7 +730,7 @@ impl LoreApp {
         }
 
         let sidecar = Sidecar::discover();
-        let sidecar_probe = probe_summary(&sidecar);
+        let sidecar_probe = None;
         let brand_icon = load_brand_texture(&cc.egui_ctx);
         let recent_vaults = config.recent_vaults.clone();
 
@@ -831,6 +835,7 @@ impl LoreApp {
             tx,
             rx,
         };
+        app.refresh_sidecar_probe(cc.egui_ctx.clone(), false);
         if app.fatal_error.is_none() {
             app.reload();
         }
@@ -935,6 +940,25 @@ impl LoreApp {
         }
 
         Ok(app)
+    }
+
+    /// Probe the Python sidecar off the UI thread so the window paints
+    /// immediately. The result only feeds the Settings diagnostics card.
+    pub(crate) fn refresh_sidecar_probe(&mut self, ctx: egui::Context, rediscover: bool) {
+        let current = self.sidecar.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.sidecar_probe = None;
+        std::thread::spawn(move || {
+            let sidecar = if rediscover {
+                Sidecar::discover()
+            } else {
+                current
+            };
+            let summary = probe_summary(&sidecar);
+            let _ = tx.send(UiEvent::SidecarProbe { sidecar, summary });
+            ctx.request_repaint();
+        });
     }
 
     pub(crate) fn reload(&mut self) {
@@ -1698,6 +1722,11 @@ impl LoreApp {
                         self.last_export_dir = dir;
                     }
                     self.set_toast(message, !ok);
+                }
+                UiEvent::SidecarProbe { sidecar, summary } => {
+                    self.sidecar = sidecar;
+                    self.sidecar_probe = summary;
+                    ctx.request_repaint();
                 }
             }
         }

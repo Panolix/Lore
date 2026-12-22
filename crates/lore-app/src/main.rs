@@ -16,6 +16,7 @@ mod vault_worker;
 mod views;
 mod widgets;
 
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ fn main() -> eframe::Result {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
             tracing::info!("another Lore instance is already running; focusing its window");
-            if focus_existing_window(20, Duration::from_millis(100)) {
+            if focus_existing_window(&lock_path, 20, Duration::from_millis(100)) {
                 tracing::info!("focused the existing Lore window");
             } else {
                 tracing::info!("existing Lore window is not ready yet; duplicate launch exits");
@@ -58,21 +59,29 @@ fn try_acquire_instance_lock(path: &Path) -> std::io::Result<Option<std::fs::Fil
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = std::fs::File::options()
+    let mut file = std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => {
+            // Record the owning PID so a duplicate launch can activate this
+            // exact process on macOS even while its window is still starting.
+            let _ = file.set_len(0);
+            let _ = file.seek(SeekFrom::Start(0));
+            let _ = writeln!(file, "{}", std::process::id());
+            let _ = file.flush();
+            Ok(Some(file))
+        }
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }
 
 #[cfg(target_os = "windows")]
-fn focus_existing_window(retries: u32, delay: Duration) -> bool {
+fn focus_existing_window(_lock_path: &Path, retries: u32, delay: Duration) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
@@ -95,8 +104,48 @@ fn focus_existing_window(retries: u32, delay: Duration) -> bool {
     false
 }
 
-#[cfg(not(target_os = "windows"))]
-fn focus_existing_window(_retries: u32, _delay: Duration) -> bool {
+#[cfg(target_os = "macos")]
+fn focus_existing_window(lock_path: &Path, retries: u32, delay: Duration) -> bool {
+    let attempts = retries.max(1);
+    for attempt in 0..attempts {
+        if let Some(pid) = read_lock_pid(lock_path)
+            && activate_process(pid)
+        {
+            return true;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn read_lock_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn activate_process(pid: u32) -> bool {
+    // AppKit's NSRunningApplication activates the exact lock-holding process
+    // without Apple Events/Accessibility permissions. Option value 3 is
+    // NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps.
+    let script = format!(
+        "ObjC.import('AppKit'); const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}); \
+         if (!app || app.isNil()) {{ 'false' }} else {{ app.activateWithOptions(3) ? 'true' : 'false' }}"
+    );
+    std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", &script])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true"
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn focus_existing_window(_lock_path: &Path, _retries: u32, _delay: Duration) -> bool {
     false
 }
 
@@ -244,6 +293,8 @@ mod tests {
         let path = dir.path().join("nested").join("app.lock");
         let first = try_acquire_instance_lock(&path).unwrap();
         assert!(first.is_some());
+        #[cfg(target_os = "macos")]
+        assert_eq!(read_lock_pid(&path), Some(std::process::id()));
         assert!(try_acquire_instance_lock(&path).unwrap().is_none());
         drop(first);
         assert!(try_acquire_instance_lock(&path).unwrap().is_some());
