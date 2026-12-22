@@ -385,10 +385,10 @@ See `docs/MCP.md` and `docs/MEDIA.md`.
 - Maps/diagrams require actual media access and an interpretation contract with
   a vision-capable consumer and/or reviewed local descriptions.
 - Spreads/region cropping and richer enrichment are driven by observed failures.
-- Release installers bundle Python, PyMuPDF/MuPDF, Docling and Tesseract for
-  private/self-contained use; PyMuPDF is AGPL-3.0 or commercial, so sharing
-  installers requires one of the compliant paths in `docs/LICENSING.md`.
-  GGUF model weights are never bundled and remain downloadable in **Models**.
+- Release installers bundle Python, PyMuPDF/MuPDF, Docling and Tesseract and are
+  distributed as a combined work under AGPL-3.0; see `BINARY-LICENSING.md` and
+  `docs/LICENSING.md`. GGUF model weights are never bundled and remain
+  downloadable in **Models**.
 - Remote MCP and a second lesson-planning agent are not product requirements.
 
 `docs/PRODUCT.md` defines the lean workflow; historical handoffs, audits and

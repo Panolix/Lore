@@ -262,6 +262,7 @@ above passed locally. Keep runtime smoke results separate from quality evidence.
 
 ## Licences
 
-Qwen3-Embedding, Qwen3-Reranker, Qwen3.8 27B and PaddleOCR-VL are listed as
-Apache-2.0 on their model pages; Gemma uses the Gemma Terms; BGE is MIT. Confirm
-each on the model card before sharing generated content or a bundle.
+Qwen3-Embedding, Qwen3-Reranker, Qwen3.8 27B, Qwen3-VL and PaddleOCR-VL are
+listed as Apache-2.0 on their model pages; Gemma 4 is Apache-2.0; BGE and BGE-M3
+are MIT. Confirm each on the model card before sharing generated content or a
+bundle.

@@ -19,7 +19,7 @@ BEGIN
             VALUE "FileDescription",  "Lore - Local Knowledge Base for Teaching Materials"
             VALUE "FileVersion",      LORE_VER_STR
             VALUE "InternalName",     "lore-app"
-            VALUE "LegalCopyright",   "Copyright © 2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0."
+            VALUE "LegalCopyright",   "Copyright © 2026 Panagiotis Smponias. Source: CC-BY-NC-SA-4.0; release binaries: AGPL-3.0."
             VALUE "OriginalFilename", "lore-app.exe"
             VALUE "ProductName",      "Lore"
             VALUE "ProductVersion",   LORE_VER_STR

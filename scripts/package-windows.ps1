@@ -70,7 +70,7 @@ try {
     Copy-Item "target\release\lore.exe" $stage
     Copy-Item "target\release\lore-app.exe" $stage
     Copy-Item "crates\lore-app\assets\lore.ico" $stage
-    Copy-Item "README.md","LICENSE","LICENSE-APACHE","LICENSE-MIT","NOTICE","THIRD_PARTY_LICENSES.md" $stage
+    Copy-Item "README.md","LICENSE","NOTICE","COMMERCIAL.md","CLA.md","THIRD_PARTY_LICENSES.md","BINARY-LICENSING.md" $stage
     Copy-Item "licenses" (Join-Path $stage "licenses") -Recurse
     Copy-Item "docs" (Join-Path $stage "docs") -Recurse
     Copy-Item "sidecar" (Join-Path $stage "sidecar") -Recurse
@@ -109,13 +109,21 @@ try {
         Select-Object -First 1
     if (-not $doclingMatch) { throw "could not read the pinned Docling version from sidecar\pyproject.toml" }
     $doclingVersion = $doclingMatch.Matches[0].Groups[1].Value
+    $bundleLock = "sidecar\requirements-bundle-win-x64.txt"
+    if (-not (Test-Path $bundleLock)) { throw "missing pinned bundle lock $bundleLock" }
     $env:PIP_CACHE_DIR = Join-Path $cacheDir "pip"
-    Write-Output "installing bundled Python packages (PyMuPDF + Docling $doclingVersion) ..."
+    Write-Output "installing bundled Python packages from $bundleLock (PyMuPDF + Docling $doclingVersion) ..."
     & $bundledPython -m pip install --disable-pip-version-check --no-input --progress-bar off `
-        -r "sidecar\requirements.txt" "docling==$doclingVersion"
+        -r $bundleLock
     if ($LASTEXITCODE -ne 0) { throw "bundled Python pip install failed" }
     & $bundledPython -c "import pymupdf, docling; print('bundled python:', pymupdf.__version__, 'docling', docling.__version__)"
     if ($LASTEXITCODE -ne 0) { throw "bundled Python verification failed" }
+
+    # Record the exact Python stack and collect third-party licence notices
+    # into licenses\python-stack\ (AGPL corresponding-source and notices).
+    $pyLicenses = Join-Path $stage "licenses\python-stack"
+    & $bundledPython "scripts\collect_python_licenses.py" $pyLicenses --lock $bundleLock
+    if ($LASTEXITCODE -ne 0) { throw "bundled Python licence collection failed" }
 
     # ---------------------------------------------------- bundled Tesseract
     $tessInstaller = Join-Path $cacheDir "tesseract-ocr-w64-setup-5.5.3.20260724.exe"
@@ -197,23 +205,42 @@ Private data
   generated media and .lore caches must not be redistributed.
 
 Licensing
-  Lore's own code is MIT OR Apache-2.0. This self-contained bundle includes
-  Python (PSF), PyMuPDF/Docling stack and Tesseract (Apache-2.0). PyMuPDF is
-  AGPL-3.0/commercial; this bundle is intended for private use unless those
-  obligations are met before redistribution. See docs\LICENSING.md and
-  licenses\.
+  Lore's source code is CC BY-NC-SA 4.0. This release distribution bundles
+  PyMuPDF/pymupdf-layout/pymupdf4llm (AGPL-3.0 or Artifex commercial),
+  Python (PSF), Docling and Tesseract (Apache-2.0), and is distributed as a
+  combined work under AGPL-3.0. See RELEASE-LICENSING.txt, BINARY-LICENSING.md,
+  docs\LICENSING.md, licenses\AGPL-3.0.txt and licenses\python-stack\.
 "@
     Set-Content -Path (Join-Path $stage "RUN.txt") -Value $run -Encoding utf8
+
+    $releaseLicense = @"
+Lore $Version - release licensing
+
+Lore's source code is licensed under CC BY-NC-SA 4.0 (see LICENSE).
+This prebuilt distribution bundles PyMuPDF 2.2, pymupdf-layout 2.2 and
+pymupdf4llm 2.2 (AGPL-3.0 or Artifex commercial) together with Docling,
+Python, Tesseract, llama.cpp and their dependencies. The combined work is
+distributed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+Full AGPL text: licenses\AGPL-3.0.txt
+
+Corresponding source: https://github.com/Panolix/Lore/tree/v$Version, the
+pinned Python stack and collected notices in licenses\python-stack\, and
+sidecar\requirements-bundle-win-x64.txt.
+See BINARY-LICENSING.md, NOTICE, THIRD_PARTY_LICENSES.md and docs\LICENSING.md.
+"@
+    Set-Content -Path (Join-Path $stage "RELEASE-LICENSING.txt") -Value $releaseLicense -Encoding utf8
 
     $candidate = @"
 BUILD NOTICE
 
 This folder was built from the Lore source tree.
-Lore's own source is MIT OR Apache-2.0. This self-contained private-use bundle
-includes Python, PyMuPDF/MuPDF, Docling and Tesseract; it does not include model
-weights, a vault or publisher material. PyMuPDF is AGPL-3.0/commercial; see
-docs\LICENSING.md and THIRD_PARTY_LICENSES.md before redistributing modified
-builds.
+Lore's source code is CC BY-NC-SA 4.0. This prebuilt distribution bundles
+Python, PyMuPDF/MuPDF (with pymupdf-layout and pymupdf4llm), Docling and
+Tesseract; it is distributed as a combined work under AGPL-3.0. It does not
+include model weights, a vault or publisher material. For recipients of this
+binary, Lore's own code at the matching tag is additionally offered under
+AGPL-3.0. See RELEASE-LICENSING.txt, BINARY-LICENSING.md and
+docs\LICENSING.md.
 
 Version: $Version
 Built:   $(Get-Date -Format o)

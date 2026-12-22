@@ -2,14 +2,21 @@ PyMuPDF / MuPDF — AGPL-3.0 / Commercial License Notice
 
 Lore's Python extraction sidecar depends on PyMuPDF 2.2 (`pymupdf==2.2`), which
 is licensed under the GNU Affero General Public License version 3.0 (AGPL-3.0)
-or the Artifex commercial license.
+or the Artifex commercial license. `pymupdf==2.2` also requires
+`pymupdf-layout==2.2` and `pymupdf4llm==2.2`, which carry the same terms.
 
 Upstream project: https://github.com/pymupdf/PyMuPDF
-AGPL-3.0 license: https://www.gnu.org/licenses/agpl-3.0.html
+AGPL-3.0 license text: licenses/AGPL-3.0.txt
+Artifex commercial licensing: https://artifex.com/licensing/
 
-Lore's release installers do not bundle a Python interpreter or PyMuPDF/MuPDF;
-the sidecar installs PyMuPDF separately as a user dependency. If you bundle
-PyMuPDF/MuPDF in a redistributed package, comply with AGPL-3.0 (complete
-corresponding source and notices, no extra restrictions on the AGPL-covered
-work), obtain an Artifex commercial license, or replace it with a permissive
-library. See docs/LICENSING.md and THIRD_PARTY_LICENSES.md.
+Release installers
+  The self-contained Windows installer and macOS DMG/app bundle include
+  PyMuPDF and its dependencies. Those prebuilt releases are distributed as a
+  combined work under AGPL-3.0. See BINARY-LICENSING.md for the Corresponding
+  Source (the repository at the matching release tag plus the pinned Python
+  stack under licenses/python-stack/) and rebuild instructions.
+
+Source runs
+  When running from source, `pip install -r sidecar/requirements.txt`
+  downloads PyMuPDF from PyPI into your own environment under AGPL-3.0 or the
+  Artifex commercial license.

@@ -1,7 +1,9 @@
 # Third-party notices and release constraints
 
-Lore's own source code is **MIT OR Apache-2.0**, Copyright © 2026 Panagiotis
-Smponias. This file summarizes runtime assets and dependencies that need
+Lore's own source code is licensed under **CC BY-NC-SA 4.0**, Copyright © 2026
+Panagiotis Smponias. Prebuilt release installers are distributed under
+AGPL-3.0 because they include PyMuPDF; see [`../BINARY-LICENSING.md`](../BINARY-LICENSING.md).
+This file summarizes runtime assets and dependencies that need
 separate notices or a distribution decision. The authoritative component list
 is [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md), and the bundled
 license texts live in [`../licenses/`](../licenses/).
@@ -9,12 +11,14 @@ license texts live in [`../licenses/`](../licenses/).
 ## PyMuPDF / MuPDF
 
 The Python sidecar uses **PyMuPDF 2.2** (`pymupdf==2.2`), which is licensed
-under **AGPL-3.0 or the Artifex commercial license**. The self-contained Windows and
-macOS installers include standalone Python 3.12 (PSF License,
-`licenses/python-PSF-LICENSE.txt`) and PyMuPDF 2.2 with its Python dependencies
-for private/self-contained use. Sharing either installer requires complying
-with AGPL-3.0 or obtaining an Artifex commercial license; see
-`docs/LICENSING.md` and `licenses/PyMuPDF-AGPL-NOTICE.txt`.
+under **AGPL-3.0 or the Artifex commercial license**; `pymupdf==2.2` also
+requires `pymupdf-layout` and `pymupdf4llm`, which carry the same terms. The
+self-contained Windows and macOS installers include standalone Python 3.12
+(PSF License) and PyMuPDF 2.2 with its Python dependencies. Those prebuilt
+installers are distributed as a combined work under **AGPL-3.0**
+(`licenses/AGPL-3.0.txt`) and ship their pinned dependency locks and collected
+Python notices under `licenses/python-stack/`. See `docs/LICENSING.md`,
+`BINARY-LICENSING.md` and `licenses/PyMuPDF-AGPL-NOTICE.txt`.
 
 The same applies to any MuPDF shared libraries installed alongside it.
 
@@ -67,6 +71,8 @@ or redistributed with Lore.
 ## Rust and Python dependencies
 
 The Rust dependency audit is documented in `docs/DEPENDENCIES.md`. The Python
-sidecar has one pinned required dependency (`pymupdf==2.2`); Docling and its
-model/runtime dependencies are installed on demand in a separate environment
-and retain their own terms.
+sidecar has one pinned required dependency (`pymupdf==2.2`, which pulls
+`pymupdf-layout` and `pymupdf4llm`); the bundled installers add Docling 2.159.1
+and its dependencies from the pinned `sidecar/requirements-bundle-*.txt` lock
+files and collect their notices under `licenses/python-stack/`. See
+`BINARY-LICENSING.md`.

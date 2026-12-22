@@ -115,7 +115,7 @@ else
     find "$APP/Contents/sidecar" -name '*.pyc' -delete
 fi
 
-for file in README.md LICENSE LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_LICENSES.md; do
+for file in README.md LICENSE NOTICE COMMERCIAL.md CLA.md THIRD_PARTY_LICENSES.md BINARY-LICENSING.md; do
     cp "$ROOT/$file" "$APP/Contents/Resources/$file"
 done
 cp -R "$ROOT/docs" "$APP/Contents/Resources/docs"
@@ -150,14 +150,24 @@ if [ -z "$DOCLING_VERSION" ]; then
     echo "Could not read the pinned Docling version from sidecar/pyproject.toml" >&2
     exit 1
 fi
-echo "installing bundled Python packages (PyMuPDF + Docling $DOCLING_VERSION) ..."
+BUNDLE_LOCK="$ROOT/sidecar/requirements-bundle-macos-arm64.txt"
+if [ ! -f "$BUNDLE_LOCK" ]; then
+    echo "Missing pinned bundle lock: $BUNDLE_LOCK" >&2
+    exit 1
+fi
+echo "installing bundled Python packages from $(basename "$BUNDLE_LOCK") (PyMuPDF + Docling $DOCLING_VERSION) ..."
 PIP_CACHE_DIR="$CACHE_DIR/pip" "$BUNDLED_PY" -m pip install \
     --disable-pip-version-check \
     --no-input \
     --progress-bar off \
-    -r "$ROOT/sidecar/requirements.txt" \
-    "docling==$DOCLING_VERSION"
+    -r "$BUNDLE_LOCK"
 "$BUNDLED_PY" -c 'import pymupdf, docling; print("bundled python:", pymupdf.__version__, "docling", docling.__version__)'
+
+# Record the exact Python stack and collect third-party licence notices into
+# licenses/python-stack/ (AGPL corresponding-source and notices).
+PY_LICENSES="$APP/Contents/Resources/licenses/python-stack"
+mkdir -p "$PY_LICENSES"
+"$BUNDLED_PY" "$ROOT/scripts/collect_python_licenses.py" "$PY_LICENSES" --lock "$BUNDLE_LOCK"
 
 # ---------------------------------------------------------- bundled Tesseract
 TESSERACT_BIN="${LORE_TESSERACT:-}"
@@ -262,7 +272,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0.</string>
+    <string>Copyright © 2026 Panagiotis Smponias. Source: CC BY-NC-SA 4.0; release binaries: AGPL-3.0.</string>
 </dict>
 </plist>
 PLIST
@@ -296,9 +306,34 @@ Notes
   System Settings -> Privacy & Security -> Open Anyway. The default vault is
   ~/Documents/Lore; macOS may ask for Documents folder access the first time,
   or choose another vault folder in the app.
-  PyMuPDF is AGPL-3.0/commercial licensed; see Contents/Resources/docs/LICENSING.md.
-  This self-contained bundle is intended for private use unless its third-party
-  license obligations are met before redistribution.
+
+Licensing
+  Lore's source code is licensed under CC BY-NC-SA 4.0 (see LICENSE).
+  This prebuilt distribution bundles PyMuPDF 2.2, pymupdf-layout 2.2 and
+  pymupdf4llm 2.2 (AGPL-3.0 or Artifex commercial) together with Docling,
+  Python, Tesseract, llama.cpp and their dependencies. The combined work is
+  distributed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+  Full AGPL text: Lore.app/Contents/Resources/licenses/AGPL-3.0.txt
+  Corresponding source: https://github.com/Panolix/Lore/tree/v$VERSION and the
+  pinned Python stack in Lore.app/Contents/Resources/licenses/python-stack/.
+  See BINARY-LICENSING.md, NOTICE, THIRD_PARTY_LICENSES.md and docs/LICENSING.md.
+EOF
+
+cat > "$STAGE/RELEASE-LICENSING.txt" <<EOF
+Lore $VERSION - release licensing
+
+Lore's source code is licensed under CC BY-NC-SA 4.0 (see LICENSE).
+This prebuilt distribution bundles PyMuPDF 2.2, pymupdf-layout 2.2 and
+pymupdf4llm 2.2 (AGPL-3.0 or Artifex commercial) together with Docling,
+Python, Tesseract, llama.cpp and their dependencies. The combined work is
+distributed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+Full AGPL text: Lore.app/Contents/Resources/licenses/AGPL-3.0.txt
+
+Corresponding source: https://github.com/Panolix/Lore/tree/v$VERSION and the
+pinned Python stack and collected notices in
+Lore.app/Contents/Resources/licenses/python-stack/ and
+sidecar/requirements-bundle-macos-arm64.txt.
+See BINARY-LICENSING.md, NOTICE, THIRD_PARTY_LICENSES.md and docs/LICENSING.md.
 EOF
 
 if command -v codesign >/dev/null 2>&1; then

@@ -10,8 +10,9 @@ macOS bundle includes the llama.cpp Metal runtime; the Windows installer bundles
 the pinned llama.cpp CPU runtime under `tools\llama` and keeps CUDA 13/CUDA 12
 builds downloadable from **Models**. Neither package bundles GGUF model weights,
 a vault or publisher material. Intel Macs are no longer supported. Build machines need network access; Windows
-packaging also uses `tar.exe` and `curl.exe` from windows-latest. See
-[`LICENSING.md`](LICENSING.md) before sharing either installer.
+packaging also uses `tar.exe` and `curl.exe` from windows-latest. Prebuilt
+installers are distributed under AGPL-3.0; see [`BINARY-LICENSING.md`](../BINARY-LICENSING.md)
+and [`LICENSING.md`](LICENSING.md) for the bundled stack and corresponding source.
 
 ### macOS bundle
 
@@ -58,8 +59,10 @@ The installer is strictly per-user (`PrivilegesRequired=lowest`,
 `{8E9A5D1B-4C72-4D90-9A1F-6B2F7E3D8C10}`, closes running Lore processes before
 updating, and detects/uninstalls legacy all-users installs by AppId before
 continuing. The staged folder and installer include `LICENSE`, `NOTICE`,
-`THIRD_PARTY_LICENSES.md`, and `licenses/`. The generated `BUILD-NOTICE.txt`
-records the build version and points to the licensing documentation.
+`COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`, `BINARY-LICENSING.md`,
+`licenses/` (with `AGPL-3.0.txt` and `licenses/python-stack/`), and `RELEASE-LICENSING.txt`.
+The generated `BUILD-NOTICE.txt` records the build version and points to the
+licensing documentation.
 
 `scripts\package-windows.ps1` can still build the staged portable folder plus
 an optional local portable zip; **portable zips are not published as release
@@ -117,17 +120,21 @@ material; CUDA 13/CUDA 12 runtimes are installed on demand for NVIDIA GPUs.
 1. The installers bundle Python, PyMuPDF/MuPDF, Docling, Tesseract and the
    appropriate llama.cpp tool runtime; they never bundle GGUF model weights,
    vault data or publisher material.
-   - PyMuPDF/MuPDF is AGPL-3.0 or commercial from Artifex. Before sharing an
-     installer, choose a compliant path first: full AGPL-3.0 distribution
-     (complete corresponding source and notices, no extra restrictions on the
-     AGPL-covered work), an Artifex commercial license, or a permissive
-     replacement with extraction revalidation.
+   - PyMuPDF/MuPDF, pymupdf-layout and pymupdf4llm are AGPL-3.0 or commercial
+     from Artifex. The bundled installers are released as a combined work under
+     AGPL-3.0 with the pinned Python stack (`sidecar/requirements-bundle-*.txt`)
+     and collected notices (`licenses/python-stack/`) included; see
+     `BINARY-LICENSING.md`. Any other distribution path must keep the AGPL
+     obligations met (complete corresponding source and notices) or use an
+     Artifex commercial license.
 2. Windows x64 and Apple Silicon macOS (arm64) are supported; Intel Macs and
    Linux packaging are not claimed.
 3. Model weights download on demand (Models screen for GGUF, Docling cache on
    first Office/image import) and keep their own licenses.
-4. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, and bundled
-   `licenses/` match the distribution contents for both Windows and macOS.
+4. Make release notes, `NOTICE`, `THIRD_PARTY_LICENSES.md`, `BINARY-LICENSING.md`,
+   `licenses/` (including `AGPL-3.0.txt` and `licenses/python-stack/`) and the
+   generated `RELEASE-LICENSING.txt` match the distribution contents for both
+   Windows and macOS.
 
 ## Do not commit
 

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.12"
+  #define AppVersion "1.0.13"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"
@@ -17,13 +17,13 @@ AppPublisher=Panagiotis Smponias
 AppPublisherURL=https://github.com/Panolix/Lore
 AppSupportURL=https://github.com/Panolix/Lore/issues
 AppUpdatesURL=https://github.com/Panolix/Lore/releases
-AppCopyright=Copyright © 2025-2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0.
+AppCopyright=Copyright © 2025-2026 Panagiotis Smponias. Source: CC-BY-NC-SA-4.0; release binaries: AGPL-3.0.
 AppComments=Local-first, privacy-focused teaching-material knowledge base for lesson-planning agents
 DefaultDirName={localappdata}\Programs\Lore
 DefaultGroupName=Lore
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-LicenseFile={#StageDir}\LICENSE
+LicenseFile={#StageDir}\RELEASE-LICENSING.txt
 OutputDir={#OutputDir}
 OutputBaseFilename=Lore-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\crates\lore-app\assets\lore.ico
@@ -37,7 +37,7 @@ RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoCompany=Panagiotis Smponias
-VersionInfoCopyright=Copyright © 2026 Panagiotis Smponias. Dual-licensed under MIT OR Apache-2.0.
+VersionInfoCopyright=Copyright © 2026 Panagiotis Smponias. Source: CC-BY-NC-SA-4.0; release binaries: AGPL-3.0.
 VersionInfoDescription=Lore Setup
 VersionInfoProductName=Lore
 VersionInfoProductVersion={#AppVersion}

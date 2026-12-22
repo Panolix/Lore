@@ -5,23 +5,84 @@
 - **Title:** Lore
 - **Author:** Panagiotis Smponias
 - **Original source:** https://github.com/Panolix/Lore
-- **License:** MIT OR Apache-2.0 (at your option) — see [LICENSE](LICENSE),
-  [LICENSE-MIT](LICENSE-MIT), and [LICENSE-APACHE](LICENSE-APACHE)
+- **Website:** https://cityframe-photography.com
+- **License:** CC BY-NC-SA 4.0 — see [LICENSE](LICENSE)
 
 Copyright © 2026 Panagiotis Smponias. All rights reserved except as expressly
 granted by the license.
 
-## Attribution
+## What you may do
 
-When you share this work or a derivative, keep the copyright notice and this
-NOTICE intact, link back to the original source, and state what you changed.
+Copy, share, fork, modify, remix and redistribute this work for
+**non-commercial purposes**, provided you meet the conditions below.
+
+## Attribution you must give
+
+When you share this work or anything derived from it, you must:
+
+1. credit the original author, **Panagiotis Smponias**, and the original
+   project name **Lore**;
+2. link to the original source, https://github.com/Panolix/Lore, and to the
+   license;
+3. clearly state what you changed;
+4. keep this NOTICE and the copyright notice intact.
+
+A clear way to do it:
+
+> This is a fork of Lore by Panagiotis Smponias
+> (https://github.com/Panolix/Lore), modified by <your name>.
+
+## Share-alike
+
+If you remix, transform or build upon this work, you must distribute your
+contribution under CC BY-NC-SA 4.0, so everyone downstream keeps the same
+freedoms you received. You may not relicense a derivative under MIT, Apache,
+proprietary terms, or any other license.
+
+## Commercial use
+
+Commercial use is not granted by this license. Under CC BY-NC-SA 4.0,
+"NonCommercial" means not primarily intended for or directed toward
+commercial advantage or monetary compensation. If you intend to sell the app
+or a fork, bundle it into a paid product, or use it to deliver paid work, you
+need a separate written license — see [COMMERCIAL.md](COMMERCIAL.md).
+
+If you are unsure whether your use counts as commercial, ask before shipping.
+
+## Prebuilt release installers (AGPL-3.0)
+
+The self-contained Windows and macOS release installers bundle PyMuPDF 2.2,
+`pymupdf-layout` and `pymupdf4llm`, which are licensed under AGPL-3.0 or an
+Artifex commercial license. Those prebuilt releases are therefore distributed
+as a combined work under **AGPL-3.0** (see `licenses/AGPL-3.0.txt`). For
+recipients of those binaries, Lore's own code at the matching release tag is
+additionally offered under AGPL-3.0 as part of that combined work. Details,
+including where to find the corresponding source, are in
+[BINARY-LICENSING.md](BINARY-LICENSING.md).
+
+Earlier releases published under MIT OR Apache-2.0 keep the terms they were
+published with for anyone who already received them.
+
+## Trademarks
+
+The license grants copyright and similar rights only. It does not grant
+trademark, name or logo rights. "Lore" and the project logo remain the
+property of Panagiotis Smponias. Forks must use a different name, must not use
+the logo, and must not imply endorsement by or affiliation with the original
+author.
+
+## Contributions
+
+By submitting a pull request or patch you agree to [CLA.md](CLA.md). That
+agreement is what lets the maintainer keep offering commercial and other
+licenses; without it, a single merged outside contribution would block that
+permanently.
 
 ## Third-party components
 
-Lore's own source code is dual-licensed under MIT OR Apache-2.0. Third-party
-fonts, engines, models, and dependencies retain their own licenses. See
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and the license texts in
-[`licenses/`](licenses/).
+Third-party fonts, engines, models, and dependencies retain their own
+licenses. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), the license
+texts in [`licenses/`](licenses/), and [BINARY-LICENSING.md](BINARY-LICENSING.md).
 
 Publisher material, vault data, and model weights are not covered by Lore's
 source license and are not redistributed with the application.

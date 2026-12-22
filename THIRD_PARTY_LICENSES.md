@@ -1,26 +1,37 @@
 # Third-Party Components & Licenses
 
-Lore itself is licensed under **MIT OR Apache-2.0** (see `LICENSE`,
-`LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE`). The following third-party
-components are used at runtime, embedded in the binaries, or downloaded on
-demand. License texts referenced here are bundled in [`licenses/`](licenses/)
-and copied into the Windows application/installer and the macOS app bundle.
+Lore's own source code is licensed under **CC BY-NC-SA 4.0** (see `LICENSE`,
+`NOTICE`, `COMMERCIAL.md` and `CLA.md`). Prebuilt release installers that bundle
+PyMuPDF are distributed as a combined work under **AGPL-3.0** — see
+`BINARY-LICENSING.md`. The following third-party components are used at
+runtime, embedded in the binaries, or downloaded on demand. License texts
+referenced here are bundled in [`licenses/`](licenses/) and copied into the
+Windows installer and the macOS app bundle.
 
-## Bundled macOS runtime stack (private/self-contained builds)
+## Bundled release runtime stack (distributed under AGPL-3.0)
 
-`scripts/package-windows.ps1` and `scripts/package-macos.sh` bundle the
-following for private/self-contained use: standalone Python 3.12.16
-(python-build-standalone, PSF License — `licenses/python-PSF-LICENSE.txt`),
-PyMuPDF 2.2 and its Python dependencies (including `pymupdf-layout`,
-`pymupdf4llm`, ONNX Runtime, NumPy and others; metadata/licenses remain in the
-bundled `site-packages/*.dist-info`), Docling 2.159.1 with PyTorch 2.15.0 and
-its Python dependencies (licenses in `*.dist-info` inside the bundle),
-Tesseract 5 with its runtime libraries (5.5.5 Homebrew dylibs on macOS, 5.5.3
-Windows DLLs; Apache-2.0/BSD-style licenses), the Apache-2.0 `tessdata_fast`
-4.1.0 language data, and the MIT llama.cpp runtime (Windows x64 CPU build under
-`tools/llama`; Apple Silicon macOS Metal build under `Contents/MacOS/tools/llama`).
-GGUF model weights are not bundled; optional Windows CUDA 13/CUDA 12 runtimes
-are downloaded on demand from the Models screen.
+`scripts/package-windows.ps1` and `scripts/package-macos.sh` install the
+bundled Python stack from the pinned lock files
+(`sidecar/requirements-bundle-win-x64.txt` and
+`sidecar/requirements-bundle-macos-arm64.txt`) and ship:
+
+- standalone Python 3.12.16 (python-build-standalone, PSF License —
+  `licenses/python-PSF-LICENSE.txt`),
+- PyMuPDF 2.2, `pymupdf-layout` 2.2 and `pymupdf4llm` 2.2 (AGPL-3.0 or Artifex
+  commercial — `licenses/AGPL-3.0.txt`, `licenses/PyMuPDF-AGPL-NOTICE.txt`),
+- their Python dependencies (including ONNX Runtime, NumPy and others),
+- Docling 2.159.1 with PyTorch and its Python dependencies,
+- Tesseract 5 with its runtime libraries (5.5.5 Homebrew dylibs on macOS, 5.5.3
+  Windows DLLs; Apache-2.0/BSD-style licenses),
+- the Apache-2.0 `tessdata_fast` 4.1.0 language data, and
+- the MIT llama.cpp runtime (Windows x64 CPU build under `tools/llama`; Apple
+  Silicon macOS Metal build under `Contents/MacOS/tools/llama`).
+
+At build time `scripts/collect_python_licenses.py` writes the exact installed
+package list and collected license files to `licenses/python-stack/` inside the
+bundle (alongside the pinned `requirements-bundle.txt`). GGUF model weights are
+not bundled; optional Windows CUDA 13/CUDA 12 runtimes are downloaded on demand
+from the Models screen.
 
 ## Tesseract language data
 
@@ -39,17 +50,15 @@ are downloaded on demand from the Models screen.
 
 - **Component:** Python sidecar dependency `pymupdf==2.2` (`sidecar/requirements.txt`)
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0) or Artifex
-  commercial license
+  commercial license; the same applies to `pymupdf-layout` 2.2 and
+  `pymupdf4llm` 2.2, which `pymupdf==2.2` requires
 - **Upstream:** <https://github.com/pymupdf/PyMuPDF>
 - **Distribution:** installed separately for source runs (`scripts/setup-macos.sh`
-  or pip) and bundled into the self-contained Windows and Apple Silicon macOS
-  installers for private/self-contained use.
-- **Notice:** AGPL/commercial terms apply to redistributed applications that
-  include PyMuPDF. Before sharing either installer, choose a compliant
-  AGPL-3.0 distribution (complete corresponding source and notices, no extra
-  restrictions on the AGPL-covered work), an Artifex commercial license, or a
-  permissive-replacement path. See `licenses/PyMuPDF-AGPL-NOTICE.txt` and
-  `docs/LICENSING.md`.
+  or pip) and bundled into the self-contained Windows installer and Apple
+  Silicon macOS bundle. Those prebuilt releases are distributed as a combined
+  work under AGPL-3.0 (`licenses/AGPL-3.0.txt`); see `BINARY-LICENSING.md` for
+  the Corresponding Source and pinned `licenses/python-stack/` contents.
+- **Notice:** `licenses/PyMuPDF-AGPL-NOTICE.txt` and `docs/LICENSING.md`.
 
 ## Fonts
 
@@ -79,19 +88,21 @@ Bundled by `egui`/`epaint` (`epaint_default_fonts` 0.33.3):
 
 - **License:** MIT — Copyright (c) 2023-2026 The ggml authors
 - **Upstream:** <https://github.com/ggml-org/llama.cpp>
-- **Distribution:** pinned prebuilt Windows binaries (CUDA/CPU) and macOS
-  Metal binaries are downloaded on demand by the in-app runtime installer
+- **Distribution:** the prebuilt release installers include the pinned CPU
+  runtime on Windows (`tools\llama`) and the Metal runtime in the Apple Silicon
+  macOS bundle (`Contents/MacOS/tools/llama`). Optional CUDA 13/CUDA 12
+  Windows runtimes are downloaded on demand by the in-app runtime installer
   (`crates/lore-core/assets/runtimes.json`) into Lore's per-user application
-  data folder (`%LOCALAPPDATA%\Lore\runtimes\llama` on Windows,
-  `~/Library/Application Support/Lore/runtimes/llama` on macOS); they are not
-  committed in this repository or bundled in release packages.
+  data folder (`%LOCALAPPDATA%\Lore\runtimes\llama`). The runtime binaries are
+  fetched from the pinned ggml-org releases at build time, not committed in
+  this repository.
 - **License text:** `licenses/llama.cpp-LICENSE.txt`
 
 ## Models
 
 Model weights are not bundled with Lore. They are downloaded on demand from
 their pinned Hugging Face repositories and retain their own licenses (for
-example Qwen Apache-2.0, Gemma Terms of Use, BGE MIT). The in-app catalog
+example Qwen Apache-2.0, Gemma 4 Apache-2.0, BGE MIT). The in-app catalog
 (`crates/lore-core/assets/models.json`) records each model's source and
 license. See `docs/MODELS.md`.
 

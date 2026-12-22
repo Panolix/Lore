@@ -32,10 +32,11 @@ already has fixed versions of the recent `bytes`,
 ## Distribution-sensitive dependencies
 
 - **PyMuPDF 2.2** (Python sidecar) is the only AGPL/commercial runtime dependency.
-  The self-contained Windows and macOS bundles include it for
-  private/self-contained use; sharing those installers requires AGPL
-  distribution, a commercial license, a replacement, or a Docling-only
-  packaging path. See [`LICENSING.md`](LICENSING.md).
+  The self-contained Windows and macOS bundles include it and are distributed
+  as a combined work under AGPL-3.0 (`licenses/AGPL-3.0.txt`); each release
+  ships its pinned Python stack and collected notices under
+  `licenses/python-stack/`. See [`BINARY-LICENSING.md`](../BINARY-LICENSING.md)
+  and [`LICENSING.md`](LICENSING.md).
 - PyMuPDF **2.2 requires Python 3.11+** even though older docs said 3.10+. Keep the
   interpreter floor and pinned wheel aligned; 3.10 would resolve to a vulnerable
   older PyMuPDF.

@@ -225,6 +225,6 @@ jobs:
           } elseif (Test-Path $notesFile) {
             gh release create $tag @assets --title "Lore $tag" --notes-file $notesFile --latest
           } else {
-            $notes = "Windows and macOS builds $tag. See docs/LICENSING.md and the notices inside each archive before redistributing modified builds."
+            $notes = "Windows and macOS builds $tag. Prebuilt installers bundle PyMuPDF and are distributed under AGPL-3.0; source at the tag is CC BY-NC-SA 4.0. See BINARY-LICENSING.md and docs/LICENSING.md."
             gh release create $tag @assets --title "Lore $tag" --notes $notes --latest
           }

@@ -193,7 +193,7 @@
       "revision": "c099eb48e663fd284577b04978a94ffccb261841",
       "sha256": "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c",
       "source": "third-party-quantizer",
-      "license": "Gemma Terms of Use",
+      "license": "Apache-2.0",
       "languages": ["de", "en"],
       "size_mb": 16223,
       "mmproj": {
