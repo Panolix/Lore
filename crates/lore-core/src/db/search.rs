@@ -1,0 +1,813 @@
+use super::*;
+
+impl Store {
+    // ------------------------------------------------------------ embeddings
+
+    pub fn book_embeddings_map(
+        &self,
+        book_id: i64,
+        model: &str,
+    ) -> Result<HashMap<String, (String, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_id, text_hash, vector
+             FROM embeddings
+             WHERE book_id = ?1 AND model = ?2 AND text_hash != ''",
+        )?;
+        let rows = stmt.query_map(params![book_id, model], |row| {
+            let chunk_id: String = row.get(0)?;
+            let text_hash: String = row.get(1)?;
+            let blob: Vec<u8> = row.get(2)?;
+            Ok((chunk_id, (text_hash, blob_to_vector(&blob))))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (chunk_id, pair) = row?;
+            map.insert(chunk_id, pair);
+        }
+        Ok(map)
+    }
+
+    pub fn replace_embeddings(
+        &self,
+        book_id: i64,
+        model: &str,
+        dim: u32,
+        vectors: &[(String, String, Vec<f32>)],
+    ) -> Result<usize> {
+        let owned: std::collections::HashSet<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT chunk_id FROM chunks WHERE book_id = ?1")?;
+            let rows = stmt.query_map(params![book_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (chunk_id, _, vector) in vectors {
+            if !owned.contains(chunk_id) {
+                return Err(CoreError::msg(format!(
+                    "embedding chunk {chunk_id} does not belong to material {book_id}"
+                )));
+            }
+            if vector.len() != dim as usize {
+                return Err(CoreError::msg(format!(
+                    "embedding dimension mismatch for {chunk_id}: {} vs {dim}",
+                    vector.len()
+                )));
+            }
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        // `embeddings.chunk_id` is globally unique, so a material keeps vectors
+        // for one embedding model at a time.
+        tx.execute(
+            "DELETE FROM embeddings WHERE book_id = ?1",
+            params![book_id],
+        )?;
+
+        for (chunk_id, text_hash, vector) in vectors {
+            tx.execute(
+                "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector, text_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    chunk_id,
+                    book_id,
+                    model,
+                    dim,
+                    vector_to_blob(vector),
+                    text_hash
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
+        Ok(vectors.len())
+    }
+
+    /// Drop vectors whose chunk no longer exists. Returns the number removed.
+    pub fn prune_embeddings(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM embeddings
+             WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)",
+            [],
+        )?)
+    }
+
+    pub fn orphan_embedding_count(&self) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM embeddings
+             WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn vacuum(&self) -> Result<()> {
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    pub fn embedding_count(&self, book_id: i64) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM embeddings WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    /// Current vectors in the selected model space, never vectors from another
+    /// model or units whose text changed after embedding.
+    pub fn model_embedding_count(&self, model: &str) -> Result<usize> {
+        self.scoped_model_embedding_count(model, &SearchFilters::default())
+    }
+
+    pub fn scoped_model_embedding_count(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+    ) -> Result<usize> {
+        if filters.is_empty_book_set() {
+            return Ok(0);
+        }
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM embeddings e JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id WHERE e.model = ?1 AND e.text_hash = c.text_hash AND (?2 IS NULL OR e.book_id = ?2) AND (?3 IS NULL OR c.kind = ?3) AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))", params![model, filters.book_id, filters.kind, filters.book_ids_json()?], |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    pub(super) fn vector_cache_signature(
+        &self,
+        db_path: &Path,
+        model: &str,
+    ) -> Result<VectorSignature> {
+        let (emb_count, max_emb_rowid, chunk_count, max_chunk_id) = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM embeddings WHERE model = ?1),
+                (SELECT COALESCE(MAX(rowid), 0) FROM embeddings WHERE model = ?1),
+                (SELECT COUNT(*) FROM chunks),
+                (SELECT COALESCE(MAX(id), 0) FROM chunks)",
+            params![model],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as usize,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)? as usize,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        Ok(VectorSignature {
+            emb_count,
+            max_emb_rowid,
+            chunk_count,
+            max_chunk_id,
+            db_stamp: path_stamp(db_path),
+            wal_stamp: path_stamp(&wal_path_for(db_path)),
+        })
+    }
+
+    pub fn embeddings_for_model(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+    ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
+        let sql = EMBEDDINGS_QUERY.replace("{source_file}", self.source_column());
+        let mut stmt = self.conn.prepare(&sql)?;
+
+        let rows = stmt.query_map(
+            params![
+                model,
+                filters.book_id,
+                filters.kind,
+                filters.book_ids_json()?
+            ],
+            |row| {
+                let blob: Vec<u8> = row.get(12)?;
+                Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
+            },
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(super) fn search_semantic(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+        query: &[f32],
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let norm_a_sq: f32 = query.iter().map(|v| v * v).sum();
+        // Pass 1: scan only (chunk_id, vector) to avoid reading chunk text/metadata
+        // for rows that do not make the top-K heap.
+        let mut stmt = self.conn.prepare(EMBEDDINGS_SCAN_QUERY)?;
+        let mut rows = stmt.query(params![
+            model,
+            filters.book_id,
+            filters.kind,
+            filters.book_ids_json()?
+        ])?;
+        let mut best: BinaryHeap<ScoredChunk> = BinaryHeap::new();
+        while let Some(row) = rows.next()? {
+            // Borrow SQLite's current row. No owned BLOB or decoded Vec<f32>.
+            let blob = row.get_ref(1)?.as_blob().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Blob,
+                    Box::new(error),
+                )
+            })?;
+            if blob.len() != query.len().saturating_mul(4) {
+                continue;
+            }
+            let score = cosine_blob(query, norm_a_sq, blob);
+            if best.len() == limit
+                && let Some(worst) = best.peek()
+            {
+                match score.total_cmp(&worst.score) {
+                    Ordering::Less => continue,
+                    Ordering::Equal => {
+                        let id = row.get_ref(0)?.as_str().map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?;
+                        if id >= worst.chunk_id.as_str() {
+                            continue;
+                        }
+                    }
+                    Ordering::Greater => {}
+                }
+            }
+            best.push(ScoredChunk {
+                score,
+                chunk_id: row.get(0)?,
+            });
+            if best.len() > limit {
+                best.pop();
+            }
+        }
+        self.materialize_semantic_hits(best)
+    }
+
+    pub(super) fn materialize_semantic_hits(
+        &self,
+        best: BinaryHeap<ScoredChunk>,
+    ) -> Result<Vec<SearchHit>> {
+        if best.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Pass 2: fetch full text/metadata only for the winning top-K chunk_ids.
+        let ordered = best.into_sorted_vec();
+        let ids: Vec<&str> = ordered
+            .iter()
+            .map(|candidate| candidate.chunk_id.as_str())
+            .collect();
+        let ids_json = serde_json::to_string(&ids)?;
+        let fetch_sql = SEMANTIC_HITS_BY_IDS_QUERY.replace("{source_file}", self.source_column());
+        let mut fetch_stmt = self.conn.prepare(&fetch_sql)?;
+        let fetched = fetch_stmt.query_map(params![ids_json], semantic_hit_from_row)?;
+        let mut hits_by_id = HashMap::with_capacity(ordered.len());
+        for hit in fetched {
+            let hit = hit?;
+            hits_by_id.insert(hit.chunk_id.clone(), hit);
+        }
+
+        Ok(ordered
+            .into_iter()
+            .filter_map(|candidate| {
+                hits_by_id.remove(&candidate.chunk_id).map(|mut hit| {
+                    hit.dense_score = Some(candidate.score);
+                    hit
+                })
+            })
+            .collect())
+    }
+
+    /// BM25 + dense vectors fused with reciprocal rank fusion.
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+    ) -> Result<Vec<SearchHit>> {
+        self.search_hybrid_with_floor(
+            query,
+            filters,
+            limit,
+            model,
+            query_vector,
+            MIN_HYBRID_DENSE_SIMILARITY,
+        )
+    }
+
+    /// Hybrid search using a reusable in-memory vector cache when available.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_hybrid_with_cache(
+        &self,
+        db_path: &Path,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+        cache: &mut VectorCache,
+    ) -> Result<Vec<SearchHit>> {
+        if filters.is_empty_book_set() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let keyword_empty = keyword.is_empty();
+        let Some(query_vector) = query_vector else {
+            keyword.truncate(limit);
+            return Ok(keyword);
+        };
+
+        let semantic = cache.search_semantic(
+            self,
+            db_path,
+            model,
+            filters,
+            query_vector,
+            limit.saturating_mul(3).max(limit),
+        )?;
+        fuse_hybrid_results(
+            keyword,
+            keyword_empty,
+            semantic,
+            limit,
+            MIN_HYBRID_DENSE_SIMILARITY,
+        )
+    }
+
+    /// Hybrid search with an explicit no-keyword dense floor. The public
+    /// `search_hybrid` keeps the conservative release floor.
+    pub fn search_hybrid_with_floor(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        model: &str,
+        query_vector: Option<&[f32]>,
+        dense_floor: f32,
+    ) -> Result<Vec<SearchHit>> {
+        if filters.is_empty_book_set() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let keyword_empty = keyword.is_empty();
+        let Some(query_vector) = query_vector else {
+            keyword.truncate(limit);
+            return Ok(keyword);
+        };
+
+        let semantic = self.search_semantic(
+            model,
+            filters,
+            query_vector,
+            limit.saturating_mul(3).max(limit),
+        )?;
+        fuse_hybrid_results(keyword, keyword_empty, semantic, limit, dense_floor)
+    }
+
+    pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                        printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
+                 FROM chunks WHERE chunk_id = ?1",
+                    self.chunk_block_ids_column()
+                ),
+                params![chunk_id],
+                |row| {
+                    Ok(Chunk {
+                        chunk_id: row.get(0)?,
+                        chapter: row.get(1)?,
+                        section: row.get(2)?,
+                        pages: row.get(3)?,
+                        kind: row.get(4)?,
+                        tokens: row.get::<_, i64>(5)? as u32,
+                        text: row.get(6)?,
+                        text_hash: row.get(7)?,
+                        printed_pages: row.get(8)?,
+                        exercise_label: row.get(9)?,
+                        solution_unit_id: row.get(10)?,
+                        pipeline_version: row.get(11)?,
+                        block_ids: json_column(row, 12)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn find_unit_by_exercise_label(
+        &self,
+        book_id: i64,
+        label: &str,
+        kind: Option<&str>,
+    ) -> Result<Option<Chunk>> {
+        self.chunk_by_query(
+            &format!(
+                "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
+             FROM chunks
+             WHERE book_id = ?1 AND exercise_label = ?2 AND (?3 IS NULL OR kind = ?3)
+             ORDER BY id LIMIT 1",
+                self.chunk_block_ids_column()
+            ),
+            params![book_id, label, kind],
+        )
+    }
+
+    fn chunk_by_query(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Option<Chunk>> {
+        Ok(self
+            .conn
+            .query_row(sql, parameters, chunk_from_row)
+            .optional()?)
+    }
+
+    pub(super) fn chunks_by_query(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<Chunk>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(parameters, chunk_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn chunk_book_id(&self, chunk_id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT book_id FROM chunks WHERE chunk_id = ?1",
+                params![chunk_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?)
+    }
+
+    pub fn find_figure(&self, figure_id: &str) -> Result<Option<(FigureRow, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    r#"SELECT f.figure_id, f.page, f.path, f.width, f.height, f.caption,
+                          f.ai_draft, f.reviewed, f.ai_generated, b.slug, {}
+                    FROM figures f JOIN books b ON b.id = f.book_id
+                    WHERE f.figure_id = ?1"#,
+                    self.figure_provenance_column()
+                ),
+                params![figure_id],
+                |row| {
+                    Ok((
+                        FigureRow {
+                            figure_id: row.get(0)?,
+                            page: row.get::<_, i64>(1)? as u32,
+                            path: row.get(2)?,
+                            width: row.get::<_, i64>(3)? as u32,
+                            height: row.get::<_, i64>(4)? as u32,
+                            caption: row.get(5)?,
+                            ai_draft: row.get(6)?,
+                            revisions: Vec::new(),
+                            reviewed: row.get::<_, i64>(7)? != 0,
+                            ai_generated: row.get::<_, i64>(8)? != 0,
+                            provenance: json_column(row, 10)?,
+                        },
+                        row.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Rebuild the keyword index from the `chunks` table (and trigram/media indexes).
+    pub fn rebuild_fts(&self) -> Result<usize> {
+        if !self.fts {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM chunks_fts", [])?;
+        tx.execute(
+            r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+               SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+               FROM chunks c JOIN books b ON b.id = c.book_id"#,
+            [],
+        )?;
+        if self.trigram_fts {
+            tx.execute("DELETE FROM chunks_trigram_fts", [])?;
+            tx.execute(
+                r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                   FROM chunks c JOIN books b ON b.id = c.book_id"#,
+                [],
+            )?;
+        }
+        tx.commit()?;
+        if self.media_fts {
+            let book_ids: Vec<i64> = {
+                let mut stmt = self.conn.prepare("SELECT id FROM books")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for book_id in book_ids {
+                let descriptions = self.existing_media_descriptions(book_id)?;
+                self.sync_media_fts(book_id, &descriptions)?;
+            }
+        }
+        self.stats().map(|stats| stats.chunks)
+    }
+
+    // --------------------------------------------------------------- search
+
+    pub fn search(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if self.fts {
+            self.search_fts(query, filters, limit)
+        } else {
+            self.search_like(query, filters, limit)
+        }
+    }
+
+    /// List chunks for active filters without a query string.
+    ///
+    /// Filter chips in the UI are useful on their own ("show all exercises in
+    /// this book"), not only as a narrowing step after typing a keyword.
+    pub fn browse_chunks(&self, filters: &SearchFilters, limit: usize) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+                   substr(c.text, 1, 220) AS snip,
+                    0.0 AS score,
+                    {} AS source_file
+            FROM chunks c
+            JOIN books b ON b.id = c.book_id
+            WHERE (?1 IS NULL OR c.book_id = ?1)
+              AND (?2 IS NULL OR c.kind = ?2)
+              AND (?4 IS NULL OR c.book_id IN (SELECT value FROM json_each(?4)))
+            ORDER BY b.title COLLATE NOCASE, c.book_id, c.id
+            LIMIT ?3
+            "#,
+            self.source_column(),
+        ))?;
+
+        let rows = stmt.query_map(
+            params![
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Search figure captions and approved media descriptions via `media_fts`.
+    /// Requires all query terms first, relaxing to OR only when no caption
+    /// matches every term.
+    pub fn search_media(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<MediaHit>> {
+        if !self.media_fts || limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let terms = query_terms(query);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all_terms = fts_terms_query(&terms, " AND ");
+        let hits = self.query_media_fts(&all_terms, filters, limit)?;
+        if !hits.is_empty() || terms.len() <= 1 {
+            return Ok(hits);
+        }
+        let any_terms = fts_terms_query(&terms, " OR ");
+        self.query_media_fts(&any_terms, filters, limit)
+    }
+
+    fn query_media_fts(
+        &self,
+        match_query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<MediaHit>> {
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT media_fts.media_id, media_fts.book_id, b.slug, b.title,
+                   media_fts.kind, media_fts.position, media_fts.caption, media_fts.description,
+                   snippet(media_fts, 6, '«', '»', ' … ', 20) AS cap_snip,
+                   snippet(media_fts, 7, '«', '»', ' … ', 20) AS desc_snip,
+                   bm25(media_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.5, 3.0, 3.0) AS score,
+                   {} AS source_file
+            FROM media_fts
+            JOIN books b ON b.id = media_fts.book_id
+            WHERE media_fts MATCH ?1
+              AND (?2 IS NULL OR media_fts.book_id = ?2)
+              AND (?4 IS NULL OR media_fts.book_id IN (SELECT value FROM json_each(?4)))
+            ORDER BY score
+            LIMIT ?3
+            "#,
+            self.source_column(),
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                match_query,
+                filters.book_id,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            |row| {
+                let source_file: String = row.get(11)?;
+                let format = source_format_from_row(&source_file, 11)?;
+                let position = row.get::<_, i64>(5)?.max(0) as u32;
+                let caption: String = row.get(6)?;
+                let description: String = row.get(7)?;
+                let cap_snip: String = row.get(8)?;
+                let desc_snip: String = row.get(9)?;
+                let snippet = if !desc_snip.trim().is_empty() && !description.is_empty() {
+                    desc_snip
+                } else {
+                    cap_snip
+                };
+                Ok(MediaHit {
+                    media_id: row.get(0)?,
+                    book_id: row.get(1)?,
+                    book_slug: row.get(2)?,
+                    book_title: row.get(3)?,
+                    kind: row.get(4)?,
+                    position,
+                    caption: (!caption.is_empty()).then_some(caption),
+                    description: (!description.is_empty()).then_some(description),
+                    snippet,
+                    score: row.get(10)?,
+                    source_file,
+                    source_location: format.location(&position.to_string(), None),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn search_fts(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let terms = query_terms(query);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Require every content word first: a query like "Welthandel Zölle"
+        // should not rank a passage that only mentions one of them above a
+        // passage that answers both. If nothing has all terms, relax to OR so
+        // partial recall never turns into an empty result page.
+        let all_terms = fts_terms_query(&terms, " AND ");
+        let mut hits = self.query_fts_table("chunks_fts", &all_terms, filters, limit)?;
+        if hits.is_empty() && terms.len() > 1 {
+            let any_terms = fts_terms_query(&terms, " OR ");
+            hits = self.query_fts_table("chunks_fts", &any_terms, filters, limit)?;
+        }
+        if self.trigram_fts && hits.len() < limit {
+            let trigram_terms: Vec<String> = terms
+                .iter()
+                .filter(|term| term.chars().count() >= 3)
+                .cloned()
+                .collect();
+            if !trigram_terms.is_empty() {
+                // Trigram matching handles umlaut/ligature and compound
+                // spelling differences. Keep it strict when the prefix index
+                // already found something, and fall back to OR only when the
+                // whole query is otherwise empty.
+                let joiner = if hits.is_empty() { " OR " } else { " AND " };
+                let trigram_query = trigram_terms_query(&trigram_terms, joiner);
+                let seen: std::collections::HashSet<String> =
+                    hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+                let extra =
+                    self.query_fts_table("chunks_trigram_fts", &trigram_query, filters, limit)?;
+                for hit in extra {
+                    if !seen.contains(&hit.chunk_id) {
+                        hits.push(hit);
+                        if hits.len() == limit {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn query_fts_table(
+        &self,
+        table: &str,
+        match_query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+                   snippet({table}, 5, '«', '»', ' … ', 22) AS snip,
+                    bm25({table}, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score,
+                    {} AS source_file
+            FROM {table}
+            JOIN chunks c ON c.chunk_id = {table}.chunk_id
+            JOIN books b ON b.id = c.book_id
+            WHERE {table} MATCH ?1
+              AND (?2 IS NULL OR c.book_id = ?2)
+              AND (?3 IS NULL OR c.kind = ?3)
+              AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
+            ORDER BY score
+            LIMIT ?4
+            "#,
+            self.source_column(),
+        ))?;
+
+        let rows = stmt.query_map(
+            params![
+                match_query,
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn search_like(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 || filters.is_empty_book_set() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", query.to_lowercase());
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
+                   c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
+                   substr(c.text, 1, 220) AS snip,
+                    0.0 AS score,
+                    {} AS source_file
+            FROM chunks c
+            JOIN books b ON b.id = c.book_id
+            WHERE lower(c.text) LIKE ?1
+              AND (?2 IS NULL OR c.book_id = ?2)
+              AND (?3 IS NULL OR c.kind = ?3)
+              AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
+            LIMIT ?4
+            "#,
+            self.source_column(),
+        ))?;
+
+        let rows = stmt.query_map(
+            params![
+                pattern,
+                filters.book_id,
+                filters.kind,
+                limit as i64,
+                filters.book_ids_json()?
+            ],
+            search_hit_from_row,
+        )?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
