@@ -394,7 +394,7 @@ pub(crate) fn reveal(path: &Path) {
 /// Explorer treats `/` in arguments as switches, so forward-slash paths (such as
 /// figure paths stored in vault JSON) must be normalised to backslashes first.
 #[cfg(target_os = "windows")]
-fn normalize_windows_path(path: &Path) -> PathBuf {
+pub(super) fn normalize_windows_path(path: &Path) -> PathBuf {
     use std::path::Component;
 
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
