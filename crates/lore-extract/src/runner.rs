@@ -297,7 +297,10 @@ impl Sidecar {
         let tail_writer = Arc::clone(&tail);
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                tail_writer.lock().unwrap().push(line);
+                tail_writer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line);
             }
         });
 
@@ -455,7 +458,10 @@ impl ExtractProcess {
     }
 
     pub fn stderr_tail(&self) -> String {
-        self.stderr_tail.lock().unwrap().text()
+        self.stderr_tail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .text()
     }
 
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {

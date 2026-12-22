@@ -1175,12 +1175,17 @@ async fn real_main() -> CliResult {
                 if json {
                     println!("{}", serde_json::to_string_pretty(&payload)?);
                 } else {
-                    for topic in payload["topics"].as_array().unwrap() {
+                    for topic in payload
+                        .get("topics")
+                        .and_then(|value| value.as_array())
+                        .into_iter()
+                        .flatten()
+                    {
                         println!(
                             "{}{}  {}",
-                            "  ".repeat(topic["depth"].as_u64().unwrap() as usize),
-                            topic["id"].as_str().unwrap(),
-                            topic["label"].as_str().unwrap()
+                            "  ".repeat(topic["depth"].as_u64().unwrap_or(0) as usize),
+                            topic["id"].as_str().unwrap_or(""),
+                            topic["label"].as_str().unwrap_or("")
                         );
                     }
                 }

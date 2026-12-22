@@ -5,7 +5,8 @@
 > and is not an active task list. For current behavior see [`README.md`](../README.md),
 > [`PRODUCT.md`](PRODUCT.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 > [`MODELS.md`](MODELS.md), [`DEPENDENCIES.md`](DEPENDENCIES.md), and the
-> versioned release notes in [`releases/`](releases/).
+> versioned release notes in [`releases/`](releases/) (pre-reset
+> `v1.3.0–v1.9.2` notes are archived in [`releases/archive/`](releases/archive/)).
 
 This single archive replaces the former standalone historical files:
 `HANDOFF.md`, `docs/STATUS.md`, `docs/PLAN_STATUS.md`,
@@ -90,7 +91,7 @@ behavior is documented in the active docs listed at the top.
   loss, hyphenated chunk double-counting, corrupt `machine.toml` overwrite,
   model default drift, human-edit AI flags, index/asset and export edge cases,
   runtime cancellation/backup edge cases and German health copy; see
-  [`releases/v1.8.2.md`](releases/v1.8.2.md).
+  [`releases/archive/v1.8.2.md`](releases/archive/v1.8.2.md).
 
 ## Historical v1.0 status snapshot (10 November 2026)
 

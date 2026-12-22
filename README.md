@@ -106,6 +106,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build -p lore-app --locked
+cargo audit # optional local check (blocking in CI)
 ```
 
 Sidecar tests: `PYTHONPATH=sidecar python -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'` (in PowerShell, set `$env:PYTHONPATH = 'sidecar'` first).
