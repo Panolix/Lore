@@ -8,6 +8,13 @@ Lore turns a folder of teaching materials into a local, citable knowledge base f
 
 Local files are the master copy and SQLite is a rebuildable cache. No account, cloud service or daemon is required.
 
+[![Source: CC BY-NC-SA 4.0](https://img.shields.io/badge/Source-CC_BY--NC--SA_4.0-blue.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+[![Installers: AGPL-3.0](https://img.shields.io/badge/Installers-AGPL--3.0-blue.svg)](BINARY-LICENSING.md)
+[![CI](https://github.com/Panolix/Lore/actions/workflows/ci.yml/badge.svg)](https://github.com/Panolix/Lore/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%28Apple%20Silicon%29%20%7C%20Linux-blue.svg)
+
+**[Download the latest release](https://github.com/Panolix/Lore/releases/latest)**
+
 **Current release: v1.0.13** — [release notes](docs/releases/v1.0.13.md)
 
 ## What it does
