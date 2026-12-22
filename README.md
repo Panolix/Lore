@@ -15,7 +15,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 **[Download the latest release](https://github.com/Panolix/Lore/releases/latest)**
 
-**Current release: v1.0.13** — [release notes](docs/releases/v1.0.13.md)
+**Current release: v1.0.14** — [release notes](docs/releases/v1.0.14.md)
 
 ## What it does
 
@@ -47,7 +47,7 @@ Prebuilt installers are attached to [Releases](https://github.com/Panolix/Lore/r
 
 Both packages bundle the extraction stack: the Windows installer includes Python, PyMuPDF, Docling, Tesseract and the llama.cpp CPU runtime and downloads optional CUDA 13/CUDA 12 runtimes from **Models**; the Apple Silicon macOS bundle includes its Python/PyMuPDF/Docling/Tesseract/llama.cpp Metal stack. GGUF models are downloaded from **Models** on both platforms. Linux can be built from source.
 
-Builds are unsigned or ad-hoc signed, so Windows SmartScreen and macOS Gatekeeper may request confirmation on first launch. The prebuilt installers bundle PyMuPDF and are distributed under AGPL-3.0; see [docs/LICENSING.md](docs/LICENSING.md) and [BINARY-LICENSING.md](BINARY-LICENSING.md), plus the [v1.0.13 release notes](docs/releases/v1.0.13.md).
+Builds are unsigned or ad-hoc signed, so Windows SmartScreen and macOS Gatekeeper may request confirmation on first launch. The prebuilt installers bundle PyMuPDF and are distributed under AGPL-3.0; see [docs/LICENSING.md](docs/LICENSING.md) and [BINARY-LICENSING.md](BINARY-LICENSING.md), plus the [v1.0.14 release notes](docs/releases/v1.0.14.md).
 
 ## Quick start
 
@@ -117,7 +117,7 @@ Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF 
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
 - [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
-- [Release notes v1.0.13](docs/releases/v1.0.13.md)
+- [Release notes v1.0.14](docs/releases/v1.0.14.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License
