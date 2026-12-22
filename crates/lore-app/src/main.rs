@@ -16,17 +16,88 @@ mod vault_worker;
 mod views;
 mod widgets;
 
+use std::path::Path;
+use std::time::Duration;
+
 use eframe::egui;
 
 fn main() -> eframe::Result {
     logging::install();
+    let lock_path = lore_core::config::app_config_dir().join("app.lock");
+    let instance_guard = match try_acquire_instance_lock(&lock_path) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            tracing::info!("another Lore instance is already running; focusing its window");
+            if focus_existing_window(20, Duration::from_millis(100)) {
+                tracing::info!("focused the existing Lore window");
+            } else {
+                tracing::info!("existing Lore window is not ready yet; duplicate launch exits");
+            }
+            return Ok(());
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not acquire the single-instance lock; continuing");
+            None
+        }
+    };
     let preferred = renderer_from_env();
     let result = run_with_fallback(preferred, run);
     if let Err(error) = &result {
         tracing::error!(%error, "Lore could not start");
         show_startup_error(error);
     }
+    drop(instance_guard);
     result
+}
+
+/// Hold the per-user lock for the whole desktop process lifetime. A second
+/// desktop instance exits before opening the vault, so it cannot run
+/// `recover_interrupted_jobs` against the first instance's active jobs or start
+/// competing Docling/llama-server workers. CLI and MCP access stay unlocked.
+fn try_acquire_instance_lock(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn focus_existing_window(retries: u32, delay: Duration) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+
+    let title: Vec<u16> = "Lore\0".encode_utf16().collect();
+    let attempts = retries.max(1);
+    for attempt in 0..attempts {
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if !hwnd.is_null() {
+            unsafe {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            return true;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+fn focus_existing_window(_retries: u32, _delay: Duration) -> bool {
+    false
 }
 
 fn renderer_from_env() -> eframe::Renderer {
@@ -165,5 +236,16 @@ mod tests {
         assert_eq!(icon.width, 1024);
         assert_eq!(icon.height, 1024);
         assert_eq!(icon.rgba.len(), 1024 * 1024 * 4);
+    }
+
+    #[test]
+    fn single_instance_lock_is_exclusive_until_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("app.lock");
+        let first = try_acquire_instance_lock(&path).unwrap();
+        assert!(first.is_some());
+        assert!(try_acquire_instance_lock(&path).unwrap().is_none());
+        drop(first);
+        assert!(try_acquire_instance_lock(&path).unwrap().is_some());
     }
 }
