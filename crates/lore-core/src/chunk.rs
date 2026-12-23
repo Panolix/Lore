@@ -92,6 +92,20 @@ pub fn content_hash(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Exact model input for one passage: book title, effective context (section,
+/// otherwise chapter) and passage text.
+pub fn embedding_input(title: &str, context: &str, text: &str) -> String {
+    format!("{title}\n{context}\n{text}")
+}
+
+/// Internal freshness fingerprint covering the exact embedding model input.
+/// The public passage `text_hash` remains the hash of the passage text alone.
+pub fn embedding_input_hash(title: &str, context: &str, text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(embedding_input(title, context, text).as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 #[derive(Debug, Clone)]
 pub struct ChunkOptions {
     /// Soft upper bound, in characters (~4 chars per token).
@@ -425,6 +439,15 @@ impl<'a> Builder<'a> {
 }
 
 pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<Chunk> {
+    let mut out = chunk_book_unlinked(slug, pages, options);
+    attach_solution_links(&mut out);
+    out
+}
+
+/// Build chunks without attaching exercise/solution links. Used by the shared
+/// loader so links are computed only after PDF outlines and manual structure
+/// overrides establish the final chapter of every chunk.
+pub fn chunk_book_unlinked(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<Chunk> {
     let mut out = Vec::new();
     let mut builder = Builder::new(slug);
 
@@ -467,9 +490,13 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
     }
 
     builder.flush(&mut out, options.min_chars);
-    let mut out = merge_tiny_chunks(slug, out, options.target_chars);
-    attach_solution_links(&mut out);
-    out
+    merge_tiny_chunks(slug, out, options.target_chars)
+}
+
+/// Attach exercise/solution links using the chunks' final chapter fields.
+/// Call this after outline/structure chapter assignment.
+pub fn link_solutions(chunks: &mut [Chunk]) {
+    attach_solution_links(chunks);
 }
 
 /// Canonical back-matter / standalone reference headings that start a new
@@ -1454,7 +1481,11 @@ fn label_from_line(line: &str) -> Option<String> {
 /// printed number exists). Solutions that link to an exercise inherit the
 /// exercise's scoped label so `lore exercise <label>` keeps finding both.
 fn attach_solution_links(chunks: &mut [Chunk]) {
-    let mut by_chapter: std::collections::HashMap<(Option<String>, String), usize> =
+    use std::collections::hash_map::Entry;
+
+    // Both levels track ambiguity explicitly: `None` means two or more
+    // exercises share the key, so a solution must stay unlinked.
+    let mut by_chapter: std::collections::HashMap<(Option<String>, String), Option<usize>> =
         std::collections::HashMap::new();
     let mut book_wide: std::collections::HashMap<String, Option<usize>> =
         std::collections::HashMap::new();
@@ -1466,9 +1497,16 @@ fn attach_solution_links(chunks: &mut [Chunk]) {
         let Some(label) = &chunk.exercise_label else {
             continue;
         };
-        by_chapter
-            .entry((chunk.chapter.clone(), label.clone()))
-            .or_insert(index);
+        match by_chapter.entry((chunk.chapter.clone(), label.clone())) {
+            Entry::Vacant(slot) => {
+                slot.insert(Some(index));
+            }
+            Entry::Occupied(mut slot) => {
+                // Two exercises with the same label in one chapter are
+                // ambiguous; do not silently prefer the first one.
+                slot.insert(None);
+            }
+        }
         match book_wide.get_mut(label) {
             None => {
                 book_wide.insert(label.clone(), Some(index));
@@ -1489,10 +1527,11 @@ fn attach_solution_links(chunks: &mut [Chunk]) {
         let Some(label) = &chunk.exercise_label else {
             continue;
         };
-        let matched = by_chapter
+        let chapter_match = by_chapter
             .get(&(chunk.chapter.clone(), label.clone()))
             .copied()
-            .or_else(|| book_wide.get(label).and_then(|value| *value));
+            .flatten();
+        let matched = chapter_match.or_else(|| book_wide.get(label).and_then(|value| *value));
         solution_matches.push((index, matched));
     }
 

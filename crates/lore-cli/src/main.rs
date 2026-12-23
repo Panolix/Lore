@@ -8,7 +8,7 @@ use lore_core::{
     read_figures, read_media_descriptions, read_overrides, rescan, set_media_reviewed,
     upsert_correction, write_catalog, write_overrides,
 };
-use lore_extract::{IngestRequest, Sidecar, ingest, rechunk};
+use lore_extract::{IngestRequest, Sidecar, ingest, rechunk, rechunk_with_report};
 use lore_infer::{LlamaServer, Mode};
 
 mod cli;
@@ -25,6 +25,65 @@ use helpers::{
 };
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
+
+struct InitOutcome {
+    created: bool,
+    config: VaultConfig,
+    chosen: Vec<&'static lore_core::ModelSpec>,
+}
+
+/// Create `lore.toml` for a fresh vault. Re-running `init` on an existing vault
+/// is idempotent: its configuration bytes are preserved so customised
+/// extraction, model, OCR and MCP settings are never reset.
+fn initialize_vault_config(
+    vault: &Vault,
+    memory_mb: u64,
+) -> Result<InitOutcome, Box<dyn std::error::Error>> {
+    if vault.config_path().is_file() {
+        return Ok(InitOutcome {
+            created: false,
+            config: VaultConfig::load(&vault.config_path()),
+            chosen: Vec::new(),
+        });
+    }
+    let mut config = VaultConfig::default();
+    let chosen = models::apply_recommendations(&mut config, memory_mb);
+    config.save(&vault.config_path())?;
+    Ok(InitOutcome {
+        created: true,
+        config,
+        chosen,
+    })
+}
+
+fn print_correction_details(report: &lore_core::ApplyReport) {
+    for conflict in &report.conflicts {
+        println!(
+            "  conflict {}: source text changed (expected {}, actual {})",
+            conflict.block_id,
+            &conflict.expected[..8.min(conflict.expected.len())],
+            &conflict.actual[..8.min(conflict.actual.len())]
+        );
+    }
+    for block in &report.unknown_blocks {
+        println!("  unknown block: {block}");
+    }
+}
+
+/// Print the effective correction report from the shared loader (which applies
+/// low-confidence OCR filtering and vision rescues before corrections).
+fn print_correction_summary(report: &lore_core::ApplyReport, prefix: &str) {
+    if report.conflicts.is_empty() && report.unknown_blocks.is_empty() {
+        return;
+    }
+    println!(
+        "{prefix}applied {} · conflicts {} · unknown {}",
+        report.applied,
+        report.conflicts.len(),
+        report.unknown_blocks.len()
+    );
+    print_correction_details(report);
+}
 
 fn main() -> CliResult {
     // The command match is large enough to sit close to the default Windows
@@ -53,24 +112,38 @@ async fn real_main() -> CliResult {
                 .unwrap_or_else(default_vault_root);
             let vault = Vault::open(&root)?;
             let machine = MachineProfile::load_or_create(&machine_path(vault.root()));
-
-            let mut vault_config = VaultConfig::default();
-            let chosen = models::apply_recommendations(&mut vault_config, machine.memory_mb());
-            vault_config.save(&vault.config_path())?;
+            let outcome = initialize_vault_config(&vault, machine.memory_mb())?;
 
             let mut config = AppConfig::load();
             config.remember_vault(vault.root());
             config.save()?;
 
-            println!("vault created: {}", vault.root().display());
+            if outcome.created {
+                println!("vault created: {}", vault.root().display());
+            } else {
+                println!(
+                    "vault already initialised (existing settings preserved): {}",
+                    vault.root().display()
+                );
+            }
             println!(
                 "machine     {} · {} MiB budget · {}",
                 machine.gpu, machine.vram_budget_mb, machine.llama_cpp_build
             );
-            for spec in chosen {
-                println!("  {:<18} {}", spec.role.label().to_lowercase(), spec.id);
+            if outcome.created {
+                for spec in outcome.chosen {
+                    println!("  {:<18} {}", spec.role.label().to_lowercase(), spec.id);
+                }
+                println!("download them with: lore models pull --recommended");
+            } else {
+                for role in ModelRole::ALL {
+                    println!(
+                        "  {:<18} {}",
+                        role.label().to_lowercase(),
+                        models::selected(&outcome.config, role)
+                    );
+                }
             }
-            println!("download them with: lore models pull --recommended");
         }
 
         Command::Add {
@@ -652,8 +725,9 @@ async fn real_main() -> CliResult {
                 .find_by_slug(&slug)?
                 .ok_or_else(|| format!("no book with slug '{slug}'"))?;
 
-            let count = rechunk(&vault, &store, book.id)?;
-            println!("{}: {count} chunks", book.title);
+            let outcome = rechunk_with_report(&vault, &store, book.id)?;
+            print_correction_summary(&outcome.report, "corrections: ");
+            println!("{}: {} chunks", book.title, outcome.chunks);
         }
 
         Command::Reindex => {
@@ -668,8 +742,14 @@ async fn real_main() -> CliResult {
 
             let mut failed = 0usize;
             for book in books {
-                match rechunk(&vault, &store, book.id) {
-                    Ok(count) => println!("{:<28} {:>5} chunks", book.slug, count),
+                match rechunk_with_report(&vault, &store, book.id) {
+                    Ok(outcome) => {
+                        println!("{:<28} {:>5} chunks", book.slug, outcome.chunks);
+                        print_correction_summary(
+                            &outcome.report,
+                            &format!("{:<28} corrections: ", book.slug),
+                        );
+                    }
                     Err(error) => {
                         failed += 1;
                         println!("{:<28} failed: {error}", book.slug);
@@ -692,6 +772,7 @@ async fn real_main() -> CliResult {
                 "rescan: {} book(s), {} chunk(s), {} figure(s), {} removed",
                 report.books, report.chunks, report.figures, report.removed
             );
+            print_correction_summary(&report.corrections, "corrections: ");
         }
 
         Command::Health { book, json } => {
@@ -973,25 +1054,19 @@ async fn real_main() -> CliResult {
             );
             upsert_correction(&book_dir.join("corrections.jsonl"), correction)?;
 
-            let mut check = pages;
-            let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
-            let report = apply_corrections(&mut check, &corrections);
+            // Report from the effective loader (after low-confidence OCR
+            // filtering, vision rescues and corrections), not from the raw
+            // blocks: a correction can match raw text that never reaches the
+            // index, or fail to match the text that does.
+            let outcome = rechunk_with_report(&vault, &store, book.id)?;
             println!(
                 "block {block} · applied {} · conflicts {} · unknown {}",
-                report.applied,
-                report.conflicts.len(),
-                report.unknown_blocks.len()
+                outcome.report.applied,
+                outcome.report.conflicts.len(),
+                outcome.report.unknown_blocks.len()
             );
-            for conflict in &report.conflicts {
-                println!(
-                    "  conflict: source text changed (expected {}, actual {})",
-                    &conflict.expected[..8.min(conflict.expected.len())],
-                    &conflict.actual[..8.min(conflict.actual.len())]
-                );
-            }
-
-            let count = rechunk(&vault, &store, book.id)?;
-            println!("{}: {count} chunks", book.title);
+            print_correction_details(&outcome.report);
+            println!("{}: {} chunks", book.title, outcome.chunks);
         }
 
         Command::Corrections { slug } => {

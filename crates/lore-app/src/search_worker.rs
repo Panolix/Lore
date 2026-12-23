@@ -386,9 +386,8 @@ fn execute_search(
     let mut embedding = None;
     if request.input.hybrid {
         if store
-            .scoped_model_embedding_count(&request.embedding_model, &filters)
+            .scoped_model_embedding_exists(&request.embedding_model, &filters)
             .map_err(|e| e.to_string())?
-            > 0
         {
             match backend.embedding(request) {
                 Ok(vector) => embedding = Some(vector),

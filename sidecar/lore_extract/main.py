@@ -348,9 +348,7 @@ def recommended_render_dpi(page, requested: int, max_edge_px: int = 2000) -> int
     return max(36, int(round(max_dpi)))
 
 
-def recommended_figure_dpi(
-    page, rect, requested: int, max_edge_px: int = 1600
-) -> int:
+def recommended_figure_dpi(page, rect, requested: int, max_edge_px: int = 1600) -> int:
     """Cap cropped figure DPI at the source scan's native resolution and max edge."""
     requested = max(48, min(int(requested), 600))
     crop_w_in = float(rect.width) / 72.0
@@ -549,7 +547,9 @@ def _looks_garbled_text(blocks: list[dict]) -> bool:
     return False
 
 
-def _page_has_oversized_picture(page_no: int, page_area: float, pictures: list[dict] | None) -> bool:
+def _page_has_oversized_picture(
+    page_no: int, page_area: float, pictures: list[dict] | None
+) -> bool:
     """True when a single detected picture spans most of the page (e.g. tilted text cards)."""
     if page_area <= 0 or not pictures:
         return False
@@ -1836,8 +1836,7 @@ def _render_page_images(
         return 0
     page_dir.mkdir(parents=True, exist_ok=True)
     jobs = [
-        (index, dpi, str(page_dir / f"page-{index:04d}.png"))
-        for index, dpi in pages
+        (index, dpi, str(page_dir / f"page-{index:04d}.png")) for index, dpi in pages
     ]
     workers = _render_worker_count(len(jobs))
     if workers > 1:
@@ -2076,7 +2075,9 @@ def _fix_column_y_order(blocks: list[dict], page_width: float) -> list[dict]:
             return None
         return (x0, y0, x1, y1)
 
-    def same_column(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    def same_column(
+        a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+    ) -> bool:
         wa, wb = a[2] - a[0], b[2] - b[0]
         if wa >= page_width * 0.70 or wb >= page_width * 0.70:
             return False
@@ -2117,7 +2118,11 @@ def _is_layout_fragmented(blocks: list[dict], is_toc: bool = False) -> bool:
     """
     if is_toc:
         return False
-    non_table = [b for b in blocks if b.get("type") != "table" and str(b.get("text") or "").strip()]
+    non_table = [
+        b
+        for b in blocks
+        if b.get("type") != "table" and str(b.get("text") or "").strip()
+    ]
     if len(non_table) < 6:
         return False
     lengths = sorted(len(str(b.get("text") or "").strip()) for b in non_table)
@@ -2182,9 +2187,7 @@ def _is_ocr_noise_block(text: str) -> bool:
     )
     if stray_symbols >= 2 and single_or_symbol * 2 >= len(tokens):
         return True
-    short_tokens = sum(
-        1 for tok in tokens if sum(1 for ch in tok if ch.isalnum()) <= 2
-    )
+    short_tokens = sum(1 for tok in tokens if sum(1 for ch in tok if ch.isalnum()) <= 2)
     if (
         len(tokens) >= 8
         and short_tokens / len(tokens) >= 0.70
@@ -2377,40 +2380,36 @@ def _is_valid_docling_heading(text: str, is_toc: bool) -> bool:
             return False
         if re.match(r"^\d{4}(?:\s*[-–/]\s*\d{2,4})?$", stem):
             return False
-        if (
-            len(stem.split()) <= 2
-            and stem.lower()
-            not in {
-                "summary",
-                "zusammenfassung",
-                "exercises",
-                "exercise",
-                "aufgaben",
-                "aufgabe",
-                "übungen",
-                "übung",
-                "glossary",
-                "glossar",
-                "lexikon",
-                "vocabulary",
-                "wortschatz",
-                "key terms",
-                "wichtige begriffe",
-                "objectives",
-                "lernziele",
-                "review",
-                "fazit",
-                "note",
-                "hinweis",
-                "tip",
-                "tipp",
-                "tasks",
-                "questions",
-                "fragen",
-                "methods",
-                "methode",
-            }
-        ):
+        if len(stem.split()) <= 2 and stem.lower() not in {
+            "summary",
+            "zusammenfassung",
+            "exercises",
+            "exercise",
+            "aufgaben",
+            "aufgabe",
+            "übungen",
+            "übung",
+            "glossary",
+            "glossar",
+            "lexikon",
+            "vocabulary",
+            "wortschatz",
+            "key terms",
+            "wichtige begriffe",
+            "objectives",
+            "lernziele",
+            "review",
+            "fazit",
+            "note",
+            "hinweis",
+            "tip",
+            "tipp",
+            "tasks",
+            "questions",
+            "fragen",
+            "methods",
+            "methode",
+        }:
             return False
     if _heading_noise_reason(stripped):
         return False
@@ -3486,8 +3485,7 @@ def _chapter_opener_blocks(
         if not _is_ocr_noise_block(str(block.get("text") or ""))
     ]
     total_chars = sum(
-        len("".join(str(block.get("text") or "").split()))
-        for block in non_noise_blocks
+        len("".join(str(block.get("text") or "").split())) for block in non_noise_blocks
     )
     if total_chars >= 400:
         # Pages that open a substantial section (e.g. an index/register,
@@ -3496,9 +3494,7 @@ def _chapter_opener_blocks(
         kept = non_noise_blocks
     else:
         kept = [
-            block
-            for block in non_noise_blocks
-            if _substantive_opener_paragraph(block)
+            block for block in non_noise_blocks if _substantive_opener_paragraph(block)
         ]
     norm_title = _normalize_outline_text(title)
     kept = [
@@ -3753,9 +3749,9 @@ def _finalize(run: ExtractRun) -> int:
                 continue
 
             bbox = block.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-            in_edge_band = (
-                page_height > 0
-                and (float(bbox[3]) <= page_height * 0.12 or float(bbox[1]) >= page_height * 0.88)
+            in_edge_band = page_height > 0 and (
+                float(bbox[3]) <= page_height * 0.12
+                or float(bbox[1]) >= page_height * 0.88
             )
             at_edge = block_idx < 2 or block_idx >= total_blocks - 2 or in_edge_band
             if at_edge and is_spelled_page_number_footer(block["text"]):
@@ -3886,10 +3882,6 @@ def _finalize(run: ExtractRun) -> int:
     figure_records: list[dict] = []
     if run.figures_override is not None:
         figure_records = drop_decorative_figures(list(run.figures_override))
-        _write_text_atomic(
-            out / "figures.json",
-            json.dumps(figure_records, indent=2, ensure_ascii=False),
-        )
     elif args.figures:
         figure_records = drop_decorative_figures(
             extract_figures(
@@ -3901,10 +3893,13 @@ def _finalize(run: ExtractRun) -> int:
                 last_page=run.last_page if run.source_format == "pdf" else None,
             )
         )
-    else:
-        # Always write the authoritative list; otherwise an older
-        # figures.json from a previous extraction would be re-indexed.
-        _write_text_atomic(out / "figures.json", "[]\n")
+    # One authoritative manifest after filtering, shared by every backend. The
+    # PyMuPDF extractor must not write figures.json before decorative filtering,
+    # or the manifest keeps records whose PNGs `_prune_pngs` has just deleted.
+    _write_text_atomic(
+        out / "figures.json",
+        json.dumps(figure_records, indent=2, ensure_ascii=False),
+    )
     figures = len(figure_records)
 
     # Remove generated artifacts from an earlier extraction that the current
@@ -4164,10 +4159,8 @@ def extract_figures(
                 }
             )
 
-    _write_text_atomic(
-        out / "figures.json",
-        json.dumps(records, indent=2, ensure_ascii=False),
-    )
+    # The manifest is written once by `_finalize` after decorative filtering so
+    # rejected crops never remain listed after their PNGs are pruned.
     return records
 
 

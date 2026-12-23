@@ -737,3 +737,117 @@ fn back_matter_heading_at_page_start_starts_new_chapter_and_keeps_body() {
     assert_eq!(chunks[1].kind, "vocabulary");
     assert!(chunks[1].text.contains("Abrüstung 40f."));
 }
+
+#[test]
+fn duplicate_exercise_labels_in_one_chapter_stay_unlinked() {
+    let pages = vec![
+        page(
+            1,
+            vec![
+                heading("Kapitel 1", 1),
+                body("Aufgabe 1\nBerechne die erste Summe."),
+                body("Aufgabe 1\nBerechne die zweite Summe."),
+                body("Aufgabe 2\nBerechne die eindeutige Aufgabe."),
+            ],
+        ),
+        page(
+            2,
+            vec![
+                heading("Lösungen", 2),
+                body("Aufgabe 1\nLösung für eine der beiden Aufgaben."),
+                body("Aufgabe 2\nEindeutige Lösung für Aufgabe 2."),
+            ],
+        ),
+    ];
+    let chunks = chunk_book("mathe", &pages, &ChunkOptions::default());
+    let first = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "exercise" && chunk.text.contains("erste Summe"))
+        .unwrap();
+    let second = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "exercise" && chunk.text.contains("zweite Summe"))
+        .unwrap();
+    let unique = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "exercise" && chunk.text.contains("eindeutige Aufgabe"))
+        .unwrap();
+    assert_ne!(first.chunk_id, second.chunk_id);
+
+    let ambiguous_solution = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "solution" && chunk.text.contains("eine der beiden"))
+        .unwrap();
+    // Two Aufgabe 1 in the same chapter: neither exercise may be preferred.
+    assert_eq!(ambiguous_solution.solution_unit_id, None);
+    assert_ne!(
+        ambiguous_solution.solution_unit_id.as_deref(),
+        Some(first.chunk_id.as_str())
+    );
+    assert_ne!(
+        ambiguous_solution.solution_unit_id.as_deref(),
+        Some(second.chunk_id.as_str())
+    );
+
+    // A unique label in the same chapter still links.
+    let unique_solution = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "solution" && chunk.text.contains("Eindeutige"))
+        .unwrap();
+    assert_eq!(
+        unique_solution.solution_unit_id.as_deref(),
+        Some(unique.chunk_id.as_str())
+    );
+}
+
+#[test]
+fn solution_links_use_the_effective_structure_not_the_pre_override_chapters() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = [
+        r#"{"page":1,"tier":0,"block_id":"e1","text":"Exercise 1\nFirst chapter task.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+        r#"{"page":2,"tier":0,"block_id":"e2","text":"Exercise 1\nSecond chapter task.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+        r#"{"page":3,"tier":0,"block_id":"h3","text":"Solutions","heading":true,"level":2,"size":16.0,"bold":true,"type":"heading"}"#,
+        r#"{"page":3,"tier":0,"block_id":"s1","text":"Exercise 1\nAnswer for the second task.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+    ]
+    .join("\n");
+    std::fs::write(dir.path().join("blocks.jsonl"), blocks + "\n").unwrap();
+
+    // Without manual boundaries both Exercise 1 blocks share an unknown
+    // chapter, so the solution is ambiguous and stays unlinked.
+    let (chunks, _) = crate::rescan::chunks_from_files(dir.path(), "eng").unwrap();
+    let solution = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "solution")
+        .expect("solution chunk");
+    assert_eq!(solution.solution_unit_id, None);
+
+    // Manual chapter boundaries disambiguate: page 2 is Chapter B and the
+    // solution on page 3 inherits Chapter B, so it links to the second task.
+    std::fs::write(
+        dir.path().join("structure.json"),
+        r#"{"schema_version":1,"chapters":[{"start_page":1,"title":"Chapter A"},{"start_page":2,"title":"Chapter B"}]}"#,
+    )
+    .unwrap();
+    let (chunks, _) = crate::rescan::chunks_from_files(dir.path(), "eng").unwrap();
+    let first = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "exercise" && chunk.text.contains("First chapter"))
+        .unwrap();
+    let second = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "exercise" && chunk.text.contains("Second chapter"))
+        .unwrap();
+    let solution = chunks
+        .iter()
+        .find(|chunk| chunk.kind == "solution")
+        .expect("solution chunk");
+    assert_eq!(solution.chapter.as_deref(), Some("Chapter B"));
+    assert_eq!(
+        solution.solution_unit_id.as_deref(),
+        Some(second.chunk_id.as_str())
+    );
+    assert_ne!(
+        solution.solution_unit_id.as_deref(),
+        Some(first.chunk_id.as_str())
+    );
+}

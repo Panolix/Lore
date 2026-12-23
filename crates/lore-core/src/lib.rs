@@ -50,7 +50,8 @@ pub use catalog::{
     write_overrides,
 };
 pub use chunk::{
-    Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book, content_hash,
+    Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book,
+    chunk_book_unlinked, content_hash, embedding_input, embedding_input_hash, link_solutions,
     read_blocks, read_chunks,
 };
 pub use config::{AppConfig, Extractor, UiLanguage, VaultConfig};
@@ -65,7 +66,7 @@ pub use curriculum::{
 };
 pub use db::{
     ChapterOutline, FigureRow, MIN_HYBRID_DENSE_SIMILARITY, MediaHit, SearchFilters, SearchHit,
-    StageRow, Stats, Store, VectorCache, query_terms,
+    StageRow, Stats, Store, VectorCache, query_terms, recover_interrupted_jobs_for_vault,
 };
 pub use error::{CoreError, Result};
 pub use eval::{EvalQuestion, EvalReport, evaluate, parse_questions};
@@ -98,11 +99,13 @@ pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
 pub use rescan::{
-    RescanReport, chunks_from_files, rescan, rescan_cache_only, rescan_with_control, scope_figures,
+    RescanReport, chunks_from_files, rescan, rescan_books_with_masters, rescan_cache_only,
+    rescan_with_control, scope_figures,
 };
 pub use rescue::{
-    RescuePage, apply_rescued_pages, page_signature as rescue_page_signature, read_rescues,
-    rescue_path, upsert_rescue, write_rescues,
+    RescuePage, apply_rescued_pages, page_signature as rescue_page_signature,
+    page_signatures as rescue_page_signatures, read_rescues, rescue_is_current, rescue_path,
+    upsert_rescue, write_rescues,
 };
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
@@ -115,6 +118,6 @@ pub use summaries::{
     restore_revision, section_sources,
 };
 pub use vault::{
-    Vault, default_vault_root, read_figures, read_summaries, sha256_file, slugify, write_figures,
-    write_stage_manifest, write_summaries,
+    Vault, WriterGuard, default_vault_root, read_figures, read_summaries, sha256_file, slugify,
+    write_figures, write_stage_manifest, write_summaries,
 };

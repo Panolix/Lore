@@ -200,6 +200,13 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("structure.json"),
             true,
         )?;
+        // Vision-rescue records carry the transcription provenance for any
+        // passage whose blocks were replaced by a rescued page.
+        copy_if(
+            &book_dir.join("rescue.json"),
+            &out_dir.join("rescue.json"),
+            true,
+        )?;
 
         let mut figures = read_figures(&book_dir.join("figures.json"))?;
         if options.exclude_ai {
@@ -246,11 +253,14 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
         copy_if(&blocks, &out_dir.join("source-blocks.jsonl"), true)?;
 
         let chunks = store.chunks(book.id)?;
+        let format =
+            crate::SourceFormat::from_path(Path::new(&book.source_file)).unwrap_or_default();
+        let mut page_labels = PageLabels::for_book(&book_dir, format);
         let units_path = out_dir.join("units.jsonl");
         let mut units_text = String::new();
         let mut exercise_labels: Vec<String> = Vec::new();
         for chunk in &chunks {
-            let unit = unit_record(vault, book, chunk);
+            let unit = unit_record(book, format, chunk, &mut page_labels);
             for tag in &book.tags {
                 if !tags.contains(tag) {
                     tags.push(tag.clone());
@@ -384,7 +394,22 @@ fn select_books(store: &Store, options: &ExportOptions) -> Result<Vec<crate::mod
     Ok(books)
 }
 
-fn unit_record(vault: &Vault, book: &crate::model::Book, chunk: &Chunk) -> UnitRecord {
+fn unit_record(
+    book: &crate::model::Book,
+    format: crate::SourceFormat,
+    chunk: &Chunk,
+    page_labels: &mut PageLabels,
+) -> UnitRecord {
+    // Resolve the printed citation once and use the same value in both
+    // citation fields so consumers never receive contradictory metadata.
+    let printed = if format == crate::SourceFormat::Pdf {
+        chunk
+            .printed_pages
+            .clone()
+            .or_else(|| page_labels.range(&chunk.pages))
+    } else {
+        None
+    };
     UnitRecord {
         unit_id: chunk.chunk_id.clone(),
         book: book.title.clone(),
@@ -400,52 +425,86 @@ fn unit_record(vault: &Vault, book: &crate::model::Book, chunk: &Chunk) -> UnitR
         pipeline_version: chunk.pipeline_version.clone(),
         block_ids: chunk.block_ids.clone(),
         citation: Citation {
-            scan_pages: if crate::SourceFormat::from_path(Path::new(&book.source_file))
-                .unwrap_or_default()
-                == crate::SourceFormat::Pdf
-            {
+            scan_pages: if format == crate::SourceFormat::Pdf {
                 Some(chunk.pages.clone())
             } else {
                 None
             },
-            printed_pages: chunk
-                .printed_pages
-                .clone()
-                .or_else(|| printed_range(vault, &book.slug, &chunk.pages)),
+            printed_pages: printed.clone(),
             chunk_id: chunk.chunk_id.clone(),
-            source_location: crate::SourceFormat::from_path(Path::new(&book.source_file))
-                .unwrap_or_default()
-                .location(&chunk.pages, chunk.printed_pages.as_deref()),
+            source_location: format.location(&chunk.pages, printed.as_deref()),
         },
         tags: book.tags.clone(),
     }
 }
 
-fn printed_range(vault: &Vault, slug: &str, pages: &str) -> Option<String> {
-    let path = vault.book_dir(slug).join("meta.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let labels = meta.get("page_labels")?.as_array()?;
-    let map: HashMap<u32, String> = labels
+/// Printed page labels from a book's `meta.json`, read at most once per PDF
+/// export (and never for non-PDF materials).
+enum PageLabels {
+    NotPdf,
+    Unloaded { path: PathBuf },
+    Loaded(HashMap<u32, String>),
+}
+
+impl PageLabels {
+    fn for_book(book_dir: &Path, format: crate::SourceFormat) -> Self {
+        if format == crate::SourceFormat::Pdf {
+            Self::Unloaded {
+                path: book_dir.join("meta.json"),
+            }
+        } else {
+            Self::NotPdf
+        }
+    }
+
+    fn range(&mut self, pages: &str) -> Option<String> {
+        match self {
+            Self::NotPdf => None,
+            Self::Unloaded { path } => {
+                let map = load_printed_labels(path);
+                let range = printed_range_from_map(&map, pages);
+                *self = Self::Loaded(map);
+                range
+            }
+            Self::Loaded(map) => printed_range_from_map(map, pages),
+        }
+    }
+}
+
+fn load_printed_labels(path: &Path) -> HashMap<u32, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    let Some(labels) = meta.get("page_labels").and_then(|value| value.as_array()) else {
+        return HashMap::new();
+    };
+    labels
         .iter()
         .filter_map(|value| {
             let page = value.get("page")?.as_u64()? as u32;
             let printed = value.get("printed_page")?.as_str()?.to_string();
             Some((page, printed))
         })
-        .collect();
+        .collect()
+}
 
-    let start = pages.split('-').next()?.parse::<u32>().ok()?;
+fn printed_range_from_map(map: &HashMap<u32, String>, pages: &str) -> Option<String> {
+    let start = pages.split('-').next()?.trim().parse::<u32>().ok()?;
     let end = pages
         .rsplit('-')
         .next()
-        .and_then(|value| value.parse::<u32>().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(start);
     let first = map.get(&start)?;
     if start == end {
         Some(first.clone())
     } else {
-        let last = map.get(&end).unwrap_or(first);
+        // Never fabricate a missing range endpoint (which used to yield
+        // misleading ranges such as "78-78").
+        let last = map.get(&end)?;
         Some(format!("{first}-{last}"))
     }
 }
@@ -786,25 +845,90 @@ fn write_journal(staging: &Path, journal: &ImportJournal) -> Result<()> {
     crate::fsutil::write_json_atomic(&journal_path(staging), journal)
 }
 
+/// Parent directory that holds active import staging trees (`.lore/import/`).
+fn import_staging_root(vault: &Vault) -> PathBuf {
+    vault.cache_dir().join("import")
+}
+
+fn is_staging_name(name: &str) -> bool {
+    name.starts_with(".import.")
+}
+
+/// Older releases staged imports as `.lore/.import.<...>.tmp` next to the
+/// recovery directory. Keep recognising those so an interrupted import from an
+/// earlier build remains recoverable.
+fn is_legacy_staging_name(name: &str) -> bool {
+    name.starts_with(".import.") && name.ends_with(".tmp")
+}
+
+/// Create a uniquely named staging tree inside `.lore/import/`, the folder
+/// recovery scans. Use this helper for every new import.
+fn create_import_staging(vault: &Vault) -> Result<PathBuf> {
+    let root = import_staging_root(vault);
+    std::fs::create_dir_all(&root)?;
+    let staging = crate::fsutil::temp_path(&root.join("import"));
+    std::fs::create_dir_all(&staging)?;
+    Ok(staging)
+}
+
+/// Slug of a `books/<slug>` destination path inside `books_dir`.
+fn book_slug_from_destination(vault: &Vault, destination: &Path) -> Option<String> {
+    destination
+        .strip_prefix(vault.books_dir())
+        .ok()
+        .and_then(|relative| {
+            relative
+                .components()
+                .next()
+                .and_then(|component| match component {
+                    std::path::Component::Normal(name) => name.to_str().map(str::to_string),
+                    _ => None,
+                })
+        })
+}
+
+/// Slug from a journal destination such as `books/<slug>`.
+fn journal_book_slug(entry: &ImportJournalEntry) -> Option<String> {
+    let mut parts = Path::new(&entry.destination).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(first)), Some(std::path::Component::Normal(slug)))
+            if first == "books" =>
+        {
+            slug.to_str().map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 pub fn scan_import_recovery(vault: &Vault) -> Result<Vec<ImportRecovery>> {
-    let dir = vault.cache_dir().join("import");
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    let mut candidates = Vec::new();
+    let root = import_staging_root(vault);
+    if root.is_dir() {
+        for entry in std::fs::read_dir(&root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry.file_name().to_str().is_some_and(is_staging_name)
+            {
+                candidates.push(entry.path());
+            }
+        }
+    }
+    let cache = vault.cache_dir();
+    if cache.is_dir() {
+        for entry in std::fs::read_dir(&cache)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_legacy_staging_name)
+            {
+                candidates.push(entry.path());
+            }
+        }
     }
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let staging = entry.path();
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !name.starts_with(".import.") {
-            continue;
-        }
+    for staging in candidates {
         let journal = match std::fs::read_to_string(journal_path(&staging))
             .ok()
             .and_then(|text| serde_json::from_str::<ImportJournal>(&text).ok())
@@ -841,19 +965,20 @@ pub fn recover_import(
     action: ImportRecoveryAction,
 ) -> Result<String> {
     let _lock = import_lock(vault)?;
-    let cache = vault.cache_dir().join("import");
     let staging = std::fs::canonicalize(staging).map_err(|error| {
         CoreError::msg(format!("import recovery folder is unavailable: {error}"))
     })?;
-    let cache = std::fs::canonicalize(&cache).map_err(|error| {
+    let cache = std::fs::canonicalize(vault.cache_dir()).map_err(|error| {
         CoreError::msg(format!("import recovery directory is unavailable: {error}"))
     })?;
-    if staging.parent() != Some(cache.as_path())
-        || !staging
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(".import."))
-    {
+    let import_root = std::fs::canonicalize(import_staging_root(vault)).ok();
+    let name = staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let current = import_root.as_deref() == staging.parent() && is_staging_name(name);
+    let legacy = staging.parent() == Some(cache.as_path()) && is_legacy_staging_name(name);
+    if !current && !legacy {
         return Err(CoreError::msg("not a Lore import recovery folder"));
     }
     let journal: ImportJournal = serde_json::from_str(
@@ -887,10 +1012,24 @@ pub fn recover_import(
                 let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
                 if let Some(backup) = &backup {
                     if backup.exists() {
+                        // Move the current copy aside first and only delete it
+                        // after the backup is in place, so a failed rename never
+                        // destroys the last copy.
+                        let mut displaced = None;
                         if destination.exists() {
-                            std::fs::remove_dir_all(&destination)?;
+                            let aside = crate::fsutil::temp_path(&staging.join("displaced"));
+                            std::fs::rename(&destination, &aside)?;
+                            displaced = Some(aside);
                         }
-                        std::fs::rename(backup, &destination)?;
+                        if let Err(error) = std::fs::rename(backup, &destination) {
+                            if let Some(aside) = displaced {
+                                let _ = std::fs::rename(&aside, &destination);
+                            }
+                            return Err(error.into());
+                        }
+                        if let Some(aside) = displaced {
+                            let _ = std::fs::remove_dir_all(aside);
+                        }
                     } else if !destination.exists() {
                         let staged = staging.join(&entry.staged);
                         return Err(CoreError::msg(format!(
@@ -919,12 +1058,15 @@ pub fn recover_import(
                 let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
                 if !destination.exists() {
                     if staged.exists() {
+                        // Install the replacement before discarding the old
+                        // backup: the previous usable folder must survive a
+                        // failed rename.
+                        std::fs::rename(&staged, &destination)?;
                         if let Some(backup) = &backup
                             && backup.exists()
                         {
                             std::fs::remove_dir_all(backup)?;
                         }
-                        std::fs::rename(&staged, &destination)?;
                     } else if let Some(backup) = &backup
                         && backup.exists()
                     {
@@ -958,7 +1100,21 @@ pub fn recover_import(
             }
         }
     }
-    if let Err(error) = crate::rescan::rescan(vault, store) {
+    let slugs: HashSet<String> = journal
+        .entries
+        .iter()
+        .filter_map(journal_book_slug)
+        .collect();
+    let rebuilt = match action {
+        // Restored folders are old master copies: rebuild only the cache.
+        ImportRecoveryAction::Restore => crate::rescan::rescan_cache_only(vault, store),
+        // Kept folders are the imported copies: normalise only those books.
+        ImportRecoveryAction::Keep if !slugs.is_empty() => {
+            crate::rescan::rescan_books_with_masters(vault, store, &slugs)
+        }
+        ImportRecoveryAction::Keep => crate::rescan::rescan_cache_only(vault, store),
+    };
+    if let Err(error) = rebuilt {
         return Err(CoreError::msg(format!(
             "master folders recovered, but rebuilding the cache failed: {error}. Run `lore rescan`."
         )));
@@ -992,8 +1148,7 @@ pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Resul
 
     // Copy and parse every book in a private staging tree before replacing any
     // master folder. Backups remain until cache rebuild succeeds.
-    let staging = crate::fsutil::temp_path(&vault.cache_dir().join("import"));
-    std::fs::create_dir_all(&staging)?;
+    let staging = create_import_staging(vault)?;
     let result = import_staged(bundle, vault, store, force, &staging);
     // Only this operation's uniquely generated staging tree is removed.
     let backups_remain = std::fs::read_dir(&staging)
@@ -1113,6 +1268,10 @@ fn import_staged(
         replacements.push((staged, destination));
     }
 
+    let replacement_slugs: HashSet<String> = replacements
+        .iter()
+        .filter_map(|(_, destination)| book_slug_from_destination(vault, destination))
+        .collect();
     let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut journal = ImportJournal {
         phase: "committing".into(),
@@ -1152,7 +1311,9 @@ fn import_staged(
             journal.entries[index].installed = true;
             write_journal(staging, &journal)?;
         }
-        crate::rescan::rescan(vault, store)?;
+        // Only the books replaced by this import are normalised; every other
+        // book's master files stay byte-for-byte untouched.
+        crate::rescan::rescan_books_with_masters(vault, store, &replacement_slugs)?;
         for (slug, path) in embedding_files {
             import_embeddings(store, &path, &slug)?;
         }

@@ -695,7 +695,7 @@ impl LoreApp {
             if let Err(error) = config.save() {
                 notice = Some(format!("Could not remember vault settings: {error}"));
             }
-            let _ = store.recover_interrupted_jobs();
+            let _ = lore_core::recover_interrupted_jobs_for_vault(&vault, &store);
         }
 
         let mut vault_config = if fatal_error.is_none() {
@@ -940,11 +940,16 @@ impl LoreApp {
             }
         }
 
-        if let Err(error) = lore_core::sync_book_tags_once(&app.vault, &app.store) {
-            tracing::warn!(%error, "could not clean old chapter tags");
-        }
-        if let Err(error) = lore_core::sync_book_files_once(&app.vault, &app.store) {
-            tracing::warn!(%error, "could not refresh book.json master files");
+        // Never run migration writes for a vault that failed to open: the
+        // startup fallback uses an in-memory store with no books, and writing
+        // the marker would recreate a missing remembered folder on disk.
+        if app.fatal_error.is_none() {
+            if let Err(error) = lore_core::sync_book_tags_once(&app.vault, &app.store) {
+                tracing::warn!(%error, "could not clean old chapter tags");
+            }
+            if let Err(error) = lore_core::sync_book_files_once(&app.vault, &app.store) {
+                tracing::warn!(%error, "could not refresh book.json master files");
+            }
         }
 
         Ok(app)

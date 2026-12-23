@@ -18,6 +18,9 @@ pub use enrich::{
     summarize_book_with_cancel, synthesize_topics,
 };
 pub use event::ExtractEvent;
-pub use pipeline::{IngestRequest, PipelineEvent, ingest, rechunk};
+pub use pipeline::{
+    IngestRequest, PipelineEvent, RechunkOutcome, ingest, rechunk, rechunk_with_report,
+    restore_figure_metadata,
+};
 pub use rescue::{RescueOutcome, rescue_book, rescue_book_pages};
 pub use runner::{ExtractOptions, ExtractProcess, Probe, Sidecar, SidecarError};

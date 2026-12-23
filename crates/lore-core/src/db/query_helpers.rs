@@ -236,28 +236,24 @@ pub(super) fn trigram_terms_query(terms: &[String], joiner: &str) -> String {
         .join(joiner)
 }
 
-/// Generate conservative German/English FTS variant groups for fallback recall:
+/// Generate conservative German/English FTS orthographic variant groups:
 /// - `ß` <-> `ss` (not folded by SQLite `unicode61 remove_diacritics 2`)
 /// - ASCII digraphs `ae`/`oe`/`ue` -> `a`/`o`/`u` (matches diacritic-folded umlauts)
-/// - lightweight plural/inflection stems (only when the stem is >= 5 chars)
-pub(super) fn expanded_fts_query(terms: &[String], joiner: &str) -> Option<String> {
+///
+/// Only spelling alternatives are included here; inflection stems live in
+/// `stemmed_fts_query` because they are weaker evidence.
+pub(super) fn orthographic_fts_query(terms: &[String], joiner: &str) -> Option<String> {
     let mut changed = false;
     let mut groups = Vec::with_capacity(terms.len());
     for term in terms {
         let lower = term.to_lowercase();
         let mut variants: Vec<String> = Vec::new();
-        let mut push_unique = |candidate: String| {
-            let clean = candidate.replace('"', "");
-            if clean.chars().count() >= 2 && !variants.contains(&clean) {
-                variants.push(clean);
-            }
-        };
-        push_unique(lower.clone());
+        push_variant(&mut variants, lower.clone());
         if lower.contains('ß') {
-            push_unique(lower.replace('ß', "ss"));
+            push_variant(&mut variants, lower.replace('ß', "ss"));
             changed = true;
         } else if lower.contains("ss") {
-            push_unique(lower.replacen("ss", "ß", 1));
+            push_variant(&mut variants, lower.replacen("ss", "ß", 1));
             changed = true;
         }
         // English-keyboard German umlaut spellings: "maechte" -> "machte" (matches "Mächte").
@@ -267,11 +263,25 @@ pub(super) fn expanded_fts_query(terms: &[String], joiner: &str) -> Option<Strin
                 .replace("oe", "o")
                 .replace("ue", "u");
             if folded != lower {
-                push_unique(folded);
+                push_variant(&mut variants, folded);
                 changed = true;
             }
         }
-        // Lightweight stem fallback for common German/English inflections.
+        groups.push(variant_group(&variants));
+    }
+    changed.then(|| groups.join(joiner))
+}
+
+/// Lightweight plural/inflection stems (`Besatzungsmacht` <-> `Besatzungsmächte`,
+/// `treaty` <-> `treaties`). Kept separate from orthographic variants so weak
+/// stems never displace exact or spelling-equivalent matches.
+pub(super) fn stemmed_fts_query(terms: &[String], joiner: &str) -> Option<String> {
+    let mut changed = false;
+    let mut groups = Vec::with_capacity(terms.len());
+    for term in terms {
+        let lower = term.to_lowercase();
+        let mut variants: Vec<String> = Vec::new();
+        push_variant(&mut variants, lower.clone());
         let stem_opt = if let Some(stem) = lower.strip_suffix("ies") {
             (stem.chars().count() >= 4).then(|| format!("{stem}y"))
         } else {
@@ -284,18 +294,31 @@ pub(super) fn expanded_fts_query(terms: &[String], joiner: &str) -> Option<Strin
                         .map(str::to_string)
                 })
         };
-        if let Some(stem) = stem_opt {
-            push_unique(stem);
+        if let Some(stem) = stem_opt
+            && stem != lower
+        {
+            push_variant(&mut variants, stem);
             changed = true;
         }
-        let clause = variants
-            .into_iter()
-            .map(|v| format!("\"{v}\"*"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        groups.push(format!("({clause})"));
+        groups.push(variant_group(&variants));
     }
     changed.then(|| groups.join(joiner))
+}
+
+fn push_variant(variants: &mut Vec<String>, candidate: String) {
+    let clean = candidate.replace('"', "");
+    if clean.chars().count() >= 2 && !variants.contains(&clean) {
+        variants.push(clean);
+    }
+}
+
+fn variant_group(variants: &[String]) -> String {
+    let clause = variants
+        .iter()
+        .map(|variant| format!("\"{variant}\"*"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!("({clause})")
 }
 
 pub(super) fn parse_media_id_kind_position(media_id: &str) -> (&'static str, u32) {

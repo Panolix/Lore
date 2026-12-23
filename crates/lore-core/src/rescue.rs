@@ -31,14 +31,7 @@ pub struct RescuePage {
     pub page_signature: Option<String>,
 }
 
-/// Hash of the extraction-quality fields for one page in `meta.json`.
-pub fn page_signature(book_dir: &Path, page: u32) -> Option<String> {
-    let text = std::fs::read_to_string(book_dir.join("meta.json")).ok()?;
-    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let labels = meta.get("page_labels")?.as_array()?;
-    let label = labels.iter().find(|label| {
-        label.get("page").and_then(serde_json::Value::as_u64) == Some(u64::from(page))
-    })?;
+fn label_signature(label: &serde_json::Value) -> String {
     let confidence = label
         .get("ocr_confidence")
         .and_then(serde_json::Value::as_f64)
@@ -49,7 +42,49 @@ pub fn page_signature(book_dir: &Path, page: u32) -> Option<String> {
         "ocr": label.get("ocr").and_then(serde_json::Value::as_bool).unwrap_or(false),
         "ocr_confidence": confidence,
     });
-    Some(crate::chunk::content_hash(&canonical.to_string()))
+    crate::chunk::content_hash(&canonical.to_string())
+}
+
+/// Parse every page label's freshness signature once per book operation.
+/// Both indexing (`apply_rescued_pages`) and rescue generation use this so a
+/// stale rescue is neither indexed nor allowed to block its replacement.
+pub fn page_signatures(book_dir: &Path) -> HashMap<u32, String> {
+    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
+        return HashMap::new();
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    let Some(labels) = meta
+        .get("page_labels")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return HashMap::new();
+    };
+    labels
+        .iter()
+        .filter_map(|label| {
+            let page = label.get("page").and_then(serde_json::Value::as_u64)? as u32;
+            Some((page, label_signature(label)))
+        })
+        .collect()
+}
+
+/// Hash of the extraction-quality fields for one page in `meta.json`.
+pub fn page_signature(book_dir: &Path, page: u32) -> Option<String> {
+    page_signatures(book_dir).get(&page).cloned()
+}
+
+/// Shared freshness predicate: a signed rescue is current only while the page's
+/// extraction-quality fields still hash to its signature. Legacy unsigned
+/// records remain valid (documented historical behavior).
+pub fn rescue_is_current(rescue: &RescuePage, signatures: &HashMap<u32, String>) -> bool {
+    match &rescue.page_signature {
+        Some(expected) => {
+            signatures.get(&rescue.page).map(String::as_str) == Some(expected.as_str())
+        }
+        None => true,
+    }
 }
 
 pub fn rescue_path(book_dir: &Path) -> PathBuf {
@@ -88,27 +123,25 @@ pub fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
     if rescues.is_empty() {
         return false;
     }
-    let is_current = |rescue: &RescuePage| -> bool {
-        match &rescue.page_signature {
-            Some(expected) => page_signature(book_dir, rescue.page).as_deref() == Some(expected),
-            // Legacy records have no signature; keep their historical behavior.
-            None => true,
-        }
-    };
-    let by_page: HashMap<u32, &RescuePage> = rescues
+    let signatures = page_signatures(book_dir);
+    let mut by_page: HashMap<u32, &RescuePage> = HashMap::new();
+    for rescue in rescues
         .iter()
-        .filter(|rescue| is_current(rescue))
-        .map(|rescue| (rescue.page, rescue))
-        .collect();
+        .filter(|rescue| rescue_is_current(rescue, &signatures))
+    {
+        by_page.insert(rescue.page, rescue);
+    }
+    let mut applied = false;
     for page in pages.iter_mut() {
         if let Some(rescue) = by_page.get(&page.page) {
             page.blocks = vec![rescue_block(rescue)];
             page.ocr = true;
+            applied = true;
         }
     }
     let existing: HashSet<u32> = pages.iter().map(|page| page.page).collect();
-    for rescue in &rescues {
-        if !is_current(rescue) || existing.contains(&rescue.page) {
+    for rescue in rescues.iter() {
+        if existing.contains(&rescue.page) || !rescue_is_current(rescue, &signatures) {
             continue;
         }
         pages.push(PageDoc {
@@ -119,9 +152,12 @@ pub fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
             height: 0.0,
             blocks: vec![rescue_block(rescue)],
         });
+        applied = true;
     }
-    pages.sort_by_key(|page| page.page);
-    true
+    if applied {
+        pages.sort_by_key(|page| page.page);
+    }
+    applied
 }
 
 fn rescue_block(rescue: &RescuePage) -> Block {
@@ -186,14 +222,51 @@ mod tests {
         assert!(apply_rescued_pages(dir.path(), &mut pages));
         assert_eq!(pages[0].blocks[0].text, "Rescued text");
 
-        // A later re-extraction produced clean text with different stats.
+        // A later re-extraction produced clean text with different stats: the
+        // stale rescue is ignored, and no rescue actually applied.
         std::fs::write(
             dir.path().join("meta.json"),
             r#"{"page_labels":[{"page":1,"chars":500,"needs_ocr":false,"ocr":false,"ocr_confidence":96.0}]}"#,
         )
         .unwrap();
         let mut pages = vec![page("Clean new OCR text")];
-        assert!(apply_rescued_pages(dir.path(), &mut pages));
+        assert!(!apply_rescued_pages(dir.path(), &mut pages));
         assert_eq!(pages[0].blocks[0].text, "Clean new OCR text");
+    }
+
+    #[test]
+    fn stale_signed_rescue_is_replaced_when_page_confidence_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":10,"needs_ocr":true,"ocr":true,"ocr_confidence":20.0}]}"#,
+        )
+        .unwrap();
+        let old_signature = page_signature(dir.path(), 1).unwrap();
+        let record = RescuePage {
+            page: 1,
+            text: "Old rescue".into(),
+            model: "vision".into(),
+            ai_generated: true,
+            reviewed: false,
+            created_at: "then".into(),
+            page_signature: Some(old_signature),
+        };
+        // Same stats: current, so the index applies it.
+        let signatures = page_signatures(dir.path());
+        assert!(rescue_is_current(&record, &signatures));
+
+        // Confidence 20 -> 30 changes the signature.
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":10,"needs_ocr":true,"ocr":true,"ocr_confidence":30.0}]}"#,
+        )
+        .unwrap();
+        let signatures = page_signatures(dir.path());
+        assert!(!rescue_is_current(&record, &signatures));
+
+        let mut pages = vec![page("garbled old OCR")];
+        assert!(!apply_rescued_pages(dir.path(), &mut pages));
+        assert_eq!(pages[0].blocks[0].text, "garbled old OCR");
     }
 }

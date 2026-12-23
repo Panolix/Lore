@@ -74,23 +74,30 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
     let existing = store.book_embeddings_map(book.id, model_id)?;
     let expected_dim = existing
         .values()
-        .find_map(|(_, vec)| (!vec.is_empty()).then_some(vec.len()));
+        .find_map(|stored| (!stored.vector.is_empty()).then_some(stored.vector.len()));
 
     let mut vectors: Vec<Option<(String, String, Vec<f32>)>> = Vec::with_capacity(chunks.len());
     let mut missing_indices = Vec::new();
     let mut reused = 0usize;
 
     for (idx, chunk) in chunks.iter().enumerate() {
+        let context = chunk
+            .section
+            .as_deref()
+            .or(chunk.chapter.as_deref())
+            .unwrap_or("");
+        let input_hash = lore_core::embedding_input_hash(&book.title, context, &chunk.text);
         if !chunk.text_hash.is_empty()
-            && let Some((stored_hash, vector)) = existing.get(&chunk.chunk_id)
-            && stored_hash == &chunk.text_hash
-            && !vector.is_empty()
-            && expected_dim.is_none_or(|dim| vector.len() == dim)
+            && let Some(stored) = existing.get(&chunk.chunk_id)
+            && stored.text_hash == chunk.text_hash
+            && stored.input_hash == input_hash
+            && !stored.vector.is_empty()
+            && expected_dim.is_none_or(|dim| stored.vector.len() == dim)
         {
             vectors.push(Some((
                 chunk.chunk_id.clone(),
                 chunk.text_hash.clone(),
-                vector.clone(),
+                stored.vector.clone(),
             )));
             reused += 1;
         } else {
@@ -117,7 +124,7 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
                         .as_deref()
                         .or(chunk.chapter.as_deref())
                         .unwrap_or("");
-                    format!("{}\n{}\n{}", book.title, context, chunk.text)
+                    lore_core::embedding_input(&book.title, context, &chunk.text)
                 })
                 .collect();
 
@@ -295,8 +302,8 @@ mod tests {
         assert!(client.calls.borrow()[0][0].contains("Original second passage"));
 
         let saved = store.book_embeddings_map(book_id, "m1").unwrap();
-        assert_eq!(saved["c1"].1, vec![9.0, 8.0, 7.0]);
-        assert_eq!(saved["c2"].1, vec![1.0, 2.0, 3.0]);
+        assert_eq!(saved["c1"].vector, vec![9.0, 8.0, 7.0]);
+        assert_eq!(saved["c2"].vector, vec![1.0, 2.0, 3.0]);
 
         // A second run with no chunk changes makes zero server calls.
         let second_client = FakeEmbedder {
@@ -313,5 +320,120 @@ mod tests {
         .unwrap();
         assert_eq!(outcome2.chunks, 2);
         assert!(second_client.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn embedding_freshness_covers_title_effective_context_and_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new("b", "Book", None, "English", Some(7), "en", "sha");
+        let book_id = store.upsert_book(&book).unwrap();
+        let make_chunk = |id: &str, chapter: &str, section: Option<&str>, text: &str| Chunk {
+            chunk_id: id.into(),
+            chapter: Some(chapter.into()),
+            section: section.map(str::to_string),
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 5,
+            text_hash: content_hash(text),
+            text: text.into(),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        };
+        let mut c1 = make_chunk("c1", "Chapter 1", Some("Unit A"), "First passage");
+        let mut c2 = make_chunk("c2", "Chapter 1", Some("Unit A"), "Second passage");
+        store
+            .replace_chunks(book_id, &[c1.clone(), c2.clone()])
+            .unwrap();
+
+        let embed = |store: &Store, vault: &Vault, book: &Book| -> (EmbedOutcome, Vec<String>) {
+            let client = FakeEmbedder {
+                calls: Default::default(),
+            };
+            let outcome = embed_book(&client, store, vault, book, "m1", &mut |_, _| {}).unwrap();
+            let texts: Vec<String> = client.calls.borrow().iter().flatten().cloned().collect();
+            (outcome, texts)
+        };
+
+        let book = store.get_book(book_id).unwrap().unwrap();
+        let (outcome, texts) = embed(&store, &vault, &book);
+        assert_eq!(outcome.chunks, 2);
+        assert_eq!(texts.len(), 2);
+        assert_eq!(store.model_embedding_count("m1").unwrap(), 2);
+
+        // No change: zero new model calls.
+        let (_, texts) = embed(&store, &vault, &book);
+        assert!(texts.is_empty());
+
+        // Tags and grades are not part of the embedding input.
+        store.set_book_tags(book_id, &["tag".into()]).unwrap();
+        store.set_book_grades(book_id, &[8]).unwrap();
+        let book = store.get_book(book_id).unwrap().unwrap();
+        let (_, texts) = embed(&store, &vault, &book);
+        assert!(texts.is_empty());
+
+        // Title changed: every affected passage re-embeds; stale vectors stop
+        // counting as current until then.
+        let mut renamed = book.clone();
+        renamed.title = "Renamed".into();
+        store.upsert_book(&renamed).unwrap();
+        let book = store.get_book(book_id).unwrap().unwrap();
+        assert_eq!(store.model_embedding_count("m1").unwrap(), 0);
+        let (outcome, texts) = embed(&store, &vault, &book);
+        assert_eq!(outcome.chunks, 2);
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].starts_with("Renamed\nUnit A\nFirst passage"));
+        assert!(texts[1].starts_with("Renamed\nUnit A\nSecond passage"));
+        assert_eq!(store.model_embedding_count("m1").unwrap(), 2);
+
+        // Chapter change beneath an unchanged section leaves the input intact.
+        let mut c1_moved = c1.clone();
+        c1_moved.chapter = Some("Chapter 2".into());
+        let mut c2_moved = c2.clone();
+        c2_moved.chapter = Some("Chapter 2".into());
+        store
+            .replace_chunks(book_id, &[c1_moved.clone(), c2_moved.clone()])
+            .unwrap();
+        let (_, texts) = embed(&store, &vault, &book);
+        assert!(
+            texts.is_empty(),
+            "chapter change below section must not re-embed"
+        );
+        c1 = c1_moved;
+        c2 = c2_moved;
+
+        // Effective section changed: affected passages re-embed.
+        let mut c1_section = c1.clone();
+        c1_section.section = Some("Unit B".into());
+        let mut c2_section = c2.clone();
+        c2_section.section = Some("Unit B".into());
+        store
+            .replace_chunks(book_id, &[c1_section.clone(), c2_section.clone()])
+            .unwrap();
+        let (outcome, texts) = embed(&store, &vault, &book);
+        assert_eq!(outcome.chunks, 2);
+        assert_eq!(texts.len(), 2);
+        assert!(texts.iter().all(|text| text.contains("\nUnit B\n")));
+        c1 = c1_section;
+        c2 = c2_section;
+
+        // Text correction: only the changed passage re-embeds.
+        let mut c2_corrected = c2.clone();
+        c2_corrected.text = "Second corrected passage".into();
+        c2_corrected.text_hash = content_hash(&c2_corrected.text);
+        store
+            .replace_chunks(book_id, &[c1.clone(), c2_corrected.clone()])
+            .unwrap();
+        let (outcome, texts) = embed(&store, &vault, &book);
+        assert_eq!(outcome.chunks, 2);
+        assert_eq!(
+            texts,
+            vec!["Renamed\nUnit B\nSecond corrected passage".to_string()]
+        );
+        let _ = c2_corrected;
     }
 }

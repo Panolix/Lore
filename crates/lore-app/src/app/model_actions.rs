@@ -280,6 +280,21 @@ impl LoreApp {
         let Some(binary) = self.require_llama_server() else {
             return;
         };
+        // One grouped query for the whole library before spawning the worker,
+        // instead of one scoped count per book on the UI thread.
+        let current_counts = match self
+            .store
+            .model_embedding_counts(&self.vault_config.embedding_model)
+        {
+            Ok(counts) => counts,
+            Err(error) => {
+                self.set_toast(
+                    format!("Could not read the search index state: {error}"),
+                    true,
+                );
+                return;
+            }
+        };
         let missing: Vec<Book> = self
             .books
             .iter()
@@ -287,17 +302,7 @@ impl LoreApp {
                 if book.chunk_count == 0 {
                     return false;
                 }
-                let current = self
-                    .store
-                    .scoped_model_embedding_count(
-                        &self.vault_config.embedding_model,
-                        &lore_core::SearchFilters {
-                            book_id: Some(book.id),
-                            ..Default::default()
-                        },
-                    )
-                    .unwrap_or(0);
-                current < book.chunk_count
+                current_counts.get(&book.id).copied().unwrap_or(0) < book.chunk_count
             })
             .cloned()
             .collect();

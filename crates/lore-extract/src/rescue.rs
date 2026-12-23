@@ -63,6 +63,8 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     }
 
     let mut records = read_rescues(&dir)?;
+    // Parse page signatures once for the whole rescue operation.
+    let signatures = lore_core::rescue_page_signatures(&dir);
     let mut outcome = RescueOutcome {
         candidates: candidates.len(),
         ..Default::default()
@@ -81,17 +83,32 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             continue;
         }
         if !force
-            && records
+            && let Some(existing) = records
                 .iter()
-                .any(|record| record.page == *page && !record.text.trim().is_empty())
+                .find(|record| record.page == *page && !record.text.trim().is_empty())
         {
-            progress(
-                index,
-                candidates.len(),
-                &format!("page {page}: already rescued"),
-            );
-            outcome.skipped += 1;
-            continue;
+            // Human-reviewed transcriptions are never replaced automatically.
+            if existing.reviewed {
+                progress(
+                    index,
+                    candidates.len(),
+                    &format!("page {page}: reviewed rescue kept"),
+                );
+                outcome.skipped += 1;
+                continue;
+            }
+            // A fresh rescue already covers the current extraction. A stale
+            // signed rescue does not block a replacement, because indexing
+            // ignores it and the page would otherwise stay unrescued.
+            if lore_core::rescue_is_current(existing, &signatures) {
+                progress(
+                    index,
+                    candidates.len(),
+                    &format!("page {page}: already rescued"),
+                );
+                outcome.skipped += 1;
+                continue;
+            }
         }
         let bytes = std::fs::read(&image_path)?;
         let text = client
@@ -124,7 +141,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 ai_generated: true,
                 reviewed: false,
                 created_at: lore_core::model::now(),
-                page_signature: lore_core::rescue_page_signature(&dir, *page),
+                page_signature: signatures.get(page).cloned(),
             },
         );
         write_rescues(&dir, &records)?;
@@ -381,5 +398,179 @@ mod tests {
         let book = Book::new("b", "History 9", None, "History", Some(9), "de", "sha");
         assert_eq!(rescue_prompt_for("paddleocr-vl-1.6-q8", &book, 4), "OCR:");
         assert!(rescue_prompt_for("qwen3vl-8b-instruct-q4", &book, 4).contains("transcribing"));
+    }
+
+    #[test]
+    fn stale_rescue_is_regenerated_and_reviewed_rescues_are_protected() {
+        use lore_core::chunk::{Block, PageDoc};
+
+        struct CountingFake {
+            text: &'static str,
+            calls: std::cell::Cell<usize>,
+        }
+
+        impl ModelClient for CountingFake {
+            fn describe_image(
+                &self,
+                _image: &[u8],
+                _mime: &str,
+                _prompt: &str,
+                _max_tokens: u32,
+            ) -> Result<String> {
+                self.calls.set(self.calls.get() + 1);
+                Ok(self.text.to_string())
+            }
+
+            fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
+                Ok(String::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "buch",
+            "Geschichte 9",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "sha",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        let book = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/page-0008.png"), b"png").unwrap();
+        let meta = |confidence: f64| {
+            format!(
+                r#"{{"page_labels":[{{"page":8,"ocr_confidence":{confidence},"chars":10,"needs_ocr":true,"ocr":true}}]}}"#
+            )
+        };
+        std::fs::write(book_dir.join("meta.json"), meta(20.0)).unwrap();
+
+        let first_fake = CountingFake {
+            text: "Erste Fassung der Potsdamer Konferenz 1945 in Potsdam.",
+            calls: Default::default(),
+        };
+        let mut progress = |_: usize, _: usize, _: &str| {};
+        let first = rescue_book(
+            &first_fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(first.written, 1);
+        assert_eq!(first_fake.calls.get(), 1);
+        let first_record = read_rescues(&book_dir).unwrap().remove(0);
+        assert!(first_record.page_signature.is_some());
+
+        // Unchanged page: fresh rescue costs zero inference calls.
+        let same = rescue_book(
+            &first_fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(same.written, 0);
+        assert_eq!(same.skipped, 1);
+        assert_eq!(first_fake.calls.get(), 1);
+
+        // OCR confidence 20 -> 30 changes the signature. The old signed rescue
+        // is stale (not indexed) and must not block a replacement.
+        std::fs::write(book_dir.join("meta.json"), meta(30.0)).unwrap();
+        let page = || {
+            vec![PageDoc {
+                page: 8,
+                printed_page: None,
+                ocr: true,
+                width: 100.0,
+                height: 100.0,
+                blocks: vec![Block {
+                    block_id: Some("b1".into()),
+                    text: "garbled old OCR".into(),
+                    size: 10.0,
+                    bold: false,
+                    heading: false,
+                    level: 0,
+                    is_table: false,
+                }],
+            }]
+        };
+        let mut stale_pages = page();
+        assert!(!lore_core::apply_rescued_pages(&book_dir, &mut stale_pages));
+
+        let second_fake = CountingFake {
+            text: "Zweite Fassung der Potsdamer Konferenz 1945 in Potsdam.",
+            calls: Default::default(),
+        };
+        let replaced = rescue_book(
+            &second_fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(replaced.written, 1);
+        assert_eq!(second_fake.calls.get(), 1);
+        let record = read_rescues(&book_dir).unwrap().remove(0);
+        assert_ne!(record.text, first_record.text);
+        assert_ne!(record.page_signature, first_record.page_signature);
+        let mut fresh_pages = page();
+        assert!(lore_core::apply_rescued_pages(&book_dir, &mut fresh_pages));
+        assert!(fresh_pages[0].blocks[0].text.contains("Zweite Fassung"));
+
+        // Human-reviewed records are never replaced automatically...
+        let mut reviewed = read_rescues(&book_dir).unwrap();
+        reviewed[0].reviewed = true;
+        lore_core::write_rescues(&book_dir, &reviewed).unwrap();
+        std::fs::write(book_dir.join("meta.json"), meta(40.0)).unwrap();
+        let third_fake = CountingFake {
+            text: "Dritte Fassung der Potsdamer Konferenz 1945 in Potsdam.",
+            calls: Default::default(),
+        };
+        let protected = rescue_book(
+            &third_fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(protected.written, 0);
+        assert_eq!(third_fake.calls.get(), 0);
+
+        // ...but an explicit forced rescue may still replace them.
+        let forced = rescue_book(
+            &third_fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            true,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(forced.written, 1);
+        assert_eq!(third_fake.calls.get(), 1);
     }
 }

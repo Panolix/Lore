@@ -11,6 +11,14 @@ impl Store {
         }
     }
 
+    pub(super) fn figure_revisions_column(&self) -> &str {
+        if self.figure_revisions {
+            "revisions"
+        } else {
+            "'[]'"
+        }
+    }
+
     pub(super) fn chunk_block_ids_column(&self) -> &str {
         if self.chunk_block_ids {
             "block_ids"
@@ -26,8 +34,8 @@ impl Store {
         {
             let mut stmt = tx.prepare_cached(
                 r#"INSERT INTO figures
-                   (book_id, figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, provenance)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+                   (book_id, figure_id, page, path, width, height, caption, ai_draft, revisions, reviewed, ai_generated, provenance)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"#,
             )?;
             for figure in figures {
                 stmt.execute(params![
@@ -39,6 +47,7 @@ impl Store {
                     figure.height,
                     figure.caption,
                     figure.ai_draft,
+                    serde_json::to_string(&figure.revisions)?,
                     figure.reviewed as i32,
                     figure.ai_generated as i32,
                     serde_json::to_string(&figure.provenance)?,
@@ -184,6 +193,8 @@ impl Store {
     }
 
     /// Store a caption for one figure. `ai_generated` marks text a model wrote.
+    /// Fails when no indexed figure has this id: silently updating zero rows
+    /// would leave figures.json and the cache out of sync.
     pub fn set_figure_caption(
         &self,
         figure_id: &str,
@@ -194,6 +205,11 @@ impl Store {
             "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = ?3, reviewed = 0 WHERE figure_id = ?1",
             params![figure_id, caption, ai_generated as i32],
         )?;
+        if updated == 0 {
+            return Err(CoreError::msg(format!(
+                "figure {figure_id} is missing from the search index; run `lore rescan` to repair it"
+            )));
+        }
         self.sync_figure_media_fts(figure_id)?;
         Ok(updated)
     }
@@ -204,6 +220,11 @@ impl Store {
             "UPDATE figures SET caption = ?2, ai_draft = ?3, ai_generated = 0, reviewed = 1 WHERE figure_id = ?1",
             params![figure_id, caption, ai_draft],
         )?;
+        if updated == 0 {
+            return Err(CoreError::msg(format!(
+                "figure {figure_id} is missing from the search index; run `lore rescan` to repair it"
+            )));
+        }
         self.sync_figure_media_fts(figure_id)?;
         Ok(updated)
     }
@@ -214,6 +235,11 @@ impl Store {
             "UPDATE figures SET caption = ?2, ai_draft = NULL, ai_generated = 1, reviewed = 0 WHERE figure_id = ?1",
             params![figure_id, caption],
         )?;
+        if updated == 0 {
+            return Err(CoreError::msg(format!(
+                "figure {figure_id} is missing from the search index; run `lore rescan` to repair it"
+            )));
+        }
         self.sync_figure_media_fts(figure_id)?;
         Ok(updated)
     }
@@ -224,6 +250,11 @@ impl Store {
             "UPDATE figures SET reviewed = ?2 WHERE figure_id = ?1",
             params![figure_id, reviewed as i32],
         )?;
+        if updated == 0 {
+            return Err(CoreError::msg(format!(
+                "figure {figure_id} is missing from the search index; run `lore rescan` to repair it"
+            )));
+        }
         self.sync_figure_media_fts(figure_id)?;
         Ok(updated)
     }
@@ -249,8 +280,10 @@ impl Store {
 
     pub fn figures(&self, book_id: i64) -> Result<Vec<FigureRow>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, {}
-             FROM figures WHERE book_id = ?1 ORDER BY page, figure_id", self.figure_provenance_column()
+            "SELECT figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, {}, {}
+             FROM figures WHERE book_id = ?1 ORDER BY page, figure_id",
+            self.figure_provenance_column(),
+            self.figure_revisions_column()
         ))?;
         let rows = stmt.query_map(params![book_id], |row| {
             Ok(FigureRow {
@@ -261,10 +294,10 @@ impl Store {
                 height: row.get::<_, i64>(4)? as u32,
                 caption: row.get(5)?,
                 ai_draft: row.get(6)?,
-                revisions: Vec::new(),
                 reviewed: row.get::<_, i64>(7)? != 0,
                 ai_generated: row.get::<_, i64>(8)? != 0,
                 provenance: json_column(row, 9)?,
+                revisions: json_column(row, 10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

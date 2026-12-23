@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::bookfile::{
     SCHEMA_VERSION, ensure_vault_file, legacy_book_file, read_book_file, write_book_file,
 };
-use crate::chunk::{ChunkOptions, chunk_book, read_blocks, write_chunks};
+use crate::chunk::{ChunkOptions, read_blocks, write_chunks};
 use crate::corrections::{ApplyReport, apply_corrections, load_corrections};
 use crate::db::{FigureRow, Store};
 use crate::error::Result;
@@ -25,6 +25,9 @@ pub struct RescanReport {
     pub removed: usize,
     #[serde(default)]
     pub canceled: bool,
+    /// Effective correction application report across all scanned books.
+    #[serde(default)]
+    pub corrections: ApplyReport,
 }
 
 /// Prefix legacy figure ids with the book slug. Figure ids used to be globally
@@ -55,14 +58,27 @@ pub fn rescan_with_control(
     current: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<RescanReport> {
-    rescan_impl(vault, store, current, progress, true)
+    rescan_impl(vault, store, current, progress, &|_| true)
 }
 
 /// Rebuild only the SQLite cache from the master files without rewriting
 /// `book.json`, `chunks.jsonl` or `figures.json`. Used by import rollback so
 /// restored master bytes stay byte-for-byte intact.
 pub fn rescan_cache_only(vault: &Vault, store: &Store) -> Result<RescanReport> {
-    rescan_impl(vault, store, &|| true, &mut |_, _| {}, false)
+    rescan_impl(vault, store, &|| true, &mut |_, _| {}, &|_| false)
+}
+
+/// Rebuild the cache for the whole vault while rewriting master files only for
+/// the given books. Bundle imports use this so normalising freshly imported
+/// folders never touches unrelated books' master files.
+pub fn rescan_books_with_masters(
+    vault: &Vault,
+    store: &Store,
+    slugs: &HashSet<String>,
+) -> Result<RescanReport> {
+    rescan_impl(vault, store, &|| true, &mut |_, _| {}, &|slug| {
+        slugs.contains(slug)
+    })
 }
 
 fn rescan_impl(
@@ -70,7 +86,7 @@ fn rescan_impl(
     store: &Store,
     current: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32, &str),
-    write_masters: bool,
+    write_masters: &dyn Fn(&str) -> bool,
 ) -> Result<RescanReport> {
     vault.ensure_layout()?;
     ensure_vault_file(vault.root(), env!("CARGO_PKG_VERSION"))?;
@@ -120,12 +136,15 @@ fn rescan_impl(
         let newer_schema = file.schema_version > SCHEMA_VERSION;
         if newer_schema {
             eprintln!(
-                "warning: {} uses schema {}; this Lore build understands {}. The master file will not be rewritten.",
+                "warning: {} uses schema {}; this Lore build understands {}. The master file and its companion files will not be rewritten.",
                 book_dir.display(),
                 file.schema_version,
                 SCHEMA_VERSION
             );
         }
+        // A newer schema's `book.json` is opaque to this build; do not rewrite
+        // its companion figure or chunk masters either.
+        let write_masters = !newer_schema && write_masters(&slug);
         let pipeline_version = if file.pipeline_version.is_empty() {
             env!("CARGO_PKG_VERSION").to_string()
         } else {
@@ -158,7 +177,16 @@ fn rescan_impl(
         })?;
         store.sync_media_fts(book_id, &descriptions)?;
 
-        let (chunks, _) = chunks_from_files(&book_dir, &slug)?;
+        let (chunks, correction_report) = chunks_from_files(&book_dir, &slug)?;
+        report.corrections.applied += correction_report.applied;
+        report
+            .corrections
+            .conflicts
+            .extend(correction_report.conflicts);
+        report
+            .corrections
+            .unknown_blocks
+            .extend(correction_report.unknown_blocks);
         store.replace_chunks(book_id, &chunks)?;
         // The file is the master copy; keep it in sync with the cache.
         if write_masters
@@ -182,7 +210,7 @@ fn rescan_impl(
         }
 
         let final_book = store.get_book(book_id)?.unwrap_or(current_book);
-        if write_masters && !newer_schema {
+        if write_masters {
             write_book_file(&book_dir, &final_book, &pipeline_version)?;
         }
 
@@ -224,8 +252,7 @@ pub fn chunks_from_files(
 ) -> Result<(Vec<crate::chunk::Chunk>, ApplyReport)> {
     let blocks_path = book_dir.join("blocks.jsonl");
     let chunks_path = book_dir.join("chunks.jsonl");
-    let mut report = ApplyReport::default();
-    let mut chunks = if blocks_path.is_file() {
+    let (mut chunks, report) = if blocks_path.is_file() {
         let mut pages = read_blocks(&blocks_path)?;
         let low_confidence = crate::health::low_confidence_page_numbers(book_dir, 50.0)?;
         if !low_confidence.is_empty() {
@@ -237,18 +264,24 @@ pub fn chunks_from_files(
         }
         let had_rescue = crate::rescue::apply_rescued_pages(book_dir, &mut pages);
         let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
-        report = apply_corrections(&mut pages, &corrections);
+        let report = apply_corrections(&mut pages, &corrections);
         let mut options = ChunkOptions::default();
         if had_rescue {
             // Chapter-opener rescues can be a single short title; keep it.
             options.min_chars = 16;
         }
-        chunk_book(slug, &pages, &options)
+        let chunks = crate::chunk::chunk_book_unlinked(slug, &pages, &options);
+        (chunks, report)
     } else if chunks_path.is_file() {
-        crate::chunk::read_chunks(&chunks_path)?
+        // Bundle-supplied chunks already carry their own links and labels.
+        (
+            crate::chunk::read_chunks(&chunks_path)?,
+            ApplyReport::default(),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), ApplyReport::default())
     };
+    let freshly_chunked = blocks_path.is_file();
 
     // A PDF's embedded bookmark outline is far more reliable than layout-based
     // heading guessing. Apply it before manual boundaries so explicit
@@ -266,6 +299,12 @@ pub fn chunks_from_files(
         crate::structure::apply(&structure, &mut chunks);
     }
     fill_missing_chapters_forward(&mut chunks);
+    if freshly_chunked {
+        // Final linking uses the effective chapter structure and only then
+        // scopes bare labels, so outline/manual overrides cannot redirect a
+        // solution to the wrong exercise after the fact.
+        crate::chunk::link_solutions(&mut chunks);
+    }
     Ok((chunks, report))
 }
 
@@ -593,6 +632,98 @@ mod tests {
     }
 
     #[test]
+    fn rescan_persists_scoped_figure_ids_and_restored_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = crate::Book::new(
+            "geschichte-7",
+            "Geschichte 7",
+            None,
+            "Geschichte",
+            Some(7),
+            "de",
+            "sha",
+        );
+        write_book_file(&vault.book_dir(&book.slug), &book, "test").unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        crate::write_figures(
+            &book_dir.join("figures.json"),
+            &[FigureRow {
+                figure_id: "p0004-f01".into(),
+                page: 4,
+                path: "figures/p0004-f01.png".into(),
+                width: 400,
+                height: 300,
+                caption: Some("Die Karte des Reiches".into()),
+                ai_draft: Some("AI draft".into()),
+                revisions: vec![crate::Revision {
+                    text: "AI draft".into(),
+                    ai_generated: true,
+                    at: "then".into(),
+                }],
+                reviewed: true,
+                ai_generated: false,
+                provenance: crate::media::SourceProvenance {
+                    source_ref: Some("#/pictures/0".into()),
+                    caption_refs: vec!["#/texts/4".into()],
+                    bbox: Some(vec![10.0, 20.0, 210.0, 170.0]),
+                    xref: Some(12),
+                    ..Default::default()
+                },
+            }],
+        )
+        .unwrap();
+
+        rescan(&vault, &store).unwrap();
+        // Scoped ids are persisted to the master file even without a caption
+        // change, and every restored field survives the SQLite round trip.
+        let master = crate::read_figures(&book_dir.join("figures.json")).unwrap();
+        assert_eq!(master.len(), 1);
+        assert_eq!(master[0].figure_id, "geschichte-7-p0004-f01");
+        assert_eq!(master[0].caption.as_deref(), Some("Die Karte des Reiches"));
+        assert_eq!(master[0].ai_draft.as_deref(), Some("AI draft"));
+        assert_eq!(master[0].revisions.len(), 1);
+        assert!(master[0].reviewed);
+        assert!(!master[0].ai_generated);
+        assert_eq!(
+            master[0].provenance.source_ref.as_deref(),
+            Some("#/pictures/0")
+        );
+        assert_eq!(master[0].provenance.caption_refs, vec!["#/texts/4"]);
+        assert_eq!(
+            master[0].provenance.bbox,
+            Some(vec![10.0, 20.0, 210.0, 170.0])
+        );
+        assert_eq!(master[0].provenance.xref, Some(12));
+
+        let stored_book = store.find_by_slug(&book.slug).unwrap().unwrap();
+        let stored = store.figures(stored_book.id).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].figure_id, master[0].figure_id);
+        assert_eq!(stored[0].caption, master[0].caption);
+        assert_eq!(stored[0].ai_draft, master[0].ai_draft);
+        assert_eq!(stored[0].revisions.len(), 1);
+        assert_eq!(stored[0].revisions[0].text, "AI draft");
+        assert_eq!(stored[0].reviewed, master[0].reviewed);
+        assert_eq!(stored[0].ai_generated, master[0].ai_generated);
+        assert_eq!(
+            stored[0].provenance.source_ref,
+            master[0].provenance.source_ref
+        );
+        assert_eq!(stored[0].provenance.bbox, master[0].provenance.bbox);
+        assert_eq!(stored[0].provenance.xref, master[0].provenance.xref);
+
+        // A second rescan changes nothing: ids are not double-prefixed.
+        let before = std::fs::read(book_dir.join("figures.json")).unwrap();
+        rescan(&vault, &store).unwrap();
+        assert_eq!(
+            std::fs::read(book_dir.join("figures.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
     fn extractor_override_survives_cache_rebuild_and_file_edits_win() {
         let base = std::env::temp_dir().join(format!(
             "lore-rescan-extractor-{}-{}",
@@ -778,10 +909,26 @@ mod tests {
         let newer =
             r#"{"schema_version":99,"slug":"demo","title":"Future","future_field":{"keep":"me"}}"#;
         std::fs::write(book_dir.join("book.json"), newer).unwrap();
+        let figures_before = std::fs::read(book_dir.join("figures.json")).unwrap();
+        let blocks_before = std::fs::read(book_dir.join("blocks.jsonl")).unwrap();
+        let chunks_before = std::fs::read(book_dir.join("chunks.jsonl")).unwrap();
         rescan(&vault, &store).unwrap();
         assert_eq!(
             std::fs::read_to_string(book_dir.join("book.json")).unwrap(),
             newer
+        );
+        // Companion master files of a future-schema book stay untouched too.
+        assert_eq!(
+            std::fs::read(book_dir.join("figures.json")).unwrap(),
+            figures_before
+        );
+        assert_eq!(
+            std::fs::read(book_dir.join("blocks.jsonl")).unwrap(),
+            blocks_before
+        );
+        assert_eq!(
+            std::fs::read(book_dir.join("chunks.jsonl")).unwrap(),
+            chunks_before
         );
     }
 
@@ -807,5 +954,116 @@ mod tests {
         let (chunks, _) = chunks_from_files(dir.path(), "demo").unwrap();
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].chunk_id, "demo-abc");
+    }
+
+    #[test]
+    fn effective_correction_report_matches_the_indexed_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_dir = dir.path();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"ocr_confidence":95.0,"chars":120},
+                {"page":2,"ocr_confidence":20.0,"chars":40},
+                {"page":3,"ocr_confidence":20.0,"chars":40}
+            ]}"#,
+        )
+        .unwrap();
+        let blocks = [
+            r#"{"page":1,"tier":1,"block_id":"b1","text":"Original ordinary passage on a clean page with enough words.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+            r#"{"page":2,"tier":1,"block_id":"b2","text":"Garbled low confidence OCR text that must be cleared before corrections apply.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+            r#"{"page":3,"tier":1,"block_id":"b3","text":"Garbled rescued OCR text that is replaced by the rescue record.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+        ]
+        .join("\n");
+        std::fs::write(book_dir.join("blocks.jsonl"), blocks + "\n").unwrap();
+        crate::write_rescues(
+            book_dir,
+            &[crate::RescuePage {
+                page: 3,
+                text: "Rescued replacement text for page three with enough characters to keep."
+                    .into(),
+                model: "fake-vision".into(),
+                ai_generated: true,
+                reviewed: false,
+                created_at: "test".into(),
+                page_signature: None,
+            }],
+        )
+        .unwrap();
+
+        let edit = |block_id: &str, original: &str, replacement: &str| {
+            crate::new_correction(
+                block_id,
+                original,
+                crate::CorrectionOp::EditText,
+                Some(replacement.into()),
+                None,
+            )
+        };
+        let corrections = vec![
+            edit(
+                "b1",
+                "Original ordinary passage on a clean page with enough words.",
+                "Corrected ordinary passage on a clean page with enough words.",
+            ),
+            edit(
+                "b2",
+                "Garbled low confidence OCR text that must be cleared before corrections apply.",
+                "Should never appear from low-confidence page.",
+            ),
+            edit(
+                "b3",
+                "Garbled rescued OCR text that is replaced by the rescue record.",
+                "Should never appear from rescued page.",
+            ),
+            edit(
+                "missing-block",
+                "Something else",
+                "Should never appear for a missing block.",
+            ),
+        ];
+        crate::write_corrections(&book_dir.join("corrections.jsonl"), &corrections).unwrap();
+
+        let (chunks, report) = chunks_from_files(book_dir, "demo").unwrap();
+        assert_eq!(report.applied, 1);
+        assert!(report.conflicts.is_empty());
+        let unknown: HashSet<&str> = report.unknown_blocks.iter().map(String::as_str).collect();
+        assert_eq!(unknown, HashSet::from(["b2", "b3", "missing-block"]));
+
+        let joined: String = chunks
+            .iter()
+            .map(|chunk| chunk.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("Corrected ordinary passage"));
+        assert!(!joined.contains("Original ordinary passage"));
+        assert!(joined.contains("Rescued replacement text"));
+        assert!(!joined.contains("Should never appear"));
+        assert!(!joined.contains("Garbled low confidence"));
+        assert!(!joined.contains("Garbled rescued"));
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.block_ids.iter().any(|id| id == "rescue-p0003"))
+        );
+
+        // Source text changed since correction creation: reported as a
+        // conflict and never applied to the indexed text.
+        let conflict_correction = edit(
+            "b1",
+            "Some earlier source text",
+            "Conflicting replacement that must not apply.",
+        );
+        crate::write_corrections(&book_dir.join("corrections.jsonl"), &[conflict_correction])
+            .unwrap();
+        let (chunks2, report2) = chunks_from_files(book_dir, "demo").unwrap();
+        assert_eq!(report2.applied, 0);
+        assert_eq!(report2.conflicts.len(), 1);
+        assert_eq!(report2.conflicts[0].block_id, "b1");
+        assert!(
+            chunks2
+                .iter()
+                .all(|chunk| !chunk.text.contains("Conflicting replacement"))
+        );
     }
 }

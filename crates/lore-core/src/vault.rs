@@ -8,6 +8,15 @@ use crate::db::{FigureRow, Store};
 use crate::error::Result;
 use crate::fsutil::write_json_atomic;
 
+/// Advisory guard held by a running vault writer (ingest, or the startup
+/// recovery's exclusive window). The operating system releases the underlying
+/// file lock if the owning process exits, even abnormally, so an abandoned job
+/// never blocks recovery forever.
+#[derive(Debug)]
+pub struct WriterGuard {
+    _file: File,
+}
+
 /// A vault is a plain folder. Everything derived lives in `.lore/` and is disposable.
 #[derive(Debug, Clone)]
 pub struct Vault {
@@ -86,6 +95,72 @@ impl Vault {
             n += 1;
         }
         candidate
+    }
+
+    fn lock_file(&self, name: &str) -> Result<File> {
+        let dir = self.cache_dir().join("locks");
+        std::fs::create_dir_all(&dir)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(name))?;
+        Ok(file)
+    }
+
+    /// Join the active-writer set for this vault. Several ingests of different
+    /// books can run at once; each holds a shared lock. Recovery needs the
+    /// exclusive lock, so it can tell live writers from abandoned jobs.
+    pub fn lock_writer_shared(&self) -> Result<WriterGuard> {
+        let file = self.lock_file("writer.lock")?;
+        file.lock_shared()?;
+        Ok(WriterGuard { _file: file })
+    }
+
+    /// Take the exclusive writer lock without waiting. Returns `Ok(None)` while
+    /// any live ingest holds the shared lock.
+    pub fn try_lock_writer_exclusive(&self) -> Result<Option<WriterGuard>> {
+        let file = self.lock_file("writer.lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(WriterGuard { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Serialise work on one book folder. Returns `Ok(None)` when another
+    /// process is already ingesting the same book.
+    pub fn try_lock_book(&self, slug: &str) -> Result<Option<WriterGuard>> {
+        let file = self.lock_file(&format!("book-{slug}.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(WriterGuard { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Atomically create and return a fresh book folder (`base`, `base-2`, ...).
+    /// `create_dir` fails if another process reserved the same name first, so
+    /// two concurrent ingests with identical titles never share a folder.
+    pub fn reserve_book_dir(&self, base: &str) -> Result<(String, PathBuf)> {
+        let base = slugify(base);
+        let mut n = 1u32;
+        loop {
+            let candidate = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            let dir = self.book_dir(&candidate);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok((candidate, dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    n += 1;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
@@ -348,5 +423,59 @@ mod tests {
         assert_eq!(slugify("aux"), "aux-book");
         assert_eq!(slugify("LPT1"), "lpt1-book");
         assert_eq!(slugify("com3"), "com3-book");
+    }
+
+    #[test]
+    fn shared_writer_lock_blocks_recovery_until_all_ingests_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let first = vault.lock_writer_shared().unwrap();
+        let second = vault.lock_writer_shared().unwrap();
+        // Recovery needs exclusivity: a live ingest must block it.
+        assert!(vault.try_lock_writer_exclusive().unwrap().is_none());
+        drop(first);
+        assert!(vault.try_lock_writer_exclusive().unwrap().is_none());
+        drop(second);
+        let exclusive = vault.try_lock_writer_exclusive().unwrap();
+        assert!(exclusive.is_some());
+        // The OS releases the advisory lock when the owning handle is closed.
+        drop(exclusive);
+        assert!(vault.try_lock_writer_exclusive().unwrap().is_some());
+    }
+
+    #[test]
+    fn book_locks_are_per_slug() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let first = vault.try_lock_book("history").unwrap();
+        assert!(first.is_some());
+        assert!(vault.try_lock_book("history").unwrap().is_none());
+        assert!(vault.try_lock_book("math").unwrap().is_some());
+        drop(first);
+        assert!(vault.try_lock_book("history").unwrap().is_some());
+    }
+
+    #[test]
+    fn concurrent_reservations_of_the_same_title_get_distinct_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let vault = vault.clone();
+                std::thread::spawn(move || vault.reserve_book_dir("Geschichte 7").unwrap().0)
+            })
+            .collect();
+        let mut slugs: Vec<String> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        slugs.sort();
+        slugs.dedup();
+        assert_eq!(slugs.len(), 8, "every reservation must get its own folder");
+        for slug in &slugs {
+            assert!(vault.book_dir(slug).is_dir(), "{slug} must exist");
+        }
+        assert!(slugs.contains(&"geschichte-7".to_string()));
+        assert!(slugs.contains(&"geschichte-7-8".to_string()));
     }
 }

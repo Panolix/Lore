@@ -158,6 +158,30 @@ impl Sidecar {
         &self.dir
     }
 
+    /// Point at a controlled sidecar module without interpreter discovery.
+    /// Test-only: pipeline tests use a small fake `lore_extract` package.
+    #[cfg(test)]
+    pub(crate) fn for_test(dir: PathBuf, python: PathBuf, python_args: Vec<String>) -> Self {
+        Self {
+            dir,
+            python,
+            python_args,
+            available: true,
+        }
+    }
+
+    /// Locate a Python 3.11+ interpreter for test fixtures; `None` skips the
+    /// test when no suitable interpreter is installed.
+    #[cfg(test)]
+    pub(crate) fn test_interpreter() -> Option<(PathBuf, Vec<String>)> {
+        system_python_candidates()
+            .into_iter()
+            .find(|(program, args)| {
+                check_python_with_timeout(program, args, Duration::from_secs(5))
+                    != PythonState::Incompatible
+            })
+    }
+
     pub fn python(&self) -> &Path {
         &self.python
     }
@@ -519,18 +543,28 @@ fn candidate_dirs() -> Vec<PathBuf> {
 
 /// Python 3.11+ is required by PyMuPDF 2.2+. Exit codes: 0 means the
 /// interpreter is also ready for the sidecar (PyMuPDF importable), 1 means the
-/// version is compatible but PyMuPDF is missing, anything else is unusable.
-const PYTHON_CHECK: &str = "import sys\n\
-if sys.version_info < (3, 11):\n\
-    raise SystemExit(2)\n\
-try:\n\
-    import importlib.util\n\
-    ready = importlib.util.find_spec('pymupdf') is not None or importlib.util.find_spec('fitz') is not None\n\
-except Exception:\n\
-    ready = False\n\
-raise SystemExit(0 if ready else 1)";
+/// version is compatible but PyMuPDF is missing, 2 means the version is too
+/// old, and anything else (3, a crash, a signal) is unusable.
+///
+/// Keep this a raw multiline string: `\` line continuations in an ordinary
+/// Rust string strip the next line's leading indentation, which turned this
+/// check into an `IndentationError` and made every interpreter look
+/// "compatible".
+const PYTHON_CHECK: &str = r#"import sys
+if sys.version_info < (3, 11):
+    raise SystemExit(2)
+try:
+    import importlib.util
+    ready = importlib.util.find_spec('pymupdf') is not None or importlib.util.find_spec('fitz') is not None
+except Exception:
+    raise SystemExit(3)
+raise SystemExit(0 if ready else 1)"#;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Upper bound for a single interpreter probe. A stalled candidate (broken
+/// shim, network drive, Windows Store alias) must not block discovery forever.
+const PYTHON_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PythonState {
     Ready,
     Compatible,
@@ -538,6 +572,10 @@ pub(crate) enum PythonState {
 }
 
 pub(crate) fn check_python(program: &Path, args: &[String]) -> PythonState {
+    check_python_with_timeout(program, args, PYTHON_CHECK_TIMEOUT)
+}
+
+fn check_python_with_timeout(program: &Path, args: &[String], timeout: Duration) -> PythonState {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -548,10 +586,32 @@ pub(crate) fn check_python(program: &Path, args: &[String]) -> PythonState {
         .stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     command.creation_flags(CREATE_NO_WINDOW);
-    match command.status() {
-        Ok(status) if status.success() => PythonState::Ready,
-        Ok(status) if status.code() == Some(1) => PythonState::Compatible,
+    let Ok(mut child) = command.spawn() else {
+        return PythonState::Incompatible;
+    };
+    match wait_with_timeout(&mut child, timeout) {
+        Ok(Some(status)) if status.success() => PythonState::Ready,
+        Ok(Some(status)) if status.code() == Some(1) => PythonState::Compatible,
         _ => PythonState::Incompatible,
+    }
+}
+
+/// Wait for a child process up to `timeout`, killing it if it overruns.
+fn wait_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait()? {
+            Some(status) => return Ok(Some(status)),
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            None => thread::sleep(Duration::from_millis(10)),
+        }
     }
 }
 
@@ -716,7 +776,7 @@ fn resolve_python(dir: &Path) -> (PathBuf, Vec<String>, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::StderrRing;
+    use super::*;
 
     #[test]
     fn stderr_ring_keeps_tail_when_exceeding_cap() {
@@ -728,5 +788,56 @@ mod tests {
         assert!(!text.contains("line 000"));
         assert!(text.contains("line 299"));
         assert!(text.len() <= StderrRing::MAX_BYTES);
+    }
+
+    fn working_python() -> Option<(PathBuf, Vec<String>)> {
+        system_python_candidates()
+            .into_iter()
+            .find(|(program, args)| {
+                check_python_with_timeout(program, args, Duration::from_secs(5))
+                    != PythonState::Incompatible
+            })
+    }
+
+    #[test]
+    fn python_check_script_keeps_indentation_and_valid_syntax() {
+        // Regression: Rust `\` continuations stripped the indentation, so the
+        // script raised IndentationError (exit 1) and every interpreter was
+        // classified as Compatible rather than Ready.
+        assert!(PYTHON_CHECK.contains("\nif sys.version_info < (3, 11):\n"));
+        assert!(PYTHON_CHECK.contains("\n    raise SystemExit(2)\n"));
+        assert!(PYTHON_CHECK.contains("\n    ready = "));
+        assert!(!PYTHON_CHECK.contains("\n\\"));
+        let Some((program, args)) = working_python() else {
+            return;
+        };
+        let state = check_python_with_timeout(&program, &args, Duration::from_secs(10));
+        assert!(
+            matches!(state, PythonState::Ready | PythonState::Compatible),
+            "a working Python 3.11+ must not be classified as {state:?}"
+        );
+    }
+
+    #[test]
+    fn missing_or_stalled_candidates_are_incompatible() {
+        assert_eq!(
+            check_python_with_timeout(
+                Path::new("lore-definitely-not-a-python-interpreter"),
+                &[],
+                Duration::from_millis(200),
+            ),
+            PythonState::Incompatible
+        );
+        let Some((program, mut args)) = working_python() else {
+            return;
+        };
+        // Pass a sleeping `-c` before the probe script; Python executes the
+        // first `-c` and treats the rest as argv, so the child stalls.
+        args.push("-c".into());
+        args.push("import time; time.sleep(30)".into());
+        let started = std::time::Instant::now();
+        let state = check_python_with_timeout(&program, &args, Duration::from_millis(250));
+        assert_eq!(state, PythonState::Incompatible);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

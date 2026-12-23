@@ -34,6 +34,13 @@ pub struct SourceProvenance {
     pub source_provenance: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caption_refs: Vec<String>,
+    /// Sidecar-specific figure crop geometry (PyMuPDF records emit `bbox` and
+    /// `xref` at the top level of figures.json). Preserved across metadata
+    /// merges, rescans and review writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

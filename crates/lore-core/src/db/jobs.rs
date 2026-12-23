@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::vault::Vault;
+
 impl Store {
     // --------------------------------------------------------------- stages
 
@@ -153,4 +155,15 @@ impl Store {
 
         Ok(jobs)
     }
+}
+
+/// Startup recovery: only mark jobs interrupted when no live process holds a
+/// shared writer lock. A running CLI ingest holds that lock, so the desktop app
+/// starting concurrently leaves its jobs alone (`Ok(0)`). The exclusive lock is
+/// held for the short, database-only recovery update.
+pub fn recover_interrupted_jobs_for_vault(vault: &Vault, store: &Store) -> Result<usize> {
+    let Some(_exclusive) = vault.try_lock_writer_exclusive()? else {
+        return Ok(0);
+    };
+    store.recover_interrupted_jobs()
 }

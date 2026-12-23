@@ -19,6 +19,7 @@ mod media;
 mod query_helpers;
 mod search;
 
+pub use jobs::recover_interrupted_jobs_for_vault;
 pub use query_helpers::query_terms;
 use query_helpers::*;
 
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS figures (
     height       INTEGER NOT NULL DEFAULT 0,
     caption      TEXT,
     ai_draft     TEXT,
+    revisions    TEXT NOT NULL DEFAULT '[]',
     reviewed     INTEGER NOT NULL DEFAULT 0,
     ai_generated INTEGER NOT NULL DEFAULT 0,
     provenance   TEXT NOT NULL DEFAULT '{}'
@@ -114,7 +116,10 @@ CREATE TABLE IF NOT EXISTS embeddings (
     model     TEXT NOT NULL,
     dim       INTEGER NOT NULL,
     vector    BLOB NOT NULL,
-    text_hash TEXT NOT NULL DEFAULT ''
+    text_hash TEXT NOT NULL DEFAULT '',
+    input_hash TEXT NOT NULL DEFAULT '',
+    embed_title TEXT NOT NULL DEFAULT '',
+    embed_context TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_book ON jobs(book_id);
@@ -214,6 +219,15 @@ pub struct Stats {
     pub chunks: usize,
     pub figures: usize,
     pub embeddings: usize,
+}
+
+/// One stored vector row: public passage hash, internal input freshness
+/// fingerprint, and the float vector.
+#[derive(Debug, Clone)]
+pub struct StoredEmbedding {
+    pub text_hash: String,
+    pub input_hash: String,
+    pub vector: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -354,9 +368,9 @@ const EMBEDDINGS_QUERY: &str = r#"
            {source_file} AS source_file, e.vector
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
-        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
     JOIN books b ON b.id = e.book_id
     WHERE e.model = ?1
+      AND {fresh}
       AND (?2 IS NULL OR e.book_id = ?2)
       AND (?3 IS NULL OR c.kind = ?3)
       AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
@@ -366,8 +380,9 @@ const EMBEDDINGS_SCAN_QUERY: &str = r#"
     SELECT e.chunk_id, e.vector
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
-        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
+    JOIN books b ON b.id = e.book_id
     WHERE e.model = ?1
+      AND {fresh}
       AND (?2 IS NULL OR e.book_id = ?2)
       AND (?3 IS NULL OR c.kind = ?3)
       AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
@@ -377,8 +392,9 @@ const VECTOR_CACHE_QUERY: &str = r#"
     SELECT e.chunk_id, e.book_id, c.kind, e.vector
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
-        AND (e.text_hash = '' OR e.text_hash = c.text_hash)
+    JOIN books b ON b.id = e.book_id
     WHERE e.model = ?1
+      AND {fresh}
 "#;
 
 const MAX_VECTOR_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -514,7 +530,9 @@ impl VectorCache {
         expected_dim: usize,
         signature: VectorSignature,
     ) -> Result<()> {
-        let mut stmt = store.conn.prepare(VECTOR_CACHE_QUERY)?;
+        let mut stmt = store
+            .conn
+            .prepare(&VECTOR_CACHE_QUERY.replace("{fresh}", store.embedding_fresh_condition()))?;
         let mut rows = stmt.query(params![model])?;
         let mut entries = Vec::with_capacity(signature.emb_count);
         let expected_bytes = expected_dim.saturating_mul(4);
@@ -566,6 +584,8 @@ pub struct Store {
     book_grades: bool,
     chunk_block_ids: bool,
     figure_provenance: bool,
+    figure_revisions: bool,
+    embedding_input_hash: bool,
 }
 
 impl Store {
@@ -586,6 +606,8 @@ impl Store {
             book_grades: false,
             chunk_block_ids: false,
             figure_provenance: false,
+            figure_revisions: false,
+            embedding_input_hash: false,
         };
         store.migrate()?;
         Ok(store)
@@ -602,6 +624,8 @@ impl Store {
             book_grades: false,
             chunk_block_ids: false,
             figure_provenance: false,
+            figure_revisions: false,
+            embedding_input_hash: false,
         };
         store.migrate()?;
         Ok(store)
@@ -640,6 +664,12 @@ impl Store {
         let figure_provenance = conn
             .prepare("SELECT provenance FROM figures LIMIT 0")
             .is_ok();
+        let figure_revisions = conn
+            .prepare("SELECT revisions FROM figures LIMIT 0")
+            .is_ok();
+        let embedding_input_hash = conn
+            .prepare("SELECT input_hash FROM embeddings LIMIT 0")
+            .is_ok();
         // Columns that predate the capability flags above cannot be expressed
         // with current queries; reject those very old caches with an actionable
         // message instead of a raw SQL "no such column" error.
@@ -673,6 +703,8 @@ impl Store {
             book_grades,
             chunk_block_ids,
             figure_provenance,
+            figure_revisions,
+            embedding_input_hash,
         })
     }
 
@@ -699,7 +731,14 @@ impl Store {
                 [],
             )?;
         }
+        if !columns.iter().any(|column| column == "revisions") {
+            self.conn.execute(
+                "ALTER TABLE figures ADD COLUMN revisions TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
         self.figure_provenance = true;
+        self.figure_revisions = true;
 
         // Material type and auto tags were added after the first vaults.
         let book_columns: Vec<String> = {
@@ -778,6 +817,25 @@ impl Store {
                 [],
             )?;
         }
+        for (column, definition) in [
+            ("input_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("embed_title", "TEXT NOT NULL DEFAULT ''"),
+            ("embed_context", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !embedding_columns.iter().any(|existing| existing == column) {
+                self.conn.execute(
+                    &format!("ALTER TABLE embeddings ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
+        }
+        self.embedding_input_hash = true;
+        // Explicit migration for legacy vectors: record the current model input
+        // as their fingerprint so existing indexes stay usable without running
+        // the embedding model. Only rows whose passage hash still matches are
+        // baseline-adopted; stale rows stay un-fingerprinted and are re-embedded
+        // on the next explicit or scheduled embedding run.
+        self.backfill_embedding_inputs()?;
 
         self.fts = match self.conn.execute_batch(FTS_SCHEMA) {
             Ok(()) => true,
@@ -865,59 +923,96 @@ impl Store {
                 params![book_id],
             )?;
         }
-        // Preserve vectors across re-chunking when only metadata changed.
-        // Chunk ids hash chapter/section too, so applying PDF bookmarks or
-        // manual structure boundaries changes ids even though the text (and
-        // therefore its embedding) is identical. Move those embeddings to the
-        // new id by text_hash before pruning orphans.
+        // Preserve vectors across re-chunking only when the exact embedding
+        // input is unchanged. Chunk ids hash chapter/section, so outline or
+        // manual structure changes alter ids even when the model input (title,
+        // effective section-or-chapter context, text) is identical.
         {
             let new_ids: std::collections::HashSet<&str> =
                 chunks.iter().map(|chunk| chunk.chunk_id.as_str()).collect();
-            let existing: std::collections::HashSet<String> = {
-                let mut stmt = tx.prepare("SELECT chunk_id FROM embeddings WHERE book_id = ?1")?;
-                let rows = stmt.query_map(params![book_id], |row| row.get::<_, String>(0))?;
-                rows.collect::<rusqlite::Result<_>>()?
+            let title: Option<String> = tx
+                .query_row(
+                    "SELECT title FROM books WHERE id = ?1",
+                    params![book_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let existing: HashMap<String, String> = {
+                let mut stmt =
+                    tx.prepare("SELECT chunk_id, input_hash FROM embeddings WHERE book_id = ?1")?;
+                let rows = stmt.query_map(params![book_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
             };
-            if !existing.is_empty() && !chunks.is_empty() {
-                let old_chunks: Vec<(String, String, String)> = {
+            if let Some(title) = title
+                && !existing.is_empty()
+                && !chunks.is_empty()
+            {
+                #[allow(clippy::type_complexity)]
+                let old_chunks: Vec<(
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                )> = {
                     let mut stmt = tx.prepare(
-                        "SELECT chunk_id, text, text_hash FROM chunks WHERE book_id = ?1",
+                        "SELECT chunk_id, chapter, section, text FROM chunks WHERE book_id = ?1",
                     )?;
                     let rows = stmt.query_map(params![book_id], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                     })?;
-                    rows.collect::<rusqlite::Result<_>>()?
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
                 };
                 let mut movable: HashMap<String, String> = HashMap::new();
-                for (old_id, old_text, old_hash) in old_chunks {
-                    if new_ids.contains(old_id.as_str()) || !existing.contains(&old_id) {
+                for (old_id, chapter, section, text) in old_chunks {
+                    if new_ids.contains(old_id.as_str()) {
                         continue;
                     }
-                    let hash = if old_hash.is_empty() {
-                        crate::chunk::content_hash(&old_text)
-                    } else {
-                        old_hash
+                    let Some(stored_input) = existing.get(&old_id) else {
+                        continue;
                     };
-                    movable.entry(hash).or_insert(old_id);
+                    let input_hash = if stored_input.is_empty() {
+                        // Legacy row without a fingerprint: only matching the
+                        // recomputed old input may move it.
+                        let context = section.as_deref().or(chapter.as_deref()).unwrap_or("");
+                        crate::chunk::embedding_input_hash(&title, context, &text)
+                    } else {
+                        stored_input.clone()
+                    };
+                    movable.entry(input_hash).or_insert(old_id);
                 }
                 for chunk in chunks {
-                    if existing.contains(&chunk.chunk_id) {
+                    if existing.contains_key(&chunk.chunk_id) {
                         continue;
                     }
-                    let hash = if chunk.text_hash.is_empty() {
-                        crate::chunk::content_hash(&chunk.text)
-                    } else {
-                        chunk.text_hash.clone()
-                    };
-                    if let Some(old_id) = movable.remove(&hash) {
+                    let context = chunk
+                        .section
+                        .as_deref()
+                        .or(chunk.chapter.as_deref())
+                        .unwrap_or("");
+                    let input_hash =
+                        crate::chunk::embedding_input_hash(&title, context, &chunk.text);
+                    if let Some(old_id) = movable.remove(&input_hash) {
+                        let text_hash = if chunk.text_hash.is_empty() {
+                            crate::chunk::content_hash(&chunk.text)
+                        } else {
+                            chunk.text_hash.clone()
+                        };
                         tx.execute(
-                            "UPDATE embeddings SET chunk_id = ?1, text_hash = ?2
-                             WHERE book_id = ?3 AND chunk_id = ?4",
-                            params![chunk.chunk_id, hash, book_id, old_id],
+                            "UPDATE embeddings
+                             SET chunk_id = ?1, text_hash = ?2, input_hash = ?3,
+                                 embed_title = ?4, embed_context = ?5
+                             WHERE book_id = ?6 AND chunk_id = ?7",
+                            params![
+                                chunk.chunk_id,
+                                text_hash,
+                                input_hash,
+                                title,
+                                context,
+                                book_id,
+                                old_id
+                            ],
                         )?;
                     }
                 }

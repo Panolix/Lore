@@ -1,4 +1,5 @@
 use super::*;
+use crate::Vault;
 
 #[test]
 fn source_file_survives_metadata_edits_and_searches_with_typed_citations() {
@@ -528,6 +529,185 @@ fn multi_term_search_prefers_chunks_with_all_terms_and_relaxes_to_any() {
 }
 
 #[test]
+fn complete_orthographic_matches_outrank_partial_term_matches() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    store
+        .replace_chunks(
+            id,
+            &[
+                chunk("partial", "Brücke Brücke", "explanation"),
+                chunk(
+                    "full",
+                    "Straße Brücke weitere Informationen zur deutschen Frage",
+                    "explanation",
+                ),
+                chunk(
+                    "maechte-partial",
+                    "Die Mächte ringen um Einfluss.",
+                    "explanation",
+                ),
+                chunk(
+                    "maechte-full",
+                    "Mächte Europas und weitere Informationen",
+                    "explanation",
+                ),
+                chunk(
+                    "treaty",
+                    "The treaty was signed at Versailles.",
+                    "explanation",
+                ),
+                chunk(
+                    "treaties",
+                    "The treaties settled the borders after the war.",
+                    "explanation",
+                ),
+            ],
+        )
+        .unwrap();
+
+    // Exact AND has no hit; the complete orthographic match must beat the
+    // partial exact OR match even when the limit is one.
+    let hits = store
+        .search("Strasse Brücke", &SearchFilters::default(), 1)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, "full");
+
+    // ae/oe/ue spelling variants are tried before any-term relaxation too.
+    let hits = store
+        .search("Maechte Europa", &SearchFilters::default(), 1)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, "maechte-full");
+
+    // English inflection stems remain available as a last-resort complete
+    // match when no exact/orthographic or any-term match exists.
+    let hits = store
+        .search("treaties Versailles", &SearchFilters::default(), 1)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, "treaty");
+
+    // Exact hits still come first.
+    let hits = store
+        .search("treaties", &SearchFilters::default(), 1)
+        .unwrap();
+    assert_eq!(hits[0].chunk_id, "treaties");
+
+    // Genuinely missing terms still fall back to partial recall.
+    let hits = store
+        .search("treaties Photosynthese", &SearchFilters::default(), 5)
+        .unwrap();
+    assert!(!hits.is_empty());
+    assert!(
+        hits.iter()
+            .all(|hit| hit.text.contains("treat") || hit.text.contains("Treat"))
+    );
+}
+
+#[test]
+fn grouped_embedding_counts_and_exists_match_scoped_counts() {
+    let store = Store::open_in_memory().unwrap();
+    let first = store.upsert_book(&sample()).unwrap();
+    let mut other_book = sample();
+    other_book.slug = "biologie-6".into();
+    other_book.title = "Biologie 6".into();
+    let second = store.upsert_book(&other_book).unwrap();
+
+    let a1 = chunk("a1", "Der Zoll schützt Stahl.", "explanation");
+    let a2 = chunk("a2", "Zölle wirken auf Preise.", "explanation");
+    let b1 = chunk("b1", "Photosynthese erzeugt Zucker.", "exercise");
+    store
+        .replace_chunks(first, &[a1.clone(), a2.clone()])
+        .unwrap();
+    store
+        .replace_chunks(second, std::slice::from_ref(&b1))
+        .unwrap();
+
+    store
+        .replace_embeddings(
+            first,
+            "model-a",
+            2,
+            &[
+                (a1.chunk_id.clone(), a1.text_hash.clone(), vec![1.0, 0.0]),
+                (a2.chunk_id.clone(), a2.text_hash.clone(), vec![0.0, 1.0]),
+            ],
+        )
+        .unwrap();
+    // The second book has one vector, under a different model.
+    store
+        .replace_embeddings(
+            second,
+            "model-b",
+            2,
+            &[(b1.chunk_id.clone(), b1.text_hash.clone(), vec![0.5, 0.5])],
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.model_embedding_counts("model-a").unwrap(),
+        [(first, 2)].into_iter().collect()
+    );
+    assert_eq!(
+        store.model_embedding_counts("model-b").unwrap(),
+        [(second, 1)].into_iter().collect()
+    );
+    assert!(
+        store
+            .model_embedding_counts("model-missing")
+            .unwrap()
+            .is_empty()
+    );
+
+    for model in ["model-a", "model-b", "model-missing"] {
+        let grouped = store.model_embedding_counts(model).unwrap();
+        for book_id in [first, second] {
+            let filters = SearchFilters {
+                book_id: Some(book_id),
+                ..Default::default()
+            };
+            let scoped = store.scoped_model_embedding_count(model, &filters).unwrap();
+            assert_eq!(grouped.get(&book_id).copied().unwrap_or(0), scoped);
+            assert_eq!(
+                store
+                    .scoped_model_embedding_exists(model, &filters)
+                    .unwrap(),
+                scoped > 0
+            );
+        }
+    }
+
+    // Kind and empty-set filters behave the same for both APIs.
+    let exercise = SearchFilters {
+        kind: Some("exercise".into()),
+        ..Default::default()
+    };
+    assert!(
+        !store
+            .scoped_model_embedding_exists("model-a", &exercise)
+            .unwrap()
+    );
+    assert!(
+        store
+            .scoped_model_embedding_exists("model-b", &exercise)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .scoped_model_embedding_exists(
+                "model-a",
+                &SearchFilters {
+                    book_ids: Some(Vec::new()),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+    );
+}
+
+#[test]
 fn browse_chunks_lists_filtered_units_without_a_query() {
     let store = Store::open_in_memory().unwrap();
     let id = store.upsert_book(&sample()).unwrap();
@@ -598,18 +778,15 @@ fn browse_chunks_lists_filtered_units_without_a_query() {
 }
 
 #[test]
-fn rechunking_preserves_vectors_for_unchanged_text_and_drops_removed_text() {
+fn rechunking_preserves_vectors_only_when_the_embedding_input_is_unchanged() {
     let store = Store::open_in_memory().unwrap();
     let id = store.upsert_book(&sample()).unwrap();
-    store
-        .replace_chunks(
-            id,
-            &[
-                chunk("old-a", "Der Zoll schützt Stahl.", "explanation"),
-                chunk("old-b", "Ganz anderer Absatz.", "explanation"),
-            ],
-        )
-        .unwrap();
+    let mut old_a = chunk("old-a", "Der Zoll schützt Stahl.", "explanation");
+    old_a.chapter = Some("Kapitel 1".into());
+    old_a.section = Some("Außenhandel".into());
+    let mut old_b = chunk("old-b", "Ganz anderer Absatz.", "explanation");
+    old_b.section = Some("Binnenmarkt".into());
+    store.replace_chunks(id, &[old_a, old_b]).unwrap();
     let hash_a = crate::chunk::content_hash("Der Zoll schützt Stahl.");
     let hash_b = crate::chunk::content_hash("Ganz anderer Absatz.");
     store
@@ -624,13 +801,12 @@ fn rechunking_preserves_vectors_for_unchanged_text_and_drops_removed_text() {
         )
         .unwrap();
 
-    // Same text, different chapter metadata and therefore new chunk ids;
-    // the second passage is gone.
+    // Same text and same effective context (section wins over chapter), but a
+    // changed chapter and therefore a new chunk id: the vector moves.
     let mut moved = chunk("new-a", "Der Zoll schützt Stahl.", "explanation");
     moved.chapter = Some("Kapitel 2".into());
     moved.section = Some("Außenhandel".into());
     store.replace_chunks(id, &[moved]).unwrap();
-
     let vectors: Vec<(String, String)> = store
         .conn
         .prepare("SELECT chunk_id, text_hash FROM embeddings WHERE book_id = ?1")
@@ -639,7 +815,26 @@ fn rechunking_preserves_vectors_for_unchanged_text_and_drops_removed_text() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(vectors, vec![("new-a".to_string(), hash_a)]);
+    assert_eq!(vectors, vec![("new-a".to_string(), hash_a.clone())]);
+
+    // Changing the effective section changes the embedding model input, so the
+    // old vector must not be silently reused for the new id.
+    let mut new_section = chunk("new-b", "Der Zoll schützt Stahl.", "explanation");
+    new_section.chapter = Some("Kapitel 2".into());
+    new_section.section = Some("Grenzwerte".into());
+    store.replace_chunks(id, &[new_section]).unwrap();
+    let vectors: Vec<String> = store
+        .conn
+        .prepare("SELECT chunk_id FROM embeddings WHERE book_id = ?1")
+        .unwrap()
+        .query_map(params![id], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        vectors.is_empty(),
+        "changed context must invalidate vector: {vectors:?}"
+    );
 }
 
 #[test]
@@ -763,6 +958,44 @@ fn recovery_recomputes_status_from_completed_stages() {
             .unwrap_or_default()
             .contains("interrupted")
     );
+}
+
+#[test]
+fn recovery_skips_jobs_owned_by_a_live_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path().join("vault")).unwrap();
+    let store = Store::open(vault.db_path()).unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    store.set_book_status(id, BookStatus::Working).unwrap();
+    store.begin_job(id, "ingest").unwrap();
+    store.begin_stage(id, Stage::Extract).unwrap();
+
+    // A live CLI ingest holds the shared writer lock.
+    let writer = vault.lock_writer_shared().unwrap();
+    assert_eq!(
+        recover_interrupted_jobs_for_vault(&vault, &store).unwrap(),
+        0
+    );
+    assert!(store.has_running_work().unwrap());
+    assert!(
+        store
+            .list_books()
+            .unwrap()
+            .iter()
+            .any(|book| book.id == id && book.status == BookStatus::Working)
+    );
+
+    // Once the writer is gone (finished or crashed), the same call recovers.
+    drop(writer);
+    assert_eq!(
+        recover_interrupted_jobs_for_vault(&vault, &store).unwrap(),
+        1
+    );
+    assert!(!store.has_running_work().unwrap());
+    let book = store.get_book(id).unwrap().unwrap();
+    assert_eq!(book.status, BookStatus::Pending);
+    let stages = store.stages(id).unwrap();
+    assert_eq!(stages[0].status, StageStatus::Failed);
 }
 
 #[test]
@@ -1827,4 +2060,73 @@ fn search_media_prefers_all_terms_before_or_fallback() {
         .search_media("Karikatur Marsmission", &SearchFilters::default(), 10)
         .unwrap();
     assert_eq!(fallback.len(), 2);
+}
+
+#[test]
+fn legacy_embeddings_are_baselined_on_migration_without_dropping_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.sqlite");
+    let (book_id, chunk_id) = {
+        let store = Store::open(&db_path).unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let passage = chunk("c1", "Bestandspassage", "explanation");
+        store
+            .replace_chunks(id, std::slice::from_ref(&passage))
+            .unwrap();
+        store
+            .replace_embeddings(
+                id,
+                "m",
+                2,
+                &[(
+                    passage.chunk_id.clone(),
+                    passage.text_hash.clone(),
+                    vec![1.0, 0.0],
+                )],
+            )
+            .unwrap();
+        // Simulate a vector written by a build before input fingerprints existed.
+        store
+            .conn
+            .execute(
+                "UPDATE embeddings SET input_hash = '', embed_title = '', embed_context = '' WHERE chunk_id = ?1",
+                params![passage.chunk_id],
+            )
+            .unwrap();
+        (id, passage.chunk_id)
+    };
+
+    // Reopening migrates: the legacy vector is baselined against its current
+    // input instead of being discarded or forcing model work.
+    let store = Store::open(&db_path).unwrap();
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM embeddings
+             WHERE model = 'm' AND input_hash != ''
+               AND embed_title = 'Mathematik 6' AND embed_context = 'Addieren'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(store.model_embedding_count("m").unwrap(), 1);
+    let saved = store.book_embeddings_map(book_id, "m").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(!saved[&chunk_id].input_hash.is_empty());
+    let hits = store
+        .search_semantic("m", &SearchFilters::default(), &[1.0, 0.0], 5)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, chunk_id);
+
+    // A real input change after the baseline invalidates the vector.
+    let mut renamed = store.get_book(book_id).unwrap().unwrap();
+    renamed.title = "Umbenannt".into();
+    store.upsert_book(&renamed).unwrap();
+    assert_eq!(store.model_embedding_count("m").unwrap(), 0);
+    let hits = store
+        .search_semantic("m", &SearchFilters::default(), &[1.0, 0.0], 5)
+        .unwrap();
+    assert!(hits.is_empty());
 }

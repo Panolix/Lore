@@ -7,17 +7,22 @@ impl Store {
         &self,
         book_id: i64,
         model: &str,
-    ) -> Result<HashMap<String, (String, Vec<f32>)>> {
+    ) -> Result<HashMap<String, StoredEmbedding>> {
         let mut stmt = self.conn.prepare(
-            "SELECT chunk_id, text_hash, vector
+            "SELECT chunk_id, text_hash, input_hash, vector
              FROM embeddings
-             WHERE book_id = ?1 AND model = ?2 AND text_hash != ''",
+             WHERE book_id = ?1 AND model = ?2 AND text_hash != '' AND input_hash != ''",
         )?;
         let rows = stmt.query_map(params![book_id, model], |row| {
             let chunk_id: String = row.get(0)?;
-            let text_hash: String = row.get(1)?;
-            let blob: Vec<u8> = row.get(2)?;
-            Ok((chunk_id, (text_hash, blob_to_vector(&blob))))
+            Ok((
+                chunk_id,
+                StoredEmbedding {
+                    text_hash: row.get(1)?,
+                    input_hash: row.get(2)?,
+                    vector: blob_to_vector(&row.get::<_, Vec<u8>>(3)?),
+                },
+            ))
         })?;
         let mut map = HashMap::new();
         for row in rows {
@@ -27,6 +32,54 @@ impl Store {
         Ok(map)
     }
 
+    /// SQL predicate that is true only for embedding rows whose passage text,
+    /// book title and effective context still match the model input they were
+    /// generated for.
+    pub(super) fn embedding_fresh_condition(&self) -> &'static str {
+        if self.embedding_input_hash {
+            "e.input_hash != '' AND (e.text_hash = '' OR e.text_hash = c.text_hash) AND e.embed_title = b.title AND e.embed_context = COALESCE(c.section, c.chapter, '')"
+        } else {
+            // Read-only access to a cache created before input fingerprints:
+            // keep the legacy passage-hash behavior without writing migrations.
+            "(e.text_hash = '' OR e.text_hash = c.text_hash)"
+        }
+    }
+
+    /// Explicit legacy-vector migration: baseline existing vectors against the
+    /// current title/context/text input when their passage hash still matches.
+    /// This keeps legacy semantic indexes usable without running the model.
+    pub(super) fn backfill_embedding_inputs(&self) -> Result<()> {
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT e.chunk_id, b.title, COALESCE(c.section, c.chapter, ''), c.text
+                 FROM embeddings e
+                 JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
+                 JOIN books b ON b.id = e.book_id
+                 WHERE e.input_hash = '' AND (e.text_hash = '' OR e.text_hash = c.text_hash)",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (chunk_id, title, context, text) in rows {
+            let input_hash = crate::chunk::embedding_input_hash(&title, &context, &text);
+            tx.execute(
+                "UPDATE embeddings
+                 SET input_hash = ?2, embed_title = ?3, embed_context = ?4
+                 WHERE chunk_id = ?1",
+                params![chunk_id, input_hash, title, context],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn replace_embeddings(
         &self,
         book_id: i64,
@@ -34,15 +87,26 @@ impl Store {
         dim: u32,
         vectors: &[(String, String, Vec<f32>)],
     ) -> Result<usize> {
-        let owned: std::collections::HashSet<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT chunk_id FROM chunks WHERE book_id = ?1")?;
-            let rows = stmt.query_map(params![book_id], |row| row.get::<_, String>(0))?;
+        let title: String = self.conn.query_row(
+            "SELECT title FROM books WHERE id = ?1",
+            params![book_id],
+            |row| row.get(0),
+        )?;
+        #[allow(clippy::type_complexity)]
+        let chunks: HashMap<String, (Option<String>, Option<String>, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT chunk_id, chapter, section, text FROM chunks WHERE book_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![book_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get(1)?, row.get(2)?, row.get(3)?),
+                ))
+            })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         for (chunk_id, _, vector) in vectors {
-            if !owned.contains(chunk_id) {
+            if !chunks.contains_key(chunk_id) {
                 return Err(CoreError::msg(format!(
                     "embedding chunk {chunk_id} does not belong to material {book_id}"
                 )));
@@ -64,17 +128,26 @@ impl Store {
 
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector, text_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO embeddings
+                    (chunk_id, book_id, model, dim, vector, text_hash, input_hash, embed_title, embed_context)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (chunk_id, text_hash, vector) in vectors {
+                let Some((chapter, section, text)) = chunks.get(chunk_id) else {
+                    return Err(CoreError::msg(format!("missing chunk {chunk_id}")));
+                };
+                let context = section.as_deref().or(chapter.as_deref()).unwrap_or("");
+                let input_hash = crate::chunk::embedding_input_hash(&title, context, text);
                 stmt.execute(params![
                     chunk_id,
                     book_id,
                     model,
                     dim,
                     vector_to_blob(vector),
-                    text_hash
+                    text_hash,
+                    input_hash,
+                    title,
+                    context
                 ])?;
             }
         }
@@ -121,6 +194,70 @@ impl Store {
         self.scoped_model_embedding_count(model, &SearchFilters::default())
     }
 
+    /// Current vectors per book under `model`, one grouped aggregate query
+    /// instead of one count per book. Used to plan a full index build without
+    /// running N queries on the UI thread.
+    pub fn model_embedding_counts(
+        &self,
+        model: &str,
+    ) -> Result<std::collections::HashMap<i64, usize>> {
+        let sql = format!(
+            "SELECT c.book_id, COUNT(*)
+             FROM embeddings e
+             JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
+             JOIN books b ON b.id = e.book_id
+             WHERE e.model = ?1 AND {}
+             GROUP BY c.book_id",
+            self.embedding_fresh_condition()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![model], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (book_id, count) = row?;
+            counts.insert(book_id, count);
+        }
+        Ok(counts)
+    }
+
+    /// Whether at least one current vector exists for `filters`. Uses EXISTS
+    /// so availability checks exit on the first matching row instead of
+    /// aggregating every candidate vector.
+    pub fn scoped_model_embedding_exists(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+    ) -> Result<bool> {
+        if filters.is_empty_book_set() {
+            return Ok(false);
+        }
+        let sql = format!(
+            "SELECT EXISTS(
+                SELECT 1 FROM embeddings e
+                JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
+                JOIN books b ON b.id = e.book_id
+                WHERE e.model = ?1 AND {}
+                  AND (?2 IS NULL OR e.book_id = ?2)
+                  AND (?3 IS NULL OR c.kind = ?3)
+                  AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
+            )",
+            self.embedding_fresh_condition()
+        );
+        let exists: i64 = self.conn.query_row(
+            &sql,
+            params![
+                model,
+                filters.book_id,
+                filters.kind,
+                filters.book_ids_json()?
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
     pub fn scoped_model_embedding_count(
         &self,
         model: &str,
@@ -129,7 +266,26 @@ impl Store {
         if filters.is_empty_book_set() {
             return Ok(0);
         }
-        Ok(self.conn.query_row("SELECT COUNT(*) FROM embeddings e JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id WHERE e.model = ?1 AND e.text_hash = c.text_hash AND (?2 IS NULL OR e.book_id = ?2) AND (?3 IS NULL OR c.kind = ?3) AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))", params![model, filters.book_id, filters.kind, filters.book_ids_json()?], |row| row.get::<_, i64>(0))? as usize)
+        let sql = format!(
+            "SELECT COUNT(*) FROM embeddings e
+             JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
+             JOIN books b ON b.id = e.book_id
+             WHERE e.model = ?1 AND {}
+               AND (?2 IS NULL OR e.book_id = ?2)
+               AND (?3 IS NULL OR c.kind = ?3)
+               AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))",
+            self.embedding_fresh_condition()
+        );
+        Ok(self.conn.query_row(
+            &sql,
+            params![
+                model,
+                filters.book_id,
+                filters.kind,
+                filters.book_ids_json()?
+            ],
+            |row| row.get::<_, i64>(0),
+        )? as usize)
     }
 
     pub(super) fn vector_cache_signature(
@@ -168,7 +324,9 @@ impl Store {
         model: &str,
         filters: &SearchFilters,
     ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
-        let sql = EMBEDDINGS_QUERY.replace("{source_file}", self.source_column());
+        let sql = EMBEDDINGS_QUERY
+            .replace("{source_file}", self.source_column())
+            .replace("{fresh}", self.embedding_fresh_condition());
         let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(
@@ -200,7 +358,9 @@ impl Store {
         let norm_a_sq: f32 = query.iter().map(|v| v * v).sum();
         // Pass 1: scan only (chunk_id, vector) to avoid reading chunk text/metadata
         // for rows that do not make the top-K heap.
-        let mut stmt = self.conn.prepare(EMBEDDINGS_SCAN_QUERY)?;
+        let mut stmt = self
+            .conn
+            .prepare(&EMBEDDINGS_SCAN_QUERY.replace("{fresh}", self.embedding_fresh_condition()))?;
         let mut rows = stmt.query(params![
             model,
             filters.book_id,
@@ -692,30 +852,30 @@ impl Store {
 
         // Require every content word first: a query like "Welthandel Zölle"
         // should not rank a passage that only mentions one of them above a
-        // passage that answers both. If nothing has all terms, relax to OR so
-        // partial recall never turns into an empty result page.
+        // passage that answers both.
         let all_terms = fts_terms_query(&terms, " AND ");
         let mut hits = self.query_fts_table("chunks_fts", &all_terms, filters, limit)?;
+        // Conservative spelling variants (`ß`/`ss`, `ae`/`oe`/`ue` umlauts)
+        // still satisfy every term, so try them before relaxing to any-term
+        // matching: a partial match must not fill the page ahead of a complete
+        // one (e.g. "Strasse Brücke" with limit 1).
+        if hits.len() < limit
+            && let Some(orthographic) = orthographic_fts_query(&terms, " AND ")
+        {
+            self.append_fts_hits(&mut hits, "chunks_fts", &orthographic, filters, limit)?;
+        }
+        // If nothing contains every term (even after spelling expansion),
+        // relax to OR so partial recall never turns into an empty result page.
         if hits.is_empty() && terms.len() > 1 {
             let any_terms = fts_terms_query(&terms, " OR ");
             hits = self.query_fts_table("chunks_fts", &any_terms, filters, limit)?;
         }
-        // Fallback for `ß`/`ss`, `ae`/`oe`/`ue` umlaut spellings, and common
-        // German/English inflection suffixes (`Besatzungsmacht` <-> `Besatzungsmächte`,
-        // `Strasse` <-> `Straße`, `treaty` <-> `treaties`) while keeping exact hits first.
+        // Broader inflection stems are weaker evidence; they only fill room
+        // left after exact, orthographic and any-term matches.
         if hits.len() < limit
-            && let Some(expanded) = expanded_fts_query(&terms, " AND ")
+            && let Some(stemmed) = stemmed_fts_query(&terms, " AND ")
         {
-            let seen: std::collections::HashSet<String> =
-                hits.iter().map(|hit| hit.chunk_id.clone()).collect();
-            for hit in self.query_fts_table("chunks_fts", &expanded, filters, limit)? {
-                if !seen.contains(&hit.chunk_id) {
-                    hits.push(hit);
-                    if hits.len() == limit {
-                        break;
-                    }
-                }
-            }
+            self.append_fts_hits(&mut hits, "chunks_fts", &stemmed, filters, limit)?;
         }
         if self.trigram_fts && hits.len() < limit {
             let trigram_terms: Vec<String> = terms
@@ -730,21 +890,38 @@ impl Store {
                 // whole query is otherwise empty.
                 let joiner = if hits.is_empty() { " OR " } else { " AND " };
                 let trigram_query = trigram_terms_query(&trigram_terms, joiner);
-                let seen: std::collections::HashSet<String> =
-                    hits.iter().map(|hit| hit.chunk_id.clone()).collect();
-                let extra =
-                    self.query_fts_table("chunks_trigram_fts", &trigram_query, filters, limit)?;
-                for hit in extra {
-                    if !seen.contains(&hit.chunk_id) {
-                        hits.push(hit);
-                        if hits.len() == limit {
-                            break;
-                        }
-                    }
-                }
+                self.append_fts_hits(
+                    &mut hits,
+                    "chunks_trigram_fts",
+                    &trigram_query,
+                    filters,
+                    limit,
+                )?;
             }
         }
         Ok(hits)
+    }
+
+    /// Append hits whose chunk_id is not already present, stopping at `limit`.
+    fn append_fts_hits(
+        &self,
+        hits: &mut Vec<SearchHit>,
+        table: &str,
+        match_query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<()> {
+        let seen: std::collections::HashSet<String> =
+            hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+        for hit in self.query_fts_table(table, match_query, filters, limit)? {
+            if !seen.contains(&hit.chunk_id) {
+                hits.push(hit);
+                if hits.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn query_fts_table(

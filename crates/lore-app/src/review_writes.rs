@@ -374,4 +374,107 @@ mod tests {
         assert!(!stored.ai_generated);
         assert!(stored.reviewed);
     }
+
+    #[test]
+    fn figure_review_record_survives_reextraction_rescan_export_and_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = Book::new("demo", "Demo", None, "History", Some(9), "de", "sha");
+        book.id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        lore_core::write_book_file(&book_dir, &book, "test").unwrap();
+
+        // ingesting produced one figure with an AI caption.
+        let figure = lore_core::FigureRow {
+            figure_id: "demo-p0004-f01".into(),
+            page: 4,
+            path: "figures/p0004-f01.png".into(),
+            width: 400,
+            height: 300,
+            caption: Some("AI caption".into()),
+            ai_generated: true,
+            reviewed: false,
+            provenance: lore_core::media::SourceProvenance {
+                source_ref: Some("#/pictures/0".into()),
+                caption_refs: vec!["#/texts/4".into()],
+                bbox: Some(vec![10.0, 20.0, 210.0, 170.0]),
+                xref: Some(12),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        lore_core::write_figures(
+            &book_dir.join("figures.json"),
+            std::slice::from_ref(&figure),
+        )
+        .unwrap();
+        store.replace_figures(book.id, &[figure]).unwrap();
+
+        // caption -> human edit -> approve.
+        save_figure_text(&vault, &store, &book, "demo-p0004-f01", "Human caption").unwrap();
+        approve_figure(&vault, &store, &book, "demo-p0004-f01").unwrap();
+
+        // Re-extraction yields fresh unscoped sidecar output with no review
+        // metadata; identical crop geometry makes the match certain.
+        let previous = read_figures(&book_dir.join("figures.json")).unwrap();
+        let mut fresh = lore_core::FigureRow {
+            figure_id: "p0004-f01".into(),
+            page: 4,
+            path: "figures/p0004-f01.png".into(),
+            width: 400,
+            height: 300,
+            caption: None,
+            provenance: lore_core::media::SourceProvenance {
+                bbox: Some(vec![10.0, 20.0, 210.0, 170.0]),
+                xref: Some(12),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            lore_extract::restore_figure_metadata(
+                "demo",
+                &previous,
+                std::slice::from_mut(&mut fresh)
+            ),
+            1
+        );
+        lore_core::write_figures(&book_dir.join("figures.json"), std::slice::from_ref(&fresh))
+            .unwrap();
+        store.replace_figures(book.id, &[fresh]).unwrap();
+        lore_core::rescan(&vault, &store).unwrap();
+
+        let assert_figure = |figure: &lore_core::FigureRow| {
+            assert_eq!(figure.figure_id, "demo-p0004-f01");
+            assert_eq!(figure.caption.as_deref(), Some("Human caption"));
+            assert_eq!(figure.ai_draft.as_deref(), Some("AI caption"));
+            assert_eq!(figure.revisions.len(), 1);
+            assert_eq!(figure.revisions[0].text, "AI caption");
+            assert!(figure.revisions[0].ai_generated);
+            assert!(!figure.ai_generated);
+            assert!(figure.reviewed);
+            assert_eq!(
+                figure.provenance.source_ref.as_deref(),
+                Some("#/pictures/0")
+            );
+            assert_eq!(figure.provenance.caption_refs, vec!["#/texts/4"]);
+            assert_eq!(figure.provenance.bbox, Some(vec![10.0, 20.0, 210.0, 170.0]));
+            assert_eq!(figure.provenance.xref, Some(12));
+        };
+        assert_figure(&read_figures(&book_dir.join("figures.json")).unwrap()[0]);
+        assert_figure(&store.figures(book.id).unwrap()[0]);
+
+        // export -> import preserves the complete review record.
+        let bundle = dir.path().join("bundle");
+        lore_core::export(&vault, &store, &lore_core::ExportOptions::new(&bundle)).unwrap();
+        let vault2 = Vault::open(dir.path().join("vault2")).unwrap();
+        let store2 = Store::open(vault2.db_path()).unwrap();
+        lore_core::import(&bundle, &vault2, &store2, false).unwrap();
+        let imported = store2.find_by_slug("demo").unwrap().unwrap();
+        assert_figure(
+            &lore_core::read_figures(&vault2.book_dir("demo").join("figures.json")).unwrap()[0],
+        );
+        assert_figure(&store2.figures(imported.id).unwrap()[0]);
+    }
 }

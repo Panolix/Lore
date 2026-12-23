@@ -473,7 +473,7 @@ fn forced_import_preflight_failure_preserves_existing_folder() {
 }
 
 #[test]
-fn post_swap_failure_restores_original_master_bytes() {
+fn post_swap_failure_restores_original_master_bytes_and_leaves_unrelated_books_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::open(dir.path().join("vault")).unwrap();
     let store = Store::open(vault.db_path()).unwrap();
@@ -485,9 +485,60 @@ fn post_swap_failure_restores_original_master_bytes() {
         "test",
     )
     .unwrap();
+
+    // An unrelated book with hand-formatted master files and a legacy
+    // page-local figure id. Neither a failed nor a successful import of
+    // `math6` may rewrite a single byte of it.
+    let mut unrelated = crate::Book::new("history", "History", None, "History", None, "en", "sha");
+    unrelated.page_count = 12;
+    let unrelated_id = store.upsert_book(&unrelated).unwrap();
+    let unrelated_dir = vault.book_dir("history");
+    {
+        crate::bookfile::write_book_file(&unrelated_dir, &unrelated, "test").unwrap();
+        let value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(unrelated_dir.join("book.json")).unwrap(),
+        )
+        .unwrap();
+        let compact = serde_json::to_string(&value).unwrap();
+        std::fs::write(unrelated_dir.join("book.json"), compact).unwrap();
+    }
+    let unrelated_chunk = Chunk {
+        chunk_id: "history-0001".into(),
+        chapter: Some("Chapter 1".into()),
+        section: None,
+        pages: "1".into(),
+        kind: "explanation".into(),
+        tokens: 12,
+        text: "The treaty was signed in 1919.".into(),
+        text_hash: crate::chunk::content_hash("The treaty was signed in 1919."),
+        printed_pages: None,
+        exercise_label: None,
+        solution_unit_id: None,
+        pipeline_version: "1.0.0".into(),
+        block_ids: Vec::new(),
+    };
+    let unrelated_chunks_json = serde_json::to_string(&unrelated_chunk).unwrap() + "\n";
+    std::fs::write(unrelated_dir.join("chunks.jsonl"), &unrelated_chunks_json).unwrap();
+    let unrelated_figures_json = "[{\"figure_id\":\"p0004-f01\",\"page\":4,\"path\":\"figures/p0004-f01.png\",\"caption\":\"Treaty map\"}]";
+    std::fs::write(unrelated_dir.join("figures.json"), unrelated_figures_json).unwrap();
+    store
+        .replace_chunks(unrelated_id, std::slice::from_ref(&unrelated_chunk))
+        .unwrap();
+
+    let snapshot_unrelated = || {
+        [
+            std::fs::read(unrelated_dir.join("book.json")).unwrap(),
+            std::fs::read(unrelated_dir.join("chunks.jsonl")).unwrap(),
+            std::fs::read(unrelated_dir.join("figures.json")).unwrap(),
+        ]
+    };
+    let before_unrelated = snapshot_unrelated();
+
     let original = std::fs::read(vault.book_dir("math6").join("book.json")).unwrap();
     let bundle = dir.path().join("bundle");
-    export(&vault, &store, &ExportOptions::new(&bundle)).unwrap();
+    let mut options = ExportOptions::new(&bundle);
+    options.book = Some("math6".into());
+    export(&vault, &store, &options).unwrap();
     std::fs::write(bundle.join("books/math6/embeddings.jsonl"), b"invalid JSON").unwrap();
     rehash(&bundle);
     assert!(import(&bundle, &vault, &store, true).is_err());
@@ -495,30 +546,138 @@ fn post_swap_failure_restores_original_master_bytes() {
         std::fs::read(vault.book_dir("math6").join("book.json")).unwrap(),
         original
     );
+    assert_eq!(snapshot_unrelated(), before_unrelated);
+
+    // A successful forced import normalises `math6` only.
+    let good = dir.path().join("good-bundle");
+    let mut options = ExportOptions::new(&good);
+    options.book = Some("math6".into());
+    export(&vault, &store, &options).unwrap();
+    import(&good, &vault, &store, true).unwrap();
+    assert_eq!(snapshot_unrelated(), before_unrelated);
+    let restored = store.find_by_slug("history").unwrap().unwrap();
+    assert_eq!(
+        store.chunks(restored.id).unwrap()[0].text,
+        "The treaty was signed in 1919."
+    );
 }
 
 #[test]
 fn interrupted_import_journal_can_restore_or_keep_the_new_folders() {
+    // Both recovery choices across every interruption boundary, using the
+    // production staging allocator (not a hand-built path).
     for (action, expected) in [
         (ImportRecoveryAction::Restore, "Old"),
         (ImportRecoveryAction::Keep, "New"),
     ] {
+        for stage in [
+            "before-moving",
+            "after-moving",
+            "after-installing",
+            "during-cache-rebuild",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = Vault::open(dir.path().join("vault")).unwrap();
+            let store = Store::open(vault.db_path()).unwrap();
+            let staging = create_import_staging(&vault).unwrap();
+            assert_eq!(
+                staging.parent(),
+                Some(import_staging_root(&vault).as_path())
+            );
+            let backup = staging.join("backup-0");
+            let staged = staging.join("books/book");
+            let destination = vault.book_dir("book");
+            let old = crate::Book::new("book", "Old", None, "", None, "en", "sha");
+            let new = crate::Book::new("book", "New", None, "", None, "en", "sha");
+            crate::bookfile::write_book_file(&staged, &new, "test").unwrap();
+            std::fs::write(staged.join("new.txt"), b"new bytes").unwrap();
+            match stage {
+                "before-moving" => {
+                    crate::bookfile::write_book_file(&destination, &old, "test").unwrap();
+                    std::fs::write(destination.join("old.txt"), b"old bytes").unwrap();
+                }
+                "after-moving" => {
+                    crate::bookfile::write_book_file(&backup, &old, "test").unwrap();
+                    std::fs::write(backup.join("old.txt"), b"old bytes").unwrap();
+                }
+                _ => {
+                    crate::bookfile::write_book_file(&backup, &old, "test").unwrap();
+                    std::fs::write(backup.join("old.txt"), b"old bytes").unwrap();
+                    std::fs::rename(&staged, &destination).unwrap();
+                }
+            }
+            let installed = matches!(stage, "after-installing" | "during-cache-rebuild");
+            let journal = ImportJournal {
+                phase: "committing".into(),
+                entries: vec![ImportJournalEntry {
+                    destination: "books/book".into(),
+                    staged: "books/book".into(),
+                    backup: Some("backup-0".into()),
+                    installed,
+                }],
+            };
+            std::fs::write(
+                journal_path(&staging),
+                serde_json::to_string_pretty(&journal).unwrap(),
+            )
+            .unwrap();
+
+            let discovered = scan_import_recovery(&vault).unwrap();
+            assert_eq!(discovered.len(), 1, "{action:?} {stage}");
+            assert_eq!(discovered[0].staging, staging);
+            recover_import(&vault, &store, &staging, action).unwrap();
+            assert!(!staging.exists());
+            assert!(
+                scan_import_recovery(&vault).unwrap().is_empty(),
+                "{action:?} {stage} should be removed from recovery"
+            );
+            assert_eq!(
+                read_book_file(&destination).unwrap().unwrap().title,
+                expected,
+                "{action:?} {stage}"
+            );
+            if expected == "Old" {
+                assert_eq!(
+                    std::fs::read(destination.join("old.txt")).unwrap(),
+                    b"old bytes"
+                );
+                assert!(!destination.join("new.txt").exists());
+            } else {
+                assert_eq!(
+                    std::fs::read(destination.join("new.txt")).unwrap(),
+                    b"new bytes"
+                );
+                assert!(!destination.join("old.txt").exists());
+            }
+            assert_eq!(
+                store.find_by_slug("book").unwrap().unwrap().title,
+                expected,
+                "{action:?} {stage} cache matches folders"
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_staging_location_remains_recoverable() {
+    for action in [ImportRecoveryAction::Restore, ImportRecoveryAction::Keep] {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path().join("vault")).unwrap();
         let store = Store::open(vault.db_path()).unwrap();
-        let staging = vault.cache_dir().join("import/.import.test");
-        let backup = staging.join("backup-0");
+        // Layout produced by earlier builds: temp_path(cache/import).
+        let staging = crate::fsutil::temp_path(&vault.cache_dir().join("import"));
+        std::fs::create_dir_all(staging.join("books/book")).unwrap();
         let old = crate::Book::new("book", "Old", None, "", None, "en", "sha");
         let new = crate::Book::new("book", "New", None, "", None, "en", "sha");
-        crate::bookfile::write_book_file(&backup, &old, "test").unwrap();
-        crate::bookfile::write_book_file(&vault.book_dir("book"), &new, "test").unwrap();
+        crate::bookfile::write_book_file(&staging.join("backup-0"), &old, "test").unwrap();
+        crate::bookfile::write_book_file(&staging.join("books/book"), &new, "test").unwrap();
         let journal = ImportJournal {
             phase: "committing".into(),
             entries: vec![ImportJournalEntry {
                 destination: "books/book".into(),
                 staged: "books/book".into(),
                 backup: Some("backup-0".into()),
-                installed: true,
+                installed: false,
             }],
         };
         std::fs::write(
@@ -527,9 +686,15 @@ fn interrupted_import_journal_can_restore_or_keep_the_new_folders() {
         )
         .unwrap();
 
-        assert_eq!(scan_import_recovery(&vault).unwrap().len(), 1);
+        let discovered = scan_import_recovery(&vault).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].staging, staging);
         recover_import(&vault, &store, &staging, action).unwrap();
         assert!(!staging.exists());
+        let expected = match action {
+            ImportRecoveryAction::Restore => "Old",
+            ImportRecoveryAction::Keep => "New",
+        };
         assert_eq!(
             read_book_file(&vault.book_dir("book"))
                 .unwrap()
@@ -648,4 +813,233 @@ fn exclude_ai_strips_drafts_and_ai_revisions_from_human_edited_rows() {
     }
     assert!(summaries.contains("Human text"));
     assert!(figures.contains("Human caption"));
+}
+
+#[test]
+fn printed_page_citations_are_consistent_across_both_fields_and_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path().join("vault")).unwrap();
+    let store = Store::open(vault.db_path()).unwrap();
+    let book = sample_book();
+    let id = store.upsert_book(&book).unwrap();
+    write_book_file(
+        &vault.book_dir(&book.slug),
+        &store.get_book(id).unwrap().unwrap(),
+        "test",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.book_dir(&book.slug).join("meta.json"),
+        serde_json::json!({
+            "page_labels": [
+                {"page": 4, "printed_page": "78"},
+                {"page": 5, "printed_page": "79"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let make_chunk = |id: &str, pages: &str, printed: Option<&str>| Chunk {
+        chunk_id: id.into(),
+        chapter: None,
+        section: None,
+        pages: pages.into(),
+        kind: "explanation".into(),
+        tokens: 10,
+        text: format!("Text for {id}"),
+        text_hash: crate::chunk::content_hash(&format!("Text for {id}")),
+        printed_pages: printed.map(str::to_string),
+        exercise_label: None,
+        solution_unit_id: None,
+        pipeline_version: "test".into(),
+        block_ids: Vec::new(),
+    };
+    store
+        .replace_chunks(
+            id,
+            &[
+                make_chunk("single", "4", None),
+                make_chunk("range", "4-5", None),
+                // End label missing: must not fabricate "78-78".
+                make_chunk("half", "4-6", None),
+                make_chunk("explicit", "4", Some("12")),
+            ],
+        )
+        .unwrap();
+
+    let mut office = crate::Book::new("sheet", "Sheet", None, "English", Some(7), "en", "sha");
+    office.source_file = "source.docx".into();
+    let office_id = store.upsert_book(&office).unwrap();
+    write_book_file(
+        &vault.book_dir(&office.slug),
+        &store.get_book(office_id).unwrap().unwrap(),
+        "test",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.book_dir(&office.slug).join("meta.json"),
+        serde_json::json!({"page_labels": [{"page": 2, "printed_page": "5"}]}).to_string(),
+    )
+    .unwrap();
+    let mut office_chunk = make_chunk("word-unit", "2", Some("5"));
+    office_chunk.printed_pages = None;
+    store.replace_chunks(office_id, &[office_chunk]).unwrap();
+
+    let out = dir.path().join("bundle");
+    export(&vault, &store, &ExportOptions::new(&out)).unwrap();
+
+    let mut citations = std::collections::HashMap::new();
+    for line in std::fs::read_to_string(out.join("books/math6/units.jsonl"))
+        .unwrap()
+        .lines()
+    {
+        let unit: serde_json::Value = serde_json::from_str(line).unwrap();
+        citations.insert(
+            unit["unit_id"].as_str().unwrap().to_string(),
+            unit["citation"].clone(),
+        );
+    }
+    let check = |id: &str, printed: Option<&str>| {
+        let citation = &citations[id];
+        assert_eq!(
+            citation["printed_pages"].as_str(),
+            printed,
+            "{id}: citation.printed_pages"
+        );
+        assert_eq!(
+            citation["source_location"]["printed_pages"].as_str(),
+            printed,
+            "{id}: source_location.printed_pages"
+        );
+    };
+    check("single", Some("78"));
+    check("range", Some("78-79"));
+    check("half", None);
+    check("explicit", Some("12"));
+
+    // Word sections must never acquire fabricated printed pages, even when a
+    // stale meta.json carries page labels.
+    let office_units = std::fs::read_to_string(out.join("books/sheet/units.jsonl")).unwrap();
+    let office_unit: serde_json::Value = serde_json::from_str(office_units.trim()).unwrap();
+    assert!(office_unit["citation"]["printed_pages"].is_null());
+    assert!(office_unit["citation"]["source_location"]["printed_pages"].is_null());
+
+    // Import round-trip keeps the resolved printed pages.
+    let vault2 = Vault::open(dir.path().join("vault2")).unwrap();
+    let store2 = Store::open(vault2.db_path()).unwrap();
+    import(&out, &vault2, &store2, false).unwrap();
+    let imported = store2.find_by_slug("math6").unwrap().unwrap();
+    let imported_chunks = store2.chunks(imported.id).unwrap();
+    let by_id = |cid: &str| {
+        imported_chunks
+            .iter()
+            .find(|chunk| chunk.chunk_id == cid)
+            .unwrap()
+    };
+    assert_eq!(by_id("single").printed_pages.as_deref(), Some("78"));
+    assert_eq!(by_id("range").printed_pages.as_deref(), Some("78-79"));
+    assert_eq!(by_id("half").printed_pages, None);
+    assert_eq!(by_id("explicit").printed_pages.as_deref(), Some("12"));
+}
+
+#[test]
+fn page_labels_are_loaded_once_and_reused_across_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = dir.path().join("meta.json");
+    std::fs::write(
+        &meta,
+        serde_json::json!({"page_labels": [
+            {"page": 4, "printed_page": "78"},
+            {"page": 5, "printed_page": "79"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut labels = PageLabels::Unloaded { path: meta.clone() };
+    assert_eq!(labels.range("4"), Some("78".to_string()));
+    // Removing the file proves the second lookup reuses the parsed map
+    // instead of reading and parsing meta.json again.
+    std::fs::remove_file(&meta).unwrap();
+    assert_eq!(labels.range("5"), Some("79".to_string()));
+    assert_eq!(labels.range("4-6"), None);
+    assert_eq!(
+        PageLabels::for_book(dir.path(), crate::SourceFormat::Docx).range("4"),
+        None
+    );
+}
+
+#[test]
+fn rescue_provenance_survives_bundle_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path().join("vault")).unwrap();
+    let store = Store::open(vault.db_path()).unwrap();
+    let mut book = crate::Book::new(
+        "geschichte",
+        "Geschichte",
+        None,
+        "Geschichte",
+        Some(9),
+        "de",
+        "sha",
+    );
+    book.source_file = "source.pdf".into();
+    let id = store.upsert_book(&book).unwrap();
+    write_book_file(
+        &vault.book_dir(&book.slug),
+        &store.get_book(id).unwrap().unwrap(),
+        "test",
+    )
+    .unwrap();
+    crate::write_rescues(
+        &vault.book_dir(&book.slug),
+        &[crate::RescuePage {
+            page: 8,
+            text: "1. Die Mauer – Ein Symbol der Teilung".into(),
+            model: "fake-vision".into(),
+            ai_generated: true,
+            reviewed: false,
+            created_at: "test".into(),
+            page_signature: None,
+        }],
+    )
+    .unwrap();
+    store
+        .replace_chunks(
+            id,
+            &[Chunk {
+                chunk_id: "rescued-unit".into(),
+                chapter: None,
+                section: None,
+                pages: "8".into(),
+                kind: "explanation".into(),
+                tokens: 12,
+                text: "1. Die Mauer – Ein Symbol der Teilung".into(),
+                text_hash: crate::content_hash("1. Die Mauer – Ein Symbol der Teilung"),
+                printed_pages: None,
+                exercise_label: None,
+                solution_unit_id: None,
+                pipeline_version: "test".into(),
+                block_ids: vec!["rescue-p0008".into()],
+            }],
+        )
+        .unwrap();
+
+    let out = dir.path().join("bundle");
+    export(&vault, &store, &ExportOptions::new(&out)).unwrap();
+    assert!(out.join("books/geschichte/rescue.json").is_file());
+
+    let vault2 = Vault::open(dir.path().join("vault2")).unwrap();
+    let store2 = Store::open(vault2.db_path()).unwrap();
+    import(&out, &vault2, &store2, false).unwrap();
+    assert!(vault2.book_dir("geschichte").join("rescue.json").is_file());
+    let payload = crate::lookup::unit_payload(&vault2, &store2, "rescued-unit", 1000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(payload["verbatim"], false);
+    assert_eq!(payload["provenance"]["source"], "vision_rescue");
+    let page = &payload["provenance"]["rescued_pages"][0];
+    assert_eq!(page["page"], 8);
+    assert_eq!(page["ai_generated"], true);
+    assert_eq!(page["reviewed"], false);
+    assert_eq!(page["model"], "fake-vision");
 }

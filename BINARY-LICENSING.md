@@ -38,6 +38,10 @@ For a prebuilt release tagged `v<version>`, the Corresponding Source is:
   Docling and its dependencies, Tesseract 5, llama.cpp, and the fonts). Each
   component remains under its own license; license texts and notices are
   collected in `licenses/` and `licenses/python-stack/` in the built bundle.
+  `licenses/python-stack/license-inventory.txt` records, per distribution,
+  which license files were copied and which packages ship no license file of
+  their own (their metadata remains in `METADATA.txt`). Packaging fails if an
+  identified license file cannot be located or copied.
 
 You can rebuild the bundled Python environment from the pinned lock file with
 `<bundled-python> -m pip install -r licenses/python-stack/requirements-bundle.txt`;

@@ -228,6 +228,23 @@ pub fn write_book_file_preserving(book_dir: &Path, book: &Book) -> Result<()> {
     write_book_file(book_dir, book, &version)
 }
 
+/// True when `book.json` declares a schema newer than this build understands.
+/// Such a master file is opaque: migrations and rescans must leave it (and its
+/// companion master files) byte-for-byte untouched.
+fn book_file_is_newer_schema(book_dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(book_file_path(book_dir)) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&text))
+        .ok()
+        .and_then(|value| {
+            value
+                .get("schema_version")
+                .and_then(|version| version.as_u64())
+        })
+        .is_some_and(|version| version > u64::from(SCHEMA_VERSION))
+}
+
 /// One-time upgrade of the on-disk master files after metadata migrations.
 /// DB rows may gain grades or lose OCR-noise tags before `book.json` does;
 /// exports and agents read `book.json`, so the two must agree. Existing
@@ -237,8 +254,23 @@ pub fn sync_book_files_once(vault: &Vault, store: &Store) -> Result<bool> {
     if marker.exists() {
         return Ok(false);
     }
+    // A stale cache row must never recreate a missing vault or book folder
+    // (for example an unmounted external drive or synced folder).
+    if !vault.root().is_dir() {
+        return Ok(false);
+    }
     for book in store.list_books()? {
         let dir = vault.book_dir(&book.slug);
+        if !dir.is_dir() {
+            continue;
+        }
+        if book_file_is_newer_schema(&dir) {
+            eprintln!(
+                "warning: {} uses a newer schema; this Lore build will not rewrite it.",
+                book_file_path(&dir).display()
+            );
+            continue;
+        }
         let version = read_book_file(&dir)?
             .map(|file| file.pipeline_version)
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
@@ -314,6 +346,9 @@ pub fn sync_book_tags_once(vault: &Vault, store: &Store) -> Result<bool> {
     if marker.exists() {
         return Ok(false);
     }
+    if !vault.root().is_dir() {
+        return Ok(false);
+    }
     for mut book in store.list_books()? {
         let chapters: HashSet<String> = store
             .distinct_chapters(book.id)?
@@ -328,6 +363,16 @@ pub fn sync_book_tags_once(vault: &Vault, store: &Store) -> Result<bool> {
         }
         store.set_book_tags(book.id, &book.tags)?;
         let dir = vault.book_dir(&book.slug);
+        if !dir.is_dir() {
+            continue;
+        }
+        if book_file_is_newer_schema(&dir) {
+            eprintln!(
+                "warning: {} uses a newer schema; this Lore build will not rewrite it.",
+                book_file_path(&dir).display()
+            );
+            continue;
+        }
         let version = read_book_file(&dir)?
             .map(|file| file.pipeline_version)
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
@@ -421,6 +466,49 @@ mod tests {
                 .grades
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn sync_never_recreates_a_missing_vault_or_rewrites_newer_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("unplugged");
+        let store = Store::open_in_memory().unwrap();
+        let location = Vault::location(&missing);
+        assert!(!sync_book_tags_once(&location, &store).unwrap());
+        assert!(!sync_book_files_once(&location, &store).unwrap());
+        assert!(
+            !missing.exists(),
+            "a missing remembered vault must stay missing"
+        );
+
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new("future", "Future", None, "", None, "en", "sha");
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir("future");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        let newer = r#"{"schema_version":99,"slug":"future","title":"Future","future_field":{"keep":"me"}}"#;
+        std::fs::write(book_file_path(&book_dir), newer).unwrap();
+
+        assert!(sync_book_tags_once(&vault, &store).unwrap());
+        assert!(sync_book_files_once(&vault, &store).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(book_file_path(&book_dir)).unwrap(),
+            newer
+        );
+        // The DB row is untouched and still readable.
+        assert_eq!(store.get_book(id).unwrap().unwrap().slug, "future");
+    }
+
+    #[test]
+    fn sync_does_not_create_folders_for_rows_without_book_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new("gone", "Gone", None, "", None, "en", "sha");
+        store.upsert_book(&book).unwrap();
+        assert!(sync_book_files_once(&vault, &store).unwrap());
+        assert!(!vault.book_dir("gone").exists());
     }
 
     #[test]

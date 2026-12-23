@@ -338,7 +338,8 @@ EOF
 
 if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$APP"
-    codesign --verify --deep --strict "$APP" || true
+    # Verification is a release gate: an invalid signature must fail the build.
+    codesign --verify --deep --strict "$APP"
 fi
 
 echo "staged: $STAGE"
@@ -447,6 +448,22 @@ EOF
         detach_dmg "$VERIFY_DIR" || true
         rm -rf "$MOUNT_ROOT"
         echo "Final DMG failed volume icon verification: $DMG" >&2
+        exit 1
+    fi
+    # Verify the signed app copy that is actually inside the final DMG, not
+    # only the staging copy that was signed earlier.
+    if command -v codesign >/dev/null 2>&1 && \
+       ! codesign --verify --deep --strict "$VERIFY_DIR/$APP_NAME"; then
+        detach_dmg "$VERIFY_DIR" || true
+        rm -rf "$MOUNT_ROOT"
+        echo "Final DMG app failed code signature verification: $DMG" >&2
+        exit 1
+    fi
+    if [ ! -x "$VERIFY_DIR/$APP_NAME/Contents/MacOS/lore-app" ] || \
+       [ ! -x "$VERIFY_DIR/$APP_NAME/Contents/MacOS/lore" ]; then
+        detach_dmg "$VERIFY_DIR" || true
+        rm -rf "$MOUNT_ROOT"
+        echo "Final DMG is missing a packaged app binary: $DMG" >&2
         exit 1
     fi
     detach_dmg "$VERIFY_DIR"

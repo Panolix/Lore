@@ -63,7 +63,13 @@ jobs:
 
       - name: Validate shell scripts
         if: runner.os == 'Linux'
-        run: bash -n scripts/package-macos.sh scripts/setup-macos.sh scripts/fetch-tessdata.sh scripts/install-docling.sh
+        run: |
+          for script in scripts/package-macos.sh scripts/setup-macos.sh scripts/fetch-tessdata.sh scripts/install-docling.sh; do
+            bash -n "$script"
+          done
+
+      - name: Release metadata consistency
+        run: python scripts/check_release_consistency.py
 
       - name: Validate PowerShell scripts
         if: runner.os == 'Windows'
@@ -128,16 +134,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
 
-      - name: Verify tag matches Cargo.toml version
+      - name: Verify tag matches release metadata
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          version="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
-          if [ "$tag" != "$version" ]; then
-            echo "Tag '$GITHUB_REF_NAME' does not match Cargo.toml version '$version'" >&2
-            exit 1
-          fi
+        run: python3 scripts/check_release_consistency.py --tag "$GITHUB_REF_NAME"
 
       - name: Install build-time Tesseract
         run: brew install tesseract
@@ -152,12 +152,13 @@ jobs:
           path: |
             dist/Lore-*-macos-*.dmg
 
-  # Build the per-user Windows Inno Setup installer and attach it together
-  # with the macOS DMG to a GitHub Release when a `v*` tag is pushed.
+  # Build the per-user Windows Inno Setup installer. Tag pushes also attach
+  # it, together with the macOS DMG, to a GitHub Release; manual dispatches
+  # build and upload the installer as an artifact without publishing anything.
   release:
-    name: Windows and macOS Release
+    name: Windows installer and release
     needs: [build, audit, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -169,15 +170,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
 
-      - name: Verify tag matches Cargo.toml version
+      - name: Verify tag matches release metadata
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
-        run: |
-          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
-          $version = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
-            Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($tag -ne $version) {
-            throw "Tag '$env:GITHUB_REF_NAME' does not match Cargo.toml version '$version'"
-          }
+        run: python scripts/check_release_consistency.py --tag $env:GITHUB_REF_NAME
+
+      - name: Verify workspace metadata
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: python scripts/check_release_consistency.py
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -191,6 +192,12 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: lore-windows-package
+          path: dist/Lore-*-windows-x64-setup.exe
+
       - name: Download macOS package
         uses: actions/download-artifact@v8
         with:
@@ -198,6 +205,7 @@ jobs:
           path: dist-macos
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh

@@ -741,6 +741,152 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
         self.assertEqual(
             join_soft_hyphenation("Baden-\nWürttemberg"), "Baden-Württemberg"
         )
+        self.assertEqual(join_soft_hyphenation("Deutsch-\nland"), "Deutschland")
+        self.assertEqual(join_soft_hyphenation("Zusammen-\narbeit"), "Zusammenarbeit")
+        # Coordination hyphens keep their trailing space across a wrapped line.
+        self.assertEqual(
+            join_soft_hyphenation("Staats-\nund Regierungschefs"),
+            "Staats- und Regierungschefs",
+        )
+        self.assertEqual(
+            join_soft_hyphenation("pre-\nand post-war"), "pre- and post-war"
+        )
+        # Productive adjective compounds keep the hyphen on a wrapped line,
+        # including inflected adjectives.
+        self.assertEqual(
+            join_soft_hyphenation("deutsch-\nfranzösischen"),
+            "deutsch-französischen",
+        )
+        self.assertEqual(join_soft_hyphenation("self-\ncontrol"), "self-control")
+        # Real-world wrapped words and names that look like prefix/coordinating
+        # breaks must still join without a spurious hyphen or space.
+        self.assertEqual(join_soft_hyphenation("Ot-\nto Grotewohl"), "Otto Grotewohl")
+        self.assertEqual(
+            join_soft_hyphenation("Eu-\nropäischen Union"), "Europäischen Union"
+        )
+        self.assertEqual(
+            join_soft_hyphenation("anti-\nfaschistischen Parteien"),
+            "antifaschistischen Parteien",
+        )
+        self.assertEqual(
+            join_soft_hyphenation("in-\nund ausländisch"), "in- und ausländisch"
+        )
+        # Explicit soft-hyphen line breaks join the word without a newline.
+        self.assertEqual(join_soft_hyphenation("pass\u00ad\nive"), "passive")
+        self.assertEqual(join_soft_hyphenation("pass\u00ad\r\nive"), "passive")
+        self.assertEqual(join_soft_hyphenation("pas\u00adsive"), "passive")
+
+
+class FinalFigureManifestTests(unittest.TestCase):
+    def test_finalize_writes_one_filtered_manifest_and_prunes_rejected_pngs(self):
+        import argparse
+        import json
+        import time
+
+        from lore_extract import main as sidecar_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            figure_dir = out / "figures"
+            figure_dir.mkdir()
+            (figure_dir / "p0001-f01.png").write_bytes(b"chart")
+            (figure_dir / "p0001-f02.png").write_bytes(b"logo")
+            pdf = out / "source.pdf"
+            pdf.write_bytes(b"not a real pdf")
+
+            kept = {
+                "figure_id": "p0001-f01",
+                "page": 1,
+                "path": "figures/p0001-f01.png",
+                "width": 400,
+                "height": 300,
+                "caption": None,
+            }
+            # A logo-sized crop rejected by drop_decorative_figures.
+            rejected = {
+                "figure_id": "p0001-f02",
+                "page": 1,
+                "path": "figures/p0001-f02.png",
+                "width": 80,
+                "height": 60,
+                "caption": None,
+            }
+            page = {
+                "page": 1,
+                "printed_page": None,
+                "printed_from_pdf": False,
+                "ocr": False,
+                "ocr_confidence": None,
+                "ocr_dpi": None,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "This is a sufficiently long paragraph of body text for extraction testing.",
+                        "bbox": [0.0, 0.0, 100.0, 20.0],
+                        "size": 10.0,
+                        "bold": False,
+                    }
+                ],
+                "width": 200.0,
+                "height": 200.0,
+            }
+            run = sidecar_main.ExtractRun(
+                args=argparse.Namespace(
+                    title="Test", figures=True, page_images=False, dpi=140, ocr_dpi=300
+                ),
+                pdf=pdf,
+                out=out,
+                doc=SimpleNamespace(page_count=1, metadata={}),
+                started=time.time(),
+                source_format="docx",
+                location_kind="section",
+                pages=[page],
+                sizes=[10.0],
+                figures_override=[kept, rejected],
+            )
+            sidecar_main._finalize(run)
+
+            records = json.loads((out / "figures.json").read_text())
+            self.assertEqual([record["figure_id"] for record in records], ["p0001-f01"])
+            self.assertTrue((figure_dir / "p0001-f01.png").exists())
+            self.assertFalse((figure_dir / "p0001-f02.png").exists())
+            meta = json.loads((out / "meta.json").read_text())
+            self.assertEqual(meta["figures"], len(records))
+            # Every retained manifest entry points at an existing PNG.
+            for record in records:
+                self.assertTrue((out / record["path"]).is_file())
+
+    def test_extract_figures_does_not_write_the_manifest_before_filtering(self):
+        import argparse
+
+        from lore_extract import main as sidecar_main
+
+        class EmptyPage:
+            rect = SimpleNamespace(width=100.0, height=100.0)
+
+            def get_images(self, full=True):
+                return []
+
+        class EmptyDoc:
+            page_count = 1
+
+            def __getitem__(self, index):
+                return EmptyPage()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            figure_dir = out / "figures"
+            figure_dir.mkdir()
+            records = sidecar_main.extract_figures(
+                EmptyDoc(),
+                figure_dir,
+                out,
+                argparse.Namespace(max_figures=10, figure_dpi=170),
+                first_page=1,
+                last_page=1,
+            )
+            self.assertEqual(records, [])
+            self.assertFalse((out / "figures.json").exists())
 
 
 class ChapterStructureTests(unittest.TestCase):
@@ -1023,7 +1169,12 @@ class AccuracyRegressionTests(unittest.TestCase):
 
     def test_chapter_opener_preserves_substantial_index_or_methods_content(self):
         blocks = [
-            {"type": "paragraph", "text": f"Eintrag {i} 12, 14" , "heading": False, "level": 0}
+            {
+                "type": "paragraph",
+                "text": f"Eintrag {i} 12, 14",
+                "heading": False,
+                "level": 0,
+            }
             for i in range(40)
         ]
         kept, classes = _chapter_opener_blocks(
@@ -1036,21 +1187,34 @@ class AccuracyRegressionTests(unittest.TestCase):
     def test_glossary_trailing_colon_rejected_as_heading_and_banner_dropped(self):
         from lore_extract.main import _is_valid_docling_heading
 
-        self.assertFalse(_is_valid_docling_heading("Alliierter Kontrollrat*:", is_toc=False))
+        self.assertFalse(
+            _is_valid_docling_heading("Alliierter Kontrollrat*:", is_toc=False)
+        )
         self.assertFalse(_is_valid_docling_heading("23. Mai 1949:", is_toc=False))
         self.assertFalse(_is_valid_docling_heading("CDU:", is_toc=False))
         self.assertTrue(_is_valid_docling_heading("Exercises:", is_toc=False))
         self.assertTrue(_is_valid_docling_heading("Summary:", is_toc=False))
-        self.assertTrue(_is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False))
-        self.assertTrue(_is_valid_docling_heading("Example: The Cold War", is_toc=False))
+        self.assertTrue(
+            _is_valid_docling_heading("Beispiel: Die Kubakrise 1962", is_toc=False)
+        )
+        self.assertTrue(
+            _is_valid_docling_heading("Example: The Cold War", is_toc=False)
+        )
 
         records = [
             {"page": 65, "width": 1216, "height": 117, "caption": ""},  # spiral strip
-            {"page": 66, "width": 1216, "height": 117, "caption": "Timeline strip"},  # captioned
+            {
+                "page": 66,
+                "width": 1216,
+                "height": 117,
+                "caption": "Timeline strip",
+            },  # captioned
             {"page": 40, "width": 800, "height": 600, "caption": ""},  # real photo
         ]
         kept = drop_decorative_figures(records)
-        self.assertEqual([(item["page"], item["height"]) for item in kept], [(66, 117), (40, 600)])
+        self.assertEqual(
+            [(item["page"], item["height"]) for item in kept], [(66, 117), (40, 600)]
+        )
 
     def test_cross_page_docling_text_item_splits_by_charspan(self):
         class Bbox:
@@ -1084,10 +1248,13 @@ class AccuracyRegressionTests(unittest.TestCase):
             iterate_items=lambda: iter([(item, 0)]),
         )
         pages = docling_worker.normalize(document)
-        self.assertEqual([(p["page"], [b["text"] for b in p["blocks"]]) for p in pages], [
-            (7, ["Wg"]),
-            (8, ["Folgen der Kriege aufklären."]),
-        ])
+        self.assertEqual(
+            [(p["page"], [b["text"] for b in p["blocks"]]) for p in pages],
+            [
+                (7, ["Wg"]),
+                (8, ["Folgen der Kriege aufklären."]),
+            ],
+        )
 
     def test_is_scanned_ocr_pdf_flags_ocrmypdf_metadata_on_scanned_pages(self):
         from lore_extract.main import _is_scanned_ocr_pdf
@@ -1131,18 +1298,41 @@ class AccuracyRegressionTests(unittest.TestCase):
             ),
             "Leben wie die US-Amerikaner?",
         )
-        self.assertEqual(_dedupe_repeated_heading("Die Mauer bleibt"), "Die Mauer bleibt")
+        self.assertEqual(
+            _dedupe_repeated_heading("Die Mauer bleibt"), "Die Mauer bleibt"
+        )
 
         blocks = [
-            {"type": "paragraph", "text": "1989 49 Milliarden", "bbox": [78.0, 722.0, 165.0, 735.0]},
-            {"type": "paragraph", "text": "1976 5 Milliarden", "bbox": [78.0, 700.0, 165.0, 713.0]},
-            {"type": "paragraph", "text": "1980 30 Milliarden", "bbox": [78.0, 711.0, 165.0, 724.0]},
-            {"type": "paragraph", "text": "Col2 top", "bbox": [220.0, 100.0, 420.0, 200.0]},
+            {
+                "type": "paragraph",
+                "text": "1989 49 Milliarden",
+                "bbox": [78.0, 722.0, 165.0, 735.0],
+            },
+            {
+                "type": "paragraph",
+                "text": "1976 5 Milliarden",
+                "bbox": [78.0, 700.0, 165.0, 713.0],
+            },
+            {
+                "type": "paragraph",
+                "text": "1980 30 Milliarden",
+                "bbox": [78.0, 711.0, 165.0, 724.0],
+            },
+            {
+                "type": "paragraph",
+                "text": "Col2 top",
+                "bbox": [220.0, 100.0, 420.0, 200.0],
+            },
         ]
         ordered = _fix_column_y_order(blocks, 612.0)
         self.assertEqual(
             [b["text"] for b in ordered],
-            ["1976 5 Milliarden", "1980 30 Milliarden", "1989 49 Milliarden", "Col2 top"],
+            [
+                "1976 5 Milliarden",
+                "1980 30 Milliarden",
+                "1989 49 Milliarden",
+                "Col2 top",
+            ],
         )
 
         sliced = [
@@ -1196,35 +1386,61 @@ class AccuracyRegressionTests(unittest.TestCase):
                 "width": 600.0,
                 "height": 842.0,
                 "printed_page": "4",
-                "blocks": [{"type": "heading", "text": "Inhaltsverzeichnis\n1. The Wall 6"}],
+                "blocks": [
+                    {"type": "heading", "text": "Inhaltsverzeichnis\n1. The Wall 6"}
+                ],
             },
             {
                 "page": 8,
                 "width": 600.0,
                 "height": 842.0,
                 "printed_page": "6",
-                "blocks": [{"type": "heading", "text": "1. The Wall", "bbox": [40, 50, 400, 100]}],
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "1. The Wall",
+                        "bbox": [40, 50, 400, 100],
+                    }
+                ],
             },
             {
                 "page": 66,
                 "width": 600.0,
                 "height": 842.0,
                 "printed_page": "64",
-                "blocks": [{"type": "heading", "text": "Ia Alifpruch", "bbox": [210, 60, 390, 105]}],
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "Ia Alifpruch",
+                        "bbox": [210, 60, 390, 105],
+                    }
+                ],
             },
             {
                 "page": 110,
                 "width": 600.0,
                 "height": 842.0,
                 "printed_page": "108",
-                "blocks": [{"type": "heading", "text": "3. USA and Europe", "bbox": [80, 65, 420, 135]}],
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "3. USA and Europe",
+                        "bbox": [80, 65, 420, 135],
+                    }
+                ],
             },
             {
                 "page": 214,
                 "width": 600.0,
                 "height": 842.0,
                 "printed_page": "212",
-                "blocks": [{"type": "heading", "text": "8. Truth or Manipulazion?", "bbox": [25, 60, 460, 105]}],
+                "blocks": [
+                    {
+                        "type": "heading",
+                        "text": "8. Truth or Manipulazion?",
+                        "bbox": [25, 60, 460, 105],
+                    }
+                ],
             },
         ]
         openers = _build_chapter_openers(FakeDoc(), pages)
@@ -1240,7 +1456,10 @@ class AccuracyRegressionTests(unittest.TestCase):
 
     def test_ocr_runtime_uses_registered_ep_devices_when_available(self):
         fake_ort = SimpleNamespace(
-            get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            get_available_providers=lambda: [
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ],
             get_ep_devices=lambda: [SimpleNamespace(ep_name="CPUExecutionProvider")],
         )
         with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}):
@@ -1251,7 +1470,10 @@ class AccuracyRegressionTests(unittest.TestCase):
                 "onnxruntime-cpu",
             )
         fake_ort_gpu = SimpleNamespace(
-            get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            get_available_providers=lambda: [
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ],
             get_ep_devices=lambda: [SimpleNamespace(ep_name="CUDAExecutionProvider")],
         )
         with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort_gpu}):
@@ -1261,7 +1483,6 @@ class AccuracyRegressionTests(unittest.TestCase):
                 ),
                 "onnxruntime-cuda",
             )
-
 
     def test_macos_accelerator_threads_use_performance_cores(self):
         def env_without_thread_overrides():
@@ -1356,7 +1577,9 @@ class AccuracyRegressionTests(unittest.TestCase):
         self.assertGreaterEqual(cores, 1)
         self.assertLessEqual(cores, os.cpu_count() or 1)
 
-    def test_docling_picture_rendering_keeps_order_and_filters_after_parallel_pass(self):
+    def test_docling_picture_rendering_keeps_order_and_filters_after_parallel_pass(
+        self,
+    ):
         from lore_extract import main as sidecar_main
 
         class FakeRect:
@@ -1394,13 +1617,19 @@ class AccuracyRegressionTests(unittest.TestCase):
             {"page": 1, "bbox": [50, 50, 250, 200], "caption": "duplicate"},
         ]
         args = SimpleNamespace(max_figures=10, figure_dpi=170)
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
-            sidecar_main, "load_pymupdf", return_value=SimpleNamespace(Rect=FakeRect)
-        ), mock.patch.object(
-            sidecar_main,
-            "_render_figure_crops",
-            return_value=[(200, 150, None), (40, 30, None), (0, 0, "boom")],
-        ) as render:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(
+                sidecar_main,
+                "load_pymupdf",
+                return_value=SimpleNamespace(Rect=FakeRect),
+            ),
+            mock.patch.object(
+                sidecar_main,
+                "_render_figure_crops",
+                return_value=[(200, 150, None), (40, 30, None), (0, 0, "boom")],
+            ) as render,
+        ):
             stderr = StringIO()
             with redirect_stderr(stderr):
                 records = sidecar_main._render_docling_pdf_pictures(

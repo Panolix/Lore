@@ -146,12 +146,30 @@ pub fn ingest(
     if cancelled(&request.cancel) {
         return Err(CoreError::msg("Canceled by user"));
     }
+    // Announce an active writer to cooperating processes. Desktop startup
+    // recovery takes the exclusive lock and skips while this is held, so a
+    // running CLI ingest is never marked interrupted.
+    let _writer = vault.lock_writer_shared()?;
     let source_file = lore_core::source_filename(&request.source)?;
     let sha = sha256_file(&request.source)?;
     if cancelled(&request.cancel) {
         return Err(CoreError::msg("Canceled by user"));
     }
     let existing = store.find_by_sha(&sha)?;
+    // One active ingest per book folder. Different books can still ingest in
+    // parallel; a second attempt at the same book fails clearly.
+    let _existing_book_guard = match &existing {
+        Some(book) => match vault.try_lock_book(&book.slug)? {
+            Some(guard) => Some(guard),
+            None => {
+                return Err(CoreError::msg(format!(
+                    "another Lore job is already processing '{}'",
+                    book.slug
+                )));
+            }
+        },
+        None => None,
+    };
     // book.json is authoritative, including edits made outside Lore.
     let saved_extractor = match &existing {
         Some(book) => read_book_file(&vault.book_dir(&book.slug))?
@@ -234,10 +252,23 @@ pub fn ingest(
         .or_else(|| existing.as_ref().map(|book| book.title.clone()))
         .unwrap_or_else(|| prettify_stem(&request.source));
 
-    let slug = existing
-        .as_ref()
-        .map(|book| book.slug.clone())
-        .unwrap_or_else(|| vault.unique_slug(&title));
+    let (slug, book_dir) = match existing.as_ref() {
+        Some(book) => (book.slug.clone(), vault.book_dir(&book.slug)),
+        None => vault.reserve_book_dir(&title)?,
+    };
+    let _new_book_guard = if existing.is_none() {
+        match vault.try_lock_book(&slug)? {
+            Some(guard) => Some(guard),
+            None => {
+                let _ = std::fs::remove_dir_all(&book_dir);
+                return Err(CoreError::msg(format!(
+                    "another Lore job is already processing '{slug}'"
+                )));
+            }
+        }
+    } else {
+        None
+    };
 
     let subject = if request.subject.trim().is_empty() {
         existing
@@ -304,33 +335,75 @@ pub fn ingest(
         requested_language
     };
 
-    let book_dir = vault.book_dir(&slug);
-    std::fs::create_dir_all(&book_dir)?;
-
     let source = book_dir.join(&source_file);
     copy_source_verified(&request.source, &source, &sha)?;
     if cancelled(&request.cancel) {
         return Err(CoreError::msg("Canceled by user"));
     }
 
-    let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
-        .with_material_type(material_type.clone())
-        .with_tags(tags)
-        .with_grades(grades.clone());
-    book.extractor = book_extractor;
-    book.source_file = source_file;
-    let book_id = store.upsert_book(&book)?;
-    let stored_book = store.get_book(book_id)?.unwrap_or(book.clone());
-    write_book_file(&book_dir, &stored_book, env!("CARGO_PKG_VERSION"))?;
+    let previous_status = existing.as_ref().map(|book| book.status);
+    let mut book = match &existing {
+        Some(previous) => {
+            // Forced re-extraction reuses the existing metadata (author, added
+            // date, counts) until the new extraction is validated and committed.
+            let mut book = previous.clone();
+            book.title = title.clone();
+            book.subject = subject.clone();
+            book.grade = grade;
+            book.grades = grades.clone();
+            book.language = language.clone();
+            book.material_type = material_type.clone();
+            book.tags = tags.clone();
+            book.source_sha256 = sha.clone();
+            book.source_file = source_file.clone();
+            book.extractor = book_extractor;
+            book
+        }
+        None => {
+            let mut book = Book::new(&slug, &title, None, &subject, grade, &language, &sha)
+                .with_material_type(material_type.clone())
+                .with_tags(tags.clone())
+                .with_grades(grades.clone());
+            book.extractor = book_extractor;
+            book.source_file = source_file.clone();
+            book
+        }
+    };
+    let book_id = match &existing {
+        Some(previous) => previous.id,
+        None => {
+            let id = store.upsert_book(&book)?;
+            book.id = id;
+            let stored_book = store.get_book(id)?.unwrap_or_else(|| book.clone());
+            write_book_file(&book_dir, &stored_book, env!("CARGO_PKG_VERSION"))?;
+            id
+        }
+    };
 
     let job_id = store.begin_job(book_id, "ingest")?;
     store.set_book_status(book_id, BookStatus::Working)?;
 
     // The sidecar rewrites figures.json from the PDF. Keep the whole previous
     // record (caption, draft, revisions and review state) so re-extracting a
-    // book does not throw away work that cost GPU time. Ids are matched by
-    // their page-local suffix because older vaults used unprefixed ids.
-    let previous_figures = read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    // book does not throw away work that cost GPU time. An unreadable previous
+    // record stops the job instead of silently treating review history as empty.
+    let previous_figures = match read_figures(&book_dir.join("figures.json")) {
+        Ok(figures) => figures,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                previous_status,
+                Stage::Extract,
+                &book_dir,
+                format!(
+                    "previous figures.json is unreadable; refusing to overwrite its review history: {error}"
+                ),
+            );
+        }
+    };
 
     // ------------------------------------------------------------- extract
     if let Err(error) = store.begin_stage(book_id, Stage::Extract) {
@@ -339,6 +412,7 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             error.to_string(),
@@ -382,6 +456,7 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             format!("could not create extraction staging folder: {error}"),
@@ -401,7 +476,7 @@ pub fn ingest(
             }
         }
     }
-    let mut staging_guard = StagingGuard {
+    let _staging_guard = StagingGuard {
         path: staging_dir.clone(),
         active: true,
     };
@@ -414,6 +489,7 @@ pub fn ingest(
                 book_id,
                 job_id,
                 emit,
+                previous_status,
                 Stage::Extract,
                 &book_dir,
                 error.to_string(),
@@ -425,6 +501,7 @@ pub fn ingest(
     let mut pages = 0u32;
     let mut chars = 0u64;
     let mut needs_ocr = 0u32;
+    let mut extract_message: Option<String> = None;
     let cancel = request.cancel.clone();
 
     if cancelled(&cancel) {
@@ -433,6 +510,7 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             "Canceled by user".to_string(),
@@ -457,6 +535,7 @@ pub fn ingest(
                         book_id,
                         job_id,
                         emit,
+                        previous_status,
                         Stage::Extract,
                         &book_dir,
                         error.to_string(),
@@ -475,43 +554,12 @@ pub fn ingest(
                 chars = *done_chars;
                 needs_ocr = *done_ocr;
                 tool = reported.clone().or(tool);
-                if let Err(error) = store.set_book_extracted(book_id, pages, chars) {
-                    return fail(
-                        store,
-                        book_id,
-                        job_id,
-                        emit,
-                        Stage::Extract,
-                        &book_dir,
-                        error.to_string(),
-                    );
-                }
-                let message = format!(
+                // Commit extraction stats and stage completion only after the
+                // process exits cleanly and the staged outputs validate.
+                extract_message = Some(format!(
                     "{pages} {} · {chars} chars · {needs_ocr} position(s) have little text",
                     format.position_plural()
-                );
-                if let Err(error) = store.finish_stage(
-                    book_id,
-                    Stage::Extract,
-                    StageStatus::Done,
-                    Some(&message),
-                    tool.as_deref(),
-                ) {
-                    return fail(
-                        store,
-                        book_id,
-                        job_id,
-                        emit,
-                        Stage::Extract,
-                        &book_dir,
-                        error.to_string(),
-                    );
-                }
-                emit(PipelineEvent::StageFinished {
-                    book_id,
-                    stage: Stage::Extract,
-                    message,
-                });
+                ));
                 break;
             }
             ExtractEvent::Error { message } => {
@@ -521,6 +569,7 @@ pub fn ingest(
                     book_id,
                     job_id,
                     emit,
+                    previous_status,
                     Stage::Extract,
                     &book_dir,
                     message.clone(),
@@ -536,6 +585,7 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             "Canceled by user".to_string(),
@@ -576,69 +626,102 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             reason,
         );
     }
 
-    let _ = process.wait();
+    let exit_status = match process.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            return fail(
+                store,
+                book_id,
+                job_id,
+                emit,
+                previous_status,
+                Stage::Extract,
+                &book_dir,
+                format!("could not wait for sidecar: {error}"),
+            );
+        }
+    };
     if cancelled(&cancel) {
         return fail(
             store,
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
             "Canceled by user".to_string(),
         );
     }
-    if let Err(error) = promote_extraction_outputs(&staging_dir, &book_dir, &backup_dir) {
+    if !exit_status.success() {
+        let stderr = process.stderr_tail();
         return fail(
             store,
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Extract,
             &book_dir,
-            format!("could not move extraction output into the material folder: {error}"),
+            format!("sidecar exited with {exit_status}: {}", stderr.trim()),
         );
     }
-    staging_guard.active = false;
-    let _ = std::fs::remove_dir_all(&staging_dir);
-    if let Some(parent) = staging_dir.parent() {
-        let _ = std::fs::remove_dir(parent);
-    }
-    let _ = store.set_job_progress(job_id, 0.82, Some("figures"));
 
-    // Language is detected from the extracted text when the upload form left it
-    // on automatic. An explicit language always wins.
-    if auto_language && let Ok(sample) = std::fs::read_to_string(book_dir.join("book.md")) {
-        let detected = detect_language(&sample);
-        if !detected.is_empty() {
-            let _ = store.set_book_language(book_id, &detected);
-        }
-    }
-
-    // ------------------------------------------------------------- figures
-    if let Err(error) = store.begin_stage(book_id, Stage::Figures) {
+    // Require valid expected outputs in the private staging tree before any
+    // live folder or index row is touched. A Done event followed by a nonzero
+    // exit or malformed output leaves the previous generation untouched.
+    let staged_meta = std::fs::read_to_string(staging_dir.join("meta.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if !staged_meta
+        .as_ref()
+        .and_then(|meta| meta.get("pages"))
+        .and_then(serde_json::Value::as_u64)
+        .is_some()
+    {
         return fail(
             store,
             book_id,
             job_id,
             emit,
-            Stage::Figures,
+            previous_status,
+            Stage::Extract,
             &book_dir,
-            error.to_string(),
+            "sidecar output is incomplete or invalid: meta.json".to_string(),
         );
     }
-    emit(PipelineEvent::StageStarted {
-        book_id,
-        stage: Stage::Figures,
-    });
-
-    let mut figures = match read_figures(&book_dir.join("figures.json")) {
+    if !staging_dir.join("book.md").is_file() {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            previous_status,
+            Stage::Extract,
+            &book_dir,
+            "sidecar output is incomplete: book.md".to_string(),
+        );
+    }
+    if let Err(error) = lore_core::read_blocks(&staging_dir.join("blocks.jsonl")) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            previous_status,
+            Stage::Extract,
+            &book_dir,
+            format!("sidecar output is invalid: blocks.jsonl: {error}"),
+        );
+    }
+    let mut figures = match read_figures(&staging_dir.join("figures.json")) {
         Ok(figures) => figures,
         Err(error) => {
             return fail(
@@ -646,167 +729,67 @@ pub fn ingest(
                 book_id,
                 job_id,
                 emit,
-                Stage::Figures,
+                previous_status,
+                Stage::Extract,
                 &book_dir,
-                error.to_string(),
+                format!("sidecar output is invalid: figures.json: {error}"),
             );
         }
     };
-    let mut restored = 0usize;
-    scope_figures(&slug, &mut figures);
-    for figure in &mut figures {
-        let Some(previous) = previous_figures
-            .iter()
-            .find(|previous| same_figure(&slug, &previous.figure_id, &figure.figure_id))
-        else {
-            continue;
-        };
-        let caption_matches = figure.caption.is_some() && figure.caption == previous.caption;
-        let keep_previous_caption = previous.caption.is_some()
-            && (figure.caption.is_none() || previous.reviewed || caption_matches);
-        if keep_previous_caption {
-            if !caption_matches {
-                restored += 1;
-            }
-            figure.caption = previous.caption.clone();
-            figure.ai_generated = previous.ai_generated;
-        }
-        if figure.ai_draft.is_none() {
-            figure.ai_draft = previous.ai_draft.clone();
-        }
-        if figure.revisions.is_empty() {
-            figure.revisions = previous.revisions.clone();
-        }
-        // Only transfer review state when the caption text stayed identical;
-        // a newly detected source caption must not inherit `reviewed`.
-        if figure.caption.is_some() && figure.caption == previous.caption {
-            figure.reviewed |= previous.reviewed;
-        }
-    }
+    restore_figure_metadata(&slug, &previous_figures, &mut figures);
     if cancelled(&cancel) {
         return fail(
             store,
             book_id,
             job_id,
             emit,
-            Stage::Figures,
+            previous_status,
+            Stage::Extract,
             &book_dir,
             "Canceled by user".to_string(),
         );
     }
-    if restored > 0
-        && let Err(error) = write_figures(&book_dir.join("figures.json"), &figures)
-    {
+    if let Err(error) = write_figures(&staging_dir.join("figures.json"), &figures) {
         return fail(
             store,
             book_id,
             job_id,
             emit,
-            Stage::Figures,
+            previous_status,
+            Stage::Extract,
             &book_dir,
-            error.to_string(),
+            format!("could not prepare figure manifest: {error}"),
         );
     }
-    let figure_count = match store.replace_figures(book_id, &figures) {
-        Ok(count) => count,
-        Err(error) => {
+
+    // Chunking needs the live user overlays (corrections, rescues, manual
+    // structure) while all generated outputs stay in staging until commit.
+    for name in ["rescue.json", "corrections.jsonl", "structure.json"] {
+        let source_path = book_dir.join(name);
+        if source_path.is_file()
+            && let Err(error) = std::fs::copy(&source_path, staging_dir.join(name))
+        {
             return fail(
                 store,
                 book_id,
                 job_id,
                 emit,
-                Stage::Figures,
+                previous_status,
+                Stage::Extract,
                 &book_dir,
-                error.to_string(),
+                format!("could not prepare {name} for chunking: {error}"),
             );
         }
-    };
-    let figure_message = if figure_count == 0 {
-        "no raster figures found".to_string()
-    } else {
-        plural(figure_count, "figure")
-    };
-    if let Err(error) = store.finish_stage(
-        book_id,
-        Stage::Figures,
-        StageStatus::Done,
-        Some(&figure_message),
-        None,
-    ) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Figures,
-            &book_dir,
-            error.to_string(),
-        );
     }
-    emit(PipelineEvent::StageFinished {
-        book_id,
-        stage: Stage::Figures,
-        message: figure_message,
-    });
-
-    // ------------------------------------------------------------- caption
-    // Descriptions are opt-in: adding a book must not download or start a
-    // multi-gigabyte vision model on its own.
-    if let Err(error) = store.finish_stage(
-        book_id,
-        Stage::Caption,
-        StageStatus::Skipped,
-        Some("run `lore caption` to describe figures"),
-        None,
-    ) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Caption,
-            &book_dir,
-            error.to_string(),
-        );
-    }
-
-    // --------------------------------------------------------------- chunk
-    if cancelled(&cancel) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Chunk,
-            &book_dir,
-            "Canceled by user".to_string(),
-        );
-    }
-    let _ = store.set_job_progress(job_id, 0.9, Some("chunking"));
-    if let Err(error) = store.begin_stage(book_id, Stage::Chunk) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Chunk,
-            &book_dir,
-            error.to_string(),
-        );
-    }
-    emit(PipelineEvent::StageStarted {
-        book_id,
-        stage: Stage::Chunk,
-    });
-
-    let (chunks, correction_report) = match chunks_from_disk(&book_dir, &slug) {
-        Ok(chunks) => chunks,
+    let (chunks, correction_report) = match chunks_from_disk(&staging_dir, &slug) {
+        Ok(result) => result,
         Err(error) => {
             return fail(
                 store,
                 book_id,
                 job_id,
                 emit,
+                previous_status,
                 Stage::Chunk,
                 &book_dir,
                 error.to_string(),
@@ -827,145 +810,213 @@ pub fn ingest(
             },
         });
     }
-
+    if let Err(error) = write_chunks(&staging_dir.join("chunks.jsonl"), &chunks) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            previous_status,
+            Stage::Chunk,
+            &book_dir,
+            format!("could not write generated chunks: {error}"),
+        );
+    }
+    if let Err(error) = lore_core::read_chunks(&staging_dir.join("chunks.jsonl")) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            previous_status,
+            Stage::Chunk,
+            &book_dir,
+            format!("generated chunks failed validation: {error}"),
+        );
+    }
     if cancelled(&cancel) {
         return fail(
             store,
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Chunk,
             &book_dir,
             "Canceled by user".to_string(),
         );
     }
 
-    if let Err(error) = write_chunks(&book_dir.join("chunks.jsonl"), &chunks) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Chunk,
-            &book_dir,
-            error.to_string(),
-        );
-    }
-    let chunk_count = match store.replace_chunks(book_id, &chunks) {
-        Ok(count) => count,
-        Err(error) => {
-            return fail(
-                store,
-                book_id,
-                job_id,
-                emit,
-                Stage::Chunk,
-                &book_dir,
-                error.to_string(),
-            );
-        }
-    };
-    let chunk_message = plural(chunk_count, "chunk");
-    if let Err(error) = store.finish_stage(
-        book_id,
-        Stage::Chunk,
-        StageStatus::Done,
-        Some(&chunk_message),
-        None,
-    ) {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Chunk,
-            &book_dir,
-            error.to_string(),
-        );
-    }
-    emit(PipelineEvent::StageFinished {
-        book_id,
-        stage: Stage::Chunk,
-        message: chunk_message,
+    let _ = store.set_job_progress(job_id, 0.82, Some("figures"));
+    let extract_message = extract_message.unwrap_or_else(|| {
+        format!(
+            "{pages} {} · {chars} chars · {needs_ocr} position(s) have little text",
+            format.position_plural()
+        )
     });
+    // Language detection uses the staged text; it is applied with the rest of
+    // the metadata at commit.
+    if auto_language && let Ok(sample) = std::fs::read_to_string(staging_dir.join("book.md")) {
+        let detected = detect_language(&sample);
+        if !detected.is_empty() {
+            book.language = detected;
+        }
+    }
 
-    // Auto tags: seed metadata tags only when the material has no tags yet.
-    // Re-extraction must preserve manual and curriculum-approved tags.
-    if request.tags.is_empty() {
-        let current_tags = store
-            .get_book(book_id)
-            .ok()
-            .flatten()
-            .map(|book| book.tags)
-            .unwrap_or_default();
-        if current_tags.is_empty() {
-            let tags = auto_tags(&subject, &grades, &material_type, &chunks);
-            if !tags.is_empty()
-                && let Err(error) = store.set_book_tags(book_id, &tags)
-            {
-                return fail(
-                    store,
-                    book_id,
-                    job_id,
-                    emit,
-                    Stage::Chunk,
-                    &book_dir,
-                    error.to_string(),
-                );
+    let previous_book_json = std::fs::read(book_dir.join("book.json")).ok();
+    let mut promoted = false;
+    let mut committed_counts: Option<(usize, usize)> = None;
+    let commit_result: Result<()> = (|| {
+        book.id = book_id;
+        book.page_count = pages;
+        book.char_count = chars;
+        store.upsert_book(&book)?;
+        store.set_book_extracted(book_id, pages, chars)?;
+        store.finish_stage(
+            book_id,
+            Stage::Extract,
+            StageStatus::Done,
+            Some(&extract_message),
+            tool.as_deref(),
+        )?;
+        emit(PipelineEvent::StageFinished {
+            book_id,
+            stage: Stage::Extract,
+            message: extract_message.clone(),
+        });
+
+        // ---------------------------------------------------------- figures
+        store.begin_stage(book_id, Stage::Figures)?;
+        emit(PipelineEvent::StageStarted {
+            book_id,
+            stage: Stage::Figures,
+        });
+        let figure_count = store.replace_figures(book_id, &figures)?;
+        let figure_message = if figure_count == 0 {
+            "no raster figures found".to_string()
+        } else {
+            plural(figure_count, "figure")
+        };
+        store.finish_stage(
+            book_id,
+            Stage::Figures,
+            StageStatus::Done,
+            Some(&figure_message),
+            None,
+        )?;
+        emit(PipelineEvent::StageFinished {
+            book_id,
+            stage: Stage::Figures,
+            message: figure_message,
+        });
+
+        // --------------------------------------------------------- caption
+        store.finish_stage(
+            book_id,
+            Stage::Caption,
+            StageStatus::Skipped,
+            Some("run `lore caption` to describe figures"),
+            None,
+        )?;
+
+        // ----------------------------------------------------------- chunk
+        let _ = store.set_job_progress(job_id, 0.9, Some("chunking"));
+        store.begin_stage(book_id, Stage::Chunk)?;
+        emit(PipelineEvent::StageStarted {
+            book_id,
+            stage: Stage::Chunk,
+        });
+        let chunk_count = store.replace_chunks(book_id, &chunks)?;
+        let chunk_message = plural(chunk_count, "chunk");
+        store.finish_stage(
+            book_id,
+            Stage::Chunk,
+            StageStatus::Done,
+            Some(&chunk_message),
+            None,
+        )?;
+        emit(PipelineEvent::StageFinished {
+            book_id,
+            stage: Stage::Chunk,
+            message: chunk_message,
+        });
+
+        // Auto tags: seed metadata tags only when the material has no tags yet.
+        // Re-extraction must preserve manual and curriculum-approved tags.
+        if request.tags.is_empty() {
+            let current_tags = store
+                .get_book(book_id)?
+                .map(|book| book.tags)
+                .unwrap_or_default();
+            if current_tags.is_empty() {
+                let auto = auto_tags(&subject, &grades, &material_type, &chunks);
+                if !auto.is_empty() {
+                    store.set_book_tags(book_id, &auto)?;
+                }
             }
         }
-    }
 
-    // -------------------------------------------------------------- embed
-    // Embedding is a separate, model-dependent step: `lore embed` or the Models
-    // screen. A book is searchable by keyword the moment chunking finishes.
-    if let Err(error) = store.finish_stage(
-        book_id,
-        Stage::Embed,
-        StageStatus::Skipped,
-        Some("keyword index only — install an embedding model for automatic vectors"),
-        None,
-    ) {
-        return fail(
-            store,
+        // Swap the staged generation into the live folder only after the
+        // replacements are validated and indexed. The previous generation stays
+        // in `backup_dir` through the final metadata write.
+        promote_extraction_outputs(&staging_dir, &book_dir, &backup_dir)?;
+        promoted = true;
+
+        store.finish_stage(
             book_id,
-            job_id,
-            emit,
             Stage::Embed,
-            &book_dir,
-            error.to_string(),
-        );
-    }
+            StageStatus::Skipped,
+            Some("keyword index only — install an embedding model for automatic vectors"),
+            None,
+        )?;
+        store.set_book_status(
+            book_id,
+            if chunk_count > 0 {
+                BookStatus::Ready
+            } else {
+                BookStatus::Extracted
+            },
+        )?;
+        if let Some(current_book) = store.get_book(book_id)? {
+            write_book_file(&book_dir, &current_book, env!("CARGO_PKG_VERSION"))?;
+        }
+        committed_counts = Some((figure_count, chunk_count));
+        Ok(())
+    })();
 
-    let status = if chunk_count > 0 {
-        BookStatus::Ready
-    } else {
-        BookStatus::Extracted
-    };
-    if let Err(error) = store.set_book_status(book_id, status) {
+    if let Err(error) = commit_result {
+        if promoted {
+            rollback_promoted_outputs(&book_dir, &backup_dir);
+            match &previous_book_json {
+                Some(bytes) => {
+                    let _ = std::fs::write(book_dir.join("book.json"), bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(book_dir.join("book.json"));
+                }
+            }
+        }
+        // The master files are back to the previous generation (or were never
+        // touched): rebuild the derived cache from them.
+        let _ = lore_core::rescan_cache_only(vault, store);
+        let _ = std::fs::remove_dir_all(&backup_dir);
         return fail(
             store,
             book_id,
             job_id,
             emit,
-            Stage::Chunk,
+            previous_status,
+            Stage::Figures,
             &book_dir,
-            error.to_string(),
+            format!("could not commit extraction output: {error}"),
         );
     }
 
-    if let Some(book) = store.get_book(book_id)?
-        && let Err(error) = write_book_file(&book_dir, &book, env!("CARGO_PKG_VERSION"))
-    {
-        return fail(
-            store,
-            book_id,
-            job_id,
-            emit,
-            Stage::Chunk,
-            &book_dir,
-            error.to_string(),
-        );
+    let (figure_count, chunk_count) = committed_counts.unwrap_or((0, 0));
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    if let Some(parent) = staging_dir.parent() {
+        let _ = std::fs::remove_dir(parent);
     }
     if let Ok(health) = lore_core::check_book(vault, store, &slug) {
         let _ = lore_core::write_health(vault, &health);
@@ -984,6 +1035,7 @@ pub fn ingest(
             book_id,
             job_id,
             emit,
+            previous_status,
             Stage::Embed,
             &book_dir,
             error.to_string(),
@@ -1005,8 +1057,23 @@ pub fn ingest(
     Ok(book_id)
 }
 
+/// Result of rebuilding chunks for one already-extracted book.
+#[derive(Debug, Clone)]
+pub struct RechunkOutcome {
+    pub chunks: usize,
+    /// Report from applying corrections to the effective blocks (after
+    /// low-confidence filtering and vision rescues), not the raw block file.
+    pub report: ApplyReport,
+}
+
 /// Rebuild chunks and figures for an already-extracted book (e.g. after a chunker change).
 pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
+    Ok(rechunk_with_report(vault, store, book_id)?.chunks)
+}
+
+/// Like [`rechunk`], but reports how corrections applied to the actual
+/// effective text used for chunks.
+pub fn rechunk_with_report(vault: &Vault, store: &Store, book_id: i64) -> Result<RechunkOutcome> {
     let Some(book) = store.get_book(book_id)? else {
         return Err(CoreError::msg("book not found"));
     };
@@ -1023,7 +1090,7 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
     store.replace_figures(book_id, &figures)?;
     write_figures(&book_dir.join("figures.json"), &figures)?;
 
-    let (chunks, _) = chunks_from_disk(&book_dir, &book.slug)?;
+    let (chunks, report) = chunks_from_disk(&book_dir, &book.slug)?;
     write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
     store.replace_chunks(book_id, &chunks)?;
 
@@ -1051,7 +1118,10 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
         let _ = lore_core::write_health(vault, &health);
     }
 
-    Ok(chunks.len())
+    Ok(RechunkOutcome {
+        chunks: chunks.len(),
+        report,
+    })
 }
 
 /// Delegate to the shared loader so pipeline rechunking and `lore rescan`
@@ -1094,17 +1164,139 @@ fn copy_source_verified(source: &Path, destination: &Path, expected_sha: &str) -
     Ok(())
 }
 
-fn same_figure(slug: &str, previous_id: &str, current_id: &str) -> bool {
-    if previous_id == current_id {
-        return true;
+/// Scope fresh figure ids to the book and restore earlier review metadata.
+/// `previous` is the record from the previous usable generation; `figures` is
+/// the freshly extracted record. Persist `figures` to `figures.json` whenever
+/// the caller observes any change (including scoping alone). Returns how many
+/// entries received carried-over metadata.
+pub fn restore_figure_metadata(
+    slug: &str,
+    previous: &[lore_core::FigureRow],
+    figures: &mut [lore_core::FigureRow],
+) -> usize {
+    scope_figures(slug, figures);
+    let mut restored = 0usize;
+    for figure in figures {
+        let Some(previous) = previous
+            .iter()
+            .find(|previous| !matches!(same_figure(slug, previous, figure), FigureIdentity::None))
+        else {
+            continue;
+        };
+        match same_figure(slug, previous, figure) {
+            FigureIdentity::Certain => {
+                let caption_matches =
+                    figure.caption.is_some() && figure.caption == previous.caption;
+                let keep_previous_caption = previous.caption.is_some()
+                    && (figure.caption.is_none() || previous.reviewed || caption_matches);
+                if keep_previous_caption {
+                    if !caption_matches {
+                        restored += 1;
+                    }
+                    figure.caption = previous.caption.clone();
+                    figure.ai_generated = previous.ai_generated;
+                }
+                if figure.ai_draft.is_none() {
+                    figure.ai_draft = previous.ai_draft.clone();
+                }
+                if figure.revisions.is_empty() {
+                    figure.revisions = previous.revisions.clone();
+                }
+                // Only transfer review state when the caption text stayed intact;
+                // a newly detected source caption must not inherit `reviewed`.
+                if figure.caption.is_some() && figure.caption == previous.caption {
+                    figure.reviewed |= previous.reviewed;
+                }
+                merge_source_provenance(&mut figure.provenance, &previous.provenance);
+            }
+            FigureIdentity::Uncertain => {
+                // Same page-local ordinal but geometry differs or is unknown
+                // (for example another extractor or reordered crops). Keep the
+                // earlier caption/draft/revisions as an unapproved candidate
+                // so review decides, never as approved searchable text.
+                if figure.caption.is_none() && previous.caption.is_some() {
+                    figure.caption = previous.caption.clone();
+                    figure.ai_draft = previous
+                        .ai_draft
+                        .clone()
+                        .or_else(|| previous.caption.clone());
+                    figure.revisions = previous.revisions.clone();
+                    figure.ai_generated = true;
+                    figure.reviewed = false;
+                    restored += 1;
+                }
+            }
+            FigureIdentity::None => {}
+        }
     }
+    restored
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FigureIdentity {
+    None,
+    Certain,
+    Uncertain,
+}
+
+/// How confidently a figure from the new extraction corresponds to an earlier
+/// record. The page-local ordinal is only a hint: equal non-zero geometry is
+/// required before earlier captions and approvals are reused. Differing or
+/// missing geometry yields an uncertain match that goes back to review.
+fn same_figure(
+    slug: &str,
+    previous: &lore_core::FigureRow,
+    current: &lore_core::FigureRow,
+) -> FigureIdentity {
     let suffix = |id: &str| -> String {
         id.strip_prefix(&format!("{slug}-"))
             .or_else(|| id.strip_prefix(&format!("{slug}/")))
             .unwrap_or(id)
             .to_string()
     };
-    suffix(previous_id) == suffix(current_id)
+    if previous.page != current.page {
+        return FigureIdentity::None;
+    }
+    if previous.figure_id != current.figure_id
+        && suffix(&previous.figure_id) != suffix(&current.figure_id)
+    {
+        return FigureIdentity::None;
+    }
+    if previous.width > 0
+        && previous.height > 0
+        && previous.width == current.width
+        && previous.height == current.height
+    {
+        FigureIdentity::Certain
+    } else {
+        FigureIdentity::Uncertain
+    }
+}
+
+/// Fill provenance fields that the new extraction record does not carry, while
+/// keeping the new record's own geometry and references intact.
+fn merge_source_provenance(
+    current: &mut lore_core::media::SourceProvenance,
+    previous: &lore_core::media::SourceProvenance,
+) {
+    if current.source_ref.is_none() {
+        current.source_ref = previous.source_ref.clone();
+    }
+    if current.source_scope.is_none() {
+        current.source_scope = previous.source_scope.clone();
+    }
+    if current.source_provenance.is_empty() {
+        current.source_provenance = previous.source_provenance.clone();
+    }
+    if current.caption_refs.is_empty() {
+        current.caption_refs = previous.caption_refs.clone();
+    }
+    if current.bbox.is_none() {
+        current.bbox = previous.bbox.clone();
+    }
+    if current.xref.is_none() {
+        current.xref = previous.xref;
+    }
 }
 
 fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
@@ -1121,25 +1313,28 @@ fn remove_path(path: &Path) {
     }
 }
 
+/// Generated extraction outputs replaced together during an ingest commit.
+const EXTRACTION_OUTPUTS: &[&str] = &[
+    "book.md",
+    "blocks.jsonl",
+    "chunks.jsonl",
+    "meta.json",
+    "figures.json",
+    "docling.json",
+    "pages",
+    "figures",
+];
+
 /// Replace only the generated extraction outputs in `book_dir` from `staging`,
-/// keeping the previous generation as a rollback backup until every move
-/// succeeded. User-owned files (`book.json`, corrections, summaries, source)
-/// are never touched here.
+/// keeping the previous generation in `backup` until the caller releases it.
+/// User-owned files (`book.json`, corrections, summaries, source) are never
+/// touched here.
 fn promote_extraction_outputs(staging: &Path, book_dir: &Path, backup: &Path) -> Result<()> {
-    const ITEMS: &[&str] = &[
-        "book.md",
-        "blocks.jsonl",
-        "meta.json",
-        "figures.json",
-        "docling.json",
-        "pages",
-        "figures",
-    ];
     remove_path(backup);
     std::fs::create_dir_all(backup)?;
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let outcome = (|| -> Result<()> {
-        for item in ITEMS {
+        for item in EXTRACTION_OUTPUTS {
             let target = book_dir.join(item);
             let staged = staging.join(item);
             let backup_item = backup.join(item);
@@ -1162,32 +1357,56 @@ fn promote_extraction_outputs(staging: &Path, book_dir: &Path, backup: &Path) ->
                 let _ = std::fs::rename(&backup_item, &target);
             }
         }
+        let _ = std::fs::remove_dir_all(backup);
         return Err(error);
     }
-    remove_path(backup);
     Ok(())
 }
 
+/// Restore the previous extraction generation from `backup` after a failure in
+/// the final commit steps. Items that did not exist before are removed.
+fn rollback_promoted_outputs(book_dir: &Path, backup: &Path) {
+    for item in EXTRACTION_OUTPUTS {
+        remove_path(&book_dir.join(item));
+    }
+    if let Ok(entries) = std::fs::read_dir(backup) {
+        for entry in entries.flatten() {
+            let target = book_dir.join(entry.file_name());
+            remove_path(&target);
+            let _ = std::fs::rename(entry.path(), target);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn fail(
     store: &Store,
     book_id: i64,
     job_id: i64,
     emit: &mut dyn FnMut(PipelineEvent),
+    previous_status: Option<BookStatus>,
     stage: Stage,
     book_dir: &Path,
     message: String,
 ) -> Result<i64> {
-    // A failure after extraction still leaves a usable book; say so honestly.
-    let status = if stage == Stage::Extract {
+    // A failed re-extraction keeps the previous usable book status; the job
+    // and stage rows still record the failure. Only a book without a previous
+    // generation falls back to Failed/Extracted.
+    let status = previous_status.unwrap_or(if stage == Stage::Extract {
         BookStatus::Failed
     } else {
         BookStatus::Extracted
-    };
+    });
 
     let _ = store.set_book_status(book_id, status);
     let _ = store.finish_stage(book_id, stage, StageStatus::Failed, Some(&message), None);
     let _ = store.end_job(job_id, "failed", Some(&message));
-    if let Ok(Some(book)) = store.get_book(book_id) {
+    // Only a book without a previous generation rewrites its master file here.
+    // A failed re-extraction must keep the previous metadata byte-for-byte
+    // (rewriting would also bump `updated_at`).
+    if previous_status.is_none()
+        && let Ok(Some(book)) = store.get_book(book_id)
+    {
         let _ = write_book_file_preserving(book_dir, &book);
     }
     write_stage_manifest(store, book_id, book_dir);
@@ -1610,5 +1829,446 @@ mod tests {
         assert!(tags.is_empty());
         push_tag(&mut tags, "Unit 2 _ Vocabulary".to_string());
         assert_eq!(tags, ["unit 2 vocabulary"]);
+    }
+
+    fn figure_row(
+        id: &str,
+        page: u32,
+        width: u32,
+        height: u32,
+        caption: Option<&str>,
+    ) -> lore_core::FigureRow {
+        lore_core::FigureRow {
+            figure_id: id.into(),
+            page,
+            path: format!("figures/{id}.png"),
+            width,
+            height,
+            caption: caption.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn certain_figure_match_restores_review_metadata_and_provenance() {
+        let mut previous = figure_row("demo-p0004-f01", 4, 400, 300, Some("Reviewed map"));
+        previous.ai_draft = Some("AI draft map".into());
+        previous.revisions = vec![lore_core::Revision {
+            text: "AI draft map".into(),
+            ai_generated: true,
+            at: "then".into(),
+        }];
+        previous.reviewed = true;
+        previous.ai_generated = false;
+        previous.provenance.source_ref = Some("#/pictures/0".into());
+        previous.provenance.caption_refs = vec!["#/texts/2".into()];
+        previous.provenance.bbox = Some(vec![10.0, 20.0, 110.0, 90.0]);
+        previous.provenance.xref = Some(7);
+
+        let mut fresh = figure_row("p0004-f01", 4, 400, 300, None);
+        fresh.provenance.bbox = Some(vec![11.0, 21.0, 111.0, 91.0]);
+        fresh.provenance.xref = Some(9);
+
+        let mut figures = vec![fresh];
+        let restored = restore_figure_metadata("demo", &[previous], &mut figures);
+        assert_eq!(restored, 1);
+        let figure = &figures[0];
+        assert_eq!(figure.figure_id, "demo-p0004-f01");
+        assert_eq!(figure.caption.as_deref(), Some("Reviewed map"));
+        assert_eq!(figure.ai_draft.as_deref(), Some("AI draft map"));
+        assert_eq!(figure.revisions.len(), 1);
+        assert_eq!(figure.revisions[0].text, "AI draft map");
+        assert!(figure.reviewed);
+        assert!(!figure.ai_generated);
+        // Existing provenance is preserved while the new sidecar geometry stays.
+        assert_eq!(
+            figure.provenance.source_ref.as_deref(),
+            Some("#/pictures/0")
+        );
+        assert_eq!(figure.provenance.caption_refs, vec!["#/texts/2"]);
+        assert_eq!(figure.provenance.bbox, Some(vec![11.0, 21.0, 111.0, 91.0]));
+        assert_eq!(figure.provenance.xref, Some(9));
+    }
+
+    #[test]
+    fn reordered_or_changed_crops_on_the_same_page_do_not_inherit_approval() {
+        let mut old_first = figure_row("demo-p0004-f01", 4, 400, 300, Some("Reviewed map"));
+        old_first.reviewed = true;
+        old_first.ai_generated = false;
+        let mut old_second = figure_row("demo-p0004-f02", 4, 180, 120, Some("Reviewed diagram"));
+        old_second.reviewed = true;
+        old_second.ai_generated = false;
+
+        // Re-extraction changes the crop set on the page: the first crop is now
+        // a different image with different geometry.
+        let mut new_first = figure_row("p0004-f01", 4, 500, 380, None);
+        new_first.path = "figures/p0004-f01.png".into();
+        let mut figures = vec![new_first, figure_row("p0004-f02", 4, 180, 120, None)];
+        let restored = restore_figure_metadata("demo", &[old_first, old_second], &mut figures);
+
+        // Same geometry for f02 -> certain match keeps its approval.
+        assert!(figures[1].reviewed);
+        assert_eq!(figures[1].caption.as_deref(), Some("Reviewed diagram"));
+        // Changed geometry for f01 -> uncertain: kept as an unapproved
+        // candidate for review, never as a reviewed/searchable caption.
+        assert!(!figures[0].reviewed);
+        assert!(figures[0].ai_generated);
+        assert_eq!(figures[0].caption.as_deref(), Some("Reviewed map"));
+        // Both entries received carried-over metadata (one certain, one uncertain).
+        assert_eq!(restored, 2);
+    }
+
+    fn write_fake_sidecar(root: &Path) -> Option<Sidecar> {
+        let (python, python_args) = Sidecar::test_interpreter()?;
+        let module = root.join("fake-sidecar").join("lore_extract");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            module.join("__main__.py"),
+            r##"import json, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+out = Path(args[args.index("--out") + 1])
+out.mkdir(parents=True, exist_ok=True)
+mode_file = Path(__file__).resolve().parent.parent / "mode.txt"
+mode = mode_file.read_text(encoding="utf-8").strip() if mode_file.exists() else "ok"
+
+print(json.dumps({"event": "start", "pages": 1, "backend": "pymupdf", "tool": "fake"}), flush=True)
+print(json.dumps({"event": "progress", "page": 1, "total": 1}), flush=True)
+
+meta = {
+    "title": "Fake",
+    "author": None,
+    "pages": 1,
+    "chars": 66,
+    "figures": 1,
+    "page_labels": [
+        {
+            "page": 1,
+            "printed_page": None,
+            "printed_from_pdf": False,
+            "chars": 66,
+            "needs_ocr": False,
+            "ocr": False,
+            "ocr_confidence": None,
+            "ocr_dpi": None,
+            "layout_fragmented": False,
+            "width": 200.0,
+            "height": 200.0,
+            "blocks": 1,
+            "location_kind": "page",
+            "source_refs": [],
+        }
+    ],
+    "outline": [],
+    "source": "source.pdf",
+    "source_format": "pdf",
+    "extractor": "pymupdf",
+}
+(out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+(out / "book.md").write_text(
+    "# Fake\n\n<!-- lore:page 1 -->\n\nA clean sentence with enough text for chunking on the first page.\n",
+    encoding="utf-8",
+)
+block = {
+    "block_id": "p0001_b001",
+    "page": 1,
+    "printed_page": None,
+    "type": "paragraph",
+    "bbox": [10.0, 10.0, 190.0, 40.0],
+    "reading_order": 1,
+    "text": "A clean sentence with enough text for chunking on the first page.",
+    "size": 10.0,
+    "bold": False,
+    "level": 0,
+    "tier": 0,
+    "tool": "fake",
+    "confidence": 1.0,
+    "source_location": {"kind": "page", "position": 1},
+    "source_ref": None,
+    "source_scope": None,
+    "source_provenance": [],
+    "table_data": None,
+    "table_markdown": None,
+}
+(out / "blocks.jsonl").write_text(json.dumps(block) + "\n", encoding="utf-8")
+figure = {
+    "figure_id": "p0001-f01",
+    "page": 1,
+    "path": "figures/p0001-f01.png",
+    "bbox": [10.0, 10.0, 90.0, 70.0],
+    "width": 400,
+    "height": 300,
+    "xref": 5,
+    "caption": None,
+    "ai_generated": False,
+    "reviewed": False,
+}
+(out / "figures").mkdir(exist_ok=True)
+(out / "figures" / "p0001-f01.png").write_bytes(b"new figure bytes")
+manifest = json.dumps([figure])
+if mode == "bad-meta":
+    (out / "meta.json").write_text("not json", encoding="utf-8")
+elif mode == "bad-figures":
+    manifest = "not json"
+elif mode == "bad-blocks":
+    (out / "blocks.jsonl").write_text("not json\n", encoding="utf-8")
+(out / "figures.json").write_text(manifest, encoding="utf-8")
+print(json.dumps({"event": "done", "pages": 1, "chars": 66, "images": 0, "markdown": "book.md", "needs_ocr": 0, "tool": "fake"}), flush=True)
+if mode == "done-then-fail":
+    sys.stderr.write("simulated failure after Done\n")
+    sys.exit(3)
+"##,
+        )
+        .unwrap();
+        Some(Sidecar::for_test(
+            root.join("fake-sidecar"),
+            python,
+            python_args,
+        ))
+    }
+
+    fn snapshot_dir(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else if path.is_file() {
+                    let rel = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if rel == "stages.json" {
+                        continue;
+                    }
+                    out.push((rel, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    #[test]
+    fn failed_forced_reextraction_keeps_previous_generation_and_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(sidecar) = write_fake_sidecar(dir.path()) else {
+            return;
+        };
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let source = dir.path().join("material.pdf");
+        std::fs::write(&source, b"fake source bytes for extraction").unwrap();
+        let sha = sha256_file(&source).unwrap();
+
+        // Previous usable generation.
+        let mut book = Book::new(
+            "demo",
+            "Demo",
+            Some("A. Author".into()),
+            "History",
+            Some(9),
+            "de",
+            &sha,
+        );
+        book.status = BookStatus::Ready;
+        book.page_count = 1;
+        book.char_count = 80;
+        book.extractor = Some(Extractor::Pymupdf);
+        let id = store.upsert_book(&book).unwrap();
+        book.id = id;
+        let book_dir = vault.book_dir("demo");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        std::fs::write(book_dir.join("source.pdf"), std::fs::read(&source).unwrap()).unwrap();
+        write_book_file(&book_dir, &book, "1.1.1").unwrap();
+        std::fs::write(
+            book_dir.join("book.md"),
+            "# Old\n\nOld trusted passage about the Potsdam Conference.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"title":"Demo","pages":1,"page_labels":[{"page":1,"chars":80,"needs_ocr":false,"ocr":false}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            book_dir.join("blocks.jsonl"),
+            r#"{"page":1,"tier":0,"block_id":"old-b1","text":"Old trusted passage about the Potsdam Conference.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+        )
+        .unwrap();
+        let old_chunk = Chunk {
+            chunk_id: "demo-old".into(),
+            chapter: None,
+            section: None,
+            pages: "1".into(),
+            kind: "explanation".into(),
+            tokens: 10,
+            text: "Old trusted passage about the Potsdam Conference.".into(),
+            text_hash: lore_core::chunk::content_hash(
+                "Old trusted passage about the Potsdam Conference.",
+            ),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "1.1.1".into(),
+            block_ids: vec!["old-b1".into()],
+        };
+        write_chunks(
+            &book_dir.join("chunks.jsonl"),
+            std::slice::from_ref(&old_chunk),
+        )
+        .unwrap();
+        store
+            .replace_chunks(id, std::slice::from_ref(&old_chunk))
+            .unwrap();
+        let old_figure = lore_core::FigureRow {
+            figure_id: "demo-p0001-f01".into(),
+            page: 1,
+            path: "figures/p0001-f01.png".into(),
+            width: 400,
+            height: 300,
+            caption: Some("Reviewed map".into()),
+            ai_draft: Some("Reviewed map".into()),
+            revisions: vec![lore_core::Revision {
+                text: "Reviewed map".into(),
+                ai_generated: true,
+                at: "then".into(),
+            }],
+            reviewed: true,
+            ai_generated: false,
+            provenance: lore_core::media::SourceProvenance {
+                source_ref: Some("#/pictures/0".into()),
+                bbox: Some(vec![1.0, 2.0, 3.0, 4.0]),
+                xref: Some(9),
+                ..Default::default()
+            },
+        };
+        write_figures(
+            &book_dir.join("figures.json"),
+            std::slice::from_ref(&old_figure),
+        )
+        .unwrap();
+        store
+            .replace_figures(id, std::slice::from_ref(&old_figure))
+            .unwrap();
+        std::fs::create_dir_all(book_dir.join("figures")).unwrap();
+        std::fs::write(book_dir.join("figures/p0001-f01.png"), b"old figure bytes").unwrap();
+        // The master file written after a finished ingest carries the counts.
+        let refreshed = store.get_book(id).unwrap().unwrap();
+        write_book_file(&book_dir, &refreshed, "1.1.1").unwrap();
+
+        let files_before = snapshot_dir(&book_dir);
+        let chunks_before: Vec<String> = store
+            .chunks(id)
+            .unwrap()
+            .into_iter()
+            .map(|chunk| chunk.chunk_id)
+            .collect();
+        let figures_before = store.figures(id).unwrap();
+        assert_eq!(figures_before.len(), 1);
+
+        for mode in ["done-then-fail", "bad-meta", "bad-figures", "bad-blocks"] {
+            std::fs::write(dir.path().join("fake-sidecar/mode.txt"), mode).unwrap();
+            let mut request = IngestRequest::new(&source);
+            request.force = true;
+            let mut events = |_event: PipelineEvent| {};
+            let result = ingest(&vault, &store, &sidecar, &request, &mut events);
+            assert!(result.is_err(), "{mode} must fail");
+            assert_eq!(
+                snapshot_dir(&book_dir),
+                files_before,
+                "{mode}: files changed"
+            );
+            let stored = store.get_book(id).unwrap().unwrap();
+            assert_eq!(stored.status, BookStatus::Ready, "{mode}: status");
+            assert_eq!(
+                stored.author.as_deref(),
+                Some("A. Author"),
+                "{mode}: author"
+            );
+            assert_eq!(stored.title, "Demo", "{mode}: title");
+            assert_eq!(stored.page_count, 1);
+            assert_eq!(
+                store
+                    .chunks(id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|chunk| chunk.chunk_id)
+                    .collect::<Vec<_>>(),
+                chunks_before,
+                "{mode}: chunks"
+            );
+            let figures_now = store.figures(id).unwrap();
+            assert_eq!(figures_now.len(), 1);
+            assert_eq!(figures_now[0].figure_id, "demo-p0001-f01");
+            assert_eq!(figures_now[0].caption.as_deref(), Some("Reviewed map"));
+            assert_eq!(figures_now[0].revisions.len(), 1);
+            assert!(figures_now[0].reviewed);
+            let old_hits = store
+                .search("Potsdam", &lore_core::SearchFilters::default(), 5)
+                .unwrap();
+            assert_eq!(old_hits.len(), 1, "{mode}: old retrieval");
+            let new_hits = store
+                .search("clean sentence", &lore_core::SearchFilters::default(), 5)
+                .unwrap();
+            assert!(new_hits.is_empty(), "{mode}: new text leaked into index");
+        }
+
+        // Successful forced re-extraction commits the new generation, keeps the
+        // author and restores reviewed figure metadata for identical geometry.
+        std::fs::write(dir.path().join("fake-sidecar/mode.txt"), "ok").unwrap();
+        let mut request = IngestRequest::new(&source);
+        request.force = true;
+        let mut events = |_event: PipelineEvent| {};
+        ingest(&vault, &store, &sidecar, &request, &mut events).unwrap();
+        let stored = store.get_book(id).unwrap().unwrap();
+        assert_eq!(stored.status, BookStatus::Ready);
+        assert_eq!(stored.author.as_deref(), Some("A. Author"));
+        let new_chunks = store.chunks(id).unwrap();
+        assert_eq!(new_chunks.len(), 1);
+        assert!(new_chunks[0].text.contains("A clean sentence"));
+        let new_figures = store.figures(id).unwrap();
+        assert_eq!(new_figures.len(), 1);
+        assert_eq!(new_figures[0].figure_id, "demo-p0001-f01");
+        assert_eq!(new_figures[0].caption.as_deref(), Some("Reviewed map"));
+        assert_eq!(new_figures[0].ai_draft.as_deref(), Some("Reviewed map"));
+        assert_eq!(new_figures[0].revisions.len(), 1);
+        assert!(new_figures[0].reviewed);
+        assert!(!new_figures[0].ai_generated);
+        assert_eq!(
+            new_figures[0].provenance.source_ref.as_deref(),
+            Some("#/pictures/0")
+        );
+        assert_eq!(
+            new_figures[0].provenance.bbox,
+            Some(vec![10.0, 10.0, 90.0, 70.0])
+        );
+        assert_eq!(new_figures[0].provenance.xref, Some(5));
+        assert_eq!(
+            std::fs::read(book_dir.join("figures/p0001-f01.png")).unwrap(),
+            b"new figure bytes"
+        );
+        assert_eq!(
+            store
+                .search("Potsdam", &lore_core::SearchFilters::default(), 5)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .search("clean sentence", &lore_core::SearchFilters::default(), 5)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

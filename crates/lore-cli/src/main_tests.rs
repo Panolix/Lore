@@ -158,3 +158,43 @@ fn similarity_floor_requires_explicit_semantic_mode() {
         matches!(cli.command, Command::Tags { command: TagsCommand::Suggest { semantic: true, minimum_similarity: Some(value), .. } } if value == 0.4)
     );
 }
+
+#[test]
+fn reinitializing_an_existing_vault_preserves_customized_settings_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+
+    let first_vault = Vault::open(&root).unwrap();
+    let first = initialize_vault_config(&first_vault, 16_384).unwrap();
+    assert!(first.created);
+    assert!(root.join("lore.toml").is_file());
+
+    // Customised extraction, OCR, model and MCP settings.
+    let custom = concat!(
+        "version = 2\n",
+        "language = \"en\"\n",
+        "dpi = 200\n",
+        "ocr_dpi = 400\n",
+        "ocr_language = \"deu+eng\"\n",
+        "extractor = \"pymupdf\"\n",
+        "docling_device = \"cpu\"\n",
+        "docling_ocr = \"tesseract\"\n",
+        "mcp_enabled = true\n",
+    );
+    std::fs::write(root.join("lore.toml"), custom).unwrap();
+
+    let second_vault = Vault::open(&root).unwrap();
+    let second = initialize_vault_config(&second_vault, 16_384).unwrap();
+    assert!(!second.created);
+    assert_eq!(
+        std::fs::read_to_string(root.join("lore.toml")).unwrap(),
+        custom
+    );
+    assert_eq!(second.config.language, "en");
+    assert_eq!(second.config.dpi, 200);
+    assert_eq!(second.config.ocr_dpi, 400);
+    assert_eq!(second.config.extractor, "pymupdf");
+    assert_eq!(second.config.docling_ocr, "tesseract");
+    assert!(second.config.mcp_enabled);
+    assert!(second.config.ocr_language == "deu+eng");
+}

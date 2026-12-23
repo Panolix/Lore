@@ -83,10 +83,36 @@ COMPOUND_PREFIXES = frozenset(
     }
 )
 
+# On a wrapped line only prefixes that cannot be an ordinary syllable split of
+# a single word may preserve the hyphen ("self-\ncontrol"). Broader prefixes
+# ("anti-", "eu-", "pre-") would damage real wraps such as "anti-\nfaschistisch".
+NEWLINE_PRESERVED_PREFIXES = frozenset({"self", "well"})
+
 _NEWLINE_HYPHEN = re.compile(
-    r"([A-Za-zÄÖÜäöüß0-9]+)-[ \t]*\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
+    r"([A-Za-zÄÖÜäöüß0-9]+)-[ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
 )
 _SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß]{2,})- +([A-Za-zÄÖÜäöüß]{2,})")
+# A Unicode soft hyphen at the end of a wrapped line is a pure break hint:
+# "pass\u00ad\nive" must join to "passive", not leave "pass\nive".
+_SOFT_HYPHEN_BREAK = re.compile(r"\u00ad[ \t]*\r?\n[ \t]*")
+# Inflectional endings productive German compound adjectives take. Used to
+# recognise "deutsch-\nfranzösischen" as a compound, not as a wrapped word.
+_ADJECTIVE_INFLECTIONS = frozenset(
+    {
+        "",
+        "e",
+        "en",
+        "er",
+        "es",
+        "em",
+        "ern",
+        "ere",
+        "eren",
+        "erer",
+        "eres",
+        "erem",
+    }
+)
 _GERMAN_ORDINAL_DATE = re.compile(
     r"\b(\d{1,2})\.(Januar|Februar|März|Maerz|April|Mai|Juni|Juli|August|"
     r"September|Oktober|November|Dezember)\b"
@@ -208,19 +234,34 @@ _KNOWN_SPLIT_PROPER = (
 )
 
 
+def _is_compound_adjective_form(word: str) -> bool:
+    w = word.lower()
+    if w in COMPOUND_ADJECTIVES:
+        return True
+    return any(
+        w.startswith(adj) and w[len(adj) :] in _ADJECTIVE_INFLECTIONS
+        for adj in COMPOUND_ADJECTIVES
+    )
+
+
 def _is_compound_adjective(left: str, right: str) -> bool:
-    ll = left.lower()
-    rl = right.lower()
-    return ll in COMPOUND_ADJECTIVES or rl in COMPOUND_ADJECTIVES
+    return _is_compound_adjective_form(left) or _is_compound_adjective_form(right)
 
 
 def _join_newline_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
-    if right[0].isupper() or right.lower() in COORDINATING_RIGHT:
+    # A wrapped line can hide the space after a coordination hyphen:
+    # "Staats-\nund" -> "Staats- und", "pre-\nand" -> "pre- and". Require a
+    # word-like left side so hyphenated names such as "Ot-\nto" join instead.
+    if right.lower() in COORDINATING_RIGHT and (len(left) >= 3 or left[:1].islower()):
+        return f"{left}- {right}"
+    if right[0].isupper():
         return f"{left}-{right}"
     # Avoid blocking legitimate German wraps like "Deutsch-\nland" or
-    # "anti-\nfaschistisch" when the right half is a lowercase continuation.
-    if left.lower() in COMPOUND_ADJECTIVES and right.lower() in COMPOUND_ADJECTIVES:
+    # "Zusammen-\narbeit" when the right half is a lowercase continuation.
+    if _is_compound_adjective_form(left) and _is_compound_adjective_form(right):
+        return f"{left}-{right}"
+    if left.lower() in NEWLINE_PRESERVED_PREFIXES:
         return f"{left}-{right}"
     return left + right
 
@@ -281,7 +322,11 @@ def fix_ocr_pipe_pronoun(text: str) -> str:
     for line in text.split("\n"):
         stripped = line.lstrip()
         # Never modify Markdown table rows (`| col1 | col2 |`).
-        if stripped.startswith("| ") and line.count("|") >= 2 and stripped.rstrip().endswith("|"):
+        if (
+            stripped.startswith("| ")
+            and line.count("|") >= 2
+            and stripped.rstrip().endswith("|")
+        ):
             lines.append(line)
         else:
             lines.append(_OCR_PIPE_PRONOUN.sub("I", line))
@@ -320,6 +365,7 @@ def join_soft_hyphenation(text: str) -> str:
         return text
     text = strip_pdf_artifacts(text)
     if "-" in text or "\u00ad" in text:
+        text = _SOFT_HYPHEN_BREAK.sub("", text)
         text = text.replace("\u00ad", "")
         text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
         text = _SPACE_HYPHEN.sub(_join_space_break, text)
