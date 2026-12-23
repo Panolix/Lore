@@ -1181,20 +1181,21 @@ impl LoreApp {
             self.recheck_health();
             return;
         };
-        match lore_extract::rechunk(&self.vault, &self.store, book.id) {
-            Ok(count) => {
+        match lore_extract::rechunk_with_report(&self.vault, &self.store, book.id) {
+            Ok(outcome) => {
+                let warning = i18n::correction_warning(self.ui_language, &outcome.report);
                 // reload() clears cached health reports and resets the
                 // inspection worker; request a new check right away.
                 self.reload();
                 self.recheck_health();
                 self.set_toast(
                     format!(
-                        "{} · {} {} · {}",
+                        "{} · {} {} · {}{warning}",
                         match self.ui_language {
                             lore_core::UiLanguage::De => "Einheiten neu aufgebaut",
                             lore_core::UiLanguage::En => "Units rebuilt",
                         },
-                        count,
+                        outcome.chunks,
                         match self.ui_language {
                             lore_core::UiLanguage::De => "Einheiten",
                             lore_core::UiLanguage::En => "units",
@@ -1204,7 +1205,7 @@ impl LoreApp {
                             lore_core::UiLanguage::En => "rechecking health",
                         }
                     ),
-                    false,
+                    !warning.is_empty(),
                 );
             }
             Err(error) => {
@@ -2271,7 +2272,7 @@ impl LoreApp {
                     &mut progress,
                 )
                 .map_err(|error| error.to_string())?;
-                let message = match (lang, report.canceled) {
+                let mut message = match (lang, report.canceled) {
                     (i18n::UiLanguage::De, true) => format!(
                         "Einlesen gestoppt nach {} Materialien, {} Passagen",
                         report.books, report.chunks
@@ -2289,9 +2290,11 @@ impl LoreApp {
                         report.books, report.chunks
                     ),
                 };
+                message.push_str(&i18n::correction_warning(lang, &report.corrections));
                 Ok(VaultOutcome {
                     changed: report.books,
-                    failed: 0,
+                    failed: report.corrections.conflicts.len()
+                        + report.corrections.unknown_blocks.len(),
                     message,
                     reload: true,
                     review_dirty: true,

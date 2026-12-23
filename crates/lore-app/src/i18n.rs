@@ -53,6 +53,22 @@ pub fn count_passages(lang: UiLanguage, count: usize) -> String {
     count_noun(lang, count, "Passage", "Passagen", "passage", "passages")
 }
 
+pub fn correction_warning(lang: UiLanguage, report: &lore_core::ApplyReport) -> String {
+    let conflicts = report.conflicts.len();
+    let unknown = report.unknown_blocks.len();
+    if conflicts == 0 && unknown == 0 {
+        return String::new();
+    }
+    match lang {
+        UiLanguage::De => format!(
+            " · Korrekturen nicht angewendet (Konflikte: {conflicts}, unbekannte Blöcke: {unknown})"
+        ),
+        UiLanguage::En => {
+            format!(" · Unapplied corrections (conflicts: {conflicts}, unknown blocks: {unknown})")
+        }
+    }
+}
+
 pub fn count_figures(lang: UiLanguage, count: usize) -> String {
     count_noun(lang, count, "Abbildung", "Abbildungen", "figure", "figures")
 }
@@ -471,6 +487,28 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correction_warnings_only_appear_for_unapplied_edits() {
+        let mut report = lore_core::ApplyReport {
+            applied: 2,
+            ..Default::default()
+        };
+        assert!(correction_warning(UiLanguage::De, &report).is_empty());
+        report.unknown_blocks.push("b1".into());
+        report.conflicts.push(lore_core::CorrectionConflict {
+            block_id: "b2".into(),
+            expected: "a".into(),
+            actual: "b".into(),
+        });
+        assert!(
+            correction_warning(UiLanguage::De, &report)
+                .contains("Konflikte: 1, unbekannte Blöcke: 1")
+        );
+        assert!(
+            correction_warning(UiLanguage::En, &report).contains("conflicts: 1, unknown blocks: 1")
+        );
+    }
 
     #[test]
     fn default_ui_language_is_german() {

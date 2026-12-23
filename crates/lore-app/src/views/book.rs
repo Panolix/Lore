@@ -200,17 +200,18 @@ impl LoreApp {
                 });
             match result {
                 Ok(outcome) => {
+                    let warning = i18n::correction_warning(lang, &outcome.report);
                     detail.tab = DetailTab::Structure;
                     self.detail = Some(detail);
                     self.reload();
                     self.select(book.id);
                     self.set_toast(
                         format!(
-                            "{} · {}",
+                            "{} · {}{warning}",
                             t(lang, "Struktur gespeichert", "Structure saved"),
                             i18n::count_units(lang, outcome.chunks)
                         ),
-                        false,
+                        !warning.is_empty(),
                     );
                 }
                 Err(error) => {

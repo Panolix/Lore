@@ -880,9 +880,10 @@ impl LoreApp {
                 if outcome.written == 0 {
                     return Ok(format!("page {page}: no usable text was found"));
                 }
-                let chunks = lore_extract::rechunk(&vault, &store, book.id)
+                let rebuilt = lore_extract::rechunk_with_report(&vault, &store, book.id)
                     .map_err(|error| error.to_string())?;
-                let mut note = format!("page {page} repaired · {chunks} units");
+                let mut note = format!("page {page} repaired · {} units", rebuilt.chunks);
+                note.push_str(&i18n::correction_warning(lang, &rebuilt.report));
                 if let Some(embed) =
                     models::by_id(&embedding_id).filter(|spec| spec.installed(&models_dir))
                 {

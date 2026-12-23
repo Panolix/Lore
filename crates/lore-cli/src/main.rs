@@ -8,7 +8,7 @@ use lore_core::{
     read_figures, read_media_descriptions, read_overrides, rescan, set_media_reviewed,
     upsert_correction, write_catalog, write_overrides,
 };
-use lore_extract::{IngestRequest, Sidecar, ingest, rechunk, rechunk_with_report};
+use lore_extract::{IngestRequest, Sidecar, ingest, rechunk_with_report};
 use lore_infer::{LlamaServer, Mode};
 
 mod cli;
@@ -1640,7 +1640,9 @@ async fn real_main() -> CliResult {
                     spec.label
                 );
                 if outcome.written > 0 {
-                    let chunks = rechunk(&vault, &store, book.id)?;
+                    let rebuilt = rechunk_with_report(&vault, &store, book.id)?;
+                    print_correction_summary(&rebuilt.report, "corrections: ");
+                    let chunks = rebuilt.chunks;
                     println!(
                         "  rechunked {chunks} units; run `lore embed --book {}` to refresh vectors",
                         book.slug
