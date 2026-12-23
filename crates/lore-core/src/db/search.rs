@@ -62,19 +62,21 @@ impl Store {
             params![book_id],
         )?;
 
-        for (chunk_id, text_hash, vector) in vectors {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 "INSERT INTO embeddings (chunk_id, book_id, model, dim, vector, text_hash)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
+            )?;
+            for (chunk_id, text_hash, vector) in vectors {
+                stmt.execute(params![
                     chunk_id,
                     book_id,
                     model,
                     dim,
                     vector_to_blob(vector),
                     text_hash
-                ],
-            )?;
+                ])?;
+            }
         }
 
         tx.commit()?;

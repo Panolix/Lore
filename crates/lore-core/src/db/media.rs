@@ -23,12 +23,14 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM figures WHERE book_id = ?1", params![book_id])?;
 
-        for figure in figures {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 r#"INSERT INTO figures
                    (book_id, figure_id, page, path, width, height, caption, ai_draft, reviewed, ai_generated, provenance)
                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
-                params![
+            )?;
+            for figure in figures {
+                stmt.execute(params![
                     book_id,
                     figure.figure_id,
                     figure.page,
@@ -40,8 +42,8 @@ impl Store {
                     figure.reviewed as i32,
                     figure.ai_generated as i32,
                     serde_json::to_string(&figure.provenance)?,
-                ],
-            )?;
+                ])?;
+            }
         }
 
         tx.commit()?;

@@ -946,13 +946,43 @@ impl Store {
         }
         tx.execute("DELETE FROM chunks WHERE book_id = ?1", params![book_id])?;
 
-        for chunk in chunks {
-            tx.execute(
+        let book_meta: Option<(String, String)> = if self.fts || self.trigram_fts {
+            tx.query_row(
+                "SELECT title, subject FROM books WHERE id = ?1",
+                params![book_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+
+        {
+            let mut insert_chunk = tx.prepare_cached(
                 r#"INSERT INTO chunks
                    (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
                     printed_pages, exercise_label, solution_unit_id, pipeline_version, block_ids)
                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
-                params![
+            )?;
+            let mut insert_fts = if self.fts && book_meta.is_some() {
+                Some(tx.prepare_cached(
+                    "INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?)
+            } else {
+                None
+            };
+            let mut insert_trigram = if self.trigram_fts && book_meta.is_some() {
+                Some(tx.prepare_cached(
+                    "INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?)
+            } else {
+                None
+            };
+
+            for chunk in chunks {
+                insert_chunk.execute(params![
                     book_id,
                     chunk.chunk_id,
                     chunk.chapter,
@@ -967,36 +997,30 @@ impl Store {
                     chunk.solution_unit_id,
                     chunk.pipeline_version,
                     serde_json::to_string(&chunk.block_ids)?,
-                ],
-            )?;
+                ])?;
 
-            if self.fts {
-                tx.execute(
-                    r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
-                       SELECT ?1, b.title, b.subject, ?2, ?3, ?4
-                       FROM books b WHERE b.id = ?5"#,
-                    params![
-                        chunk.chunk_id,
-                        chunk.chapter,
-                        chunk.section,
-                        chunk.text,
-                        book_id,
-                    ],
-                )?;
-            }
-            if self.trigram_fts {
-                tx.execute(
-                    r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
-                       SELECT ?1, b.title, b.subject, ?2, ?3, ?4
-                       FROM books b WHERE b.id = ?5"#,
-                    params![
-                        chunk.chunk_id,
-                        chunk.chapter,
-                        chunk.section,
-                        chunk.text,
-                        book_id,
-                    ],
-                )?;
+                if let Some((title, subject)) = &book_meta {
+                    if let Some(stmt) = &mut insert_fts {
+                        stmt.execute(params![
+                            chunk.chunk_id,
+                            title,
+                            subject,
+                            chunk.chapter,
+                            chunk.section,
+                            chunk.text,
+                        ])?;
+                    }
+                    if let Some(stmt) = &mut insert_trigram {
+                        stmt.execute(params![
+                            chunk.chunk_id,
+                            title,
+                            subject,
+                            chunk.chapter,
+                            chunk.section,
+                            chunk.text,
+                        ])?;
+                    }
+                }
             }
         }
 
