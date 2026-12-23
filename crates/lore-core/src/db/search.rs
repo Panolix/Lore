@@ -87,14 +87,28 @@ impl Store {
         dim: u32,
         vectors: &[(String, String, Vec<f32>)],
     ) -> Result<usize> {
-        let title: String = self.conn.query_row(
+        self.replace_embeddings_checked(book_id, model, dim, vectors, None)
+    }
+
+    /// Check the original model inputs inside the write transaction, after
+    /// inference. A concurrent edit must never relabel the returned vectors.
+    pub fn replace_embeddings_checked(
+        &self,
+        book_id: i64,
+        model: &str,
+        dim: u32,
+        vectors: &[(String, String, Vec<f32>)],
+        expected_inputs: Option<&[String]>,
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let title: String = tx.query_row(
             "SELECT title FROM books WHERE id = ?1",
             params![book_id],
             |row| row.get(0),
         )?;
         #[allow(clippy::type_complexity)]
         let chunks: HashMap<String, (Option<String>, Option<String>, String)> = {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT chunk_id, chapter, section, text FROM chunks WHERE book_id = ?1",
             )?;
             let rows = stmt.query_map(params![book_id], |row| {
@@ -118,7 +132,6 @@ impl Store {
                 )));
             }
         }
-        let tx = self.conn.unchecked_transaction()?;
         // `embeddings.chunk_id` is globally unique, so a material keeps vectors
         // for one embedding model at a time.
         tx.execute(
@@ -132,12 +145,19 @@ impl Store {
                     (chunk_id, book_id, model, dim, vector, text_hash, input_hash, embed_title, embed_context)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
-            for (chunk_id, text_hash, vector) in vectors {
+            for (index, (chunk_id, text_hash, vector)) in vectors.iter().enumerate() {
                 let Some((chapter, section, text)) = chunks.get(chunk_id) else {
                     return Err(CoreError::msg(format!("missing chunk {chunk_id}")));
                 };
                 let context = section.as_deref().or(chapter.as_deref()).unwrap_or("");
                 let input_hash = crate::chunk::embedding_input_hash(&title, context, text);
+                if expected_inputs.is_some_and(|expected| {
+                    expected.get(index) != Some(&input_hash) || expected.len() != chunks.len()
+                }) {
+                    return Err(CoreError::msg(
+                        "material changed during embedding; retry indexing",
+                    ));
+                }
                 stmt.execute(params![
                     chunk_id,
                     book_id,

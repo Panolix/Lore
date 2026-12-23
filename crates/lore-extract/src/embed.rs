@@ -71,7 +71,9 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
         return Ok(EmbedOutcome { chunks: 0, dim: 0 });
     }
 
-    let existing = store.book_embeddings_map(book.id, model_id)?;
+    let mut existing = store.book_embeddings_map(book.id, model_id)?;
+    let existing_count = existing.len();
+    let mut inputs = Vec::with_capacity(chunks.len());
     let expected_dim = existing
         .values()
         .find_map(|stored| (!stored.vector.is_empty()).then_some(stored.vector.len()));
@@ -86,18 +88,22 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
             .as_deref()
             .or(chunk.chapter.as_deref())
             .unwrap_or("");
-        let input_hash = lore_core::embedding_input_hash(&book.title, context, &chunk.text);
+        inputs.push(lore_core::embedding_input_hash(
+            &book.title,
+            context,
+            &chunk.text,
+        ));
         if !chunk.text_hash.is_empty()
-            && let Some(stored) = existing.get(&chunk.chunk_id)
+            && let Some(stored) = existing.remove(&chunk.chunk_id)
             && stored.text_hash == chunk.text_hash
-            && stored.input_hash == input_hash
+            && stored.input_hash == inputs[idx]
             && !stored.vector.is_empty()
             && expected_dim.is_none_or(|dim| stored.vector.len() == dim)
         {
             vectors.push(Some((
                 chunk.chunk_id.clone(),
                 chunk.text_hash.clone(),
-                stored.vector.clone(),
+                stored.vector,
             )));
             reused += 1;
         } else {
@@ -166,11 +172,11 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
         return Err(CoreError::msg("Canceled by user"));
     }
 
-    let count = if missing_indices.is_empty() && existing.len() == finalized.len() {
+    let count = if missing_indices.is_empty() && existing_count == finalized.len() {
         progress(1.0, &format!("{reused}/{} chunks up to date", chunks.len()));
         finalized.len()
     } else {
-        store.replace_embeddings(book.id, model_id, dim, &finalized)?
+        store.replace_embeddings_checked(book.id, model_id, dim, &finalized, Some(&inputs))?
     };
     store.finish_stage(
         book.id,

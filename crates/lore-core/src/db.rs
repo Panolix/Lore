@@ -938,8 +938,14 @@ impl Store {
                 )
                 .optional()?;
             let existing: HashMap<String, String> = {
-                let mut stmt =
-                    tx.prepare("SELECT chunk_id, input_hash FROM embeddings WHERE book_id = ?1")?;
+                // Only transfer proven inputs. Migration deliberately leaves
+                // stale legacy rows without a fingerprint; deriving one here
+                // from today's chunk would incorrectly certify the old vector.
+                let mut stmt = tx.prepare(
+                    "SELECT e.chunk_id, e.input_hash FROM embeddings e
+                     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
+                     WHERE e.book_id = ?1 AND e.input_hash != '' AND e.text_hash = c.text_hash",
+                )?;
                 let rows = stmt.query_map(params![book_id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?;
@@ -949,38 +955,12 @@ impl Store {
                 && !existing.is_empty()
                 && !chunks.is_empty()
             {
-                #[allow(clippy::type_complexity)]
-                let old_chunks: Vec<(
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    String,
-                )> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT chunk_id, chapter, section, text FROM chunks WHERE book_id = ?1",
-                    )?;
-                    let rows = stmt.query_map(params![book_id], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                let mut movable: HashMap<String, String> = HashMap::new();
-                for (old_id, chapter, section, text) in old_chunks {
+                let mut movable: HashMap<&str, &str> = HashMap::new();
+                for (old_id, stored_input) in &existing {
                     if new_ids.contains(old_id.as_str()) {
                         continue;
                     }
-                    let Some(stored_input) = existing.get(&old_id) else {
-                        continue;
-                    };
-                    let input_hash = if stored_input.is_empty() {
-                        // Legacy row without a fingerprint: only matching the
-                        // recomputed old input may move it.
-                        let context = section.as_deref().or(chapter.as_deref()).unwrap_or("");
-                        crate::chunk::embedding_input_hash(&title, context, &text)
-                    } else {
-                        stored_input.clone()
-                    };
-                    movable.entry(input_hash).or_insert(old_id);
+                    movable.entry(stored_input).or_insert(old_id);
                 }
                 for chunk in chunks {
                     if existing.contains_key(&chunk.chunk_id) {
@@ -993,7 +973,7 @@ impl Store {
                         .unwrap_or("");
                     let input_hash =
                         crate::chunk::embedding_input_hash(&title, context, &chunk.text);
-                    if let Some(old_id) = movable.remove(&input_hash) {
+                    if let Some(old_id) = movable.remove(input_hash.as_str()) {
                         let text_hash = if chunk.text_hash.is_empty() {
                             crate::chunk::content_hash(&chunk.text)
                         } else {

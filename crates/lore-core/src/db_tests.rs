@@ -808,6 +808,39 @@ fn browse_chunks_lists_filtered_units_without_a_query() {
 }
 
 #[test]
+fn stale_vectors_cannot_be_recertified_by_rechunk_or_late_inference() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    let mut unit = chunk("before", "Original source text", "explanation");
+    store
+        .replace_chunks(id, std::slice::from_ref(&unit))
+        .unwrap();
+    let vectors = [(unit.chunk_id.clone(), unit.text_hash.clone(), vec![1.0])];
+    store.replace_embeddings(id, "m", 1, &vectors).unwrap();
+    let old_inputs = [store.book_embeddings_map(id, "m").unwrap()["before"]
+        .input_hash
+        .clone()];
+    let mut renamed = sample();
+    renamed.title = "Changed during inference".into();
+    store.upsert_book(&renamed).unwrap();
+    assert!(
+        store
+            .replace_embeddings_checked(id, "m", 1, &vectors, Some(&old_inputs))
+            .is_err()
+    );
+    assert_eq!(store.embedding_count(id).unwrap(), 1);
+    assert_eq!(store.model_embedding_count("m").unwrap(), 0);
+    store
+        .conn
+        .execute("UPDATE embeddings SET input_hash='', text_hash='stale'", [])
+        .unwrap();
+    store.backfill_embedding_inputs().unwrap();
+    unit.chunk_id = "after".into();
+    store.replace_chunks(id, &[unit]).unwrap();
+    assert_eq!(store.embedding_count(id).unwrap(), 0);
+}
+
+#[test]
 fn rechunking_preserves_vectors_only_when_the_embedding_input_is_unchanged() {
     let store = Store::open_in_memory().unwrap();
     let id = store.upsert_book(&sample()).unwrap();
