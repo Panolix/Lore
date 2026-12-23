@@ -101,8 +101,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      - name: Build app
-        run: cargo build --release --locked -p lore-app
+      - name: Build app and CLI
+        run: cargo build --release --locked -p lore-app -p lore-cli
+
+      - name: CLI and MCP media smoke test
+        shell: bash
+        run: |
+          exe=target/release/lore
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python -B scripts/smoke_media.py --exe "$exe" --out "$RUNNER_TEMP/lore-media-smoke"
 
   # Dependency audit. The CLI exits non-zero on vulnerabilities; unmaintained
   # advisories are warnings. This avoids the audit-check reporter's tag-ref

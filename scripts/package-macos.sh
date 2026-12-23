@@ -466,6 +466,12 @@ EOF
         echo "Final DMG is missing a packaged app binary: $DMG" >&2
         exit 1
     fi
+    if ! "$VERIFY_DIR/$APP_NAME/Contents/Resources/python/bin/python3" -B \
+        "$ROOT/scripts/smoke_package.py" "$VERIFY_DIR/$APP_NAME/Contents/MacOS/lore"; then
+        detach_dmg "$VERIFY_DIR" || true
+        echo "Final DMG extraction smoke test failed" >&2
+        exit 1
+    fi
     detach_dmg "$VERIFY_DIR"
     rm -rf "$MOUNT_ROOT"
     rm -rf "$DMG_STAGE" "$RW_DMG"

@@ -30,6 +30,10 @@ def fixture_png():
 
 
 def seed_fixture(vault):
+    # Only the disposable synthetic fixture opts into MCP. A supplied vault
+    # keeps its existing settings, including a disabled server.
+    vault.mkdir(parents=True, exist_ok=False)
+    (vault / "lore.toml").write_text("version = 2\nmcp_enabled = true\n", encoding="utf-8")
     for slug, source in [("water-cycle", "source.docx"), ("graphic-only", "source.png")]:
         root = vault / "books" / slug
         write_json(root / "book.json", {"schema_version": 1, "slug": slug, "title": slug,

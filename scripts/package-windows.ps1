@@ -177,6 +177,9 @@ try {
     Copy-Item -Path (Join-Path $llamaServer.DirectoryName "*") -Destination $llamaDir -Recurse -Force
     Remove-Item -Recurse -Force $llamaTemp
 
+    & $bundledPython -B "scripts\smoke_package.py" (Join-Path $stage "lore.exe")
+    if ($LASTEXITCODE -ne 0) { throw "staged Windows extraction smoke test failed" }
+
     $run = @"
 Lore $Version - self-contained portable Windows build
 
