@@ -573,28 +573,28 @@ impl Store {
         label: &str,
         kind: Option<&str>,
     ) -> Result<Option<Chunk>> {
-        self.chunk_by_query(
+        let matches = self.chunks_by_query(
             &format!(
                 "SELECT chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
                     printed_pages, exercise_label, solution_unit_id, pipeline_version, {}
              FROM chunks
              WHERE book_id = ?1 AND exercise_label = ?2 AND (?3 IS NULL OR kind = ?3)
-             ORDER BY id LIMIT 1",
+             ORDER BY id LIMIT 2",
                 self.chunk_block_ids_column()
             ),
             params![book_id, label, kind],
-        )
-    }
-
-    fn chunk_by_query(
-        &self,
-        sql: &str,
-        parameters: impl rusqlite::Params,
-    ) -> Result<Option<Chunk>> {
-        Ok(self
-            .conn
-            .query_row(sql, parameters, chunk_from_row)
-            .optional()?)
+        )?;
+        if matches.len() > 1 && kind.is_some() {
+            if kind == Some("solution") {
+                // Still return the exercise, without guessing its answer.
+                return Ok(None);
+            }
+            return Err(CoreError::msg(format!(
+                "ambiguous exercise label {label}; request a unit by id (matches include {} and {})",
+                matches[0].chunk_id, matches[1].chunk_id
+            )));
+        }
+        Ok(matches.into_iter().next())
     }
 
     pub(super) fn chunks_by_query(
@@ -877,7 +877,12 @@ impl Store {
         {
             self.append_fts_hits(&mut hits, "chunks_fts", &stemmed, filters, limit)?;
         }
-        if self.trigram_fts && hits.len() < limit {
+        // A trigram cannot represent a one-digit label. Once a numbered
+        // match exists, don't add unrelated units by dropping the number.
+        if self.trigram_fts
+            && hits.len() < limit
+            && (hits.is_empty() || !terms.iter().any(|t| t.len() == 1))
+        {
             let trigram_terms: Vec<String> = terms
                 .iter()
                 .filter(|term| term.chars().count() >= 3)

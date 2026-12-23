@@ -607,6 +607,36 @@ fn complete_orthographic_matches_outrank_partial_term_matches() {
 }
 
 #[test]
+fn mixed_spelling_and_inflection_and_numbered_queries() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    store
+        .replace_chunks(
+            id,
+            &[
+                chunk("school", "Die Straße neben der Schule.", "explanation"),
+                chunk(
+                    "law",
+                    "Die Länder haben das Recht der Gesetzgebung.",
+                    "explanation",
+                ),
+                chunk("two", "Unit 2: classes", "exercise"),
+                chunk("three", "Unit 3: classes", "exercise"),
+            ],
+        )
+        .unwrap();
+    for (q, expected) in [
+        ("Strasse Schulen", "school"),
+        ("Laender Gesetzgebungen", "law"),
+        ("Unit 2 classes", "two"),
+    ] {
+        let hits = store.search(q, &SearchFilters::default(), 8).unwrap();
+        assert_eq!(hits[0].chunk_id, expected, "{q}");
+        assert_eq!(hits.len(), 1, "{q}");
+    }
+}
+
+#[test]
 fn grouped_embedding_counts_and_exists_match_scoped_counts() {
     let store = Store::open_in_memory().unwrap();
     let first = store.upsert_book(&sample()).unwrap();

@@ -247,29 +247,33 @@ pub(super) fn orthographic_fts_query(terms: &[String], joiner: &str) -> Option<S
     let mut groups = Vec::with_capacity(terms.len());
     for term in terms {
         let lower = term.to_lowercase();
-        let mut variants: Vec<String> = Vec::new();
-        push_variant(&mut variants, lower.clone());
-        if lower.contains('ß') {
-            push_variant(&mut variants, lower.replace('ß', "ss"));
-            changed = true;
-        } else if lower.contains("ss") {
-            push_variant(&mut variants, lower.replacen("ss", "ß", 1));
-            changed = true;
-        }
-        // English-keyboard German umlaut spellings: "maechte" -> "machte" (matches "Mächte").
-        if lower.contains("ae") || lower.contains("oe") || lower.contains("ue") {
-            let folded = lower
-                .replace("ae", "a")
-                .replace("oe", "o")
-                .replace("ue", "u");
-            if folded != lower {
-                push_variant(&mut variants, folded);
-                changed = true;
-            }
-        }
+        let variants = spelling_variants(&lower);
+        changed |= variants.len() > 1;
         groups.push(variant_group(&variants));
     }
     changed.then(|| groups.join(joiner))
+}
+
+fn spelling_variants(lower: &str) -> Vec<String> {
+    // Keep single digits admitted by query_terms (e.g. Unit 2). Dropping
+    // them leaves an empty FTS group when another term expands.
+    let mut variants = vec![lower.to_owned()];
+    if lower.contains('ß') {
+        push_variant(&mut variants, lower.replace('ß', "ss"));
+    } else if lower.contains("ss") {
+        push_variant(&mut variants, lower.replacen("ss", "ß", 1));
+    }
+    // English-keyboard German umlaut spellings: "maechte" -> "machte" (matches "Mächte").
+    if lower.contains("ae") || lower.contains("oe") || lower.contains("ue") {
+        let folded = lower
+            .replace("ae", "a")
+            .replace("oe", "o")
+            .replace("ue", "u");
+        if folded != lower {
+            push_variant(&mut variants, folded);
+        }
+    }
+    variants
 }
 
 /// Lightweight plural/inflection stems (`Besatzungsmacht` <-> `Besatzungsmächte`,
@@ -280,8 +284,9 @@ pub(super) fn stemmed_fts_query(terms: &[String], joiner: &str) -> Option<String
     let mut groups = Vec::with_capacity(terms.len());
     for term in terms {
         let lower = term.to_lowercase();
-        let mut variants: Vec<String> = Vec::new();
-        push_variant(&mut variants, lower.clone());
+        // Keep spelling alternatives for the other terms when stemming
+        // (Strasse Schulen -> Straße Schule). This pass remains last.
+        let mut variants = spelling_variants(&lower);
         let stem_opt = if let Some(stem) = lower.strip_suffix("ies") {
             (stem.chars().count() >= 4).then(|| format!("{stem}y"))
         } else {

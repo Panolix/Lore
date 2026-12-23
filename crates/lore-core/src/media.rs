@@ -634,6 +634,11 @@ impl UnitBriefCache {
         let Some(chunk) = store.chunk(chunk_id)? else {
             return Ok(());
         };
+        let rescued = crate::lookup::contains_transcription(&chunk.block_ids);
+        target["contains_ai_transcription"] = json!(rescued);
+        if rescued {
+            target["verbatim"] = json!(false);
+        }
         if let Ok((prev, next)) = store.section_neighbors(
             book_id,
             chunk_id,
