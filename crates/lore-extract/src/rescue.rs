@@ -48,6 +48,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     pages: Option<&[u32]>,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<RescueOutcome> {
+    let _guard = vault.lock_material_write(&book.slug)?;
     let dir = vault.book_dir(&book.slug);
     let candidates = match pages {
         Some(pages) => {

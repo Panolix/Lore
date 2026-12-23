@@ -58,6 +58,7 @@ pub fn rescan_with_control(
     current: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<RescanReport> {
+    let _guard = vault.lock_vault_operation()?;
     rescan_impl(vault, store, current, progress, &|_| true)
 }
 

@@ -129,6 +129,27 @@ impl Vault {
         }
     }
 
+    /// Whole-vault operations must not race a job committing one material.
+    pub fn lock_vault_operation(&self) -> Result<WriterGuard> {
+        self.try_lock_writer_exclusive()?.ok_or_else(|| {
+            crate::CoreError::msg(
+                "another vault operation is active; wait for it to finish and retry",
+            )
+        })
+    }
+
+    /// Take the vault lock before the book lock. UI writes should fail
+    /// promptly instead of waiting behind model inference or a backup.
+    pub fn lock_material_write(&self, slug: &str) -> Result<(WriterGuard, WriterGuard)> {
+        let file = self.lock_file("writer.lock")?;
+        file.try_lock_shared()
+            .map_err(|err| crate::CoreError::msg(format!("vault is busy: {err}")))?;
+        let book = self.try_lock_book(slug)?.ok_or_else(|| {
+            crate::CoreError::msg(format!("another Lore job is already processing '{slug}'"))
+        })?;
+        Ok((WriterGuard { _file: file }, book))
+    }
+
     /// Serialise work on one book folder. Returns `Ok(None)` when another
     /// process is already ingesting the same book.
     pub fn try_lock_book(&self, slug: &str) -> Result<Option<WriterGuard>> {
@@ -441,6 +462,19 @@ mod tests {
         // The OS releases the advisory lock when the owning handle is closed.
         drop(exclusive);
         assert!(vault.try_lock_writer_exclusive().unwrap().is_some());
+    }
+
+    #[test]
+    fn active_material_writers_block_recovery_and_conflicting_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let guard = vault.lock_material_write("a").unwrap();
+        assert!(vault.lock_material_write("a").is_err());
+        assert!(vault.lock_material_write("b").is_ok());
+        assert!(vault.lock_vault_operation().is_err());
+        drop(guard);
+        let _exclusive = vault.lock_vault_operation().unwrap();
+        assert!(vault.lock_material_write("a").is_err());
     }
 
     #[test]

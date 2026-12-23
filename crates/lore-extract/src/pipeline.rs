@@ -1072,10 +1072,21 @@ pub fn rechunk(vault: &Vault, store: &Store, book_id: i64) -> Result<usize> {
 /// Like [`rechunk`], but reports how corrections applied to the actual
 /// effective text used for chunks.
 pub fn rechunk_with_report(vault: &Vault, store: &Store, book_id: i64) -> Result<RechunkOutcome> {
+    edit_and_rechunk(vault, store, book_id, |_| Ok(()))
+}
+
+/// Commit an overlay edit and rebuild while holding the same book lock.
+pub fn edit_and_rechunk(
+    vault: &Vault,
+    store: &Store,
+    book_id: i64,
+    edit: impl FnOnce(&Path) -> Result<()>,
+) -> Result<RechunkOutcome> {
     let Some(book) = store.get_book(book_id)? else {
         return Err(CoreError::msg("book not found"));
     };
     let book_dir = vault.book_dir(&book.slug);
+    let _guard = vault.lock_material_write(&book.slug)?;
     if !book_dir.join("blocks.jsonl").is_file() && !book_dir.join("chunks.jsonl").is_file() {
         return Err(CoreError::msg(format!(
             "no extraction output for {} (blocks.jsonl or chunks.jsonl is required)",
@@ -1083,6 +1094,7 @@ pub fn rechunk_with_report(vault: &Vault, store: &Store, book_id: i64) -> Result
         )));
     }
 
+    edit(&book_dir)?;
     let mut figures = read_figures(&book_dir.join("figures.json"))?;
     scope_figures(&book.slug, &mut figures);
     store.replace_figures(book_id, &figures)?;

@@ -943,7 +943,9 @@ impl LoreApp {
         // Never run migration writes for a vault that failed to open: the
         // startup fallback uses an in-memory store with no books, and writing
         // the marker would recreate a missing remembered folder on disk.
-        if app.fatal_error.is_none() {
+        if app.fatal_error.is_none()
+            && let Ok(Some(_guard)) = app.vault.try_lock_writer_exclusive()
+        {
             if let Err(error) = lore_core::sync_book_tags_once(&app.vault, &app.store) {
                 tracing::warn!(%error, "could not clean old chapter tags");
             }
@@ -2325,6 +2327,9 @@ impl LoreApp {
         self.submit_vault(
             t(lang, "Tresor wird gesichert…", "Backing up vault…"),
             move |vault, store, ctx| {
+                let _guard = vault
+                    .lock_vault_operation()
+                    .map_err(|error| error.to_string())?;
                 if store
                     .has_running_work()
                     .map_err(|error| error.to_string())?

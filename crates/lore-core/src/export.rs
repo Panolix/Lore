@@ -965,6 +965,7 @@ pub fn recover_import(
     action: ImportRecoveryAction,
 ) -> Result<String> {
     let _lock = import_lock(vault)?;
+    let _writer = vault.lock_vault_operation()?;
     let staging = std::fs::canonicalize(staging).map_err(|error| {
         CoreError::msg(format!("import recovery folder is unavailable: {error}"))
     })?;
@@ -1122,6 +1123,7 @@ pub fn recover_import(
 
 pub fn import(bundle: &Path, vault: &Vault, store: &Store, force: bool) -> Result<ImportReport> {
     let _lock = import_lock(vault)?;
+    let _writer = vault.lock_vault_operation()?;
     let manifest_path = bundle.join("manifest.json");
     let text = std::fs::read_to_string(&manifest_path).map_err(|error| {
         CoreError::msg(format!(

@@ -872,6 +872,7 @@ async fn real_main() -> CliResult {
             } else {
                 Store::open_in_memory()?
             };
+            let _guard = (!force).then(|| vault.lock_vault_operation()).transpose()?;
             if !force && store.has_running_work()? {
                 return Err("a job or stage is still running; wait for it or pass --force".into());
             }
@@ -1052,13 +1053,14 @@ async fn real_main() -> CliResult {
                 text.map(|value| value.trim().to_string()),
                 note,
             );
-            upsert_correction(&book_dir.join("corrections.jsonl"), correction)?;
-
             // Report from the effective loader (after low-confidence OCR
             // filtering, vision rescues and corrections), not from the raw
             // blocks: a correction can match raw text that never reaches the
             // index, or fail to match the text that does.
-            let outcome = rechunk_with_report(&vault, &store, book.id)?;
+            let outcome =
+                lore_extract::pipeline::edit_and_rechunk(&vault, &store, book.id, |dir| {
+                    upsert_correction(&dir.join("corrections.jsonl"), correction)
+                })?;
             println!(
                 "block {block} · applied {} · conflicts {} · unknown {}",
                 outcome.report.applied,
@@ -1109,18 +1111,22 @@ async fn real_main() -> CliResult {
                 .find_by_slug(&slug)?
                 .ok_or_else(|| format!("no book with slug '{slug}'"))?;
             let path = vault.book_dir(&book.slug).join("corrections.jsonl");
-            let mut corrections = load_corrections(&path)?;
-            let before = corrections.len();
-            corrections.retain(|correction| correction.block_id != block);
-
-            if corrections.len() == before {
+            if !load_corrections(&path)?.iter().any(|c| c.block_id == block) {
                 println!("No correction for block {block}.");
                 return Ok(());
             }
 
-            lore_core::write_corrections(&path, &corrections)?;
-            let count = rechunk(&vault, &store, book.id)?;
-            println!("restored {block} · {}: {count} chunks", book.title);
+            let outcome =
+                lore_extract::pipeline::edit_and_rechunk(&vault, &store, book.id, |_| {
+                    let mut corrections = load_corrections(&path)?;
+                    corrections.retain(|c| c.block_id != block);
+                    lore_core::write_corrections(&path, &corrections)
+                })?;
+            print_correction_summary(&outcome.report, "corrections: ");
+            println!(
+                "restored {block} · {}: {} chunks",
+                book.title, outcome.chunks
+            );
         }
 
         Command::Eval {
@@ -1657,6 +1663,9 @@ async fn real_main() -> CliResult {
             let book = store
                 .find_by_slug(&book)?
                 .ok_or_else(|| format!("no book with slug '{book}'"))?;
+            let _guard = (text.is_some() || approve || reject)
+                .then(|| vault.lock_material_write(&book.slug))
+                .transpose()?;
             let path = description_path(&vault.book_dir(&book.slug));
             if let Some(text) = text {
                 let id = id.ok_or("--text requires --id")?;

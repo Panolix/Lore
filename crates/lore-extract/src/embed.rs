@@ -66,6 +66,7 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
     if cancelled(cancel) {
         return Err(CoreError::msg("Canceled by user"));
     }
+    let _guard = vault.lock_material_write(&book.slug)?;
     let chunks = store.chunks(book.id)?;
     if chunks.is_empty() {
         return Ok(EmbedOutcome { chunks: 0, dim: 0 });

@@ -8,12 +8,22 @@ use lore_core::{
 
 use crate::app::{ReviewItem, ReviewKind};
 
+fn review_guard(
+    vault: &Vault,
+    book: &Book,
+) -> Result<(lore_core::WriterGuard, lore_core::WriterGuard), String> {
+    vault
+        .lock_material_write(&book.slug)
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) fn approve_figure(
     vault: &Vault,
     store: &Store,
     book: &Book,
     figure_id: &str,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
     let Some(figure) = figures
@@ -39,6 +49,7 @@ pub(crate) fn save_figure_text(
     figure_id: &str,
     text: &str,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
     let Some(figure) = figures
@@ -76,6 +87,7 @@ pub(crate) fn restore_figure_draft(
     book: &Book,
     figure_id: &str,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
     let Some(figure) = figures
@@ -110,6 +122,7 @@ pub(crate) fn restore_figure_revision(
     figure_id: &str,
     index: usize,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path).map_err(|error| error.to_string())?;
     let Some(figure) = figures
@@ -145,6 +158,7 @@ pub(crate) fn review_summary_file(
     id: &str,
     text: Option<&str>,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("summaries.json");
     let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
     if !lore_core::apply_review(&mut rows, id, text) {
@@ -154,6 +168,7 @@ pub(crate) fn review_summary_file(
 }
 
 pub(crate) fn restore_summary_file(vault: &Vault, book: &Book, id: &str) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("summaries.json");
     let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
     if !lore_core::restore_draft(&mut rows, id) {
@@ -168,6 +183,7 @@ pub(crate) fn restore_summary_revision(
     id: &str,
     index: usize,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = vault.book_dir(&book.slug).join("summaries.json");
     let mut rows = read_summaries(&path).map_err(|error| error.to_string())?;
     if !lore_core::restore_revision(&mut rows, id, index) {
@@ -192,6 +208,7 @@ fn set_media_description_reviewed(
     media_id: &str,
     reviewed: bool,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = description_path(&vault.book_dir(&book.slug));
     let original = read_media_descriptions(&path).map_err(|error| error.to_string())?;
     let mut rows = original.clone();
@@ -217,6 +234,7 @@ pub(crate) fn save_media_description(
     media_id: &str,
     text: &str,
 ) -> Result<(), String> {
+    let _guard = review_guard(vault, book)?;
     let path = description_path(&vault.book_dir(&book.slug));
     let original = read_media_descriptions(&path).map_err(|error| error.to_string())?;
     let mut rows = original.clone();

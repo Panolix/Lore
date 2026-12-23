@@ -194,10 +194,12 @@ impl LoreApp {
         if detail.structure_save {
             detail.structure_save = false;
             let path = lore_core::structure_path(&self.vault.book_dir(&book.slug));
-            let result = lore_core::write_structure(&path, &detail.structure)
-                .and_then(|_| lore_extract::rechunk(&self.vault, &self.store, book.id));
+            let result =
+                lore_extract::pipeline::edit_and_rechunk(&self.vault, &self.store, book.id, |_| {
+                    lore_core::write_structure(&path, &detail.structure)
+                });
             match result {
-                Ok(count) => {
+                Ok(outcome) => {
                     detail.tab = DetailTab::Structure;
                     self.detail = Some(detail);
                     self.reload();
@@ -206,7 +208,7 @@ impl LoreApp {
                         format!(
                             "{} · {}",
                             t(lang, "Struktur gespeichert", "Structure saved"),
-                            i18n::count_units(lang, count)
+                            i18n::count_units(lang, outcome.chunks)
                         ),
                         false,
                     );

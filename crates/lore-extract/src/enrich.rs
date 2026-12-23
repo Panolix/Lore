@@ -120,6 +120,7 @@ pub fn caption_book_with_cancel<C: ModelClient + ?Sized>(
     cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<CaptionOutcome> {
+    let _guard = vault.lock_material_write(&book.slug)?;
     let path = vault.book_dir(&book.slug).join("figures.json");
     let mut figures = read_figures(&path)?;
 
@@ -245,6 +246,7 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
     cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<MediaDescriptionOutcome> {
+    let _guard = vault.lock_material_write(&book.slug)?;
     let path = description_path(&vault.book_dir(&book.slug));
     let mut rows = read_media_descriptions(&path)?;
     let assets = lore_core::media::image_assets(vault, book)?;
@@ -405,6 +407,7 @@ pub fn summarize_book_with_cancel<C: ModelClient + ?Sized>(
     cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<SummaryOutcome> {
+    let _guard = vault.lock_material_write(&book.slug)?;
     let path = vault.book_dir(&book.slug).join("summaries.json");
     if !force && path.is_file() {
         return Ok(SummaryOutcome {
