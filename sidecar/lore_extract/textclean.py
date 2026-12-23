@@ -102,10 +102,109 @@ _OCR_PIPE_PRONOUN = re.compile(
     r"am|was|were|have|had|will|would|can|could|shall|should|shouldn['’]t|"
     r"couldn['’]t|wouldn['’]t|won['’]t|can['’]t|don['’]t|didn['’]t|haven['’]t|"
     r"do|did|know|knew|think|thought|want|wanted|wonder|wondered|ask|asked|"
-    r"like|liked|need|needed|feel|felt|hope|hoped|mean|meant|believe|wish|"
-    r"guess|suppose|remember|used|got|went|saw|made|said|told|arrived|"
+    r"like|liked|love|loved|enjoy|hate|need|needed|feel|felt|hope|hoped|"
+    r"mean|meant|believe|wish|guess|suppose|remember|used|got|went|saw|made|"
+    r"said|told|arrived|study|studied|speak|spoke|live|lived|read|write|wrote|"
+    r"learn|learned|play|played|work|worked|watch|watched|use|listen|start|"
+    r"finish|try|help|meet|see|hear|call|talk|visit|"
     r"just|really|always|never|also|still|often|only"
     r")\b)"
+)
+# InDesign/BPB-style German PDFs often omit the hyphen character from the text
+# layer at line breaks ("Entnazifizie\nrung" -> "Entnazifizie rung",
+# "Einig\nkeit" -> "Einig keit"). Only join strictly bound German suffixes that
+# cannot stand alone as normal words, and exclude short function words on the left.
+_BOUND_SUFFIX_BREAK = re.compile(
+    r"\b([A-Za-zÄÖÜäöüß]{3,})[ \t]+("
+    r"igkeit|keiten|heiten|schaft|schaften|tion|tionen|sion|sionen|"
+    r"keit|heit|ung|ungen|tät|taet|ismus|ismen|nis|nisse|nissen|"
+    r"ieren|ierte|ierten|iertem|ierter|lich|liche|lichen|lichem|licher|"
+    r"isch|ische|ischen|ischem|ischer|mern"
+    r")\b"
+)
+_BOUND_RUNG_BREAK = re.compile(
+    r"\b([A-Za-zÄÖÜäöüß]{4,}(?:ie|e|ä|a|o|u))[ \t]+(rung|rungen)\b"
+)
+_NON_STEM_LEFT = frozenset(
+    {
+        "der",
+        "die",
+        "das",
+        "den",
+        "dem",
+        "des",
+        "ein",
+        "eine",
+        "einer",
+        "eines",
+        "einem",
+        "einen",
+        "und",
+        "oder",
+        "aber",
+        "doch",
+        "auch",
+        "noch",
+        "nur",
+        "schon",
+        "sehr",
+        "nicht",
+        "ohne",
+        "über",
+        "unter",
+        "nach",
+        "vor",
+        "für",
+        "mit",
+        "von",
+        "vom",
+        "zum",
+        "zur",
+        "bei",
+        "aus",
+        "auf",
+        "wie",
+        "was",
+        "wer",
+        "als",
+        "bis",
+        "war",
+        "ist",
+        "sind",
+        "hat",
+        "the",
+        "and",
+        "for",
+        "one",
+        "some",
+        "more",
+        "this",
+        "that",
+        "have",
+        "were",
+        "make",
+        "take",
+        "give",
+        "come",
+        "from",
+        "with",
+        "into",
+        "each",
+        "like",
+        "every",
+        "above",
+        "below",
+        "white",
+        "black",
+        "upper",
+        "lower",
+    }
+)
+_KNOWN_SPLIT_PROPER = (
+    (re.compile(r"\bBran[ \t]+den[ \t]+burg\b"), "Brandenburg"),
+    (re.compile(r"\bBranden[ \t]+burg\b"), "Brandenburg"),
+    (re.compile(r"\bMecklen[ \t]+burg\b"), "Mecklenburg"),
+    (re.compile(r"\bVorpom[ \t]+mern\b"), "Vorpommern"),
 )
 
 
@@ -189,6 +288,24 @@ def fix_ocr_pipe_pronoun(text: str) -> str:
     return "\n".join(lines)
 
 
+def _join_bound_suffix(match: re.Match[str]) -> str:
+    left, right = match.group(1), match.group(2)
+    if left.lower() in _NON_STEM_LEFT:
+        return match.group(0)
+    return left + right
+
+
+def fix_zero_hyphen_breaks(text: str) -> str:
+    """Repair German words split by spaces when a PDF omits line-break hyphens."""
+    if not text or " " not in text and "\t" not in text:
+        return text
+    for pattern, replacement in _KNOWN_SPLIT_PROPER:
+        text = pattern.sub(replacement, text)
+    text = _BOUND_SUFFIX_BREAK.sub(_join_bound_suffix, text)
+    text = _BOUND_RUNG_BREAK.sub(_join_bound_suffix, text)
+    return text
+
+
 def join_soft_hyphenation(text: str) -> str:
     """Repair line-break hyphen artifacts without touching real compounds.
 
@@ -196,7 +313,8 @@ def join_soft_hyphenation(text: str) -> str:
         ``En- de`` -> ``Ende``; ``Zusammen- wachsen`` -> ``Zusammenwachsen``;
         ``Pots-\\ndamer`` -> ``Potsdamer``;
         ``Staats- und`` stays; ``Baden-\\nWürttemberg`` stays hyphenated;
-        ``DDR- Bürgern`` -> ``DDR-Bürgern``; ``pre- and`` stays.
+        ``DDR- Bürgern`` -> ``DDR-Bürgern``; ``pre- and`` stays;
+        ``Entnazifizie rung`` -> ``Entnazifizierung``.
     """
     if not text:
         return text
@@ -206,5 +324,6 @@ def join_soft_hyphenation(text: str) -> str:
         text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
         text = _SPACE_HYPHEN.sub(_join_space_break, text)
     text = fix_ordinal_date_spacing(text)
+    text = fix_zero_hyphen_breaks(text)
     text = fix_ocr_pipe_pronoun(text)
     return text
