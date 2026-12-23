@@ -1180,6 +1180,15 @@ class AccuracyRegressionTests(unittest.TestCase):
             )
         )
 
+    def test_sparse_chapter_keeps_native_explanation_and_equations(self):
+        title = "Kapitel 4: Dezimalzahlen"
+        body = ["Dezimalzahlen sind eine andere Schreibweise für Brüche.",
+                "0,5 = 5/10 = 1/2", "0,25 = 25/100 = 1/4"]
+        blocks = [{"text": text} for text in [title, *body, "9 | @ @", "1234"]]
+        for ocr in (False, True):
+            kept, _ = _chapter_opener_blocks({"blocks": blocks, "ocr": ocr}, title, None)
+            self.assertEqual([b["text"] for b in kept], [title] if ocr else [title, *body])
+
     def test_chapter_opener_preserves_substantial_index_or_methods_content(self):
         blocks = [
             {

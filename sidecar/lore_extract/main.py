@@ -3475,14 +3475,31 @@ def _substantive_opener_paragraph(block: dict) -> bool:
     return bool(re.search(r"[.!?]", text))
 
 
+def _numeric_equality(block: dict) -> bool:
+    text = str(block.get("text") or "")
+    return (
+        block.get("type") != "table"
+        and "=" in text
+        and re.fullmatch(r"[\d\s.,()+*/%×÷−=-]+", text) is not None
+        and all(re.search(r"\d", side) for side in text.split("="))
+    )
+
+
 def _chapter_opener_blocks(
     page: dict, title: str, bbox: list[float] | None
 ) -> tuple[list[dict], list[tuple[bool, int]]]:
     raw_blocks = list(page.get("blocks") or [])
+    # Short worked examples on native-text pages can look like sparse
+    # dividers. A numeric equality has no alphabetic words, so the collage
+    # filter would otherwise discard both the example and its explanation.
+    equations = {
+        i for i, block in enumerate(raw_blocks)
+        if not page.get("ocr") and _numeric_equality(block)
+    }
     non_noise_blocks = [
         block
-        for block in raw_blocks
-        if not _is_ocr_noise_block(str(block.get("text") or ""))
+        for i, block in enumerate(raw_blocks)
+        if i in equations or not _is_ocr_noise_block(str(block.get("text") or ""))
     ]
     total_chars = sum(
         len("".join(str(block.get("text") or "").split())) for block in non_noise_blocks
@@ -3492,6 +3509,14 @@ def _chapter_opener_blocks(
         # methods overview or intro spread) carry real short entries without
         # sentence punctuation. Keep all non-noise blocks instead of dropping them.
         kept = non_noise_blocks
+    elif equations:
+        kept = [
+            block for i, block in enumerate(raw_blocks)
+            if i in equations or _substantive_opener_paragraph(block)
+            or (i + 1 in equations and block.get("type") != "table"
+                and len(re.findall(r"\b[^\W\d_]{3,}\b", block.get("text") or "")) >= 4
+                and not _is_ocr_noise_block(block.get("text") or ""))
+        ]
     else:
         kept = [
             block for block in non_noise_blocks if _substantive_opener_paragraph(block)
