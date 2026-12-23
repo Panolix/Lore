@@ -603,8 +603,8 @@ fn is_photo_caption(text: &str) -> bool {
     }
     let lower = trimmed.to_lowercase();
     let tail = lower
-        .trim_end_matches(|ch: char| matches!(ch, '.' | ')' | ' '))
-        .split(|ch: char| matches!(ch, '.' | ';' | '!' | '?'))
+        .trim_end_matches(['.', ')', ' '])
+        .split(['.', ';', '!', '?'])
         .next_back()
         .unwrap_or("")
         .trim();
