@@ -83,10 +83,15 @@ COMPOUND_PREFIXES = frozenset(
     }
 )
 
-# On a wrapped line only prefixes that cannot be an ordinary syllable split of
-# a single word may preserve the hyphen ("self-\ncontrol"). Broader prefixes
+# Preserve productive compounds ("self-\ncontrol") except for known closed
+# forms split at that exact syllable boundary. Broader prefixes
 # ("anti-", "eu-", "pre-") would damage real wraps such as "anti-\nfaschistisch".
 NEWLINE_PRESERVED_PREFIXES = frozenset({"self", "well"})
+_CLOSED_WRAPS = frozenset({
+    "selfish", "selfishly", "selfishness", "selfless", "selflessly",
+    "selflessness", "selfsame", "wellness", "wellspring", "wellsprings",
+    "wellhead", "wellheads", "sowie",
+})
 
 _NEWLINE_HYPHEN = re.compile(
     r"([A-Za-zÄÖÜäöüß0-9]+)-[ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
@@ -95,6 +100,13 @@ _SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß]{2,})- +([A-Za-zÄÖÜäöü
 # A Unicode soft hyphen at the end of a wrapped line is a pure break hint:
 # "pass\u00ad\nive" must join to "passive", not leave "pass\nive".
 _SOFT_HYPHEN_BREAK = re.compile(r"\u00ad[ \t]*\r?\n[ \t]*")
+# Some PDF text layers use a discretionary hyphen even for the retained
+# hyphen in coordinated compounds. Span joining may already have flattened
+# the newline to a space, or removed it entirely.
+_SOFT_COORDINATION = re.compile(
+    r"\b([A-Za-zÄÖÜäöüß]{3,})\u00ad[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?=(?:und|oder)\b[ \t]+[A-ZÄÖÜ])"
+)
 # Inflectional endings productive German compound adjectives take. Used to
 # recognise "deutsch-\nfranzösischen" as a compound, not as a wrapped word.
 _ADJECTIVE_INFLECTIONS = frozenset(
@@ -250,6 +262,8 @@ def _is_compound_adjective(left: str, right: str) -> bool:
 
 def _join_newline_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
+    if right.islower() and (left + right).lower() in _CLOSED_WRAPS:
+        return left + right
     # A wrapped line can hide the space after a coordination hyphen:
     # "Staats-\nund" -> "Staats- und", "pre-\nand" -> "pre- and". Require a
     # word-like left side so hyphenated names such as "Ot-\nto" join instead.
@@ -268,6 +282,8 @@ def _join_newline_break(match: re.Match[str]) -> str:
 
 def _join_space_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
+    if right.islower() and (left + right).lower() in _CLOSED_WRAPS:
+        return left + right
     if right.lower() in COORDINATING_RIGHT:
         return f"{left}- {right}"
     if right[0].isupper():
@@ -364,9 +380,11 @@ def join_soft_hyphenation(text: str) -> str:
     if not text:
         return text
     text = strip_pdf_artifacts(text)
-    if "-" in text or "\u00ad" in text:
+    if "\u00ad" in text:
+        text = _SOFT_COORDINATION.sub(r"\1- ", text)
         text = _SOFT_HYPHEN_BREAK.sub("", text)
         text = text.replace("\u00ad", "")
+    if "-" in text:
         text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
         text = _SPACE_HYPHEN.sub(_join_space_break, text)
     text = fix_ordinal_date_spacing(text)

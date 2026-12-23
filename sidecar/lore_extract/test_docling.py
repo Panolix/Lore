@@ -715,6 +715,19 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
         self.assertEqual(len(parts), 1)
         self.assertIsNone(parts[0]["heading"])
 
+    def test_closed_words_and_real_compounds_survive_wrapping(self):
+        for separator in ("-\n", "-\r\n", "- "):
+            for left, right in (("self", "ish"), ("self", "ishness"),
+                                ("self", "less"), ("well", "ness"),
+                                ("well", "spring"), ("so", "wie")):
+                self.assertEqual(join_soft_hyphenation(left + separator + right), left + right)
+            for left, right in (("self", "regulated"), ("well", "known")):
+                self.assertEqual(join_soft_hyphenation(left + separator + right), left + "-" + right)
+        for separator in ("\u00ad\n", "\u00ad ", "\u00ad\r\n", "\u00ad"):
+            self.assertEqual(join_soft_hyphenation("Lehr" + separator + "und Lernmittel"),
+                             "Lehr- und Lernmittel")
+        self.assertEqual(join_soft_hyphenation("Isl\u00ad\nand"), "Island")
+
     def test_soft_hyphenation_is_repaired_without_breaking_compounds(self):
         self.assertEqual(join_soft_hyphenation("En- de"), "Ende")
         self.assertEqual(join_soft_hyphenation("Zusammen- wachsen"), "Zusammenwachsen")
