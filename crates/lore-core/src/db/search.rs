@@ -700,6 +700,23 @@ impl Store {
             let any_terms = fts_terms_query(&terms, " OR ");
             hits = self.query_fts_table("chunks_fts", &any_terms, filters, limit)?;
         }
+        // Fallback for `ß`/`ss`, `ae`/`oe`/`ue` umlaut spellings, and common
+        // German/English inflection suffixes (`Besatzungsmacht` <-> `Besatzungsmächte`,
+        // `Strasse` <-> `Straße`, `treaty` <-> `treaties`) while keeping exact hits first.
+        if hits.len() < limit
+            && let Some(expanded) = expanded_fts_query(&terms, " AND ")
+        {
+            let seen: std::collections::HashSet<String> =
+                hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+            for hit in self.query_fts_table("chunks_fts", &expanded, filters, limit)? {
+                if !seen.contains(&hit.chunk_id) {
+                    hits.push(hit);
+                    if hits.len() == limit {
+                        break;
+                    }
+                }
+            }
+        }
         if self.trigram_fts && hits.len() < limit {
             let trigram_terms: Vec<String> = terms
                 .iter()

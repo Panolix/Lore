@@ -438,7 +438,8 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
             // its own exercise unit before the normal block logic runs.
             if !block.heading
                 && !block.is_table
-                && let Some(parts) = split_inline_numbered_tasks(text)
+                && let Some(parts) =
+                    split_inline_numbered_tasks(text).or_else(|| split_trailing_numbered_task(text))
             {
                 for part in parts {
                     let mut split_block = block.clone();
@@ -551,13 +552,161 @@ fn push_chunk_block(
     let explicit_exercise_start = !block.is_table
         && builder.body_chars >= options.min_chars
         && starts_explicit_exercise(text);
+    // Keep margin glossary notes (`Militarismus*: ...`) and photo captions
+    // (`... Foto, 1945.`) out of a preceding exercise chunk so task lookups
+    // stay focused on the actual prompt.
+    let detached_note_after_exercise = !block.is_table
+        && builder.body_chars > 0
+        && (builder.kind == "exercise" || builder.lines.iter().any(|l| looks_like_exercise(l)))
+        && (is_glossary_note(text) || is_photo_caption(text));
     if explicit_exercise_start
+        || detached_note_after_exercise
         || (builder.chars + text.chars().count() > options.target_chars && builder.body_chars > 0)
     {
         builder.flush(out, options.min_chars);
     }
 
     builder.push(block, page.page, page.printed_page.as_deref(), true);
+}
+
+/// Detect a glossary/margin definition box such as `Militarismus*: ...` or
+/// `Speziallager: ...` (short label ending in `:` followed by a definition).
+fn is_glossary_note(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 600 {
+        return false;
+    }
+    let Some((label, body)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let label = label.trim();
+    let body = body.trim();
+    if label.is_empty() || label.chars().count() > 42 || body.len() < 4 {
+        return false;
+    }
+    // Avoid splitting regular sentences or exercise labels like "Aufgabe 1: ...".
+    if label.contains('.') && !label.contains('*') && !label.contains('(') {
+        return false;
+    }
+    if explicit_label_from_line(trimmed).is_some() {
+        return false;
+    }
+    let words = label.split_whitespace().count();
+    words <= 4 && label.chars().next().is_some_and(char::is_alphabetic)
+}
+
+/// Detect a standalone photo/illustration caption (`... Foto, 1946.` or `... Foto.`).
+fn is_photo_caption(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 260 {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    let tail = lower
+        .trim_end_matches(|ch: char| matches!(ch, '.' | ')' | ' '))
+        .split(|ch: char| matches!(ch, '.' | ';' | '!' | '?'))
+        .next_back()
+        .unwrap_or("")
+        .trim();
+    [
+        "foto",
+        "photo",
+        "karikatur",
+        "szenenfoto",
+        "plakat",
+        "gemälde",
+    ]
+    .iter()
+    .any(|marker| {
+        tail == *marker
+            || tail
+                .strip_prefix(marker)
+                .is_some_and(|rest| rest.starts_with([',', ' ', '/']))
+    })
+}
+
+/// Split an explanation paragraph that ends with an inline numbered task
+/// (e.g. `"...sichtbar gemacht werden. 2 Berichtet über den Nürnberger Prozess."`).
+fn split_trailing_numbered_task(text: &str) -> Option<Vec<String>> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    // Skip leading tasks; `split_inline_numbered_tasks` handles those.
+    if text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(numbered_imperative_label)
+        .is_some()
+    {
+        return None;
+    }
+    for index in 1..chars.len() {
+        if !chars[index].1.is_ascii_digit() || !chars[index - 1].1.is_whitespace() {
+            continue;
+        }
+        let mut cursor = index;
+        let mut digits = String::new();
+        while cursor < chars.len() && chars[cursor].1.is_ascii_digit() && digits.len() < 3 {
+            digits.push(chars[cursor].1);
+            cursor += 1;
+        }
+        if digits.is_empty() || digits.len() > 2 {
+            continue;
+        }
+        let mut boundary = index;
+        while boundary > 0 && chars[boundary - 1].1.is_whitespace() {
+            boundary -= 1;
+        }
+        if boundary < 20 {
+            continue;
+        }
+        let prev = chars[boundary - 1].1;
+        if !matches!(prev, '.' | '!' | '?' | '"' | '”' | '’' | '»') {
+            continue;
+        }
+        // Guard against abbreviations and citations like "Nr. 2", "Abb. 3", "(l. 11).", "(p. 4)".
+        let prefix = text[..chars[boundary - 1].0].trim_end();
+        let last_word = prefix
+            .split(|ch: char| !ch.is_alphabetic())
+            .next_back()
+            .unwrap_or("")
+            .to_lowercase();
+        if matches!(
+            last_word.as_str(),
+            "nr" | "abb"
+                | "tab"
+                | "fig"
+                | "vgl"
+                | "bd"
+                | "s"
+                | "z"
+                | "b"
+                | "u"
+                | "a"
+                | "d"
+                | "h"
+                | "l"
+                | "ll"
+                | "p"
+                | "pp"
+                | "v"
+                | "ch"
+                | "sec"
+        ) {
+            continue;
+        }
+        // Reject parenthetical references like "(l. 11)." or "(11)".
+        if text[..chars[index].0].trim_end().ends_with('(') {
+            continue;
+        }
+        let tail = text[chars[index].0..].trim();
+        if numbered_imperative_label(tail).as_deref() == Some(digits.as_str()) {
+            let head = text[..chars[index].0].trim();
+            if !head.is_empty() && !tail.is_empty() {
+                return Some(vec![head.to_string(), tail.to_string()]);
+            }
+        }
+    }
+    None
 }
 
 /// Split a paragraph that contains several consecutive numbered tasks.
@@ -1194,6 +1343,10 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
         return None;
     }
     let after = &trimmed[digits.len()..];
+    // Reject parenthetical citations like "(l. 11). If you quote..."
+    if after.starts_with(").") || after.starts_with("),") || after.starts_with(");") {
+        return None;
+    }
     let rest = if let Some(r) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
         r
     } else if after.starts_with(char::is_whitespace) {

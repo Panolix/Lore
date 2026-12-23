@@ -29,10 +29,10 @@ from types import SimpleNamespace
 
 try:
     from . import docling_backend
-    from .textclean import join_soft_hyphenation
+    from .textclean import collapse_repeated_table_cells, join_soft_hyphenation
 except ImportError:  # pragma: no cover - direct script execution
     import docling_backend  # type: ignore[no-redef]
-    from textclean import join_soft_hyphenation  # type: ignore[no-redef]
+    from textclean import collapse_repeated_table_cells, join_soft_hyphenation  # type: ignore[no-redef]
 
 
 _EMIT_LOCK = threading.Lock()
@@ -507,6 +507,8 @@ def compact_table(text: str) -> str:
         ]
         if cells and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
             cells = ["---"] * len(cells)
+        else:
+            cells = collapse_repeated_table_cells(cells)
         rows.append("| " + " | ".join(cells) + " |")
     return "\n".join(rows) if rows else text
 

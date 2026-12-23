@@ -236,6 +236,68 @@ pub(super) fn trigram_terms_query(terms: &[String], joiner: &str) -> String {
         .join(joiner)
 }
 
+/// Generate conservative German/English FTS variant groups for fallback recall:
+/// - `ß` <-> `ss` (not folded by SQLite `unicode61 remove_diacritics 2`)
+/// - ASCII digraphs `ae`/`oe`/`ue` -> `a`/`o`/`u` (matches diacritic-folded umlauts)
+/// - lightweight plural/inflection stems (only when the stem is >= 5 chars)
+pub(super) fn expanded_fts_query(terms: &[String], joiner: &str) -> Option<String> {
+    let mut changed = false;
+    let mut groups = Vec::with_capacity(terms.len());
+    for term in terms {
+        let lower = term.to_lowercase();
+        let mut variants: Vec<String> = Vec::new();
+        let mut push_unique = |candidate: String| {
+            let clean = candidate.replace('"', "");
+            if clean.chars().count() >= 2 && !variants.contains(&clean) {
+                variants.push(clean);
+            }
+        };
+        push_unique(lower.clone());
+        if lower.contains('ß') {
+            push_unique(lower.replace('ß', "ss"));
+            changed = true;
+        } else if lower.contains("ss") {
+            push_unique(lower.replacen("ss", "ß", 1));
+            changed = true;
+        }
+        // English-keyboard German umlaut spellings: "maechte" -> "machte" (matches "Mächte").
+        if lower.contains("ae") || lower.contains("oe") || lower.contains("ue") {
+            let folded = lower
+                .replace("ae", "a")
+                .replace("oe", "o")
+                .replace("ue", "u");
+            if folded != lower {
+                push_unique(folded);
+                changed = true;
+            }
+        }
+        // Lightweight stem fallback for common German/English inflections.
+        let stem_opt = if let Some(stem) = lower.strip_suffix("ies") {
+            (stem.chars().count() >= 4).then(|| format!("{stem}y"))
+        } else {
+            ["ing", "ed", "en", "er", "es", "e", "n", "s"]
+                .iter()
+                .find_map(|suffix| {
+                    lower
+                        .strip_suffix(suffix)
+                        .filter(|stem| stem.chars().count() >= 5)
+                        .map(str::to_string)
+                })
+        };
+        if let Some(stem) = stem_opt {
+            push_unique(stem);
+            changed = true;
+        }
+        let clause = variants
+            .into_iter()
+            .map(|v| format!("\"{v}\"*"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        groups.push(format!("({clause})"));
+    }
+    changed.then(|| groups.join(joiner))
+}
+
 pub(super) fn parse_media_id_kind_position(media_id: &str) -> (&'static str, u32) {
     if let Some(rest) = media_id.strip_prefix("page:") {
         let pos = rest.parse::<u32>().unwrap_or(0);
