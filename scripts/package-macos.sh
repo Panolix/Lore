@@ -360,18 +360,22 @@ if [ "$SKIP_ZIP" -eq 0 ]; then
     APP_NAME="Lore.app"
     RW_DMG="$STAGE/.dmg-rw.dmg"
     rm -f "$DMG" "$RW_DMG"
-    hdiutil create -volname "$VOLNAME" -srcfolder "$DMG_STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
+    hdiutil create -volname "$VOLNAME" -srcfolder "$DMG_STAGE" -fs HFS+ -ov -format UDRW "$RW_DMG" >/dev/null
     MOUNT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/lore-dmg-mount.XXXXXX")"
     MOUNT_DIR="$MOUNT_ROOT/$VOLNAME"
+    detach_dmg() {
+        local target="$1"
+        local attempt
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if hdiutil detach "$target" >/dev/null 2>&1; then
+                return 0
+            fi
+            sleep 1
+        done
+        hdiutil detach "$target" -force >/dev/null 2>&1 || return 1
+    }
     mkdir -p "$MOUNT_DIR"
     hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" >/dev/null
-    if [ -f "$APP/Contents/Resources/lore.icns" ]; then
-        cp "$APP/Contents/Resources/lore.icns" "$MOUNT_DIR/.VolumeIcon.icns"
-        if command -v SetFile >/dev/null 2>&1; then
-            SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" || true
-            SetFile -a C "$MOUNT_DIR" || true
-        fi
-    fi
     layout_ok=0
     for attempt in 1 2 3; do
         if osascript <<EOF
@@ -403,14 +407,50 @@ EOF
     done
     sync
     if [ "$layout_ok" -ne 1 ]; then
-        hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true
+        detach_dmg "$MOUNT_DIR" || true
         rm -rf "$MOUNT_ROOT"
         echo "Failed to apply Finder layout to $DMG" >&2
         exit 1
     fi
-    hdiutil detach "$MOUNT_DIR" >/dev/null
-    rm -rf "$MOUNT_ROOT"
+    detach_dmg "$MOUNT_DIR"
+
+    # Apply the custom volume icon in a separate -nobrowse pass after Finder
+    # finishes writing .DS_Store, matching the Tauri DMG pipeline.
+    if [ ! -f "$APP/Contents/Resources/lore.icns" ]; then
+        rm -rf "$MOUNT_ROOT"
+        echo "Missing app icon for DMG volume icon: $APP/Contents/Resources/lore.icns" >&2
+        exit 1
+    fi
+    if ! command -v SetFile >/dev/null 2>&1 || ! command -v GetFileInfo >/dev/null 2>&1; then
+        rm -rf "$MOUNT_ROOT"
+        echo "SetFile/GetFileInfo are required to set and verify the DMG volume icon" >&2
+        exit 1
+    fi
+    ICON_DIR="$MOUNT_ROOT/icon"
+    mkdir -p "$ICON_DIR"
+    hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -nobrowse -mountpoint "$ICON_DIR" >/dev/null
+    cp "$APP/Contents/Resources/lore.icns" "$ICON_DIR/.VolumeIcon.icns"
+    SetFile -c icnC "$ICON_DIR/.VolumeIcon.icns"
+    SetFile -a C "$ICON_DIR"
+    sync
+    detach_dmg "$ICON_DIR"
+
     hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null
+
+    # Verify the custom volume icon persisted into the final compressed DMG.
+    VERIFY_DIR="$MOUNT_ROOT/verify"
+    mkdir -p "$VERIFY_DIR"
+    hdiutil attach "$DMG" -readonly -nobrowse -noverify -noautoopen -mountpoint "$VERIFY_DIR" >/dev/null
+    if [ ! -f "$VERIFY_DIR/.VolumeIcon.icns" ] || \
+       ! GetFileInfo -a "$VERIFY_DIR" | grep -q 'C' || \
+       ! GetFileInfo -c "$VERIFY_DIR/.VolumeIcon.icns" | grep -q 'icnC'; then
+        detach_dmg "$VERIFY_DIR" || true
+        rm -rf "$MOUNT_ROOT"
+        echo "Final DMG failed volume icon verification: $DMG" >&2
+        exit 1
+    fi
+    detach_dmg "$VERIFY_DIR"
+    rm -rf "$MOUNT_ROOT"
     rm -rf "$DMG_STAGE" "$RW_DMG"
 
     (cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" "$(basename "$DMG")" > "SHA256SUMS-macos-$ARCH.txt")

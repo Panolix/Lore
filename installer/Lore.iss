@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.14"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"
@@ -17,7 +17,7 @@ AppPublisher=Panagiotis Smponias
 AppPublisherURL=https://github.com/Panolix/Lore
 AppSupportURL=https://github.com/Panolix/Lore/issues
 AppUpdatesURL=https://github.com/Panolix/Lore/releases
-AppCopyright=Copyright © 2025-2026 Panagiotis Smponias. Source: CC-BY-NC-SA-4.0; release binaries: AGPL-3.0.
+AppCopyright=Copyright © 2026 Panagiotis Smponias. Source: CC-BY-NC-SA-4.0; release binaries: AGPL-3.0.
 AppComments=Local-first, privacy-focused teaching-material knowledge base for lesson-planning agents
 DefaultDirName={localappdata}\Programs\Lore
 DefaultGroupName=Lore
