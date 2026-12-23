@@ -739,7 +739,12 @@ pub fn ingest(
             );
         }
     };
-    restore_figure_metadata(&slug, &previous_figures, &mut figures);
+    restore_figures(
+        &slug,
+        &previous_figures,
+        &mut figures,
+        Some((&book_dir, &staging_dir)),
+    );
     if cancelled(&cancel) {
         return fail(
             store,
@@ -1167,16 +1172,32 @@ pub fn restore_figure_metadata(
     previous: &[lore_core::FigureRow],
     figures: &mut [lore_core::FigureRow],
 ) -> usize {
+    restore_figures(slug, previous, figures, None)
+}
+
+fn restore_figures(
+    slug: &str,
+    previous: &[lore_core::FigureRow],
+    figures: &mut [lore_core::FigureRow],
+    roots: Option<(&Path, &Path)>,
+) -> usize {
     scope_figures(slug, figures);
+    let legacy_prefix = format!("{slug}/");
+    let key = |row: &lore_core::FigureRow| {
+        let id = row
+            .figure_id
+            .strip_prefix(&legacy_prefix)
+            .unwrap_or(&row.figure_id);
+        lore_core::rescan::scoped_figure_id(slug, id)
+    };
+    let by_id: std::collections::HashMap<_, _> =
+        previous.iter().map(|row| (key(row), row)).collect();
     let mut restored = 0usize;
     for figure in figures {
-        let Some(previous) = previous
-            .iter()
-            .find(|previous| !matches!(same_figure(slug, previous, figure), FigureIdentity::None))
-        else {
+        let Some(&previous) = by_id.get(&key(figure)) else {
             continue;
         };
-        match same_figure(slug, previous, figure) {
+        match same_figure(previous, figure, roots) {
             FigureIdentity::Certain => {
                 let caption_matches =
                     figure.caption.is_some() && figure.caption == previous.caption;
@@ -1207,16 +1228,30 @@ pub fn restore_figure_metadata(
                 // (for example another extractor or reordered crops). Keep the
                 // earlier caption/draft/revisions as an unapproved candidate
                 // so review decides, never as approved searchable text.
+                figure.revisions = previous.revisions.clone();
+                if let Some(text) = &previous.caption
+                    && !previous.ai_generated
+                {
+                    // Keep the original authorship even when the candidate
+                    // must be withheld from the trusted caption index.
+                    figure
+                        .revisions
+                        .push(lore_core::Revision::now(text.clone(), false));
+                }
                 if figure.caption.is_none() && previous.caption.is_some() {
                     figure.caption = previous.caption.clone();
                     figure.ai_draft = previous
                         .ai_draft
                         .clone()
                         .or_else(|| previous.caption.clone());
-                    figure.revisions = previous.revisions.clone();
                     figure.ai_generated = true;
                     figure.reviewed = false;
                     restored += 1;
+                } else {
+                    figure.ai_draft = previous
+                        .ai_draft
+                        .clone()
+                        .or_else(|| previous.caption.clone());
                 }
             }
             FigureIdentity::None => {}
@@ -1233,32 +1268,44 @@ enum FigureIdentity {
 }
 
 /// How confidently a figure from the new extraction corresponds to an earlier
-/// record. The page-local ordinal is only a hint: equal non-zero geometry is
-/// required before earlier captions and approvals are reused. Differing or
-/// missing geometry yields an uncertain match that goes back to review.
+/// record. Equal dimensions alone do not distinguish adjacent charts.
 fn same_figure(
-    slug: &str,
     previous: &lore_core::FigureRow,
     current: &lore_core::FigureRow,
+    roots: Option<(&Path, &Path)>,
 ) -> FigureIdentity {
-    let suffix = |id: &str| -> String {
-        id.strip_prefix(&format!("{slug}-"))
-            .or_else(|| id.strip_prefix(&format!("{slug}/")))
-            .unwrap_or(id)
-            .to_string()
-    };
     if previous.page != current.page {
         return FigureIdentity::None;
     }
-    if previous.figure_id != current.figure_id
-        && suffix(&previous.figure_id) != suffix(&current.figure_id)
+    let old = &previous.provenance;
+    let new = &current.provenance;
+    let bbox = old.bbox.as_ref().zip(new.bbox.as_ref());
+    let refs = old.source_ref.as_ref().zip(new.source_ref.as_ref());
+    if previous.width == 0
+        || previous.height == 0
+        || previous.width != current.width
+        || previous.height != current.height
+        || bbox.is_some_and(|(a, b)| a != b || a.len() != 4)
+        || refs.is_some_and(|(a, b)| a != b || old.source_scope != new.source_scope)
+        || old.xref.zip(new.xref).is_some_and(|(a, b)| a != b)
     {
-        return FigureIdentity::None;
+        return FigureIdentity::Uncertain;
     }
-    if previous.width > 0
-        && previous.height > 0
-        && previous.width == current.width
-        && previous.height == current.height
+    // Legacy manifests can lack crop coordinates. Compare the generated
+    // file in the two generations; never trust the ordinal by itself.
+    if bbox.is_some()
+        || refs.is_some_and(|(a, _)| !a.is_empty())
+        || roots.is_some_and(|(before, after)| {
+            let Some(name) = Path::new(&current.path).file_name() else {
+                return false;
+            };
+            let relative = Path::new("figures").join(name);
+            previous.path == current.path
+                && Path::new(&current.path) == relative
+                && sha256_file(&before.join(&relative)).is_ok_and(|hash| {
+                    sha256_file(&after.join(relative)).is_ok_and(|other| hash == other)
+                })
+        })
     {
         FigureIdentity::Certain
     } else {
@@ -1854,8 +1901,8 @@ mod tests {
         previous.provenance.xref = Some(7);
 
         let mut fresh = figure_row("p0004-f01", 4, 400, 300, None);
-        fresh.provenance.bbox = Some(vec![11.0, 21.0, 111.0, 91.0]);
-        fresh.provenance.xref = Some(9);
+        fresh.provenance.bbox = previous.provenance.bbox.clone();
+        fresh.provenance.xref = previous.provenance.xref;
 
         let mut figures = vec![fresh];
         let restored = restore_figure_metadata("demo", &[previous], &mut figures);
@@ -1874,8 +1921,34 @@ mod tests {
             Some("#/pictures/0")
         );
         assert_eq!(figure.provenance.caption_refs, vec!["#/texts/2"]);
-        assert_eq!(figure.provenance.bbox, Some(vec![11.0, 21.0, 111.0, 91.0]));
-        assert_eq!(figure.provenance.xref, Some(9));
+        assert_eq!(figure.provenance.bbox, Some(vec![10.0, 20.0, 110.0, 90.0]));
+        assert_eq!(figure.provenance.xref, Some(7));
+    }
+
+    #[test]
+    fn equal_size_does_not_override_conflicting_crop_evidence() {
+        let mut old = figure_row("demo-p0004-f01", 4, 400, 300, Some("Reviewed right chart"));
+        old.reviewed = true;
+        old.provenance.bbox = Some(vec![300., 0., 500., 200.]);
+        old.provenance.xref = Some(9);
+        old.provenance.source_ref = Some("#/pictures/1".into());
+        for changed in ["bbox", "xref", "source_ref"] {
+            let mut fresh = figure_row("p0004-f01", 4, 400, 300, None);
+            fresh.provenance = old.provenance.clone();
+            match changed {
+                "bbox" => fresh.provenance.bbox = Some(vec![0., 0., 200., 200.]),
+                "xref" => fresh.provenance.xref = Some(7),
+                _ => fresh.provenance.source_ref = Some("#/pictures/0".into()),
+            }
+            restore_figure_metadata(
+                "demo",
+                std::slice::from_ref(&old),
+                std::slice::from_mut(&mut fresh),
+            );
+            assert!(!fresh.reviewed, "{changed}");
+            assert!(fresh.ai_generated);
+            assert!(!fresh.revisions.last().unwrap().ai_generated);
+        }
     }
 
     #[test]
@@ -1886,12 +1959,14 @@ mod tests {
         let mut old_second = figure_row("demo-p0004-f02", 4, 180, 120, Some("Reviewed diagram"));
         old_second.reviewed = true;
         old_second.ai_generated = false;
+        old_second.provenance.source_ref = Some("#/pictures/1".into());
 
         // Re-extraction changes the crop set on the page: the first crop is now
         // a different image with different geometry.
         let mut new_first = figure_row("p0004-f01", 4, 500, 380, None);
         new_first.path = "figures/p0004-f01.png".into();
         let mut figures = vec![new_first, figure_row("p0004-f02", 4, 180, 120, None)];
+        figures[1].provenance.source_ref = old_second.provenance.source_ref.clone();
         let restored = restore_figure_metadata("demo", &[old_first, old_second], &mut figures);
 
         // Same geometry for f02 -> certain match keeps its approval.
@@ -2163,8 +2238,8 @@ if mode == "done-then-fail":
             ai_generated: false,
             provenance: lore_core::media::SourceProvenance {
                 source_ref: Some("#/pictures/0".into()),
-                bbox: Some(vec![1.0, 2.0, 3.0, 4.0]),
-                xref: Some(9),
+                bbox: Some(vec![10.0, 10.0, 90.0, 70.0]),
+                xref: Some(5),
                 ..Default::default()
             },
         };
