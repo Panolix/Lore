@@ -1058,15 +1058,10 @@ pub fn recover_import(
                 let backup = entry.backup.as_ref().map(|backup| staging.join(backup));
                 if !destination.exists() {
                     if staged.exists() {
-                        // Install the replacement before discarding the old
-                        // backup: the previous usable folder must survive a
-                        // failed rename.
+                        // The staging tree owns the backup until *all* swaps
+                        // and the cache rebuild succeed. Restore may follow a
+                        // failed Keep, including a failure in another book.
                         std::fs::rename(&staged, &destination)?;
-                        if let Some(backup) = &backup
-                            && backup.exists()
-                        {
-                            std::fs::remove_dir_all(backup)?;
-                        }
                     } else if let Some(backup) = &backup
                         && backup.exists()
                     {
@@ -1086,16 +1081,15 @@ pub fn recover_import(
                 } else if staged.exists() {
                     // Crash before the old folder was moved aside: `destination`
                     // is still the old copy and the staged folder is the import.
-                    if let Some(backup) = &backup {
-                        if backup.exists() {
-                            std::fs::remove_dir_all(backup)?;
-                        }
-                        std::fs::rename(&destination, backup)?;
-                        std::fs::rename(&staged, &destination)?;
-                    } else {
-                        std::fs::remove_dir_all(&destination)?;
-                        std::fs::rename(&staged, &destination)?;
-                    }
+                    let Some(backup) = backup.filter(|path| !path.exists()) else {
+                        return Err(CoreError::msg(format!(
+                            "ambiguous import state for {}; preserving all copies at {}",
+                            destination.display(),
+                            staging.display()
+                        )));
+                    };
+                    std::fs::rename(&destination, backup)?;
+                    std::fs::rename(&staged, &destination)?;
                 }
             }
         }

@@ -449,7 +449,6 @@ pub fn ingest(
     let staging_dir = staging_parent.join(format!("{slug}-{job_id}"));
     let backup_dir = staging_parent.join(format!("{slug}-{job_id}.old"));
     let _ = std::fs::remove_dir_all(&staging_dir);
-    let _ = std::fs::remove_dir_all(&backup_dir);
     if let Err(error) = std::fs::create_dir_all(&staging_dir) {
         return fail(
             store,
@@ -680,11 +679,11 @@ pub fn ingest(
     let staged_meta = std::fs::read_to_string(staging_dir.join("meta.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    if !staged_meta
+    if staged_meta
         .as_ref()
         .and_then(|meta| meta.get("pages"))
         .and_then(serde_json::Value::as_u64)
-        .is_some()
+        != Some(u64::from(pages))
     {
         return fail(
             store,
@@ -721,7 +720,11 @@ pub fn ingest(
             format!("sidecar output is invalid: blocks.jsonl: {error}"),
         );
     }
-    let mut figures = match read_figures(&staging_dir.join("figures.json")) {
+    let manifest = staging_dir.join("figures.json");
+    let mut figures = match std::fs::metadata(&manifest)
+        .map_err(CoreError::from)
+        .and_then(|_| read_figures(&manifest))
+    {
         Ok(figures) => figures,
         Err(error) => {
             return fail(
@@ -863,8 +866,6 @@ pub fn ingest(
         }
     }
 
-    let previous_book_json = std::fs::read(book_dir.join("book.json")).ok();
-    let mut promoted = false;
     let mut committed_counts: Option<(usize, usize)> = None;
     let commit_result: Result<()> = (|| {
         book.id = book_id;
@@ -956,12 +957,6 @@ pub fn ingest(
             }
         }
 
-        // Swap the staged generation into the live folder only after the
-        // replacements are validated and indexed. The previous generation stays
-        // in `backup_dir` through the final metadata write.
-        promote_extraction_outputs(&staging_dir, &book_dir, &backup_dir)?;
-        promoted = true;
-
         store.finish_stage(
             book_id,
             Stage::Embed,
@@ -977,29 +972,27 @@ pub fn ingest(
                 BookStatus::Extracted
             },
         )?;
-        if let Some(current_book) = store.get_book(book_id)? {
-            write_book_file(&book_dir, &current_book, env!("CARGO_PKG_VERSION"))?;
-        }
+        let current_book = store
+            .get_book(book_id)?
+            .ok_or_else(|| CoreError::msg("book disappeared during extraction"))?;
+        write_book_file(&staging_dir, &current_book, env!("CARGO_PKG_VERSION"))?;
+        // No fallible metadata writes after the swap. Include book.json in
+        // the same rollback list as the files its counts describe.
+        promote_extraction_outputs(&staging_dir, &book_dir, &backup_dir)?;
         committed_counts = Some((figure_count, chunk_count));
         Ok(())
     })();
 
     if let Err(error) = commit_result {
-        if promoted {
-            rollback_promoted_outputs(&book_dir, &backup_dir);
-            match &previous_book_json {
-                Some(bytes) => {
-                    let _ = std::fs::write(book_dir.join("book.json"), bytes);
-                }
-                None => {
-                    let _ = std::fs::remove_file(book_dir.join("book.json"));
-                }
-            }
+        let mut message = format!("could not commit extraction output: {error}");
+        if backup_dir.exists() {
+            message.push_str(&format!(
+                "; incomplete rollback, recovery files retained at {}",
+                backup_dir.display()
+            ));
+        } else if let Err(rebuild) = lore_core::rescan_cache_only(vault, store) {
+            message.push_str(&format!("; cache rebuild failed: {rebuild}"));
         }
-        // The master files are back to the previous generation (or were never
-        // touched): rebuild the derived cache from them.
-        let _ = lore_core::rescan_cache_only(vault, store);
-        let _ = std::fs::remove_dir_all(&backup_dir);
         return fail(
             store,
             book_id,
@@ -1008,7 +1001,7 @@ pub fn ingest(
             previous_status,
             Stage::Figures,
             &book_dir,
-            format!("could not commit extraction output: {error}"),
+            message,
         );
     }
 
@@ -1305,14 +1298,6 @@ fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
         .is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
-fn remove_path(path: &Path) {
-    if path.is_dir() {
-        let _ = std::fs::remove_dir_all(path);
-    } else {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 /// Generated extraction outputs replaced together during an ingest commit.
 const EXTRACTION_OUTPUTS: &[&str] = &[
     "book.md",
@@ -1323,58 +1308,61 @@ const EXTRACTION_OUTPUTS: &[&str] = &[
     "docling.json",
     "pages",
     "figures",
+    "book.json",
 ];
 
 /// Replace only the generated extraction outputs in `book_dir` from `staging`,
 /// keeping the previous generation in `backup` until the caller releases it.
-/// User-owned files (`book.json`, corrections, summaries, source) are never
-/// touched here.
+/// Corrections, summaries and source files are never touched here.
 fn promote_extraction_outputs(staging: &Path, book_dir: &Path, backup: &Path) -> Result<()> {
-    remove_path(backup);
-    std::fs::create_dir_all(backup)?;
+    std::fs::create_dir(backup)?;
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let outcome = (|| -> Result<()> {
         for item in EXTRACTION_OUTPUTS {
             let target = book_dir.join(item);
             let staged = staging.join(item);
             let backup_item = backup.join(item);
-            if target.exists() {
+            if target.try_exists()? {
                 std::fs::rename(&target, &backup_item)?;
                 moved.push((target.clone(), Some(backup_item)));
             } else {
                 moved.push((target.clone(), None));
             }
-            if staged.exists() {
+            if staged.try_exists()? {
                 std::fs::rename(&staged, &target)?;
             }
         }
         Ok(())
     })();
     if let Err(error) = outcome {
-        for (target, backup_item) in moved.into_iter().rev() {
-            remove_path(&target);
-            if let Some(backup_item) = backup_item {
-                let _ = std::fs::rename(&backup_item, &target);
-            }
-        }
-        let _ = std::fs::remove_dir_all(backup);
+        rollback_moves(staging, moved)
+            .map_err(|rollback| CoreError::msg(format!("{error}; rollback: {rollback}")))?;
+        std::fs::remove_dir(backup)?;
         return Err(error);
     }
     Ok(())
 }
 
-/// Restore the previous extraction generation from `backup` after a failure in
-/// the final commit steps. Items that did not exist before are removed.
-fn rollback_promoted_outputs(book_dir: &Path, backup: &Path) {
-    for item in EXTRACTION_OUTPUTS {
-        remove_path(&book_dir.join(item));
-    }
-    if let Ok(entries) = std::fs::read_dir(backup) {
-        for entry in entries.flatten() {
-            let target = book_dir.join(entry.file_name());
-            remove_path(&target);
-            let _ = std::fs::rename(entry.path(), target);
+fn rollback_moves(staging: &Path, moved: Vec<(PathBuf, Option<PathBuf>)>) -> Result<()> {
+    let mut failures = Vec::new();
+    for (target, old) in moved.into_iter().rev() {
+        let restore = || -> std::io::Result<()> {
+            if target.try_exists()? {
+                std::fs::rename(&target, staging.join(target.file_name().unwrap()))?;
+            }
+            if let Some(old) = old {
+                std::fs::rename(old, &target)?;
+            }
+            Ok(())
+        };
+        if let Err(error) = restore() {
+            failures.push(format!("{}: {error}", target.display()));
         }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(CoreError::msg(failures.join("; ")))
     }
 }
 
@@ -1918,6 +1906,33 @@ mod tests {
         assert_eq!(restored, 2);
     }
 
+    #[test]
+    fn blocked_rollback_retains_backup_and_restores_other_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("old");
+        let staging = dir.path().join("staged");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::create_dir(&staging).unwrap();
+        let mut moved = Vec::new();
+        for name in ["book.md", "figures.json"] {
+            let target = dir.path().join(name);
+            let old = backup.join(name);
+            std::fs::write(&old, "original").unwrap();
+            std::fs::write(&target, "replacement").unwrap();
+            moved.push((target, Some(old)));
+        }
+        std::fs::create_dir(staging.join("figures.json")).unwrap();
+        assert!(rollback_moves(&staging, moved).is_err());
+        assert_eq!(
+            std::fs::read(backup.join("figures.json")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("book.md")).unwrap(),
+            b"original"
+        );
+    }
+
     fn write_fake_sidecar(root: &Path) -> Option<Sidecar> {
         let (python, python_args) = Sidecar::test_interpreter()?;
         let module = root.join("fake-sidecar").join("lore_extract");
@@ -2015,6 +2030,8 @@ elif mode == "bad-figures":
 elif mode == "bad-blocks":
     (out / "blocks.jsonl").write_text("not json\n", encoding="utf-8")
 (out / "figures.json").write_text(manifest, encoding="utf-8")
+if mode == "missing-manifest":
+    (out / "figures.json").unlink()
 print(json.dumps({"event": "done", "pages": 1, "chars": 66, "images": 0, "markdown": "book.md", "needs_ocr": 0, "tool": "fake"}), flush=True)
 if mode == "done-then-fail":
     sys.stderr.write("simulated failure after Done\n")
@@ -2175,7 +2192,13 @@ if mode == "done-then-fail":
         let figures_before = store.figures(id).unwrap();
         assert_eq!(figures_before.len(), 1);
 
-        for mode in ["done-then-fail", "bad-meta", "bad-figures", "bad-blocks"] {
+        for mode in [
+            "done-then-fail",
+            "bad-meta",
+            "bad-figures",
+            "bad-blocks",
+            "missing-manifest",
+        ] {
             std::fs::write(dir.path().join("fake-sidecar/mode.txt"), mode).unwrap();
             let mut request = IngestRequest::new(&source);
             request.force = true;

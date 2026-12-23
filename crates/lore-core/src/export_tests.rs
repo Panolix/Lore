@@ -659,6 +659,44 @@ fn interrupted_import_journal_can_restore_or_keep_the_new_folders() {
 }
 
 #[test]
+fn failed_keep_can_restore_original_after_unrelated_cache_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let store = Store::open(vault.db_path()).unwrap();
+    let staging = create_import_staging(&vault).unwrap();
+    let backup = staging.join("backup-0");
+    let mut book = sample_book();
+    write_book_file(&backup, &book, "old").unwrap();
+    let original = std::fs::read(backup.join("book.json")).unwrap();
+    write_book_file(&staging.join("books/math6"), &book, "new").unwrap();
+    book.slug = "other".into();
+    let other = vault.book_dir("other");
+    write_book_file(&other, &book, "test").unwrap();
+    std::fs::write(other.join("summaries.json"), "broken").unwrap();
+    write_journal(
+        &staging,
+        &ImportJournal {
+            phase: "committing".into(),
+            entries: vec![ImportJournalEntry {
+                destination: "books/math6".into(),
+                staged: "books/math6".into(),
+                backup: Some("backup-0".into()),
+                installed: false,
+            }],
+        },
+    )
+    .unwrap();
+    assert!(recover_import(&vault, &store, &staging, ImportRecoveryAction::Keep).is_err());
+    assert_eq!(std::fs::read(backup.join("book.json")).unwrap(), original);
+    std::fs::remove_file(other.join("summaries.json")).unwrap();
+    recover_import(&vault, &store, &staging, ImportRecoveryAction::Restore).unwrap();
+    assert_eq!(
+        std::fs::read(vault.book_dir("math6").join("book.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
 fn legacy_staging_location_remains_recoverable() {
     for action in [ImportRecoveryAction::Restore, ImportRecoveryAction::Keep] {
         let dir = tempfile::tempdir().unwrap();
