@@ -375,7 +375,13 @@ impl<'a> Builder<'a> {
             suffix += 1;
         }
 
-        let kind = if self.kind == "explanation" && looks_like_exercise(&text) {
+        let is_table_dominant = self.table_chars > 0 && self.table_chars * 3 >= self.body_chars * 2;
+        let kind = if self.kind != "solution"
+            && is_table_dominant
+            && !self.lines.iter().any(|l| starts_explicit_exercise(l))
+        {
+            "table"
+        } else if self.kind == "explanation" && looks_like_exercise(&text) {
             "exercise"
         } else if self.kind == "explanation"
             && self
@@ -384,11 +390,6 @@ impl<'a> Builder<'a> {
                 .is_some_and(is_worked_example_heading)
         {
             "solution"
-        } else if self.kind == "explanation"
-            && self.table_chars > 0
-            && self.table_chars * 3 >= self.body_chars * 2
-        {
-            "table"
         } else {
             self.kind
         };
@@ -1349,8 +1350,13 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
         return None;
     }
     let after = &trimmed[digits.len()..];
-    // Reject parenthetical citations like "(l. 11). If you quote..."
-    if after.starts_with(").") || after.starts_with("),") || after.starts_with(");") {
+    // Reject parenthetical citations like "(l. 11). If you quote..." and decimal
+    // section headings like "2.3 Educational Standards ...?".
+    if after.starts_with(").")
+        || after.starts_with("),")
+        || after.starts_with(");")
+        || (after.starts_with('.') && after[1..].starts_with(|c: char| c.is_ascii_digit()))
+    {
         return None;
     }
     let rest = if let Some(r) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
@@ -1630,6 +1636,59 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     );
     let words = tokens(&text);
 
+    let is_curriculum_mandate = has_phrase(
+        &text,
+        &[
+            "ziele und aufgaben",
+            "aufgaben und ziele",
+            "aufgaben des faches",
+            "aims and objectives",
+        ],
+    );
+    let is_grammar_question_heading = has_phrase(
+        &text,
+        &[
+            "questions and negatives",
+            "questions with",
+            "negatives with",
+            "question tags",
+            "question words",
+            "wh-questions",
+            "indirect questions",
+            "yes/no questions",
+        ],
+    );
+    let is_german_compound_task = words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "reflexionsaufgabe"
+                | "reflexionsaufgaben"
+                | "übungsaufgabe"
+                | "übungsaufgaben"
+                | "uebungsaufgabe"
+                | "uebungsaufgaben"
+                | "transferaufgabe"
+                | "transferaufgaben"
+                | "lernaufgabe"
+                | "lernaufgaben"
+                | "hausaufgabe"
+                | "hausaufgaben"
+                | "zusatzaufgabe"
+                | "zusatzaufgaben"
+                | "wahlaufgabe"
+                | "wahlaufgaben"
+                | "arbeitsaufgabe"
+                | "arbeitsaufgaben"
+                | "schreibaufgabe"
+                | "schreibaufgaben"
+                | "beobachtungsaufgabe"
+                | "beobachtungsaufgaben"
+                | "leseverstehensaufgabe"
+                | "hörverstehensaufgabe"
+                | "hoerverstehensaufgabe"
+        )
+    });
+
     // Exact tokens only. Plurals are listed explicitly so "Aufgaben" matches
     // but "Aufgabenheft" and "Lösungsmenge" do not.
     if chapter.is_some_and(is_solution_heading) || section.is_some_and(is_solution_heading) {
@@ -1639,37 +1698,42 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
         // defer to Builder::flush so the example itself becomes "solution"
         // while subsequent numbered tasks stay "exercise".
         "explanation"
-    } else if has_any_token(
-        &words,
-        &[
-            "exercise",
-            "exercises",
-            "übung",
-            "übungen",
-            "uebung",
-            "uebungen",
-            "aufgabe",
-            "aufgaben",
-            "worksheet",
-            "worksheets",
-            "practice",
-            "task",
-            "tasks",
-            "questions",
-            "fragen",
-            "wiederholungsfragen",
-            "kontrollfragen",
-            "problems",
-        ],
-    ) || has_phrase(
-        &text,
-        &[
-            "review questions",
-            "practice questions",
-            "study questions",
-            "check your understanding",
-        ],
-    ) {
+    } else if !is_curriculum_mandate
+        && !is_grammar_question_heading
+        && (is_german_compound_task
+            || has_any_token(
+                &words,
+                &[
+                    "exercise",
+                    "exercises",
+                    "übung",
+                    "übungen",
+                    "uebung",
+                    "uebungen",
+                    "aufgabe",
+                    "aufgaben",
+                    "worksheet",
+                    "worksheets",
+                    "practice",
+                    "task",
+                    "tasks",
+                    "questions",
+                    "fragen",
+                    "wiederholungsfragen",
+                    "kontrollfragen",
+                    "problems",
+                ],
+            )
+            || has_phrase(
+                &text,
+                &[
+                    "review questions",
+                    "practice questions",
+                    "study questions",
+                    "check your understanding",
+                ],
+            ))
+    {
         "exercise"
     } else if has_any_token(
         &words,
