@@ -581,7 +581,7 @@ fn is_glossary_note(text: &str) -> bool {
     };
     let label = label.trim();
     let body = body.trim();
-    if label.is_empty() || label.chars().count() > 42 || body.len() < 4 {
+    if label.is_empty() || label.chars().count() > 42 {
         return false;
     }
     // Avoid splitting regular sentences or exercise labels like "Aufgabe 1: ...".
@@ -592,7 +592,13 @@ fn is_glossary_note(text: &str) -> bool {
         return false;
     }
     let words = label.split_whitespace().count();
-    words <= 4 && label.chars().next().is_some_and(char::is_alphabetic)
+    let starts_upper = label.chars().next().is_some_and(char::is_uppercase);
+    // Allow either inline definitions ("Militarismus*: ...") or standalone
+    // callout box headers ("Speziallager:") emitted as their own block.
+    if body.is_empty() {
+        return words <= 3 && starts_upper;
+    }
+    body.len() >= 4 && words <= 4 && label.chars().next().is_some_and(char::is_alphabetic)
 }
 
 /// Detect a standalone photo/illustration caption (`... Foto, 1946.` or `... Foto.`).

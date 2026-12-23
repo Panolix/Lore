@@ -91,6 +91,22 @@ _GERMAN_ORDINAL_DATE = re.compile(
     r"\b(\d{1,2})\.(Januar|Februar|März|Maerz|April|Mai|Juni|Juli|August|"
     r"September|Oktober|November|Dezember)\b"
 )
+# ASCII bell/control chars (excluding \t, \n, \r) and Unicode Private Use Area
+# glyphs (e.g. \x07, \ue101, \ue102 icon bullets in publisher PDFs).
+_CONTROL_AND_PUA = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]+")
+_MULTI_HSPACE = re.compile(r"[ \t]{2,}")
+# Common OCR confusion in English textbook scans where pronoun "I" is read as "|".
+# Restricted strictly to non-table lines and followed by unambiguous English verbs/auxiliaries.
+_OCR_PIPE_PRONOUN = re.compile(
+    r"(?:(?<=^)|(?<=[\s(\"'“‘]))\|(?=\s+(?:"
+    r"am|was|were|have|had|will|would|can|could|shall|should|shouldn['’]t|"
+    r"couldn['’]t|wouldn['’]t|won['’]t|can['’]t|don['’]t|didn['’]t|haven['’]t|"
+    r"do|did|know|knew|think|thought|want|wanted|wonder|wondered|ask|asked|"
+    r"like|liked|need|needed|feel|felt|hope|hoped|mean|meant|believe|wish|"
+    r"guess|suppose|remember|used|got|went|saw|made|said|told|arrived|"
+    r"just|really|always|never|also|still|often|only"
+    r")\b)"
+)
 
 
 def _is_compound_adjective(left: str, right: str) -> bool:
@@ -145,6 +161,34 @@ def collapse_repeated_table_cells(cells: list[str], min_len: int = 16) -> list[s
     return out
 
 
+def strip_pdf_artifacts(text: str) -> str:
+    """Remove non-printing control chars and Private Use Area icon glyphs from text."""
+    if not text or not _CONTROL_AND_PUA.search(text):
+        return text
+    cleaned_lines: list[str] = []
+    for line in text.split("\n"):
+        if _CONTROL_AND_PUA.search(line):
+            line = _CONTROL_AND_PUA.sub(" ", line)
+            line = _MULTI_HSPACE.sub(" ", line).strip()
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+
+def fix_ocr_pipe_pronoun(text: str) -> str:
+    """Repair ``|`` misread for English pronoun ``I`` outside Markdown table rows."""
+    if not text or "|" not in text:
+        return text
+    lines: list[str] = []
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        # Never modify Markdown table rows (`| col1 | col2 |`).
+        if stripped.startswith("| ") and line.count("|") >= 2 and stripped.rstrip().endswith("|"):
+            lines.append(line)
+        else:
+            lines.append(_OCR_PIPE_PRONOUN.sub("I", line))
+    return "\n".join(lines)
+
+
 def join_soft_hyphenation(text: str) -> str:
     """Repair line-break hyphen artifacts without touching real compounds.
 
@@ -156,9 +200,11 @@ def join_soft_hyphenation(text: str) -> str:
     """
     if not text:
         return text
+    text = strip_pdf_artifacts(text)
     if "-" in text or "\u00ad" in text:
         text = text.replace("\u00ad", "")
         text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
         text = _SPACE_HYPHEN.sub(_join_space_break, text)
     text = fix_ordinal_date_spacing(text)
+    text = fix_ocr_pipe_pronoun(text)
     return text
