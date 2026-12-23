@@ -22,6 +22,15 @@ metrics only).
 - Built-in `lore eval` with hybrid embeddings and the reranker for retrieval
   A/B testing.
 
+Both benchmark scripts return a nonzero exit code for incomplete runs. The
+extraction benchmark checks the manifests, retained crops and indexed chunk
+count. The OCR benchmark accepts `--language en` (default `de`) and repeatable
+`--variant` options, e.g. `--variant pymupdf --variant docling-auto`. Compare
+the same variants and source pages across revisions. `page_wer` sums word
+errors separately for each page, excluding the generated document title,
+and divides by the total reference word count. Historical `wer` and `cer`
+still score the entire generated Markdown after normalization.
+
 Raw results:
 [extraction report](benchmarks/extraction-report-2026-12-18.md) ·
 [half-page validation report](benchmarks/extraction-halfpages-report-2026-12-18.md) ·

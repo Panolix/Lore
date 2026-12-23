@@ -90,6 +90,8 @@ def main() -> int:
     parser.add_argument("--page", type=int, default=1)
     parser.add_argument("--last-page", type=int, default=None)
     parser.add_argument("--dpi", type=int, default=200)
+    parser.add_argument("--language", choices=("de", "en"), default="de")
+    parser.add_argument("--variant", action="append", help="Run only this named variant (repeatable)")
     parser.add_argument("--lore", default="target/debug/lore")
     parser.add_argument("--python", default=default_python())
     parser.add_argument("--docling-python", default=None)
@@ -110,8 +112,11 @@ def main() -> int:
         import pymupdf
 
         with pymupdf.open(source) as doc:
-            reference_text = "\n".join(doc[p - 1].get_text() for p in pages)
-        reference = normalize_words(reference_text)
+            source_pages = [doc[p - 1].get_text() for p in pages]
+        reference_pages = [normalize_words(text) for text in source_pages]
+        reference = normalize_words("\n".join(source_pages))
+        if not reference:
+            parser.error("reference pages have no text layer for scoring")
         reference_umlauts = sum(
             1 for word in reference if any(ch in word for ch in "äöüß")
         )
@@ -132,6 +137,11 @@ def main() -> int:
             },
             {"name": "pymupdf", "args": ["--extractor", "pymupdf"]},
         ]
+        if args.variant:
+            unknown = set(args.variant) - {row["name"] for row in variants}
+            if unknown:
+                parser.error(f"unknown OCR variants: {sorted(unknown)}")
+            variants = [row for row in variants if row["name"] in args.variant]
         python = args.python
         docling_python = args.docling_python or python
         lore = str(Path(args.lore).expanduser().resolve())
@@ -148,7 +158,7 @@ def main() -> int:
                 "--no-embed",
                 "--force",
                 "--language",
-                "de",
+                args.language,
                 "--title",
                 "OCR benchmark scan",
             ] + variant["args"]
@@ -175,7 +185,20 @@ def main() -> int:
                     }
                 )
                 continue
-            hypothesis = normalize_words(read_output_text(vault))
+            output = read_output_text(vault)
+            # Keep historical whole-Markdown scores, including the title.
+            # Also score pages independently so text cannot migrate between
+            # citations and still count as a correct transcription.
+            hypothesis = normalize_words(output)
+            sections = re.split(r"(?m)^<!-- lore:page (\d+) -->\s*$", output)
+            positions = [int(value) for value in sections[1::2]]
+            if positions != list(range(1, len(pages) + 1)):
+                results.append({"variant": variant["name"], "status": "invalid page markers"})
+                continue
+            page_errors = sum(
+                levenshtein(words, normalize_words(body))
+                for words, body in zip(reference_pages, sections[2::2], strict=True)
+            )
             word_distance = levenshtein(reference, hypothesis)
             char_distance = levenshtein(list(" ".join(reference)), list(" ".join(hypothesis)))
             hyp_umlauts = sum(1 for word in hypothesis if any(ch in word for ch in "äöüß"))
@@ -189,6 +212,7 @@ def main() -> int:
                     "reference_words": len(reference),
                     "hypothesis_words": len(hypothesis),
                     "wer": round(word_distance / max(1, len(reference)), 4),
+                    "page_wer": round(page_errors / len(reference), 4),
                     "cer": round(char_distance / max(1, len(" ".join(reference))), 4),
                     "reference_umlaut_words": reference_umlauts,
                     "hypothesis_umlaut_words": hyp_umlauts,
@@ -209,6 +233,7 @@ def main() -> int:
             "source_name": source.name,
             "pages": pages,
             "scan_dpi": args.dpi,
+            "language": args.language,
             "results": results,
         }
         (report_dir / "ocr_report.json").write_text(
@@ -219,15 +244,16 @@ def main() -> int:
             "",
             f"Synthetic {args.dpi} DPI grayscale scan of pages {pages[0]}–{pages[-1]}.",
             "",
-            "| Variant | Status | s | WER | CER | Umlaut words | OCR backend | Runtime |",
-            "| --- | --- | ---: | ---: | ---: | ---: | --- | --- |",
+            "| Variant | Status | s | WER | Page WER | CER | Umlaut words | OCR backend | Runtime |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
         ]
         for result in results:
             if result.get("status") != "ok":
-                lines.append(f"| {result['variant']} | {result.get('status')} | | | | | | |")
+                lines.append(f"| {result['variant']} | {result.get('status')} | | | | | | | |")
                 continue
             lines.append(
-                "| {variant} | ok | {seconds} | {wer:.3f} | {cer:.3f} | {hyp}/{ref} | {backend} | {runtime} |".format(
+                "| {variant} | ok | {seconds} | {wer:.3f} | {page_wer:.3f} | {cer:.3f} | {hyp}/{ref} | {backend} | {runtime} |".format(
+                    page_wer=result["page_wer"],
                     variant=result["variant"],
                     seconds=result["seconds"],
                     wer=result["wer"],
@@ -242,7 +268,7 @@ def main() -> int:
         print(report_dir / "ocr_report.md")
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return 0
+    return int(any(result["status"] != "ok" for result in results))
 
 
 if __name__ == "__main__":

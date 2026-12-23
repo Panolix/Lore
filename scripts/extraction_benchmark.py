@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from collections import Counter
 from pathlib import Path
 
@@ -60,43 +61,27 @@ def parse_table_rows(markdown: str) -> int:
 
 def collect_metrics(vault: Path) -> dict:
     books = sorted((vault / "books").glob("*"))
-    if not books:
-        return {"error": "no book folder produced"}
+    if len(books) != 1:
+        raise ValueError(f"expected one material, found {len(books)}")
     book = books[0]
     metrics: dict = {"book_folder": book.name}
 
-    def load(name: str, default):
-        path = book / name
-        if not path.is_file():
-            return default
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return default
+    def load(name: str):
+        return json.loads((book / name).read_text(encoding="utf-8-sig"))
 
-    health = load("health.json", {})
-    meta = load("meta.json", {})
-    figures = load("figures.json", [])
-    blocks = []
-    blocks_path = book / "blocks.jsonl"
-    if blocks_path.is_file():
-        for line in blocks_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                try:
-                    blocks.append(json.loads(line))
-                except Exception:
-                    pass
-    chunks = []
-    chunks_path = book / "chunks.jsonl"
-    if chunks_path.is_file():
-        for line in chunks_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                try:
-                    chunks.append(json.loads(line))
-                except Exception:
-                    pass
+    def records(name: str):
+        with (book / name).open(encoding="utf-8-sig") as stream:
+            return [json.loads(line) for line in stream if line.strip()]
+
+    health = load("health.json")
+    meta = load("meta.json")
+    figures = load("figures.json")
+    blocks = records("blocks.jsonl")
+    chunks = records("chunks.jsonl")
+    if not isinstance(figures, list) or meta.get("figures") != len(figures):
+        raise ValueError("figure count disagrees with manifest")
+    if any(not (book / figure["path"]).is_file() for figure in figures):
+        raise ValueError("missing figure image")
 
     block_types = Counter(block.get("type") for block in blocks)
     table_rows = sum(
@@ -144,13 +129,10 @@ def collect_metrics(vault: Path) -> dict:
         }
     )
     db_path = vault / ".lore" / "state.sqlite"
-    if db_path.is_file():
-        try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            metrics["chunks_db"] = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-            conn.close()
-        except Exception:
-            pass
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        metrics["chunks_db"] = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    if metrics["chunks_db"] != len(chunks):
+        raise ValueError("chunk count disagrees with the index")
     return metrics
 
 
@@ -217,7 +199,12 @@ def run_case(
                     }
                 )
                 continue
-            metrics = collect_metrics(vault)
+            try:
+                metrics = collect_metrics(vault)
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, sqlite3.Error) as error:
+                results.append({"variant": name, "status": "invalid", "seconds": elapsed,
+                                "stderr_tail": f"invalid extraction output: {error}"})
+                continue
             metrics.update(
                 {
                     "variant": name,
@@ -344,7 +331,10 @@ def main() -> int:
     if not args.work_dir:
         shutil.rmtree(work_dir, ignore_errors=True)
     print(f"report: {report_dir / 'report.md'}")
-    return 0
+    return 0 if results and all(
+        case.get("variants") and all(row["status"] == "ok" for row in case["variants"])
+        for case in results
+    ) else 1
 
 
 if __name__ == "__main__":
