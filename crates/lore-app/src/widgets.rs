@@ -70,7 +70,34 @@ fn paint_button(
     height: f32,
     width: Option<f32>,
 ) -> Response {
-    let font = FontId::new(theme::FONT_SMALL, theme::medium_family());
+    paint_button_weighted(
+        ui,
+        label,
+        fg,
+        hover_fg,
+        fill,
+        hover_fill,
+        stroke,
+        height,
+        width,
+        theme::medium_family(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_button_weighted(
+    ui: &mut Ui,
+    label: &str,
+    fg: Color32,
+    hover_fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Stroke,
+    height: f32,
+    width: Option<f32>,
+    family: egui::FontFamily,
+) -> Response {
+    let font = FontId::new(theme::FONT_SMALL, family);
     let probe = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), fg);
@@ -240,8 +267,8 @@ fn paint_control_glyph(painter: &egui::Painter, center: Pos2, glyph: &str, color
             );
         }
         "•••" => {
-            for dx in [-4.5_f32, 0.0, 4.5] {
-                painter.circle_filled(Pos2::new(center.x + dx, center.y), 1.5, color);
+            for dx in [-5.5_f32, 0.0, 5.5] {
+                painter.circle_filled(Pos2::new(center.x + dx, center.y), 1.75, color);
             }
         }
         _ => {}
@@ -264,7 +291,7 @@ pub fn overflow_menu(
         theme::BUTTON_BG,
         theme::BUTTON_BG_HOVER,
         Stroke::NONE,
-        30.0,
+        32.0,
         Some(32.0),
     )
     .on_hover_text(tooltip);
@@ -278,7 +305,7 @@ pub fn overflow_menu(
 
 /// The one primary action on a screen (top bar CTA, modal confirm, empty-state onboarding).
 pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
-    paint_button(
+    paint_button_weighted(
         ui,
         &label.into(),
         theme::ON_ACCENT,
@@ -286,8 +313,9 @@ pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::ACCENT,
         theme::ACCENT_HOVER,
         Stroke::NONE,
-        30.0,
+        32.0,
         None,
+        theme::semibold_family(),
     )
 }
 
@@ -302,7 +330,7 @@ pub fn accent_soft_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::ACCENT_FAINT,
         theme::ACCENT_SOFT,
         Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x88)),
-        30.0,
+        32.0,
         None,
     )
 }
@@ -362,7 +390,7 @@ pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::PANEL_ELEVATED,
         theme::BUTTON_BG_HOVER,
         Stroke::new(1.0_f32, theme::BORDER_SOFT),
-        30.0,
+        32.0,
         None,
     )
 }
@@ -377,7 +405,7 @@ pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         Color32::TRANSPARENT,
         theme::BUTTON_BG,
         Stroke::NONE,
-        30.0,
+        32.0,
         None,
     )
 }
@@ -416,7 +444,7 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::tint(theme::RED, 0x1f),
         theme::tint(theme::RED, 0x38),
         Stroke::new(1.0_f32, theme::tint(theme::RED, 0x66)),
-        30.0,
+        32.0,
         None,
     )
 }
@@ -1006,25 +1034,37 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
 
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
-    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 20.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let size = Vec2::new(galley.size().x + 14.0, 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, theme::tint(fg, 0x38)),
+        StrokeKind::Inside,
+    );
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
 
-/// Status pill with a crisp leading dot, shared by Library cards and the Book header.
+/// Status pill with a crisp leading dot and 1px tinted border (Option A).
 pub fn status_pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
-    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, fg);
-    let size = Vec2::new(galley.size().x + 26.0, 21.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let size = Vec2::new(galley.size().x + 28.0, 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(99), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(99),
+        Stroke::new(1.0_f32, theme::tint(fg, 0x4d)),
+        StrokeKind::Inside,
+    );
     ui.painter()
-        .circle_filled(Pos2::new(rect.left() + 9.5, rect.center().y), 3.0, fg);
+        .circle_filled(Pos2::new(rect.left() + 10.0, rect.center().y), 3.0, fg);
     ui.painter().galley(
-        Pos2::new(rect.left() + 17.5, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(rect.left() + 19.0, rect.center().y - galley.size().y * 0.5),
         galley,
         fg,
     );
@@ -1033,9 +1073,15 @@ pub fn status_pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 20.0);
+    let size = Vec2::new(galley.size().x + 14.0, 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, theme::tint(fg, 0x2c)),
+        StrokeKind::Inside,
+    );
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
