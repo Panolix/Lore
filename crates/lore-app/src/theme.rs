@@ -29,7 +29,7 @@ pub const ON_ACCENT: Color32 = Color32::from_rgb(6, 19, 28);
 
 pub const GREEN: Color32 = Color32::from_rgb(52, 211, 153);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-pub const RED: Color32 = Color32::from_rgb(251, 113, 133);
+pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
 pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x8c, 0xe8);
 
 // Controls sit on PANEL, so they need a lift rather than an outline. Borders
@@ -73,7 +73,7 @@ pub const DIALOG_FORM: f32 = 520.0;
 pub const DIALOG_WIDE: f32 = 560.0;
 
 /// Two radii: controls and surfaces. Anything larger than LARGE is a window.
-pub const RADIUS_SM: u8 = 7;
+pub const RADIUS_SM: u8 = 6;
 pub const RADIUS_MD: u8 = 10;
 pub const RADIUS_LG: u8 = 14;
 

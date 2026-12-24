@@ -126,11 +126,16 @@ fn paint_button(
             .galley(rect.center() - galley.size() * 0.5, galley, text_color);
     }
 
-    if response.has_focus() {
+    if response.has_focus() && fill != theme::ACCENT {
+        let focus_color = if fg == theme::RED {
+            theme::RED
+        } else {
+            theme::ACCENT
+        };
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect,
             CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            Stroke::new(1.0_f32, focus_color),
             StrokeKind::Inside,
         );
     }
@@ -324,6 +329,8 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
         let pressed = response.is_pointer_button_down_on();
         let bg = if pressed {
             theme::ACCENT_ACTIVE
+        } else if response.has_focus() {
+            theme::ACCENT_HOVER
         } else {
             theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
         };
@@ -334,14 +341,6 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
         };
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect.expand(1.0),
-                CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.5_f32, theme::ACCENT),
-                StrokeKind::Outside,
-            );
-        }
         let text_pos = egui::pos2(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
@@ -414,9 +413,9 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         &label.into(),
         theme::RED,
         theme::RED,
-        theme::tint(theme::RED, 0x1a),
-        theme::tint(theme::RED, 0x34),
-        Stroke::new(1.0_f32, theme::tint(theme::RED, 0x70)),
+        theme::tint(theme::RED, 0x1f),
+        theme::tint(theme::RED, 0x38),
+        Stroke::new(1.0_f32, theme::tint(theme::RED, 0x66)),
         30.0,
         None,
     )
@@ -497,10 +496,10 @@ fn pillar_tab_inner(
         }
         if response.has_focus() {
             ui.painter().rect_stroke(
-                rect.expand(1.0),
+                rect,
                 CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.5_f32, theme::ACCENT),
-                StrokeKind::Outside,
+                Stroke::new(1.0_f32, theme::ACCENT),
+                StrokeKind::Inside,
             );
         }
 
@@ -714,10 +713,10 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
         if response.has_focus() {
             ui.painter().rect_stroke(
-                rect.expand(1.0),
+                rect,
                 CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.5_f32, theme::ACCENT),
-                StrokeKind::Outside,
+                Stroke::new(1.0_f32, theme::ACCENT),
+                StrokeKind::Inside,
             );
         }
         paint_icon(ui.painter(), rect.center(), icon, fg);
@@ -778,9 +777,9 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
 
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect,
             CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            Stroke::new(1.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1128,9 +1127,9 @@ pub fn tinted_chip(
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect,
             CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            Stroke::new(1.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1221,9 +1220,9 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
 
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect,
             CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.5_f32, theme::ACCENT_HOVER),
+            Stroke::new(1.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1509,10 +1508,10 @@ pub fn book_card_with_progress(
 
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.expand(1.0),
+            rect,
             CornerRadius::same(theme::RADIUS_LG),
-            Stroke::new(1.5_f32, theme::ACCENT),
-            StrokeKind::Outside,
+            Stroke::new(1.0_f32, theme::ACCENT),
+            StrokeKind::Inside,
         );
     }
 
