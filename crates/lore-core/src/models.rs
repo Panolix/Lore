@@ -686,46 +686,57 @@ pub fn download_file(
 
     let mut start = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
 
-    let mut request = ureq::get(url).set("User-Agent", "lore/0.2");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut request = agent.get(url).header("User-Agent", "lore/0.2");
     if start > 0 {
-        request = request.set("Range", &format!("bytes={start}-"));
+        request = request.header("Range", &format!("bytes={start}-"));
     }
-    let response = match request.call() {
-        Err(ureq::Error::Status(416, response)) if start > 0 => {
-            let total = response
-                .header("Content-Range")
-                .and_then(content_range_total);
-            if total == Some(start) && verify_hash(&part, expected_sha256)? {
-                fs::rename(&part, destination)?;
-                progress(start, start);
-                return Ok(());
-            }
-            return Err(CoreError::msg(
-                "partial download is not a verified complete file; remove the partial file and retry",
-            ));
-        }
-        result => result.map_err(|error| CoreError::msg(format!("download failed: {error}")))?,
-    };
-
-    let (total, append) = if response.status() == 206 {
+    let response = request
+        .call()
+        .map_err(|error| CoreError::msg(format!("download failed: {error}")))?;
+    let status = response.status().as_u16();
+    if status == 416 && start > 0 {
         let total = response
-            .header("Content-Range")
-            .and_then(content_range_total)
-            .or_else(|| {
-                response
-                    .header("Content-Length")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .map(|length| start + length)
-            })
+            .headers()
+            .get("content-range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range_total);
+        if total == Some(start) && verify_hash(&part, expected_sha256)? {
+            fs::rename(&part, destination)?;
+            progress(start, start);
+            return Ok(());
+        }
+        return Err(CoreError::msg(
+            "partial download is not a verified complete file; remove the partial file and retry",
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::msg(format!("download failed: HTTP {status}")));
+    }
+
+    let content_range = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(content_range_total);
+    let content_length = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+
+    let (total, append) = if status == 206 {
+        let total = content_range
+            .or_else(|| content_length.map(|length| start + length))
             .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
         (total, true)
     } else {
         // The server ignored the Range header; start over.
         start = 0;
-        let total = response
-            .header("Content-Length")
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(expected_mb.saturating_mul(1024 * 1024));
+        let total = content_length.unwrap_or(expected_mb.saturating_mul(1024 * 1024));
         (total, false)
     };
 
@@ -734,7 +745,7 @@ pub fn download_file(
     } else {
         fs::File::create(&part)?
     };
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
     let mut buffer = vec![0u8; 1 << 20];
     let mut received = start;
     let mut last_report = start;

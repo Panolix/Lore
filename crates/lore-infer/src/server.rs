@@ -150,7 +150,10 @@ impl Router {
             child,
             base: String::new(),
             api_key,
-            agent: ureq::Agent::new(),
+            agent: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into(),
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
@@ -182,10 +185,21 @@ impl Router {
         }
     }
 
-    fn post(&self, path: &str) -> ureq::Request {
-        self.agent
-            .post(&format!("{}{}", self.base, path))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
+    fn post_json(
+        &self,
+        path: &str,
+        timeout: Duration,
+        payload: serde_json::Value,
+        context: &str,
+    ) -> Result<serde_json::Value, InferError> {
+        post_json(
+            &self.agent,
+            &format!("{}{}", self.base, path),
+            &self.api_key,
+            timeout,
+            payload,
+            context,
+        )
     }
 
     fn wait_ready(&mut self, timeout: Duration) -> Result<(), InferError> {
@@ -220,11 +234,13 @@ impl Router {
 
     fn health_ok(&self) -> bool {
         self.agent
-            .get(&format!("{}/health", self.base))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
-            .timeout(Duration::from_secs(2))
+            .get(format!("{}/health", self.base))
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .config()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
             .call()
-            .is_ok()
+            .is_ok_and(|response| response.status().is_success())
     }
 
     pub fn embed(
@@ -240,12 +256,12 @@ impl Router {
             .iter()
             .map(|text| format!("{query_prefix}{text}"))
             .collect();
-        let response: serde_json::Value = self
-            .post("/v1/embeddings")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({ "input": input, "model": model }))
-            .map_err(|error| request_error("embedding request failed", error))?
-            .into_json()?;
+        let response = self.post_json(
+            "/v1/embeddings",
+            Duration::from_secs(300),
+            json!({ "input": input, "model": model }),
+            "embedding request failed",
+        )?;
         parse_embeddings(&response, texts.len())
     }
 
@@ -258,12 +274,12 @@ impl Router {
         if documents.is_empty() {
             return Ok(Vec::new());
         }
-        let response: serde_json::Value = self
-            .post("/rerank")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({ "query": query, "documents": documents, "model": model }))
-            .map_err(|error| request_error("rerank request failed", error))?
-            .into_json()?;
+        let response = self.post_json(
+            "/rerank",
+            Duration::from_secs(300),
+            json!({ "query": query, "documents": documents, "model": model }),
+            "rerank request failed",
+        )?;
         parse_rerank(&response, documents.len())
     }
 
@@ -274,18 +290,18 @@ impl Router {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, InferError> {
-        let response: serde_json::Value = self
-            .post("/v1/chat/completions")
-            .timeout(Duration::from_secs(600))
-            .send_json(json!({
+        let response = self.post_json(
+            "/v1/chat/completions",
+            Duration::from_secs(600),
+            json!({
                 "model": model,
                 "messages": [{ "role": "user", "content": prompt }],
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "chat_template_kwargs": { "enable_thinking": false }
-            }))
-            .map_err(|error| request_error("chat request failed", error))?
-            .into_json()?;
+            }),
+            "chat request failed",
+        )?;
         parse_completion(&response)
     }
 
@@ -300,10 +316,10 @@ impl Router {
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
-        let response: serde_json::Value = self
-            .post("/v1/chat/completions")
-            .timeout(Duration::from_secs(600))
-            .send_json(json!({
+        let response = self.post_json(
+            "/v1/chat/completions",
+            Duration::from_secs(600),
+            json!({
                 "model": model,
                 "messages": [{
                     "role": "user",
@@ -315,9 +331,9 @@ impl Router {
                 "max_tokens": max_tokens,
                 "temperature": 0.1,
                 "chat_template_kwargs": { "enable_thinking": false }
-            }))
-            .map_err(|error| request_error("caption request failed", error))?
-            .into_json()?;
+            }),
+            "caption request failed",
+        )?;
         parse_completion(&response)
     }
 }
@@ -488,7 +504,10 @@ impl LlamaServer {
             child,
             base: String::new(),
             api_key,
-            agent: ureq::Agent::new(),
+            agent: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into(),
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
@@ -500,16 +519,32 @@ impl LlamaServer {
         Ok(server)
     }
 
-    fn post(&self, path: &str) -> ureq::Request {
-        self.agent
-            .post(&format!("{}{}", self.base, path))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
+    fn post_json(
+        &self,
+        path: &str,
+        timeout: Duration,
+        payload: serde_json::Value,
+        context: &str,
+    ) -> Result<serde_json::Value, InferError> {
+        post_json(
+            &self.agent,
+            &format!("{}{}", self.base, path),
+            &self.api_key,
+            timeout,
+            payload,
+            context,
+        )
     }
 
-    fn get(&self, path: &str) -> ureq::Request {
+    fn health_ok(&self) -> bool {
         self.agent
-            .get(&format!("{}{}", self.base, path))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
+            .get(format!("{}/health", self.base))
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .config()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .call()
+            .is_ok_and(|response| response.status().is_success())
     }
 
     pub fn base_url(&self) -> &str {
@@ -554,13 +589,7 @@ impl LlamaServer {
                 self.base = format!("http://127.0.0.1:{port}");
             }
 
-            if !self.base.is_empty()
-                && self
-                    .get("/health")
-                    .timeout(Duration::from_secs(2))
-                    .call()
-                    .is_ok()
-            {
+            if !self.base.is_empty() && self.health_ok() {
                 return Ok(());
             }
 
@@ -611,12 +640,12 @@ impl LlamaServer {
 
         let input: Vec<String> = texts.iter().map(|text| format!("{prefix}{text}")).collect();
 
-        let response: serde_json::Value = self
-            .post("/v1/embeddings")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({ "input": input, "model": "lore" }))
-            .map_err(|error| request_error("embedding request failed", error))?
-            .into_json()?;
+        let response = self.post_json(
+            "/v1/embeddings",
+            Duration::from_secs(300),
+            json!({ "input": input, "model": "lore" }),
+            "embedding request failed",
+        )?;
 
         parse_embeddings(&response, texts.len())
     }
@@ -629,12 +658,12 @@ impl LlamaServer {
             return Ok(Vec::new());
         }
 
-        let response: serde_json::Value = self
-            .post("/rerank")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({ "query": query, "documents": documents }))
-            .map_err(|error| request_error("rerank request failed", error))?
-            .into_json()?;
+        let response = self.post_json(
+            "/rerank",
+            Duration::from_secs(300),
+            json!({ "query": query, "documents": documents }),
+            "rerank request failed",
+        )?;
 
         parse_rerank(&response, documents.len())
     }
@@ -653,10 +682,10 @@ impl LlamaServer {
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
 
-        let response: serde_json::Value = self
-            .post("/v1/chat/completions")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({
+        let response = self.post_json(
+            "/v1/chat/completions",
+            Duration::from_secs(300),
+            json!({
                 "messages": [{
                     "role": "user",
                     "content": [
@@ -667,27 +696,27 @@ impl LlamaServer {
                 "max_tokens": max_tokens,
                 "temperature": 0.1,
                 "chat_template_kwargs": { "enable_thinking": false }
-            }))
-            .map_err(|error| request_error("caption request failed", error))?
-            .into_json()?;
+            }),
+            "caption request failed",
+        )?;
 
         parse_completion(&response)
     }
 
     pub fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
-        let response: serde_json::Value = self
-            .post("/v1/chat/completions")
-            .timeout(Duration::from_secs(300))
-            .send_json(json!({
+        let response = self.post_json(
+            "/v1/chat/completions",
+            Duration::from_secs(300),
+            json!({
                 "messages": [{ "role": "user", "content": prompt }],
                 "max_tokens": max_tokens,
                 "temperature": 0.2,
                 // Qwen3.5 thinks by default; summaries want the answer only.
                 // Templates that do not define the variable ignore it.
                 "chat_template_kwargs": { "enable_thinking": false }
-            }))
-            .map_err(|error| request_error("chat request failed", error))?
-            .into_json()?;
+            }),
+            "chat request failed",
+        )?;
 
         parse_completion(&response)
     }
@@ -969,21 +998,43 @@ fn parse_embeddings(
         .collect()
 }
 
-fn request_error(context: &str, error: ureq::Error) -> InferError {
-    match error {
-        ureq::Error::Status(code, response) => {
-            use std::io::Read as _;
-            let mut body = String::new();
-            let _ = response.into_reader().take(1024).read_to_string(&mut body);
-            let body = body.trim();
-            if body.is_empty() {
-                InferError::Msg(format!("{context}: HTTP {code}"))
-            } else {
-                InferError::Msg(format!("{context}: HTTP {code}: {body}"))
-            }
-        }
-        other => InferError::Msg(format!("{context}: {other}")),
+fn post_json(
+    agent: &ureq::Agent,
+    url: &str,
+    api_key: &str,
+    timeout: Duration,
+    payload: serde_json::Value,
+    context: &str,
+) -> Result<serde_json::Value, InferError> {
+    let response = agent
+        .post(url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .send_json(payload)
+        .map_err(|error| InferError::Msg(format!("{context}: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        use std::io::Read as _;
+        let code = status.as_u16();
+        let mut body = String::new();
+        let _ = response
+            .into_body()
+            .into_reader()
+            .take(1024)
+            .read_to_string(&mut body);
+        let body = body.trim();
+        return if body.is_empty() {
+            Err(InferError::Msg(format!("{context}: HTTP {code}")))
+        } else {
+            Err(InferError::Msg(format!("{context}: HTTP {code}: {body}")))
+        };
     }
+    response
+        .into_body()
+        .read_json()
+        .map_err(|error| InferError::Msg(format!("{context}: {error}")))
 }
 
 fn parse_rerank(response: &serde_json::Value, expected: usize) -> Result<Vec<f32>, InferError> {
