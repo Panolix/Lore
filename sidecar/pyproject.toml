@@ -5,7 +5,7 @@ description = "Lore extraction sidecar: PDF to Markdown, page images and per-pag
 requires-python = ">=3.11"
 authors = [{ name = "Panagiotis Smponias", email = "info@cityframe-photography.com" }]
 license = { text = "CC-BY-NC-SA-4.0" }
-dependencies = ["pymupdf==2.2"]
+dependencies = ["pymupdf==2.3"]
 
 [project.urls]
 Homepage = "https://github.com/Panolix/Lore/releases"
