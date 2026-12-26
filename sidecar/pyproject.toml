@@ -14,4 +14,4 @@ Repository = "https://github.com/Panolix/Lore"
 [project.optional-dependencies]
 # High-quality layout/tables. Heavy (PyTorch + model weights); install with
 # scripts/install-docling.ps1 so it lives in its own environment.
-docling = ["docling==2.159.1"]
+docling = ["docling==2.159.2"]
