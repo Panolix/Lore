@@ -1,0 +1,11 @@
+# cargo-audit configuration.
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0724: zbus 5.19.0 (Linux AT-SPI accessibility path via
+    # eframe -> egui-winit -> accesskit_winit -> accesskit_unix). The advisory
+    # asks for zbus >= 6.9.0, but no published accesskit_unix release accepts
+    # zbus 6 yet (0.24.2 still requires ^5.19). The Windows and macOS installers
+    # do not build this Linux-only dependency path. Revisit when accesskit
+    # supports zbus 6 or the Linux UI stack is upgraded.
+    "RUSTSEC-2026-0724",
+]
