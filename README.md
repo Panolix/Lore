@@ -118,6 +118,7 @@ Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
 - [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
 - [Release notes v1.1.8](docs/releases/v1.1.8.md)
+- [Future improvement roadmap](docs/ROADMAP.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License
