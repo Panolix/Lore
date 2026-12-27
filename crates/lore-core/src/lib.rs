@@ -106,13 +106,14 @@ pub use rescan::{
 pub use rescue::{
     RescuePage, apply_rescued_pages, page_signature as rescue_page_signature,
     page_signatures as rescue_page_signatures, read_rescues, rescue_is_current, rescue_path,
-    upsert_rescue, write_rescues,
+    rescue_text_quality_score, should_accept_rescue, upsert_rescue, write_rescues,
 };
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{
-    ChapterBoundary, STRUCTURE_SCHEMA_VERSION, StructureFile, apply as apply_structure,
-    chapter_for_page, read_structure, structure_path, write_structure,
+    ChapterBoundary, STRUCTURE_SCHEMA_VERSION, SectionRole, StructureFile,
+    apply as apply_structure, boundary_for_page, chapter_for_page, classify_chapter_role,
+    read_structure, role_for_page, structure_path, write_structure,
 };
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,

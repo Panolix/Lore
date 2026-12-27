@@ -66,6 +66,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     let mut records = read_rescues(&dir)?;
     // Parse page signatures once for the whole rescue operation.
     let signatures = lore_core::rescue_page_signatures(&dir);
+    let existing_ocr = read_existing_page_texts(&dir);
     let mut outcome = RescueOutcome {
         candidates: candidates.len(),
         ..Default::default()
@@ -133,6 +134,18 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             outcome.skipped += 1;
             continue;
         }
+        if !force
+            && let Some(baseline) = existing_ocr.get(page)
+            && !lore_core::should_accept_rescue(baseline, &text)
+        {
+            progress(
+                index,
+                candidates.len(),
+                &format!("page {page}: kept baseline OCR (scored higher than rescue)"),
+            );
+            outcome.skipped += 1;
+            continue;
+        }
         upsert_rescue(
             &mut records,
             RescuePage {
@@ -150,6 +163,27 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     }
     progress(candidates.len(), candidates.len(), "rescue complete");
     Ok(outcome)
+}
+
+fn read_existing_page_texts(book_dir: &std::path::Path) -> std::collections::HashMap<u32, String> {
+    let mut out = std::collections::HashMap::new();
+    let path = book_dir.join("blocks.jsonl");
+    let Ok(pages) = lore_core::read_blocks(&path) else {
+        return out;
+    };
+    for page in pages {
+        let text = page
+            .blocks
+            .iter()
+            .map(|b| b.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            out.insert(page.page, text);
+        }
+    }
+    out
 }
 
 fn rescue_prompt_for(model: &str, book: &Book, page: u32) -> String {
@@ -578,5 +612,51 @@ mod tests {
         .unwrap();
         assert_eq!(forced.written, 1);
         assert_eq!(third_fake.calls.get(), 1);
+    }
+
+    #[test]
+    fn non_forced_rescue_skips_worse_ai_output_against_blocks_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "non-regression-test",
+            "Non-Regression",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "hash-nr",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        let book = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/page-0001.png"), b"png").unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":260,"needs_ocr":false,"ocr":true,"ocr_confidence":35.0}]}"#,
+        )
+        .unwrap();
+        // Clean baseline OCR stored in one-block-per-line blocks.jsonl format.
+        let clean_block = serde_json::json!({
+            "block_id": "b1",
+            "page": 1,
+            "type": "text",
+            "text": "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven."
+        });
+        std::fs::write(
+            book_dir.join("blocks.jsonl"),
+            format!("{clean_block}\n"),
+        )
+        .unwrap();
+
+        let weaker = Fake {
+            text: "Die Mauer stand in Berlin im Jahr 1961.".into(),
+        };
+        let mut progress = |_done: usize, _total: usize, _msg: &str| {};
+        let out = rescue_book(&weaker, &vault, &store, &book, "fake-vlm", 50.0, false, &mut progress).unwrap();
+        assert_eq!(out.written, 0);
+        assert_eq!(out.skipped, 1);
     }
 }

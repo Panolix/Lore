@@ -532,6 +532,7 @@ mod tests {
             chapters: vec![lore_core::ChapterBoundary {
                 start_page: 7,
                 title: "Der Absolutismus".into(),
+                role: None,
             }],
         };
         assert_eq!(

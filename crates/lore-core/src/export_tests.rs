@@ -211,6 +211,7 @@ fn bundle_roundtrip_keeps_units_tags_and_extractor() {
             chapters: vec![crate::structure::ChapterBoundary {
                 start_page: 4,
                 title: "Kapitel 1".into(),
+                role: None,
             }],
         },
     )

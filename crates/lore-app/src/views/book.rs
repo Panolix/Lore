@@ -1149,6 +1149,7 @@ fn structure_tab(
             detail.structure.chapters.push(lore_core::ChapterBoundary {
                 start_page: 1,
                 title: String::new(),
+                role: None,
             });
         }
         if widgets::accent_soft_button(ui, t(lang, "Struktur speichern", "Save structure"))
@@ -1265,6 +1266,7 @@ fn structure_tab(
                         .map(|chapter| lore_core::ChapterBoundary {
                             start_page: chapter.start_page,
                             title: chapter.title.clone(),
+                            role: None,
                         })
                         .collect();
                 }

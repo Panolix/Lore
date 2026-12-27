@@ -15,10 +15,94 @@ use crate::error::Result;
 
 pub const STRUCTURE_SCHEMA_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionRole {
+    #[default]
+    Main,
+    FrontMatter,
+    Contents,
+    Vocabulary,
+    Solutions,
+    Appendix,
+    Skills,
+}
+
+/// Conservatively classify a chapter/unit title into a canonical page role so
+/// ingestion and ranking do not rely solely on query-time text heuristics.
+pub fn classify_chapter_role(title: &str) -> SectionRole {
+    let lower = title.trim().to_lowercase();
+    if lower.is_empty() {
+        return SectionRole::Main;
+    }
+    if [
+        "front matter",
+        "vorspann",
+        "vorwort",
+        "impressum",
+        "imprint",
+        "bildnachweis",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return SectionRole::FrontMatter;
+    }
+    if ["table of contents", "contents", "inhalt", "inhaltsverzeichnis"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return SectionRole::Contents;
+    }
+    if [
+        "vocabulary",
+        "word bank",
+        "wordbank",
+        "glossary",
+        "wörterverzeichnis",
+        "woerterverzeichnis",
+        "vokabel",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return SectionRole::Vocabulary;
+    }
+    if ["solution", "answer key", "lösung", "loesung", "lösungen"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return SectionRole::Solutions;
+    }
+    if ["appendix", "anhang", "grammar", "grammatik", "reference"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return SectionRole::Appendix;
+    }
+    if ["skills file", "methoden", "strategies", "study skills"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return SectionRole::Skills;
+    }
+    SectionRole::Main
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChapterBoundary {
     pub start_page: u32,
     pub title: String,
+    /// Optional explicit canonical role; omitted in legacy `structure.json`
+    /// files and inferred conservatively from `title` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<SectionRole>,
+}
+
+impl ChapterBoundary {
+    pub fn effective_role(&self) -> SectionRole {
+        self.role.unwrap_or_else(|| classify_chapter_role(&self.title))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,27 +151,42 @@ pub fn write_structure(path: &Path, file: &StructureFile) -> Result<()> {
 /// Keep one boundary per page and sort by page. A blank title removes a
 /// boundary, so a teacher can delete a chapter by clearing its title.
 fn normalized_chapters(chapters: &[ChapterBoundary]) -> Vec<ChapterBoundary> {
-    let mut by_page: BTreeMap<u32, String> = BTreeMap::new();
+    let mut by_page: BTreeMap<u32, (String, Option<SectionRole>)> = BTreeMap::new();
     for chapter in chapters {
         let title = chapter.title.trim();
         if chapter.start_page == 0 || title.is_empty() {
             continue;
         }
-        by_page.insert(chapter.start_page, title.to_string());
+        by_page.insert(chapter.start_page, (title.to_string(), chapter.role));
     }
     by_page
         .into_iter()
-        .map(|(start_page, title)| ChapterBoundary { start_page, title })
+        .map(|(start_page, (title, role))| ChapterBoundary {
+            start_page,
+            title,
+            role,
+        })
         .collect()
 }
 
-/// Last chapter whose start page is at or before `page`.
-pub fn chapter_for_page(file: &StructureFile, page: u32) -> Option<&str> {
+/// Last chapter boundary whose start page is at or before `page`.
+pub fn boundary_for_page(file: &StructureFile, page: u32) -> Option<&ChapterBoundary> {
     file.chapters
         .iter()
         .filter(|chapter| chapter.start_page <= page)
         .max_by_key(|chapter| chapter.start_page)
-        .map(|chapter| chapter.title.as_str())
+}
+
+/// Last chapter whose start page is at or before `page`.
+pub fn chapter_for_page(file: &StructureFile, page: u32) -> Option<&str> {
+    boundary_for_page(file, page).map(|chapter| chapter.title.as_str())
+}
+
+/// Effective canonical role for `page`, falling back to `SectionRole::Main`.
+pub fn role_for_page(file: &StructureFile, page: u32) -> SectionRole {
+    boundary_for_page(file, page)
+        .map(ChapterBoundary::effective_role)
+        .unwrap_or(SectionRole::Main)
 }
 
 pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
@@ -166,14 +265,17 @@ mod tests {
                 ChapterBoundary {
                     start_page: 1,
                     title: "Front matter".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 12,
                     title: "Unit 1".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 36,
                     title: "Unit 2".into(),
+                    role: None,
                 },
             ],
         };
@@ -191,10 +293,12 @@ mod tests {
                 ChapterBoundary {
                     start_page: 12,
                     title: "Unit 1".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 14,
                     title: "Unit 1 · Australia".into(),
+                    role: None,
                 },
             ],
         };
@@ -211,14 +315,17 @@ mod tests {
             ChapterBoundary {
                 start_page: 0,
                 title: "Zero".into(),
+                role: None,
             },
             ChapterBoundary {
                 start_page: 5,
                 title: "  ".into(),
+                role: None,
             },
             ChapterBoundary {
                 start_page: 6,
                 title: " Six ".into(),
+                role: None,
             },
         ];
         let normalized = normalized_chapters(&chapters);
@@ -235,10 +342,12 @@ mod tests {
                 ChapterBoundary {
                     start_page: 78,
                     title: "Unit 4".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 206,
                     title: "Dictionary".into(),
+                    role: None,
                 },
             ],
         };
@@ -272,14 +381,17 @@ mod tests {
                 ChapterBoundary {
                     start_page: 10,
                     title: "Unit 1".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 20,
                     title: "Unit 2".into(),
+                    role: None,
                 },
                 ChapterBoundary {
                     start_page: 30,
                     title: "Unit 3".into(),
+                    role: None,
                 },
             ],
         };
@@ -301,5 +413,34 @@ mod tests {
         assert_eq!(chunks[1].section, None);
         assert_eq!(chunks[2].section, None);
         assert_eq!(chunks[3].section.as_deref(), Some("Part B"));
+    }
+
+    #[test]
+    fn canonical_roles_classify_real_book_structure_and_keep_legacy_json_compat() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "chapters": [
+                {"start_page": 1, "title": "Front matter"},
+                {"start_page": 12, "title": "Unit 1 · Australia"},
+                {"start_page": 124, "title": "Skills File"},
+                {"start_page": 180, "title": "Vocabulary"},
+                {"start_page": 220, "title": "Solutions"},
+                {"start_page": 240, "title": "Grammar Appendix"}
+            ]
+        }"#;
+        let parsed: StructureFile = serde_json::from_str(legacy).unwrap();
+        assert_eq!(role_for_page(&parsed, 1), SectionRole::FrontMatter);
+        assert_eq!(role_for_page(&parsed, 15), SectionRole::Main);
+        assert_eq!(role_for_page(&parsed, 130), SectionRole::Skills);
+        assert_eq!(role_for_page(&parsed, 185), SectionRole::Vocabulary);
+        assert_eq!(role_for_page(&parsed, 225), SectionRole::Solutions);
+        assert_eq!(role_for_page(&parsed, 245), SectionRole::Appendix);
+
+        let explicit = ChapterBoundary {
+            start_page: 10,
+            title: "Words in action".into(),
+            role: Some(SectionRole::Vocabulary),
+        };
+        assert_eq!(explicit.effective_role(), SectionRole::Vocabulary);
     }
 }

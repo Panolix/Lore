@@ -1286,7 +1286,7 @@ fn reference_hybrid(
     limit: usize,
     vector: &[f32],
 ) -> Vec<SearchHit> {
-    let candidates = limit.saturating_mul(3).max(limit);
+    let candidates = hybrid_candidate_count(limit);
     let keyword = store.search(query, filters, candidates).unwrap();
     let mut semantic = store
         .embeddings_for_model("reference", filters)

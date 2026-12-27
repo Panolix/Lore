@@ -24,6 +24,14 @@ pub use query_helpers::query_terms;
 use query_helpers::*;
 
 pub const MIN_HYBRID_DENSE_SIMILARITY: f32 = 0.45;
+/// Minimum keyword/dense candidate pool per branch in hybrid search before RRF.
+/// Keeps strong title/section hits ranked 16-40 in dense similarity from being
+/// dropped on small `limit` queries.
+pub const HYBRID_CANDIDATE_FLOOR: usize = 40;
+
+pub fn hybrid_candidate_count(limit: usize) -> usize {
+    limit.saturating_mul(4).max(HYBRID_CANDIDATE_FLOOR)
+}
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;

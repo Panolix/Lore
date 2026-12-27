@@ -177,6 +177,14 @@ fn title_key(title: Option<&str>) -> Option<String> {
 
 fn looks_like_contents(hit: &SearchHit) -> bool {
     let heading = heading_of(hit);
+    if matches!(
+        hit.chapter
+            .as_deref()
+            .map(crate::structure::classify_chapter_role),
+        Some(crate::structure::SectionRole::Contents)
+    ) {
+        return true;
+    }
     const HEADING_CUES: &[&str] = &[
         "contents",
         "table of contents",
@@ -261,6 +269,14 @@ fn looks_like_back_matter(hit: &SearchHit) -> bool {
 
 fn looks_like_vocabulary(hit: &SearchHit) -> bool {
     if hit.kind == "vocabulary" {
+        return true;
+    }
+    if matches!(
+        hit.chapter
+            .as_deref()
+            .map(crate::structure::classify_chapter_role),
+        Some(crate::structure::SectionRole::Vocabulary)
+    ) {
         return true;
     }
     // Back-matter glossary pages are often titled "Text: <title>" while the

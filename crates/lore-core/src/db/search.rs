@@ -508,21 +508,18 @@ impl Store {
         if filters.is_empty_book_set() || limit == 0 {
             return Ok(Vec::new());
         }
-        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        // Keep a wide candidate pool (at least 40) so strong title/section
+        // hits ranked 16-40 by dense similarity or BM25 still enter RRF.
+        let candidates = hybrid_candidate_count(limit);
+        let mut keyword = self.search(query, filters, candidates)?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
             keyword.truncate(limit);
             return Ok(keyword);
         };
 
-        let semantic = cache.search_semantic(
-            self,
-            db_path,
-            model,
-            filters,
-            query_vector,
-            limit.saturating_mul(3).max(limit),
-        )?;
+        let semantic =
+            cache.search_semantic(self, db_path, model, filters, query_vector, candidates)?;
         fuse_hybrid_results(
             query,
             keyword,
@@ -547,19 +544,15 @@ impl Store {
         if filters.is_empty_book_set() || limit == 0 {
             return Ok(Vec::new());
         }
-        let mut keyword = self.search(query, filters, limit.saturating_mul(3).max(limit))?;
+        let candidates = hybrid_candidate_count(limit);
+        let mut keyword = self.search(query, filters, candidates)?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
             keyword.truncate(limit);
             return Ok(keyword);
         };
 
-        let semantic = self.search_semantic(
-            model,
-            filters,
-            query_vector,
-            limit.saturating_mul(3).max(limit),
-        )?;
+        let semantic = self.search_semantic(model, filters, query_vector, candidates)?;
         fuse_hybrid_results(query, keyword, keyword_empty, semantic, limit, dense_floor)
     }
 

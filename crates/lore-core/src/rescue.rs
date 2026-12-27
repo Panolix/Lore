@@ -172,6 +172,95 @@ fn rescue_block(rescue: &RescuePage) -> Block {
     }
 }
 
+/// Deterministic heuristic score (`0.0..=1.0`) for comparing baseline OCR text
+/// against a VLM rescue candidate without running another model.
+/// Rewards readable word coverage and alphanumeric cleanliness while penalizing
+/// symbol soup, single-letter texture noise, repeated lines, and glued tokens.
+pub fn rescue_text_quality_score(text: &str) -> f32 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let chars = trimmed.chars().count();
+    let alnum = trimmed.chars().filter(|ch| ch.is_alphanumeric()).count();
+    if alnum == 0 {
+        return 0.0;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() {
+        return 0.0;
+    }
+
+    let alnum_ratio = (alnum as f32 / chars as f32).clamp(0.0, 1.0);
+    // Word plausibility: tokens with >= 2 alphabetic chars or digits.
+    let plausible = words
+        .iter()
+        .filter(|w| {
+            let alpha = w.chars().filter(|c| c.is_alphabetic()).count();
+            alpha >= 2 || w.chars().any(|c| c.is_ascii_digit())
+        })
+        .count();
+    let word_ratio = plausible as f32 / words.len() as f32;
+
+    // Penalize implausibly glued long non-URL tokens (>= 26 letters with no break).
+    let glued = words
+        .iter()
+        .filter(|w| {
+            !w.contains("http")
+                && !w.contains('/')
+                && !w.contains('-')
+                && w.chars().filter(|c| c.is_alphabetic()).count() >= 26
+        })
+        .count();
+    let glued_penalty = (glued as f32 / words.len() as f32 * 2.0).min(0.40);
+
+    // Penalize repeated consecutive non-empty lines (VLM hallucination loop).
+    let mut prev = "";
+    let mut max_repeat = 0usize;
+    let mut repeat = 0usize;
+    for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line == prev {
+            repeat += 1;
+            max_repeat = max_repeat.max(repeat);
+        } else {
+            repeat = 0;
+            prev = line;
+        }
+    }
+    let repeat_penalty = if max_repeat >= 3 {
+        ((max_repeat - 2) as f32 * 0.15).min(0.60)
+    } else {
+        0.0
+    };
+
+    // Mild length saturation: tiny 1-2 word fragments score below full pages,
+    // while normal pages plateau by ~250 chars so verbosity doesn't dominate.
+    let length_factor = (chars as f32 / 250.0).min(1.0);
+    let raw = 0.45 * word_ratio + 0.35 * alnum_ratio + 0.20 * length_factor;
+    (raw - glued_penalty - repeat_penalty).clamp(0.0, 1.0)
+}
+
+/// Accept a VLM rescue candidate only if it is readable and does not regress
+/// below the existing OCR text by more than a small tie tolerance.
+pub fn should_accept_rescue(existing_ocr: &str, candidate: &str) -> bool {
+    let cand_score = rescue_text_quality_score(candidate);
+    if cand_score < 0.30 {
+        return false;
+    }
+    let existing_trimmed = existing_ocr.trim();
+    if existing_trimmed.is_empty() {
+        return true;
+    }
+    let base_score = rescue_text_quality_score(existing_trimmed);
+    // Require clear non-regression; when existing text is already high quality
+    // (>= 0.80), demand a strict improvement before substituting AI text.
+    if base_score >= 0.80 {
+        cand_score > base_score + 0.02
+    } else {
+        cand_score + 0.02 >= base_score
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +357,24 @@ mod tests {
         let mut pages = vec![page("garbled old OCR")];
         assert!(!apply_rescued_pages(dir.path(), &mut pages));
         assert_eq!(pages[0].blocks[0].text, "garbled old OCR");
+    }
+
+    #[test]
+    fn rescue_quality_gate_rejects_noise_and_protects_clean_ocr() {
+        let garbage = "| > > > D P > F > D > x x | } { % $";
+        let clean = "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven.";
+        let short_loop = "Heading\nHeading\nHeading\nHeading\nHeading\nHeading";
+
+        assert!(rescue_text_quality_score(clean) > 0.80);
+        assert!(rescue_text_quality_score(garbage) < 0.45);
+        assert!(rescue_text_quality_score(short_loop) < rescue_text_quality_score(clean));
+
+        // Good rescue replaces garbage OCR
+        assert!(should_accept_rescue(garbage, clean));
+        // Garbage rescue never replaces clean OCR or even empty text
+        assert!(!should_accept_rescue(clean, garbage));
+        assert!(!should_accept_rescue("", "!!!"));
+        // Slightly weaker AI paraphrase does not replace already-clean OCR
+        assert!(!should_accept_rescue(clean, "Die Mauer stand in Berlin."));
     }
 }
