@@ -672,17 +672,23 @@ mod tests {
             "type": "text",
             "text": "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven."
         });
-        std::fs::write(
-            book_dir.join("blocks.jsonl"),
-            format!("{clean_block}\n"),
-        )
-        .unwrap();
+        std::fs::write(book_dir.join("blocks.jsonl"), format!("{clean_block}\n")).unwrap();
 
         let weaker = Fake {
             text: "Die Mauer stand in Berlin im Jahr 1961.".into(),
         };
         let mut progress = |_done: usize, _total: usize, _msg: &str| {};
-        let out = rescue_book(&weaker, &vault, &store, &book, "fake-vlm", 50.0, false, &mut progress).unwrap();
+        let out = rescue_book(
+            &weaker,
+            &vault,
+            &store,
+            &book,
+            "fake-vlm",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
         assert_eq!(out.written, 0);
         assert_eq!(out.skipped, 1);
     }
@@ -698,7 +704,9 @@ mod tests {
             Some(clean.to_string())
         );
 
-        let weaker_vlm = Fake { text: "Kurzer Fragmenttext.".into() };
+        let weaker_vlm = Fake {
+            text: "Kurzer Fragmenttext.".into(),
+        };
         assert_eq!(
             rescue_region_crop(&weaker_vlm, b"png", clean, "paddleocr-vl-1.6-q8").unwrap(),
             None

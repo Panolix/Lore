@@ -1023,7 +1023,12 @@ mod tests {
         assert_eq!(report[0].page, 2);
         assert_eq!(
             report[0].reasons,
-            vec!["needs_ocr", "sparse_text", "layout_fragmented", "low_confidence"]
+            vec![
+                "needs_ocr",
+                "sparse_text",
+                "layout_fragmented",
+                "low_confidence"
+            ]
         );
     }
 

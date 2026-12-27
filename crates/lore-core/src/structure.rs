@@ -48,9 +48,14 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
     {
         return SectionRole::FrontMatter;
     }
-    if ["table of contents", "contents", "inhalt", "inhaltsverzeichnis"]
-        .iter()
-        .any(|k| lower.contains(k))
+    if [
+        "table of contents",
+        "contents",
+        "inhalt",
+        "inhaltsverzeichnis",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
     {
         return SectionRole::Contents;
     }
@@ -101,7 +106,8 @@ pub struct ChapterBoundary {
 
 impl ChapterBoundary {
     pub fn effective_role(&self) -> SectionRole {
-        self.role.unwrap_or_else(|| classify_chapter_role(&self.title))
+        self.role
+            .unwrap_or_else(|| classify_chapter_role(&self.title))
     }
 }
 
@@ -243,7 +249,8 @@ pub fn write_structure_from_outline_if_absent(book_dir: &Path) -> Result<bool> {
     let Some(outline_val) = meta.get("outline") else {
         return Ok(false);
     };
-    let entries: Vec<OutlineEntry> = serde_json::from_value(outline_val.clone()).unwrap_or_default();
+    let entries: Vec<OutlineEntry> =
+        serde_json::from_value(outline_val.clone()).unwrap_or_default();
     let file = from_outline_entries(&entries);
     if file.chapters.is_empty() {
         return Ok(false);
@@ -521,7 +528,9 @@ mod tests {
         std::fs::write(dir.path().join("meta.json"), meta.to_string()).unwrap();
 
         assert!(write_structure_from_outline_if_absent(dir.path()).unwrap());
-        let seeded = read_structure(&structure_path(dir.path())).unwrap().unwrap();
+        let seeded = read_structure(&structure_path(dir.path()))
+            .unwrap()
+            .unwrap();
         assert_eq!(seeded.chapters.len(), 3);
         assert_eq!(role_for_page(&seeded, 1), SectionRole::FrontMatter);
         assert_eq!(role_for_page(&seeded, 15), SectionRole::Main);
@@ -538,7 +547,9 @@ mod tests {
         };
         write_structure(&structure_path(dir.path()), &manual).unwrap();
         assert!(!write_structure_from_outline_if_absent(dir.path()).unwrap());
-        let kept = read_structure(&structure_path(dir.path())).unwrap().unwrap();
+        let kept = read_structure(&structure_path(dir.path()))
+            .unwrap()
+            .unwrap();
         assert_eq!(kept.chapters[0].title, "Teacher Custom");
     }
 }
