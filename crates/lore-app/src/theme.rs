@@ -15,7 +15,7 @@ pub const TEXT_SOFT: Color32 = Color32::from_rgb(120, 134, 154);
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 174, 230);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(82, 192, 242);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(76, 187, 240); // #4cbbf0 (Silk Press unified)
 /// Darker accent for the pressed/focused widget fill, so white text on it
 /// still meets 4.5:1. Strong text in egui inherits the active widget colour,
 /// so active.fg must stay light.
@@ -98,6 +98,19 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
         mix(from.b(), to.b()),
         mix(from.a(), to.a()),
     )
+}
+
+/// Calm Studio deceleration curve matching CSS `cubic-bezier(0.22, 1, 0.36, 1)`.
+pub fn ease_out_calm(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Silk Press gentle luminance dimming (keeps text ink unchanged — zero strobe flash).
+pub fn scale_brightness(color: Color32, factor: f32) -> Color32 {
+    let f = factor.clamp(0.0, 2.0);
+    let ch = |v: u8| -> u8 { ((v as f32) * f).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgba_unmultiplied(ch(color.r()), ch(color.g()), ch(color.b()), color.a())
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};

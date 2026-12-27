@@ -111,31 +111,41 @@ fn paint_button_weighted(
     let enabled = response.enabled();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let motion = if pressed {
-        1.0
-    } else {
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), hovered, 0.12)
-    };
-    let mut bg = theme::lerp_color(fill, hover_fill, motion);
-    let mut text_color = theme::lerp_color(fg, hover_fg, motion);
+    // Silk Press: smooth 200ms calm hover, 110ms gentle press scale + dim (no 0ms snap/flash).
+    let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        hovered,
+        0.20,
+    ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        pressed,
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.018 * prs_t;
+    let paint_rect = egui::Rect::from_center_size(rect.center(), rect.size() * press_scale);
+    let mut bg = theme::lerp_color(fill, hover_fill, hov_t);
+    if bg != Color32::TRANSPARENT {
+        bg = theme::scale_brightness(bg, 1.0 - 0.07 * prs_t);
+    }
+    let mut text_color = theme::lerp_color(fg, hover_fg, hov_t);
     let mut stroke = stroke;
     if !enabled {
         bg = if bg == Color32::TRANSPARENT {
             bg
         } else {
-            bg.gamma_multiply(0.55)
+            bg.gamma_multiply(0.50)
         };
-        text_color = text_color.gamma_multiply(0.5);
+        text_color = text_color.gamma_multiply(0.50);
         stroke.color = stroke.color.gamma_multiply(0.45);
     }
     if bg != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            .rect_filled(paint_rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
     if stroke != Stroke::NONE {
         ui.painter().rect_stroke(
-            rect,
+            paint_rect,
             CornerRadius::same(theme::RADIUS_SM),
             stroke,
             StrokeKind::Inside,
@@ -144,25 +154,28 @@ fn paint_button_weighted(
 
     let has_vector_glyph = matches!(label, "✕" | "×" | "«" | "»" | "+" | "−" | "‹" | "›" | "•••");
     if has_vector_glyph && is_fixed_icon {
-        paint_control_glyph(ui.painter(), rect.center(), label, text_color);
+        paint_control_glyph(ui.painter(), paint_rect.center(), label, text_color);
     } else {
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_string(), font, text_color);
-        ui.painter()
-            .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+        ui.painter().galley(
+            paint_rect.center() - galley.size() * 0.5,
+            galley,
+            text_color,
+        );
     }
 
-    if response.has_focus() && fill != theme::ACCENT {
+    if response.has_focus() {
         let focus_color = if fg == theme::RED {
             theme::RED
         } else {
             theme::ACCENT
         };
         ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0_f32, focus_color),
+            rect.expand(2.0),
+            CornerRadius::same(theme::RADIUS_SM + 2),
+            Stroke::new(2.0_f32, focus_color),
             StrokeKind::Inside,
         );
     }
@@ -351,30 +364,39 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hover_t =
-            ui.ctx()
-                .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.10);
-        let pressed = response.is_pointer_button_down_on();
-        let bg = if pressed {
-            theme::ACCENT_ACTIVE
-        } else if response.has_focus() {
-            theme::ACCENT_HOVER
-        } else {
-            theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
-        };
-        let fg = if pressed {
-            theme::TEXT
-        } else {
-            theme::ON_ACCENT
-        };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-        let text_pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
+        // Silk Press: zero 0ms dark-teal/white-ink strobe flash!
+        let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            response.hovered(),
+            0.20,
+        ));
+        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            response.id.with("prs"),
+            response.is_pointer_button_down_on(),
+            0.11,
+        ));
+        let paint_rect =
+            egui::Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.018 * prs_t));
+        let bg = theme::scale_brightness(
+            theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hov_t),
+            1.0 - 0.07 * prs_t,
         );
         ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
+            .rect_filled(paint_rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::same(theme::RADIUS_SM + 2),
+                Stroke::new(2.0_f32, theme::ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+        let text_pos = egui::pos2(
+            paint_rect.center().x - galley.size().x * 0.5,
+            paint_rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, theme::ON_ACCENT);
     }
 
     response
@@ -491,11 +513,11 @@ fn pillar_tab_inner(
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hover_t = ui.ctx().animate_bool_with_time(
+        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("hov"),
             response.hovered() && !active,
-            0.12,
-        );
+            0.20,
+        ));
         let bg = if active {
             theme::lerp_color(theme::PANEL_ELEVATED, theme::ACCENT_FAINT, 0.55)
         } else {
@@ -567,9 +589,11 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
         return response;
     }
 
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.12);
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("hov"),
+        response.hovered(),
+        0.20,
+    ));
     let base_bg = if failed {
         theme::tint(theme::RED, 0x20)
     } else if active {
@@ -721,11 +745,11 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hover_t = ui.ctx().animate_bool_with_time(
+        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("hov"),
             response.hovered() && !active,
-            0.12,
-        );
+            0.20,
+        ));
         let bg = if active {
             theme::ACCENT_SOFT
         } else {
@@ -767,14 +791,16 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
     }
 
     let enabled = response.enabled();
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         enabled && response.hovered() && !selected,
-        0.12,
-    );
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+        0.20,
+    ));
+    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("select"),
+        selected,
+        0.20,
+    ));
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
     let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
@@ -1213,14 +1239,16 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
     let size = Vec2::new(content_w + 22.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered() && !selected,
-        0.12,
-    );
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+        0.20,
+    ));
+    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("select"),
+        selected,
+        0.20,
+    ));
 
     if hover_t > 0.01 {
         let bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
@@ -1789,17 +1817,25 @@ fn paint_icon_sized(painter: &egui::Painter, center: Pos2, icon: Icon, color: Co
             painter.circle_filled(p(4.8, -4.8), 1.6 * s, color);
         }
         Icon::Settings => {
-            // Crisp gear icon matching the target chrome.
-            painter.circle_stroke(center, 5.2 * s, stroke);
-            painter.circle_stroke(center, 2.2 * s, Stroke::new(sw * 0.9, color));
-            for k in 0..8 {
-                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
-                let (sa, ca) = a.sin_cos();
-                painter.line_segment(
-                    [p(ca * 5.6, sa * 5.6), p(ca * 8.0, sa * 8.0)],
-                    Stroke::new(sw * 1.15, color),
-                );
+            // Sculpted 6-tooth Lucide-style gear cog (matches TeacherPro & Textbook Scanner).
+            let mut pts = Vec::with_capacity(24);
+            let outer_r = 7.9;
+            let inner_r = 5.6;
+            for i in 0..6 {
+                let base = (i as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_2;
+                let offsets = [
+                    (-0.22_f32, inner_r),
+                    (-0.14_f32, outer_r),
+                    (0.14_f32, outer_r),
+                    (0.22_f32, inner_r),
+                ];
+                for (da, r) in offsets {
+                    let a = base + da;
+                    pts.push(p(a.cos() * r, a.sin() * r));
+                }
             }
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.circle_stroke(center, 2.35 * s, Stroke::new(sw * 0.95, color));
         }
         Icon::Text => {
             let page = egui::Rect::from_min_max(p(-6.0, -7.6), p(6.0, 7.6));
