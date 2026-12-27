@@ -97,7 +97,7 @@ pub struct Router {
 impl Router {
     pub fn start(
         binary: &Path,
-        models_dir: &Path,
+        _models_dir: &Path,
         preset_path: &Path,
         models_max: u32,
     ) -> Result<Self, InferError> {
@@ -121,8 +121,6 @@ impl Router {
 
         let mut command = Command::new(binary);
         command
-            .arg("--models-dir")
-            .arg(models_dir)
             .arg("--models-preset")
             .arg(preset_path)
             .arg("--models-max")
