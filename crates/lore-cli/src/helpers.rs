@@ -162,7 +162,7 @@ pub(crate) fn apply_rerank(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
     let scores = server.rerank(query, &documents)?;
-    lore_core::rerank::reorder(hits, &scores);
+    lore_core::rerank::reorder_with_query(query, hits, &scores);
     hits.truncate(limit);
     Ok(())
 }

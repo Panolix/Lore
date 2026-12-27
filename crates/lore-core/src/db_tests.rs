@@ -864,8 +864,8 @@ fn rechunking_preserves_vectors_only_when_the_embedding_input_is_unchanged() {
         )
         .unwrap();
 
-    // Same text and same effective context (section wins over chapter), but a
-    // changed chapter and therefore a new chunk id: the vector moves.
+    // Embedding context includes both chapter and section; changing the
+    // chapter changes the model input even when the section stays the same.
     let mut moved = chunk("new-a", "Der Zoll schützt Stahl.", "explanation");
     moved.chapter = Some("Kapitel 2".into());
     moved.section = Some("Außenhandel".into());
@@ -878,7 +878,47 @@ fn rechunking_preserves_vectors_only_when_the_embedding_input_is_unchanged() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(vectors, vec![("new-a".to_string(), hash_a.clone())]);
+    assert!(
+        vectors.is_empty(),
+        "changed chapter must invalidate vector: {vectors:?}"
+    );
+
+    // Deleting and re-adding a chunk with exactly the same title/context/text
+    // under a new content id still transfers its proven vector.
+    let mut same_input = chunk("new-a2", "Der Zoll schützt Stahl.", "explanation");
+    same_input.chapter = Some("Kapitel 2".into());
+    same_input.section = Some("Außenhandel".into());
+    store
+        .replace_embeddings(
+            id,
+            "test-model",
+            2,
+            &[("new-a".into(), hash_a.clone(), vec![1.0, 0.0])],
+        )
+        .unwrap();
+    // Store a stable vector for the current context, then move its chunk id.
+    let mut current = same_input.clone();
+    store.replace_chunks(id, &[current.clone()]).unwrap();
+    // Ensure the vector matches the current context before renaming.
+    store
+        .replace_embeddings(
+            id,
+            "test-model",
+            2,
+            &[(current.chunk_id.clone(), hash_a.clone(), vec![1.0, 0.0])],
+        )
+        .unwrap();
+    current.chunk_id = "new-a3".into();
+    store.replace_chunks(id, &[current]).unwrap();
+    let moved_vectors: Vec<String> = store
+        .conn
+        .prepare("SELECT chunk_id FROM embeddings WHERE book_id = ?1")
+        .unwrap()
+        .query_map(params![id], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(moved_vectors, vec!["new-a3".to_string()]);
 
     // Changing the effective section changes the embedding model input, so the
     // old vector must not be silently reused for the new id.
@@ -1266,6 +1306,7 @@ fn reference_hybrid(
     semantic.truncate(candidates);
     let keyword_empty = keyword.is_empty();
     fuse_hybrid_results(
+        query,
         keyword,
         keyword_empty,
         semantic.into_iter().map(|(_, hit)| hit).collect(),
@@ -2001,7 +2042,7 @@ fn fuse_hybrid_results_filters_weak_semantic_tail_when_keyword_empty() {
         make("border", 0.45),
         make("weak", 0.21),
     ];
-    let fused = fuse_hybrid_results(Vec::new(), true, semantic, 10, 0.45).unwrap();
+    let fused = fuse_hybrid_results("", Vec::new(), true, semantic, 10, 0.45).unwrap();
     let ids: Vec<&str> = fused.iter().map(|h| h.chunk_id.as_str()).collect();
     assert_eq!(ids, vec!["strong", "border"]);
 }
@@ -2167,7 +2208,7 @@ fn legacy_embeddings_are_baselined_on_migration_without_dropping_the_index() {
         .query_row(
             "SELECT COUNT(*) FROM embeddings
              WHERE model = 'm' AND input_hash != ''
-               AND embed_title = 'Mathematik 6' AND embed_context = 'Addieren'",
+               AND embed_title = 'Mathematik 6' AND embed_context = 'Brüche — Addieren'",
             [],
             |row| row.get(0),
         )
@@ -2192,4 +2233,85 @@ fn legacy_embeddings_are_baselined_on_migration_without_dropping_the_index() {
         .search_semantic("m", &SearchFilters::default(), &[1.0, 0.0], 5)
         .unwrap();
     assert!(hits.is_empty());
+}
+
+#[test]
+fn fts_indexes_book_tags_and_updates_them_on_tag_changes() {
+    let store = Store::open_in_memory().unwrap();
+    let mut book = sample();
+    book.title = "Geschichtsbuch".into();
+    book.tags = vec![];
+    let id = store.upsert_book(&book).unwrap();
+    let passage = chunk("tagged", "Ein Absatz ohne den Suchbegriff.", "explanation");
+    store
+        .replace_chunks(id, std::slice::from_ref(&passage))
+        .unwrap();
+    assert!(
+        store
+            .search("Weimarer", &SearchFilters::default(), 5)
+            .unwrap()
+            .is_empty()
+    );
+
+    store
+        .set_book_tags(id, &["Weimarer Republik".into()])
+        .unwrap();
+    let by_tag = store
+        .search("Weimarer", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(by_tag.len(), 1);
+    assert_eq!(by_tag[0].chunk_id, "tagged");
+}
+
+#[test]
+fn old_fts_schema_stays_readable_and_migrates_on_writable_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let (book_id, chunk_id) = {
+        let store = Store::open(&path).unwrap();
+        let id = store.upsert_book(&sample()).unwrap();
+        let passage = chunk("legacy-fts", "Ein ganz normaler Absatz.", "explanation");
+        store.replace_chunks(id, &[passage]).unwrap();
+        (id, "legacy-fts".to_string())
+    };
+
+    // Simulate a cache written before tags/exercise_label joined the FTS table.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE chunks_fts; DROP TABLE chunks_trigram_fts;
+             CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                 chunk_id UNINDEXED, title, subject, chapter, section, text,
+                 tokenize = 'unicode61 remove_diacritics 2');
+             INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
+             SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+             FROM chunks c JOIN books b ON b.id = c.book_id;",
+        )
+        .unwrap();
+    }
+
+    let read_only = Store::open_read_only(&path).unwrap();
+    let hits = read_only
+        .search("normaler Absatz", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, chunk_id);
+    drop(read_only);
+
+    let migrated = Store::open(&path).unwrap();
+    assert!(fts_has_columns(
+        &migrated.conn,
+        "chunks_fts",
+        &["tags", "exercise_label"]
+    ));
+    migrated
+        .set_book_tags(book_id, &["Weimarer Republik".into()])
+        .unwrap();
+    assert_eq!(
+        migrated
+            .search("Weimarer", &SearchFilters::default(), 5)
+            .unwrap()
+            .len(),
+        1
+    );
 }

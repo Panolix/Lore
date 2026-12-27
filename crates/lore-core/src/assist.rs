@@ -281,12 +281,53 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
                 }
                 None => None,
             };
-            let grade = proposed_grade.or(book.grade);
+            let proposed_grades = match after.get("grades") {
+                Some(serde_json::Value::Array(values)) if !values.is_empty() => {
+                    let mut parsed = Vec::with_capacity(values.len());
+                    for value in values {
+                        let Some(grade) = value.as_u64() else {
+                            return Err(crate::CoreError::msg(
+                                "proposed grades must contain integer school grades 1-13",
+                            ));
+                        };
+                        if !(1..=13).contains(&grade) {
+                            return Err(crate::CoreError::msg(format!(
+                                "proposed grade {grade} is outside the supported range 1-13"
+                            )));
+                        }
+                        parsed.push(grade as u8);
+                    }
+                    Some(crate::model::normalize_grades(&parsed))
+                }
+                Some(serde_json::Value::Array(_)) | Some(serde_json::Value::Null) | None => None,
+                Some(_) => {
+                    return Err(crate::CoreError::msg(
+                        "proposed grades must be an array of school grades 1-13",
+                    ));
+                }
+            };
             let existing_grades = book.effective_grades();
-            let grades = match proposed_grade {
-                Some(value) if existing_grades.contains(&value) => existing_grades,
-                Some(value) => vec![value],
-                None => existing_grades,
+            let (grade, grades) = if let Some(mut proposed) = proposed_grades {
+                let primary = proposed_grade.unwrap_or(proposed[0]);
+                if !proposed.contains(&primary) {
+                    proposed.push(primary);
+                    proposed = crate::model::normalize_grades(&proposed);
+                }
+                (Some(primary), proposed)
+            } else if let Some(value) = proposed_grade {
+                // A scalar proposal is common for new single-grade models. It
+                // must never silently erase existing multi-grade coverage.
+                if existing_grades.len() > 1 {
+                    let mut merged = existing_grades;
+                    if !merged.contains(&value) {
+                        merged.push(value);
+                    }
+                    (Some(value), crate::model::normalize_grades(&merged))
+                } else {
+                    (Some(value), vec![value])
+                }
+            } else {
+                (book.grade, existing_grades)
             };
             let language = after
                 .get("language")
@@ -354,15 +395,20 @@ pub fn apply(vault: &Vault, store: &Store, proposal: &Proposal) -> Result<String
 /// Extract the JSON object from a model reply, tolerating code fences.
 pub fn parse_json_reply(reply: &str) -> Result<serde_json::Value> {
     let trimmed = reply.trim();
-    let start = trimmed.find('{');
-    let end = trimmed.rfind('}');
-    let Some((start, end)) = start.zip(end) else {
+    let Some(start) = trimmed.find('{') else {
         return Err(crate::CoreError::msg("model reply has no JSON object"));
     };
-    if end <= start {
-        return Err(crate::CoreError::msg("model reply has no JSON object"));
+    // Parse the first complete JSON value beginning at the first `{` rather
+    // than slicing to the last `}`: trailing commentary may itself contain
+    // braces (e.g. "Note: {grade} was not found").
+    let mut values =
+        serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<serde_json::Value>();
+    match values.next() {
+        Some(Ok(value)) if value.is_object() => Ok(value),
+        Some(Ok(_)) => Err(crate::CoreError::msg("model reply has no JSON object")),
+        Some(Err(error)) => Err(error.into()),
+        None => Err(crate::CoreError::msg("model reply has no JSON object")),
     }
-    Ok(serde_json::from_str(&trimmed[start..=end])?)
 }
 
 pub fn metadata_prompt(book: &crate::model::Book, sample: &str) -> String {
@@ -370,16 +416,24 @@ pub fn metadata_prompt(book: &crate::model::Book, sample: &str) -> String {
         .grade
         .map(|grade| grade.to_string())
         .unwrap_or_else(|| "unknown".to_string());
+    let grades = book
+        .effective_grades()
+        .into_iter()
+        .map(|grade| grade.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "You are a metadata assistant for a teacher's local knowledge base. \
          Return ONLY a JSON object, with no prose and no code fence. Keys: \
-         title (string), subject (string), grade (integer or null), language \
-         (two-letter code), material_type (book, textbook, workbook, worksheet, \
-         handout, exam, curriculum or other), tags (array of up to 8 short \
-         strings). Use the existing metadata and the first pages. Do not invent \
-         a grade if it is not visible.\n\n\
+         title (string), subject (string), grade (integer or null), grades \
+         (array of all school grades 1-13 covered by this material; for \
+         multi-grade books include every grade, otherwise [grade] or []), \
+         language (two-letter code), material_type (book, textbook, workbook, \
+         worksheet, handout, exam, curriculum or other), tags (array of up to 8 \
+         short strings). Use the existing metadata and the first pages. Do not \
+         invent a grade if it is not visible.\n\n\
          Current title: {title}\nCurrent subject: {subject}\nCurrent grade: {grade}\n\
-         Current language: {language}\nCurrent type: {material_type}\n\n\
+         Current grades: {grades}\nCurrent language: {language}\nCurrent type: {material_type}\n\n\
          First pages:\n{sample}",
         title = book.title,
         subject = book.subject,
@@ -503,6 +557,58 @@ mod tests {
     fn parses_fenced_json_reply() {
         let value = parse_json_reply("```json\n{\"title\":\"x\"}\n```").unwrap();
         assert_eq!(value["title"], "x");
+    }
+
+    #[test]
+    fn parses_json_reply_with_braces_in_trailing_prose() {
+        let value =
+            parse_json_reply("{\"title\":\"x\",\"tags\":[\"a\"]}\nNote: {grade} was not found")
+                .unwrap();
+        assert_eq!(value["title"], "x");
+        assert_eq!(value["tags"][0], "a");
+    }
+
+    #[test]
+    fn metadata_grades_array_and_scalar_preserve_multi_grade_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = crate::Book::new(
+            "multi",
+            "Geschichte 7/8",
+            None,
+            "History",
+            Some(7),
+            "de",
+            "sha",
+        )
+        .with_grades(vec![7, 8]);
+        store.upsert_book(&book).unwrap();
+
+        let prompt = metadata_prompt(&store.find_by_slug("multi").unwrap().unwrap(), "sample");
+        assert!(prompt.contains("grades (array"));
+        assert!(prompt.contains("Current grades: 7, 8"));
+
+        let scalar = new_metadata_proposal(
+            "multi",
+            None,
+            serde_json::json!({"grade": 9, "title": "Geschichte"}),
+            None,
+        );
+        apply(&vault, &store, &scalar).unwrap();
+        let updated = store.find_by_slug("multi").unwrap().unwrap();
+        assert_eq!(updated.effective_grades(), vec![7, 8, 9]);
+
+        let array = new_metadata_proposal(
+            "multi",
+            None,
+            serde_json::json!({"grades": [5, 6], "grade": 6}),
+            None,
+        );
+        apply(&vault, &store, &array).unwrap();
+        let updated = store.find_by_slug("multi").unwrap().unwrap();
+        assert_eq!(updated.effective_grades(), vec![5, 6]);
+        assert_eq!(updated.grade, Some(6));
     }
 
     #[test]

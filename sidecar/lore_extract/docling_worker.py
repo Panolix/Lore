@@ -219,15 +219,31 @@ def ocr_runtime(args) -> str:
                 if device != "cpu" and torch.cuda.is_available()
                 else "torch-cpu"
             )
+        if _ocr_force_cpu() or not getattr(args, "force_ocr", False):
+            return "onnxruntime-cpu"
         import onnxruntime
 
+        has_cuda = False
         if hasattr(onnxruntime, "get_ep_devices"):
-            has_cuda = any(
-                "CUDA" in str(getattr(dev, "ep_name", ""))
-                for dev in onnxruntime.get_ep_devices()
-            )
-        else:
-            has_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+            try:
+                has_cuda = any(
+                    "CUDA" in str(getattr(dev, "ep_name", ""))
+                    for dev in onnxruntime.get_ep_devices()
+                )
+            except Exception:
+                has_cuda = False
+        # Newer ONNX Runtime builds can enumerate only the default CPU device
+        # through get_ep_devices() even when the CUDA provider is installed;
+        # fall back to the provider list before reporting CPU.
+        if not has_cuda:
+            try:
+                get_device = getattr(onnxruntime, "get_device", None)
+                has_gpu = not callable(get_device) or str(get_device()).upper() == "GPU"
+                has_cuda = has_gpu and (
+                    "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+                )
+            except Exception:
+                has_cuda = False
         return "onnxruntime-cuda" if device != "cpu" and has_cuda else "onnxruntime-cpu"
     except Exception:
         return engine
@@ -353,7 +369,12 @@ def text_of(item, document) -> str:
             return item.export_to_markdown().strip()
     if label == "document_index":
         return _document_index_text(item, document)
-    return _dehyphenate(str(getattr(item, "text", "") or "").strip())
+    text = str(getattr(item, "text", "") or "").strip()
+    if label == "list_item":
+        marker = str(getattr(item, "marker", "") or "").strip()
+        if marker and not text.startswith(marker):
+            text = f"{marker} {text}".strip()
+    return _dehyphenate(text)
 
 
 def source_fields(item) -> dict:
@@ -490,8 +511,54 @@ def default_accelerator_threads() -> int | None:
     return value if value is not None and 1 <= value <= 64 else None
 
 
+def _rapidocr_cuda_params() -> dict[str, object]:
+    """Pin cuDNN autotuning so RapidOCR's CUDA EP can share the GPU safely.
+
+    RapidOCR defaults to cuDNN's EXHAUSTIVE convolution search. With Docling's
+    threaded pipeline, the layout model is issuing GPU work from another thread
+    while cuDNN captures graphs during that search, which can fail with CUDA
+    error 700/4000 (see onnxruntime#26610 and docling#4886). DEFAULT avoids
+    the capturing path; Docling's PR #4168 pins the same value.
+    """
+    return {
+        "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "DEFAULT",
+    }
+
+
+def _rapidocr_cpu_params() -> dict[str, object]:
+    """RapidOCR/ONNXRuntime overrides that keep OCR inference on CPU.
+
+    Some image shapes trigger CUDA illegal-memory-access errors in the
+    ONNXRuntime CUDA provider while the same crop is fine on CPU. Layout/table
+    Torch models can stay on the GPU; only RapidOCR's ONNXRuntime sessions move
+    to CPU. Overridable with LORE_DOCLING_OCR_CPU=1 (and used for automatic
+    retry after a RapidOCR CUDA failure).
+    """
+    return {
+        **_rapidocr_cuda_params(),
+        "EngineConfig.onnxruntime.use_cuda": False,
+        "Det.use_cuda": False,
+        "Cls.use_cuda": False,
+        "Rec.use_cuda": False,
+    }
+
+
+def _ocr_force_cpu() -> bool:
+    return os.environ.get("LORE_DOCLING_OCR_CPU", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def build_converter(args):
-    """Create a Docling converter with Lore's device, OCR and table choices."""
+    """Create a Docling converter with Lore's device, OCR and table choices.
+
+    Stage batching can be tuned with LORE_DOCLING_BATCH_SIZE (layout, OCR and
+    table batch size; default 8 on accelerators, 4 on CPU) and
+    LORE_DOCLING_MAX_PAGES_IN_FLIGHT (default 2 * batch size, at least 8).
+    """
     os.environ.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
     try:
         from docling_core.utils.settings import settings as docling_core_settings
@@ -527,7 +594,62 @@ def build_converter(args):
     pipeline.do_ocr = args.ocr
     pipeline.generate_page_images = bool(getattr(args, "render_pages", False))
     pipeline.generate_picture_images = bool(getattr(args, "include_figures", False))
+    # Docling's default stage batch size is 4 with 8 pages in flight. On an
+    # accelerator, batches of 8 with 16 pages in flight produce identical
+    # output while overlapping layout, OCR and table work (~20% faster in our
+    # 20-page real-textbook A/B). Keep the conservative default on CPU/unknown
+    # devices and let constrained machines override via the environment.
+    try:
+        from docling.utils.accelerator_utils import decide_device
 
+        resolved_device = str(decide_device(pipeline.accelerator_options.device))
+    except Exception:  # pragma: no cover - older Docling without the helper
+        resolved_device = str(getattr(args, "device", "auto"))
+    accelerated = any(
+        token in resolved_device.lower() for token in ("cuda", "mps", "xpu")
+    )
+    try:
+        batch_size = int(
+            os.environ.get("LORE_DOCLING_BATCH_SIZE", "8" if accelerated else "4")
+        )
+    except ValueError:
+        batch_size = 8 if accelerated else 4
+    batch_size = max(1, batch_size)
+    pipeline.layout_batch_size = batch_size
+    pipeline.ocr_batch_size = batch_size
+    pipeline.table_batch_size = batch_size
+    raw_in_flight = os.environ.get("LORE_DOCLING_MAX_PAGES_IN_FLIGHT")
+    if raw_in_flight:
+        try:
+            pipeline.max_pages_in_flight = max(1, int(raw_in_flight))
+        except ValueError:
+            pass
+    else:
+        pipeline.max_pages_in_flight = max(8, 2 * batch_size)
+    # Optional STEM enrichment is opt-in: both stages load a VLM and may need
+    # to download model artifacts, so they must never become implicit defaults.
+    if os.environ.get("LORE_DOCLING_FORMULA_ENRICHMENT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        pipeline.do_formula_enrichment = True
+    if os.environ.get("LORE_DOCLING_CODE_ENRICHMENT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        pipeline.do_code_enrichment = True
+
+    force_ocr = bool(getattr(args, "force_ocr", False))
+    # RapidOCR ONNXRuntime's CUDA provider can hit illegal-memory-access errors
+    # on individual small/odd image regions (especially PDF-aware OCR of
+    # born-digital worksheets). Keep layout/table models on the accelerator but
+    # run those non-full-page OCR regions on CPU; full-page/scanned OCR stays
+    # on CUDA and docling_backend retries with LORE_DOCLING_OCR_CPU=1 on error.
+    rapid_cpu = _ocr_force_cpu() or not force_ocr
     if args.ocr and args.ocr_engine == "tesseract":
         from docling.datamodel.pipeline_options import TesseractCliOcrOptions
 
@@ -557,12 +679,15 @@ def build_converter(args):
         backend = "torch" if args.ocr_engine == "rapidocr-torch" else "onnxruntime"
         if backend == "torch":
             _allow_legacy_rapidocr_torch_weights()
-        force_ocr = bool(getattr(args, "force_ocr", False))
         opts_kwargs = {
             "backend": backend,
             "lang": rapidocr_languages(args.ocr_language, backend),
             "print_verbose": False,
         }
+        if backend == "onnxruntime":
+            opts_kwargs["rapidocr_params"] = (
+                _rapidocr_cpu_params() if rapid_cpu else _rapidocr_cuda_params()
+            )
         try:
             from docling.datamodel.pipeline_options import OcrMode
 
@@ -572,7 +697,6 @@ def build_converter(args):
             opts_kwargs["force_full_page_ocr"] = force_ocr
         pipeline.ocr_options = RapidOcrOptions(**opts_kwargs)
     elif args.ocr and args.ocr_engine == "auto":
-        force_ocr = bool(getattr(args, "force_ocr", False))
         auto_langs = auto_ocr_languages(getattr(args, "ocr_language", ""))
         if auto_langs:
             try:
@@ -584,6 +708,9 @@ def build_converter(args):
                     mode=OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT,
                     replace_broken_text_layer=force_ocr,
                     print_verbose=False,
+                    rapidocr_params=(
+                        _rapidocr_cpu_params() if rapid_cpu else _rapidocr_cuda_params()
+                    ),
                 )
             except Exception:
                 from docling.datamodel.pipeline_options import OcrAutoOptions
@@ -628,10 +755,28 @@ def build_converter(args):
     mode_name = getattr(mode_val, "value", str(mode_val or "")).lower()
     converter._lore_effective_force_ocr = bool(
         args.ocr
-        and (mode_name == "full_page" or bool(getattr(ocr_opts, "force_full_page_ocr", False)))
+        and (
+            mode_name == "full_page"
+            or bool(getattr(ocr_opts, "force_full_page_ocr", False))
+        )
     )
     converter._lore_effective_ocr_lang = list(getattr(ocr_opts, "lang", []) or [])
     return converter
+
+
+def _iter_document_items(document):
+    """Iterate Docling items including OCR text nested under picture items.
+
+    Docling attaches OCR text found inside comics, maps, callouts and other
+    picture regions as child TextItems of the picture. The default traversal
+    yields the picture as a leaf, so skipping the picture label would lose all
+    that text. Older Docling/test doubles without the keyword fall back to the
+    plain iterator.
+    """
+    try:
+        return document.iterate_items(traverse_pictures=True)
+    except TypeError:
+        return document.iterate_items()
 
 
 def normalize(document) -> list[dict]:
@@ -642,7 +787,7 @@ def normalize(document) -> list[dict]:
     """
     pages: dict[int, dict] = {}
 
-    for item, _level in document.iterate_items():
+    for item, _level in _iter_document_items(document):
         label = label_of(item)
         if label in SKIP_LABELS:
             continue
@@ -658,7 +803,11 @@ def normalize(document) -> list[dict]:
         # started on page N (multiple `prov` entries with distinct `page_no`).
         # Split non-table items by `charspan` so text never bleeds onto the
         # wrong page.
-        distinct_pages = {int(entry.page_no) for entry in prov if getattr(entry, "page_no", None) is not None}
+        distinct_pages = {
+            int(entry.page_no)
+            for entry in prov
+            if getattr(entry, "page_no", None) is not None
+        }
         if (
             label != "table"
             and label != "document_index"
@@ -688,7 +837,9 @@ def normalize(document) -> list[dict]:
                     }
                     pages[pno] = target_page
                 try:
-                    top_left = entry.bbox.to_top_left_origin(float(target_page["height"]))
+                    top_left = entry.bbox.to_top_left_origin(
+                        float(target_page["height"])
+                    )
                     p_coords = [top_left.l, top_left.t, top_left.r, top_left.b]
                 except Exception:
                     p_coords = [0.0, 0.0, 0.0, 0.0]
@@ -697,8 +848,18 @@ def normalize(document) -> list[dict]:
                         "text": part_text,
                         "bbox": [round(float(value), 1) for value in p_coords],
                         "label": label,
-                        "heading": False,
-                        "level": 0,
+                        "heading": label in HEADING_LABELS,
+                        "level": (
+                            _heading_level(
+                                item,
+                                label,
+                                part_text,
+                                p_coords,
+                                float(target_page["height"]),
+                            )
+                            if label in HEADING_LABELS
+                            else 0
+                        ),
                         "table": False,
                         "source_ref": str(getattr(item, "self_ref", "") or "") or None,
                         "source_provenance": [
@@ -844,9 +1005,9 @@ def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
     return collected
 
 
-def convert(args) -> dict:
+def convert(args, converter=None) -> dict:
     if args.pdf.suffix.lower() != ".pdf":
-        return convert_material(args)
+        return convert_material(args, converter=converter)
     pages: list[dict] = []
     pictures: list[dict] = []
     first = 1 if args.first_page is None else args.first_page
@@ -855,8 +1016,9 @@ def convert(args) -> dict:
 
     # Start the keep-alive before converter construction: a cold Docling/Torch
     # load can also exceed the parent watchdog interval.
-    with heartbeat():
-        converter = build_converter(args)
+    with heartbeat() as reset_heartbeat:
+        if converter is None:
+            converter = build_converter(args)
         if last is None:
             options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
             result = converter.convert(args.pdf, **options)
@@ -872,6 +1034,10 @@ def convert(args) -> dict:
             print(f"lore-progress {done} {done}", file=sys.stderr, flush=True)
         else:
             for start in range(first, last + 1, batch):
+                # Each batch gets a full heartbeat window, so a 300+ page book
+                # is not killed at the 30-minute total mark while a stalled
+                # single conversion still times out.
+                reset_heartbeat()
                 stop = min(last, start + batch - 1)
                 result = converter.convert(args.pdf, page_range=(start, stop))
                 converted = normalize(result.document)
@@ -891,7 +1057,9 @@ def convert(args) -> dict:
 
     raw_force = getattr(converter, "_lore_effective_force_ocr", None)
     effective_force_ocr = (
-        raw_force if isinstance(raw_force, bool) else bool(getattr(args, "force_ocr", False))
+        raw_force
+        if isinstance(raw_force, bool)
+        else bool(getattr(args, "force_ocr", False))
     )
     raw_langs = getattr(converter, "_lore_effective_ocr_lang", None)
     effective_langs = list(raw_langs) if isinstance(raw_langs, (list, tuple)) else []
@@ -908,14 +1076,22 @@ def convert(args) -> dict:
 
 
 @contextmanager
-def heartbeat():
-    """Keep progress alive, with a hard bound so a hung worker cannot run forever."""
+def heartbeat(deadline_seconds: float = 1800.0):
+    """Keep progress alive, with a hard bound so a hung worker cannot run forever.
+
+    Multi-batch conversions call the yielded ``reset`` between batches: a
+    long textbook is allowed to finish, while one stalled conversion still
+    exits after the bounded window instead of hanging indefinitely.
+    """
     stop = threading.Event()
-    deadline = time.monotonic() + 1800
+    deadline = [time.monotonic() + deadline_seconds]
+
+    def reset() -> None:
+        deadline[0] = time.monotonic() + deadline_seconds
 
     def report():
         while not stop.wait(15):
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline[0]:
                 print(
                     "Docling conversion exceeded the 30-minute worker limit",
                     file=sys.stderr,
@@ -927,7 +1103,7 @@ def heartbeat():
     thread = threading.Thread(target=report, daemon=True)
     thread.start()
     try:
-        yield
+        yield reset
     finally:
         stop.set()
         thread.join()
@@ -946,7 +1122,7 @@ def normalize_material(document, source_format: str) -> list[dict]:
                 "source_refs": [],
             }
     current = 1
-    for item, _level in document.iterate_items():
+    for item, _level in _iter_document_items(document):
         label = label_of(item)
         if label in {"page_header", "page_footer", "marker", "empty_value"}:
             continue
@@ -1225,7 +1401,7 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict], 
     return figures, rendered
 
 
-def convert_material(args) -> dict:
+def convert_material(args, converter=None) -> dict:
     suffix = args.pdf.suffix.lower()
     source_format = {".docx": "docx", ".pptx": "pptx"}.get(suffix, "image")
     if source_format == "image":
@@ -1247,7 +1423,8 @@ def convert_material(args) -> dict:
         options["page_range"] = (args.first_page or 1, args.last_page or sys.maxsize)
     # Cover converter/model initialization with the heartbeat as well.
     with heartbeat():
-        converter = build_converter(args)
+        if converter is None:
+            converter = build_converter(args)
         result = converter.convert(args.pdf, **options)
     if str(getattr(result.status, "value", result.status)) != "success":
         raise ValueError(
@@ -1309,8 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--batch-pages",
         type=int,
-        default=8,
-        help="pages per conversion; smaller batches keep the progress feed alive",
+        default=32,
+        help="pages per conversion; larger batches keep the Docling pipeline full",
     )
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--material-out", type=Path, default=None)

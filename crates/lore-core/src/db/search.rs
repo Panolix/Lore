@@ -37,7 +37,7 @@ impl Store {
     /// generated for.
     pub(super) fn embedding_fresh_condition(&self) -> &'static str {
         if self.embedding_input_hash {
-            "e.input_hash != '' AND (e.text_hash = '' OR e.text_hash = c.text_hash) AND e.embed_title = b.title AND e.embed_context = COALESCE(c.section, c.chapter, '')"
+            "e.input_hash != '' AND (e.text_hash = '' OR e.text_hash = c.text_hash) AND e.embed_title = b.title AND e.embed_context = CASE WHEN TRIM(COALESCE(c.chapter, '')) = '' THEN TRIM(COALESCE(c.section, '')) WHEN TRIM(COALESCE(c.section, '')) = '' THEN TRIM(COALESCE(c.chapter, '')) WHEN TRIM(c.chapter) = TRIM(c.section) THEN TRIM(c.chapter) ELSE TRIM(c.chapter) || ' — ' || TRIM(c.section) END"
         } else {
             // Read-only access to a cache created before input fingerprints:
             // keep the legacy passage-hash behavior without writing migrations.
@@ -52,7 +52,7 @@ impl Store {
         #[allow(clippy::type_complexity)]
         let rows: Vec<(String, String, String, String)> = {
             let mut stmt = self.conn.prepare(
-                "SELECT e.chunk_id, b.title, COALESCE(c.section, c.chapter, ''), c.text
+                "SELECT e.chunk_id, b.title, CASE WHEN TRIM(COALESCE(c.chapter, '')) = '' THEN TRIM(COALESCE(c.section, '')) WHEN TRIM(COALESCE(c.section, '')) = '' THEN TRIM(COALESCE(c.chapter, '')) WHEN TRIM(c.chapter) = TRIM(c.section) THEN TRIM(c.chapter) ELSE TRIM(c.chapter) || ' — ' || TRIM(c.section) END, c.text
                  FROM embeddings e
                  JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
                  JOIN books b ON b.id = e.book_id
@@ -149,8 +149,9 @@ impl Store {
                 let Some((chapter, section, text)) = chunks.get(chunk_id) else {
                     return Err(CoreError::msg(format!("missing chunk {chunk_id}")));
                 };
-                let context = section.as_deref().or(chapter.as_deref()).unwrap_or("");
-                let input_hash = crate::chunk::embedding_input_hash(&title, context, text);
+                let context =
+                    crate::chunk::embedding_context(chapter.as_deref(), section.as_deref());
+                let input_hash = crate::chunk::embedding_input_hash(&title, &context, text);
                 if expected_inputs.is_some_and(|expected| {
                     expected.get(index) != Some(&input_hash) || expected.len() != chunks.len()
                 }) {
@@ -329,6 +330,10 @@ impl Store {
                 ))
             },
         )?;
+        let data_version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap_or(0);
         Ok(VectorSignature {
             emb_count,
             max_emb_rowid,
@@ -336,6 +341,8 @@ impl Store {
             max_chunk_id,
             db_stamp: path_stamp(db_path),
             wal_stamp: path_stamp(&wal_path_for(db_path)),
+            data_version,
+            db_change_counter: path_change_counter(db_path),
         })
     }
 
@@ -517,6 +524,7 @@ impl Store {
             limit.saturating_mul(3).max(limit),
         )?;
         fuse_hybrid_results(
+            query,
             keyword,
             keyword_empty,
             semantic,
@@ -552,7 +560,7 @@ impl Store {
             query_vector,
             limit.saturating_mul(3).max(limit),
         )?;
-        fuse_hybrid_results(keyword, keyword_empty, semantic, limit, dense_floor)
+        fuse_hybrid_results(query, keyword, keyword_empty, semantic, limit, dense_floor)
     }
 
     pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
@@ -680,16 +688,20 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM chunks_fts", [])?;
         tx.execute(
-            r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
-               SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+            r#"INSERT INTO chunks_fts
+                   (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+               SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                      b.tags, c.exercise_label
                FROM chunks c JOIN books b ON b.id = c.book_id"#,
             [],
         )?;
         if self.trigram_fts {
             tx.execute("DELETE FROM chunks_trigram_fts", [])?;
             tx.execute(
-                r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
-                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                r#"INSERT INTO chunks_trigram_fts
+                       (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                          b.tags, c.exercise_label
                    FROM chunks c JOIN books b ON b.id = c.book_id"#,
                 [],
             )?;
@@ -723,7 +735,13 @@ impl Store {
         }
 
         if self.fts {
-            self.search_fts(query, filters, limit)
+            // Keep a wider exact-match pool so a title-matching section opener
+            // is not cut off by BM25 before the title prior is applied.
+            let pool_limit = limit.saturating_mul(10).max(limit + 120);
+            let mut hits = self.search_fts(query, filters, limit, pool_limit)?;
+            crate::ranking::apply_keyword_title_prior(query, &mut hits);
+            hits.truncate(limit);
+            Ok(hits)
         } else {
             self.search_like(query, filters, limit)
         }
@@ -861,6 +879,7 @@ impl Store {
         query: &str,
         filters: &SearchFilters,
         limit: usize,
+        pool_limit: usize,
     ) -> Result<Vec<SearchHit>> {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
@@ -924,6 +943,15 @@ impl Store {
                 )?;
             }
         }
+        if pool_limit > limit {
+            let seen: std::collections::HashSet<String> =
+                hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+            for hit in self.query_fts_table("chunks_fts", &all_terms, filters, pool_limit)? {
+                if !seen.contains(&hit.chunk_id) {
+                    hits.push(hit);
+                }
+            }
+        }
         Ok(hits)
     }
 
@@ -961,7 +989,7 @@ impl Store {
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    snippet({table}, 5, '«', '»', ' … ', 22) AS snip,
-                    bm25({table}, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0) AS score,
+                    bm25({table}, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0, 2.0, 2.0) AS score,
                     {} AS source_file
             FROM {table}
             JOIN chunks c ON c.chunk_id = {table}.chunk_id

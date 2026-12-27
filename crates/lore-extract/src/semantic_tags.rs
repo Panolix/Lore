@@ -218,22 +218,76 @@ pub fn suggest_semantic_tags(
     }
     let snapshot = evidence_snapshot(r.book, &all_chunks)?;
     let curriculum_snapshot = serde_json::to_string(r.curriculum)?;
-    let texts = chunks
+    let stored = r.store.book_embeddings_map(r.book.id, r.model_id)?;
+    let mut document_slots: Vec<Option<Vec<f32>>> = Vec::with_capacity(chunks.len());
+    let mut missing_indices = Vec::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let context =
+            lore_core::embedding_context(chunk.chapter.as_deref(), chunk.section.as_deref());
+        let input_hash = lore_core::embedding_input_hash(&r.book.title, &context, &chunk.text);
+        let reusable = stored.get(&chunk.chunk_id).filter(|entry| {
+            !entry.vector.is_empty()
+                && entry.input_hash == input_hash
+                && (chunk.text_hash.is_empty() || entry.text_hash == chunk.text_hash)
+        });
+        if let Some(entry) = reusable {
+            document_slots.push(Some(entry.vector.clone()));
+        } else {
+            document_slots.push(None);
+            missing_indices.push(index);
+        }
+    }
+    // If cached rows disagree on dimension, fall back to re-embedding all
+    // passages rather than silently producing invalid similarities.
+    let mut cached_dimension: Option<usize> = None;
+    let mixed_dimensions = document_slots
         .iter()
-        .map(|chunk| {
-            format!(
-                "{}\n{}\n{}",
-                r.book.title,
-                chunk
-                    .section
-                    .as_deref()
-                    .or(chunk.chapter.as_deref())
-                    .unwrap_or(""),
-                chunk.text
-            )
-        })
+        .flatten()
+        .any(|vector| match cached_dimension {
+            None => {
+                cached_dimension = Some(vector.len());
+                false
+            }
+            Some(dimension) => dimension != vector.len(),
+        });
+    if mixed_dimensions {
+        document_slots.fill(None);
+        missing_indices = (0..chunks.len()).collect();
+        cached_dimension = None;
+    }
+    if missing_indices.is_empty() {
+        progress(0.55, "reusing current passage embeddings");
+    } else {
+        let texts = missing_indices
+            .iter()
+            .map(|&index| {
+                let chunk = &chunks[index];
+                let context = lore_core::embedding_context(
+                    chunk.chapter.as_deref(),
+                    chunk.section.as_deref(),
+                );
+                lore_core::embedding_input(&r.book.title, &context, &chunk.text)
+            })
+            .collect::<Vec<_>>();
+        let embedded = vectors(client, &texts, false, &mut |p, m| progress(p * 0.55, m))?;
+        if embedded.len() != missing_indices.len() {
+            return Err(CoreError::msg("Model embedding count mismatch"));
+        }
+        if let Some(dimension) = cached_dimension
+            && embedded.iter().any(|vector| vector.len() != dimension)
+        {
+            return Err(CoreError::msg(
+                "Embedding dimension does not match the cached model vectors",
+            ));
+        }
+        for (index, vector) in missing_indices.into_iter().zip(embedded) {
+            document_slots[index] = Some(vector);
+        }
+    }
+    let documents = document_slots
+        .into_iter()
+        .map(|vector| vector.expect("every passage embedding is cached or embedded"))
         .collect::<Vec<_>>();
-    let documents = vectors(client, &texts, false, &mut |p, m| progress(p * 0.55, m))?;
     let queries = vectors(
         client,
         &leaves

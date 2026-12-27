@@ -23,6 +23,11 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+try:
+    from . import docling_daemon
+except ImportError:  # pragma: no cover - direct script execution
+    import docling_daemon  # type: ignore[no-redef]
+
 WORKER = "lore_extract.docling_worker"
 
 
@@ -88,11 +93,51 @@ def interpreter() -> str:
     return external_python() or sys.executable
 
 
+_DOCLING_IMPORT_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _external_python_has_docling(python: str) -> bool:
+    """Verify the external interpreter can actually import Docling.
+
+    A broken/partial virtualenv still has a python.exe; treating it as
+    available makes `auto` pick Docling and then fail every extraction. Cache
+    the probe by interpreter path, size and mtime so repeated doctor/extract
+    calls do not spawn a Python process every time.
+    """
+    try:
+        stat = Path(python).stat()
+        key = (python, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return False
+    cached = _DOCLING_IMPORT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        win_kwargs = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW")
+            else {}
+        )
+        completed = subprocess.run(
+            [python, "-c", "import docling"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+            **win_kwargs,
+        )
+        ok = completed.returncode == 0
+    except Exception:
+        ok = False
+    _DOCLING_IMPORT_CACHE[key] = ok
+    return ok
+
+
 def available() -> bool:
     if invalid_configured_python() is not None:
         return False
-    if external_python():
-        return True
+    if external := external_python():
+        return _external_python_has_docling(external)
     from importlib.util import find_spec
 
     try:
@@ -125,11 +170,11 @@ def _environment(args) -> dict[str, str]:
     # High-resolution DSLR/phone textbook spreads expand past docling-core's
     # 20 MiB default base64/PIL image budget when encoded as PNG.
     env.setdefault("DOCLINGCORE_MAX_IMAGE_DECODED_SIZE", str(256 * 1024 * 1024))
-    if getattr(args, "ocr_engine", "auto") == "tesseract":
-        tessdata = getattr(args, "tessdata", None)
-        if tessdata:
-            # Docling probes `tesseract --list-langs` without --tessdata-dir.
-            env["TESSDATA_PREFIX"] = str(tessdata)
+    tessdata = getattr(args, "tessdata", None)
+    if tessdata:
+        # Always pass configured tessdata so any Tesseract invocation (including
+        # diagnostics/probing) can find the bundled deu/eng language files.
+        env["TESSDATA_PREFIX"] = str(tessdata)
     return env
 
 
@@ -153,8 +198,9 @@ def collect(
         )
     with tempfile.TemporaryDirectory(prefix="lore-docling-") as folder:
         payload_path = Path(folder) / "blocks.json"
+        interp = interpreter()
         command = [
-            interpreter(),
+            interp,
             "-m",
             WORKER,
             "--source",
@@ -164,7 +210,7 @@ def collect(
             "--table-mode",
             getattr(args, "table_mode", "accurate"),
             "--batch-pages",
-            str(getattr(args, "docling_batch", 8)),
+            str(getattr(args, "docling_batch", 32)),
             "--ocr-engine",
             getattr(args, "ocr_engine", "auto"),
             "--ocr-language",
@@ -207,56 +253,127 @@ def collect(
             if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW")
             else {}
         )
-        process = subprocess.Popen(
-            command,
-            cwd=str(sidecar_dir()),
-            env=_environment(args),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **win_kwargs,
-        )
-        tail: list[str] = []
-        assert process.stderr is not None
-        try:
-            for line in process.stderr:
-                line = line.rstrip("\r\n")
-                if not line:
-                    continue
-                if line == "lore-heartbeat":
-                    if on_heartbeat is not None:
-                        on_heartbeat()
-                    continue
-                if line.startswith("lore-progress "):
-                    try:
-                        _, done, total = line.split(maxsplit=2)
-                        done = int(done)
-                        total = int(total)
-                        if done > 0 and total > 0 and on_progress is not None:
-                            on_progress(done, total)
-                    except ValueError:
-                        pass
-                    continue
-                tail.append(line)
-                if len(tail) > 40:
-                    tail.pop(0)
+        base_env = _environment(args)
+
+        if (
+            pdf.suffix.lower() == ".pdf"
+            and getattr(args, "material_out", None) is None
+            and docling_daemon.daemon_enabled()
+        ):
+            try:
+                return docling_daemon.collect_via_daemon(
+                    interpreter=interp,
+                    env=base_env,
+                    args=args,
+                    pdf=pdf,
+                    out_path=payload_path,
+                    first_page=first_page,
+                    last_page=last_page,
+                    on_progress=on_progress,
+                    on_heartbeat=on_heartbeat,
+                    log=log,
+                )
+            except docling_daemon.DaemonCudaError:
                 if log is not None:
-                    log(line)
+                    log(
+                        "Docling daemon RapidOCR GPU failure; retrying in a "
+                        "one-shot worker with CPU OCR"
+                    )
+                base_env = base_env.copy()
+                base_env["LORE_DOCLING_OCR_CPU"] = "1"
+            except docling_daemon.DaemonUnavailable:
+                pass
+            except docling_daemon.DaemonError as error:
+                if log is not None:
+                    log(
+                        "Docling daemon conversion failed; retrying in a "
+                        f"one-shot worker: {error}"
+                    )
+            except Exception as error:  # noqa: BLE001 - daemon is an optimization
+                if log is not None:
+                    log(
+                        "Docling daemon client failed; retrying in a "
+                        f"one-shot worker: {error}"
+                    )
 
-            code = process.wait()
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+        def run_worker(env: dict[str, str]) -> tuple[int, list[str]]:
+            process = subprocess.Popen(
+                command,
+                cwd=str(sidecar_dir()),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **win_kwargs,
+            )
+            tail: list[str] = []
+            assert process.stderr is not None
+            try:
+                for line in process.stderr:
+                    line = line.rstrip("\r\n")
+                    if not line:
+                        continue
+                    if line == "lore-heartbeat":
+                        if on_heartbeat is not None:
+                            on_heartbeat()
+                        continue
+                    if line.startswith("lore-progress "):
+                        try:
+                            _, done, total = line.split(maxsplit=2)
+                            done = int(done)
+                            total = int(total)
+                            if done > 0 and total > 0 and on_progress is not None:
+                                on_progress(done, total)
+                        except ValueError:
+                            pass
+                        continue
+                    tail.append(line)
+                    if len(tail) > 40:
+                        tail.pop(0)
+                    if log is not None:
+                        log(line)
 
-        if code != 0:
-            detail = " | ".join(tail[-4:]) or f"exit code {code}"
+                code = process.wait()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            return code, tail
+
+        already_cpu = base_env.get("LORE_DOCLING_OCR_CPU", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        for attempt in range(2):
+            env = base_env.copy()
+            if attempt == 1:
+                env["LORE_DOCLING_OCR_CPU"] = "1"
+            code, tail = run_worker(env)
+            if code == 0:
+                return json.loads(payload_path.read_text(encoding="utf-8"))
+            detail = " | ".join(tail[-8:]) or f"exit code {code}"
+            lower = "\n".join(tail).lower()
+            cuda_ocr_failure = (
+                "cuda failure" in lower
+                or "cudnn failure" in lower
+                or ("onnxruntimeerror" in lower and "cuda" in lower)
+            ) and ("rapidocr" in lower or "cuda" in lower or "onnxruntime" in lower)
+            if (
+                attempt == 0
+                and getattr(args, "ocr", True)
+                and not already_cpu
+                and cuda_ocr_failure
+            ):
+                if log is not None:
+                    log("Docling RapidOCR GPU failure; retrying with CPU OCR")
+                continue
             raise RuntimeError(f"Docling worker failed: {detail}")
-
-        return json.loads(payload_path.read_text(encoding="utf-8"))
+        raise RuntimeError("Docling worker failed")

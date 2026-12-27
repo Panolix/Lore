@@ -131,3 +131,56 @@ scored here. A larger private set remains required.
 Do not reprocess the real 252-page book merely to rerun this experiment. Use an
 isolated vault/copy and an explicit `--force` when a representative sample is
 ready.
+
+## Warm Docling worker
+
+Docling model loading costs roughly 8-12 seconds per process, which dominates
+small worksheet imports. Lore therefore keeps one detached warm worker
+(`lore_extract.docling_daemon`) per Docling interpreter and reuses its loaded
+converter when conversion settings match (same device, OCR engine/language,
+table mode and Docling environment overrides). The worker is keyed by a module
+signature, so editing `docling_worker.py` or `docling_daemon.py` invalidates a
+stale worker automatically.
+
+Measured on the real worksheet `relativeclauses1.pdf` (English, 1 page):
+
+| Path | Wall time |
+|---|---:|
+| One-shot worker (`LORE_DOCLING_DAEMON=0`) | 16.4 s |
+| Daemon cold start | 15.2 s |
+| Daemon warm (same converter) | **3.2 s** |
+
+The daemon and one-shot outputs were byte-identical (same SHA-256 over the
+canonical JSON payload). Through the real CLI, two separate `lore add`
+invocations reused the same daemon PID: 17.9 s cold, 4.7 s warm.
+
+Controls:
+
+- `LORE_DOCLING_DAEMON=0` disables the worker and always uses the one-shot
+  subprocess path.
+- `LORE_DOCLING_DAEMON_IDLE_SECONDS` (default `600`) exits an idle worker.
+- `LORE_DOCLING_DAEMON_RELEASE_SECONDS` (default `120`) drops the cached
+  converter and releases GPU memory while keeping the process for a later warm
+  request; a later import pays the model load again.
+- Any startup, connection or protocol failure falls back to the one-shot
+  worker. A RapidOCR CUDA failure kills the daemon and the caller retries
+  one-shot with `LORE_DOCLING_OCR_CPU=1`.
+- On GPUs with little free VRAM, a cached converter can compete with a local
+  llama.cpp embedding/enrichment model started right after import. Disable the
+  daemon (`LORE_DOCLING_DAEMON=0`) or shorten the release timeout on such
+  machines; the idle converter is dropped after 120 s by default.
+- On Windows the sidecar job object sets `JOB_OBJECT_LIMIT_BREAKAWAY_OK` so the
+  daemon can survive the per-import job; normal helper subprocesses remain tied
+  to the job and are terminated with it. On Unix the daemon uses
+  `start_new_session`.
+
+Full-book Docling reference runs (one-shot workers): the 84-page bpb
+`Nationalsozialismus` reader took 44.9 s (text layer, 384k chars) and the
+30-page Greek mythology scan took 89.6 s (full scanned-page OCR, 60.7k chars).
+Fully scanned English textbooks took longer: `Access 2` (324 pages, 139 MB)
+1227 s (20.5 min, 814,703 chars / 9,670 blocks), `Context` (353 pages)
+1307 s (21.8 min, 921,351 chars / 8,884 blocks) and `Green Line 6` (272 pages)
+1716 s (28.6 min, 890,237 chars / 6,896 blocks). Every page goes through
+RapidOCR (plus per-page Tesseract fallback where needed); split such imports by
+page range when iterating. `LORE_DOCLING_DAEMON=0` was used for these
+full-book reference runs to isolate measurement.

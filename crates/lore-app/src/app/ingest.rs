@@ -272,8 +272,12 @@ impl LoreApp {
                                         let _ = tx.send(UiEvent::Canceled { run });
                                         return;
                                     }
+                                    let embedding = lore_extract::LlamaServerEmbedding {
+                                        server: &server,
+                                        document_prefix: &spec.server.document_prefix,
+                                    };
                                     match lore_extract::embed_book_with_cancel(
-                                        &server,
+                                        &embedding,
                                         &store,
                                         &vault,
                                         &book,

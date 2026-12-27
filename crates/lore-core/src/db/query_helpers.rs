@@ -466,6 +466,7 @@ pub(super) fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
 }
 
 pub(super) fn fuse_hybrid_results(
+    query: &str,
     mut keyword: Vec<SearchHit>,
     keyword_empty: bool,
     mut semantic: Vec<SearchHit>,
@@ -508,7 +509,13 @@ pub(super) fn fuse_hybrid_results(
     let mut hits: Vec<SearchHit> = fused
         .into_values()
         .map(|(mut hit, score)| {
-            hit.score = score as f64;
+            let boost = crate::ranking::title_boost(query, &hit);
+            hit.score = score as f64
+                + if boost > 0.0 {
+                    crate::ranking::HYBRID_TITLE_WEIGHT * boost
+                } else {
+                    0.0
+                };
             hit
         })
         .collect();

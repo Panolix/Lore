@@ -137,6 +137,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     chapter,
     section,
     text,
+    tags,
+    exercise_label,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 "#;
@@ -149,6 +151,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_trigram_fts USING fts5(
     chapter,
     section,
     text,
+    tags,
+    exercise_label,
     tokenize = 'trigram'
 );
 "#;
@@ -428,6 +432,24 @@ struct VectorSignature {
     max_chunk_id: i64,
     db_stamp: (u64, u128),
     wal_stamp: (u64, u128),
+    /// SQLite connection-local change counter; catches external commits on the
+    /// long-lived MCP connection.
+    data_version: i64,
+    /// SQLite database header file-change counter (bytes 24..28, big-endian),
+    /// which works even for fresh read-only connections.
+    db_change_counter: u32,
+}
+
+fn path_change_counter(path: &Path) -> u32 {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let mut header = [0u8; 100];
+    use std::io::Read;
+    if file.read_exact(&mut header).is_err() {
+        return 0;
+    }
+    u32::from_be_bytes([header[24], header[25], header[26], header[27]])
 }
 
 fn path_stamp(path: &Path) -> (u64, u128) {
@@ -573,6 +595,19 @@ const SEMANTIC_HITS_BY_IDS_QUERY: &str = r#"
     WHERE c.chunk_id IN (SELECT value FROM json_each(?1))
 "#;
 
+fn fts_has_columns(conn: &Connection, table: &str, required: &[&str]) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    let columns: Vec<String> = rows.filter_map(|row| row.ok()).collect();
+    required
+        .iter()
+        .all(|column| columns.iter().any(|name| name == column))
+}
+
 /// SQLite-backed state. Everything here is a rebuildable cache.
 pub struct Store {
     conn: Connection,
@@ -651,6 +686,9 @@ impl Store {
             .map(|count| count > 0)
             .unwrap_or(false)
         };
+        // Older caches without tags/exercise_label columns still answer MATCH
+        // queries with the same snippet/text columns; extra bm25 weights are
+        // ignored by SQLite. Only writable opens migrate the schema.
         let fts = has_table("chunks_fts");
         let trigram_fts = has_table("chunks_trigram_fts");
         let media_fts = has_table("media_fts");
@@ -837,6 +875,14 @@ impl Store {
         // on the next explicit or scheduled embedding run.
         self.backfill_embedding_inputs()?;
 
+        // Older caches lack the metadata columns in their FTS tables. They stay
+        // usable read-only via LIKE search; writable opens drop and rebuild the
+        // virtual tables below.
+        if !fts_has_columns(&self.conn, "chunks_fts", &["tags", "exercise_label"]) {
+            let _ = self.conn.execute_batch(
+                "DROP TABLE IF EXISTS chunks_fts; DROP TABLE IF EXISTS chunks_trigram_fts;",
+            );
+        }
         self.fts = match self.conn.execute_batch(FTS_SCHEMA) {
             Ok(()) => true,
             Err(error) => {
@@ -858,8 +904,10 @@ impl Store {
                 .unwrap_or(0);
             if fts_count == 0 && chunk_count > 0 {
                 let _ = self.conn.execute(
-                    r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
-                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                    r#"INSERT INTO chunks_fts
+                           (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                              b.tags, c.exercise_label
                        FROM chunks c JOIN books b ON b.id = c.book_id"#,
                     [],
                 );
@@ -876,8 +924,10 @@ impl Store {
                 .unwrap_or(0);
             if tri_count == 0 && chunk_count > 0 {
                 let _ = self.conn.execute(
-                    r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
-                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                    r#"INSERT INTO chunks_trigram_fts
+                           (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                       SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                              b.tags, c.exercise_label
                        FROM chunks c JOIN books b ON b.id = c.book_id"#,
                     [],
                 );
@@ -966,13 +1016,12 @@ impl Store {
                     if existing.contains_key(&chunk.chunk_id) {
                         continue;
                     }
-                    let context = chunk
-                        .section
-                        .as_deref()
-                        .or(chunk.chapter.as_deref())
-                        .unwrap_or("");
+                    let context = crate::chunk::embedding_context(
+                        chunk.chapter.as_deref(),
+                        chunk.section.as_deref(),
+                    );
                     let input_hash =
-                        crate::chunk::embedding_input_hash(&title, context, &chunk.text);
+                        crate::chunk::embedding_input_hash(&title, &context, &chunk.text);
                     if let Some(old_id) = movable.remove(input_hash.as_str()) {
                         let text_hash = if chunk.text_hash.is_empty() {
                             crate::chunk::content_hash(&chunk.text)
@@ -1021,11 +1070,11 @@ impl Store {
         }
         tx.execute("DELETE FROM chunks WHERE book_id = ?1", params![book_id])?;
 
-        let book_meta: Option<(String, String)> = if self.fts || self.trigram_fts {
+        let book_meta: Option<(String, String, String)> = if self.fts || self.trigram_fts {
             tx.query_row(
-                "SELECT title, subject FROM books WHERE id = ?1",
+                "SELECT title, subject, tags FROM books WHERE id = ?1",
                 params![book_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
         } else {
@@ -1041,16 +1090,18 @@ impl Store {
             )?;
             let mut insert_fts = if self.fts && book_meta.is_some() {
                 Some(tx.prepare_cached(
-                    "INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO chunks_fts
+                     (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?)
             } else {
                 None
             };
             let mut insert_trigram = if self.trigram_fts && book_meta.is_some() {
                 Some(tx.prepare_cached(
-                    "INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO chunks_trigram_fts
+                     (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?)
             } else {
                 None
@@ -1074,7 +1125,7 @@ impl Store {
                     serde_json::to_string(&chunk.block_ids)?,
                 ])?;
 
-                if let Some((title, subject)) = &book_meta {
+                if let Some((title, subject, tags)) = &book_meta {
                     if let Some(stmt) = &mut insert_fts {
                         stmt.execute(params![
                             chunk.chunk_id,
@@ -1083,6 +1134,8 @@ impl Store {
                             chunk.chapter,
                             chunk.section,
                             chunk.text,
+                            tags,
+                            chunk.exercise_label,
                         ])?;
                     }
                     if let Some(stmt) = &mut insert_trigram {
@@ -1093,6 +1146,8 @@ impl Store {
                             chunk.chapter,
                             chunk.section,
                             chunk.text,
+                            tags,
+                            chunk.exercise_label,
                         ])?;
                     }
                 }

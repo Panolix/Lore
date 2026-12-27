@@ -338,6 +338,7 @@ impl LoreApp {
         let model_path = spec.path(&models_dir);
         let options = server_options(spec, lore_infer::Mode::Embedding, &models_dir);
         let model_id = spec.id.clone();
+        let document_prefix = spec.server.document_prefix.clone();
 
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
@@ -345,12 +346,16 @@ impl LoreApp {
                 let server =
                     lore_infer::LlamaServer::start_with_options(&binary, &model_path, &options)
                         .map_err(|error| error.to_string())?;
+                let embedding = lore_extract::LlamaServerEmbedding {
+                    server: &server,
+                    document_prefix: &document_prefix,
+                };
                 let mut vectors = 0usize;
                 for (index, book) in missing.iter().enumerate() {
                     let base = index as f32;
                     let span = total as f32;
                     let outcome = lore_extract::embed_book(
-                        &server,
+                        &embedding,
                         &store,
                         &vault,
                         book,
@@ -898,8 +903,12 @@ impl LoreApp {
                         &embed.path(&models_dir),
                         &options,
                     ) {
+                        let embedding = lore_extract::LlamaServerEmbedding {
+                            server: &embed_server,
+                            document_prefix: &embed.server.document_prefix,
+                        };
                         match lore_extract::embed_book(
-                            &embed_server,
+                            &embedding,
                             &store,
                             &vault,
                             &book,

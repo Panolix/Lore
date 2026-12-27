@@ -184,6 +184,11 @@ descriptors available but actual image retrieval returns an explicit error.
 
 - BM25 over SQLite FTS5 plus dense vectors, fused with reciprocal rank fusion.
 - A local cross-encoder reranker reorders the top candidates.
+- A small query-aware title prior (`ranking.rs`) boosts chunks whose section or
+  chapter heading (or opening heading lines) matches the query, in keyword,
+  hybrid and rerank paths. Continuation chunks sharing a section get a smaller
+  boost than the section opener, and keyword search keeps a wider exact-match
+  pool so title openers are not cut off before rescoring.
 - Filters: book, kind, subject, grade, material type, language and tag.
   GUI subject/grade/type and curriculum subtree filters select allowed material
   IDs before keyword/dense ranking. Approved stable curriculum IDs, not a matching
@@ -358,10 +363,19 @@ Python/PyMuPDF/Tesseract/Docling; `scripts/setup-macos.sh`, `fetch-tessdata.sh`,
 `install-docling.sh` and `lore-extract::setup` remain for those setups.
 
 Docling runs in a subprocess (`lore_extract.docling_worker`) so a missing model
-or a crash cannot take the sidecar down. It converts in batches of 8 pages and
+or a crash cannot take the sidecar down. It converts in page batches (8 pages on
+an accelerator, 4 on CPU, overridable with `LORE_DOCLING_BATCH_SIZE`) and
 prints `lore-progress` on stderr, which the sidecar re-emits as `progress`
-events, keeping the 180-second watchdog fed during a long book. The interpreter
-is `LORE_DOCLING_PYTHON` when set, otherwise the sidecar's own Python.
+events, keeping the 180-second watchdog fed during a long book. Repeated
+imports reuse a detached warm worker (`lore_extract.docling_daemon`, keyed by
+Docling interpreter and module signature) that keeps the loaded models around;
+on Windows the sidecar job object allows that explicitly detached helper to
+break away from the per-import job. Any daemon startup/protocol failure falls
+back to the one-shot worker transparently. Disable with
+`LORE_DOCLING_DAEMON=0`; `LORE_DOCLING_DAEMON_IDLE_SECONDS` (default 600) and
+`LORE_DOCLING_DAEMON_RELEASE_SECONDS` (default 120) control when the process
+exits and when the idle converter/VRAM is released. The interpreter is
+`LORE_DOCLING_PYTHON` when set, otherwise the sidecar's own Python.
 Docling blocks keep their labels (`section_header` becomes a heading, `table`
 stays a table), and long Markdown tables are compacted and split into
 header-repeating row groups before `blocks.jsonl` is written. The optional

@@ -193,6 +193,7 @@ pub(crate) struct SearchState {
     pub material_type: Option<String>,
     pub curriculum: Option<lore_core::taxonomy::CurriculumSelection>,
     pub hits: Vec<SearchHit>,
+    pub media_hits: Vec<lore_core::MediaHit>,
     pub selected: Option<usize>,
     pub elapsed_ms: f32,
     pub hybrid: bool,
@@ -215,13 +216,17 @@ impl Default for SearchState {
             material_type: None,
             curriculum: None,
             hits: Vec::new(),
+            media_hits: Vec::new(),
             selected: None,
             elapsed_ms: 0.0,
             hybrid: false,
-            // The installed 0.6B reranker did not beat hybrid order on the
-            // full-book gold set (MRR 0.90 vs 0.94). Keep it opt-in until a
-            // verified reranker is installed.
-            rerank: false,
+            // Across the bilingual textbook/worksheet eval set the installed
+            // 0.6B reranker improved keyword MRR 0.955 -> 0.982 and hybrid MRR
+            // 0.970 -> 0.975 with no recall loss. Keyword+rerank is the best
+            // all-round default; hybrid stays opt-in for semantic recall.
+            // The search view turns rerank off automatically when no model is
+            // installed.
+            rerank: true,
             pending: None,
             submitted: None,
             context_scrolled: None,
@@ -248,6 +253,7 @@ impl SearchState {
         self.pending = None;
         self.submitted = None;
         self.hits.clear();
+        self.media_hits.clear();
         self.selected = None;
         self.elapsed_ms = 0.0;
         self.context_scrolled = None;
@@ -280,6 +286,7 @@ impl SearchState {
                     Some(0)
                 };
                 self.hits = output.hits;
+                self.media_hits = output.media_hits;
                 self.elapsed_ms = output.elapsed_ms;
                 Some(output.warnings)
             }
@@ -2892,6 +2899,7 @@ mod search_tests {
     fn output() -> Result<SearchOutput, String> {
         Ok(SearchOutput {
             hits: Vec::new(),
+            media_hits: Vec::new(),
             elapsed_ms: 123.0,
             warnings: vec!["test warning".into()],
         })
@@ -2965,7 +2973,7 @@ mod search_tests {
             |s| s.material_type = Some("worksheet".into()),
             |s| s.kind = Some("exercise".into()),
             |s| s.hybrid = true,
-            |s| s.rerank = true,
+            |s| s.rerank = !s.rerank,
             |s| {
                 s.curriculum = Some(lore_core::taxonomy::CurriculumSelection {
                     curriculum_id: "course".into(),

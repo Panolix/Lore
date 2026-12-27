@@ -620,3 +620,56 @@ fn installed_model_paraphrase_quality_smoke() {
         "each synthetic reference topic needs the correct strongest passage"
     );
 }
+
+#[test]
+fn semantic_tagging_reuses_current_passage_vectors_and_embeds_stale_ones() {
+    let f = fixture();
+    let chunks = f.store.chunks(f.book.id).unwrap();
+    let vectors: Vec<(String, String, Vec<f32>)> = chunks
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            (
+                chunk.chunk_id.clone(),
+                chunk.text_hash.clone(),
+                if index == 0 {
+                    vec![1.0, 0.0, 0.0]
+                } else {
+                    vec![0.0, 1.0, 0.0]
+                },
+            )
+        })
+        .collect();
+    f.store
+        .replace_embeddings(f.book.id, "test-embedding", 3, &vectors)
+        .unwrap();
+    let client = Fake::default();
+    run(&f, &client).unwrap();
+    assert_eq!(
+        client.calls.get(),
+        1,
+        "only curriculum queries should hit the model when document vectors are current"
+    );
+
+    // A changed title makes the cached document inputs stale, so documents
+    // must be re-embedded before matching.
+    let mut renamed = f.store.get_book(f.book.id).unwrap().unwrap();
+    renamed.title = "Renamed biology".into();
+    f.store.upsert_book(&renamed).unwrap();
+    let renamed_book = f.store.get_book(f.book.id).unwrap().unwrap();
+    let renamed_fixture = Fixture {
+        _dir: f._dir,
+        vault: f.vault,
+        store: f.store,
+        book: renamed_book,
+        curriculum: f.curriculum,
+        path: f.path,
+    };
+    let client = Fake::default();
+    run(&renamed_fixture, &client).unwrap();
+    assert_eq!(
+        client.calls.get(),
+        2,
+        "stale document vectors must trigger one document batch plus one query batch"
+    );
+}

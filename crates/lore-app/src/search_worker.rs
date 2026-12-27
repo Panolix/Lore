@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use lore_core::{SearchFilters, SearchHit, Store, models};
+use lore_core::{MediaHit, SearchFilters, SearchHit, Store, models};
 
 use crate::app::SEARCH_LIMIT;
 
@@ -46,6 +46,7 @@ pub(crate) struct SearchRequest {
 
 pub(crate) struct SearchOutput {
     pub hits: Vec<SearchHit>,
+    pub media_hits: Vec<MediaHit>,
     pub elapsed_ms: f32,
     pub warnings: Vec<String>,
 }
@@ -246,7 +247,12 @@ struct ModelBackend {
 
 impl ModelBackend {
     fn router(&mut self, request: &SearchRequest) -> Result<&lore_infer::Router, String> {
-        if self.router.is_none() {
+        let needs_restart = match self.router.as_mut() {
+            None => true,
+            Some(router) => !router.is_alive(),
+        };
+        if needs_restart {
+            self.router = None;
             let preset = models::write_presets(&request.models_dir).map_err(|e| e.to_string())?;
             let binary = lore_infer::default_llama_server().ok_or_else(|| {
                 "llama-server not found. Install the llama.cpp runtime from Models or set LORE_LLAMA_SERVER."
@@ -306,7 +312,7 @@ impl Backend for ModelBackend {
             .router(request)?
             .rerank(&spec.id, &request.input.query, &documents)
             .map_err(|e| e.to_string())?;
-        lore_core::rerank::reorder(hits, &scores);
+        lore_core::rerank::reorder_with_query(&request.input.query, hits, &scores);
         Ok(())
     }
 
@@ -367,8 +373,12 @@ fn execute_search(
     };
     let mut warnings = Vec::new();
     if filters.book_ids.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(SearchOutput { hits: Vec::new(), elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
-            warnings: vec!["No materials match the selected filters and approved curriculum membership. Check material details or Review suggestions.".into()] });
+        return Ok(SearchOutput {
+            hits: Vec::new(),
+            media_hits: Vec::new(),
+            elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
+            warnings: vec!["No materials match the selected filters and approved curriculum membership. Check material details or Review suggestions.".into()],
+        });
     }
     let query = request.input.query.trim();
     if query.is_empty() {
@@ -379,6 +389,7 @@ fn execute_search(
             .map_err(|e| e.to_string())?;
         return Ok(SearchOutput {
             hits,
+            media_hits: Vec::new(),
             elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
             warnings,
         });
@@ -423,8 +434,12 @@ fn execute_search(
         warnings.push(format!("Reranking skipped: {error}"));
     }
     hits.truncate(SEARCH_LIMIT);
+    let media_hits = store
+        .search_media(query, &filters, 5)
+        .map_err(|e| e.to_string())?;
     Ok(SearchOutput {
         hits,
+        media_hits,
         elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
         warnings,
     })

@@ -221,8 +221,12 @@ async fn real_main() -> CliResult {
                                 Ok(server) => {
                                     let book =
                                         store.get_book(id)?.ok_or("book vanished after ingest")?;
+                                    let embedding_client = lore_extract::LlamaServerEmbedding {
+                                        server: &server,
+                                        document_prefix: &spec.server.document_prefix,
+                                    };
                                     match lore_extract::embed_book(
-                                        &server,
+                                        &embedding_client,
                                         &store,
                                         &vault,
                                         &book,
@@ -1251,7 +1255,7 @@ async fn real_main() -> CliResult {
                         let scores = server
                             .rerank(query, &documents)
                             .map_err(|error| lore_core::CoreError::msg(error.to_string()))?;
-                        lore_core::rerank::reorder(&mut hits, &scores);
+                        lore_core::rerank::reorder_with_query(query, &mut hits, &scores);
                         hits.truncate(limit);
                     }
 
@@ -1983,7 +1987,7 @@ async fn real_main() -> CliResult {
                     }
                     let router = start_router()?;
                     let reply = router
-                        .chat(&spec.id, &prompt, 500, 0.1)
+                        .chat(&spec.id, &prompt, 500, 0.0)
                         .map_err(|error| error.to_string())?;
                     let after = lore_core::parse_json_reply(&reply)?;
                     let before = serde_json::json!({

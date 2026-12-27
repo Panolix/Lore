@@ -10,7 +10,8 @@ pub mod semantic_tags;
 pub mod setup;
 
 pub use embed::{
-    EmbedOutcome, EmbeddingClient, RouterEmbedding, embed_book, embed_book_with_cancel,
+    EmbedOutcome, EmbeddingClient, LlamaServerEmbedding, RouterEmbedding, embed_book,
+    embed_book_with_cancel,
 };
 pub use enrich::{
     CaptionOutcome, ModelClient, RouterHelper, SummaryOutcome, caption_book,

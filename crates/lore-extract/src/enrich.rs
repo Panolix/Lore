@@ -159,8 +159,12 @@ pub fn caption_book_with_cancel<C: ModelClient + ?Sized>(
             let image = vault.book_dir(&book.slug).join(&figure.path);
             let bytes = std::fs::read(&image)
                 .map_err(|error| CoreError::msg(format!("{}: {error}", image.display())))?;
-            let caption =
-                server.describe_image(&bytes, "image/png", &caption_prompt(book, figure), 180)?;
+            let caption = server.describe_image(
+                &bytes,
+                image_mime(&figure.path, &bytes),
+                &caption_prompt(book, figure),
+                180,
+            )?;
             let figure_id = figure.figure_id.clone();
 
             if caption.is_empty() {
@@ -214,6 +218,21 @@ pub fn caption_book_with_cancel<C: ModelClient + ?Sized>(
         written,
         skipped: figures.len().saturating_sub(written),
     })
+}
+
+fn image_mime(path: &str, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            "image/jpeg"
+        } else {
+            "image/png"
+        }
+    }
 }
 
 /// Describe figure crops and selected page images/maps with a vision model.
@@ -289,13 +308,7 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
             let source = vault.book_dir(&book.slug).join(&asset.path);
             let bytes = std::fs::read(&source)
                 .map_err(|error| CoreError::msg(format!("{}: {error}", source.display())))?;
-            let mime = if asset.path.to_ascii_lowercase().ends_with(".jpg")
-                || asset.path.to_ascii_lowercase().ends_with(".jpeg")
-            {
-                "image/jpeg"
-            } else {
-                "image/png"
-            };
+            let mime = image_mime(&asset.path, &bytes);
             let description = server.describe_image(
                 &bytes,
                 mime,

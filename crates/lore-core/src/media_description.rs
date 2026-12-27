@@ -31,6 +31,12 @@ pub struct MediaDescription {
     pub source_hash: String,
     #[serde(default)]
     pub updated_at: String,
+    /// Original AI text kept when a human edits the description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_draft: Option<String>,
+    /// Prior versions, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<crate::revision::Revision>,
 }
 
 pub fn read_media_descriptions(path: &Path) -> Result<Vec<MediaDescription>> {

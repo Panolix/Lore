@@ -1,6 +1,10 @@
+import json
 import os
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
@@ -10,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lore_extract import docling_backend, docling_worker
+from lore_extract import docling_backend, docling_daemon, docling_worker
 from lore_extract.main import (
     _apply_outline_headings,
     _build_outline_map,
@@ -19,6 +23,7 @@ from lore_extract.main import (
     _detect_display_openers,
     _drop_page_background_pictures,
     _margin_page_candidate,
+    _merge_ocr_with_table_blocks,
     _page_has_oversized_picture,
     _parse_numbered_toc_lines,
     _should_accept_tesseract_fallback,
@@ -50,6 +55,19 @@ class TableLayoutTests(unittest.TestCase):
         self.assertEqual(
             compact_table("| region | value |\n| --- | --- |\n| Ge- samt | 21 |"),
             "| region | value |\n| --- | --- |\n| Gesamt | 21 |",
+        )
+
+    def test_merge_ocr_with_table_blocks_drops_overlapping_ocr(self):
+        table = {
+            "text": "| a | b |\n| --- | --- |\n| 1 | 2 |",
+            "bbox": [10, 10, 100, 100],
+            "type": "table",
+        }
+        overlapping = {"text": "inside table", "bbox": [20, 20, 60, 60]}
+        below = {"text": "below table", "bbox": [10, 150, 100, 180]}
+        merged = _merge_ocr_with_table_blocks([table], [overlapping, below])
+        self.assertEqual(
+            [block["text"] for block in merged], [table["text"], below["text"]]
         )
 
     def test_compact_table_keeps_escaped_pipes(self):
@@ -257,6 +275,19 @@ class OutlineHeadingTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
+    def test_rapidocr_cuda_params_pin_cudnn_search(self):
+        cuda_params = docling_worker._rapidocr_cuda_params()
+        self.assertEqual(
+            cuda_params,
+            {"EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "DEFAULT"},
+        )
+        cpu_params = docling_worker._rapidocr_cpu_params()
+        self.assertEqual(
+            cpu_params["EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search"],
+            "DEFAULT",
+        )
+        self.assertFalse(cpu_params["EngineConfig.onnxruntime.use_cuda"])
+
     def test_rapidocr_languages_use_a_multilingual_model_for_mixed_latin_text(self):
         self.assertEqual(
             docling_worker.rapidocr_languages("deu+eng", "onnxruntime"), ["latin"]
@@ -408,6 +439,34 @@ class FallbackTests(unittest.TestCase):
         converter.convert.assert_called_once_with(Path("source.pdf"))
         self.assertEqual(result["pages"][0]["page"], 1)
 
+    def test_multi_batch_conversion_resets_heartbeat_window_per_batch(self):
+        from contextlib import contextmanager
+
+        converter = mock.Mock()
+        converter.convert.return_value = SimpleNamespace(
+            document=SimpleNamespace(pages={1: object()})
+        )
+        args = SimpleNamespace(
+            pdf=Path("source.pdf"), first_page=1, last_page=20, batch_pages=8
+        )
+        normalized = [{"page": 1, "blocks": [{"text": "hello"}]}]
+        resets = mock.Mock()
+
+        @contextmanager
+        def fake_heartbeat(*_args, **_kwargs):
+            yield resets
+
+        with (
+            mock.patch.object(docling_worker, "heartbeat", fake_heartbeat),
+            mock.patch.object(
+                docling_worker, "build_converter", return_value=converter
+            ),
+            mock.patch.object(docling_worker, "normalize", return_value=normalized),
+        ):
+            docling_worker.convert(args)
+        self.assertEqual(converter.convert.call_count, 3)
+        self.assertEqual(resets.call_count, 3)
+
     def test_empty_docling_page_needs_tesseract(self):
         self.assertTrue(needs_tesseract_fallback([]))
         self.assertTrue(needs_tesseract_fallback([{"text": "short"}]))
@@ -420,9 +479,16 @@ class FallbackTests(unittest.TestCase):
         self.assertFalse(
             needs_tesseract_fallback([{"text": "x" * 1390}], native_chars=1693)
         )
-        self.assertFalse(
+        # A table no longer vetoes OCR when most of the page text is missing;
+        # the caller merges OCR non-table blocks while keeping the table.
+        self.assertTrue(
             needs_tesseract_fallback(
                 [{"text": "x" * 200, "table": True}], native_chars=1000
+            )
+        )
+        self.assertFalse(
+            needs_tesseract_fallback(
+                [{"text": "x" * 900, "table": True}], native_chars=1000
             )
         )
 
@@ -452,6 +518,7 @@ class FallbackTests(unittest.TestCase):
             out_json = Path(folder) / "blocks.json"
             out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
             with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=False),
                 mock.patch("subprocess.Popen", return_value=fake_process),
                 mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
             ):
@@ -474,6 +541,7 @@ class FallbackTests(unittest.TestCase):
         fake_process.wait.return_value = 0
         with tempfile.TemporaryDirectory() as folder:
             with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=False),
                 mock.patch("subprocess.Popen", return_value=fake_process),
                 mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
             ):
@@ -493,6 +561,198 @@ class FallbackTests(unittest.TestCase):
                         args, Path("book.pdf"), None, None, on_progress=boom
                     )
         fake_process.terminate.assert_called_once()
+
+    def test_collect_retries_with_cpu_ocr_after_rapidocr_cuda_failure(self):
+        failed = mock.Mock()
+        failed.stderr = iter(
+            [
+                "onnxruntime.capi.onnxruntime_pybind11_state.Fail: CUDA failure 700: illegal memory access\n",
+                "RapidOCR failed\n",
+            ]
+        )
+        failed.poll.return_value = 1
+        failed.wait.return_value = 1
+        succeeded = mock.Mock()
+        succeeded.stderr = iter(["lore-progress 1 1\n"])
+        succeeded.poll.return_value = 0
+        succeeded.wait.return_value = 0
+        logs: list[str] = []
+        with tempfile.TemporaryDirectory() as folder:
+            out_json = Path(folder) / "blocks.json"
+            out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
+            with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=False),
+                mock.patch(
+                    "subprocess.Popen", side_effect=[failed, succeeded]
+                ) as popen,
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
+                tmp_dir.return_value.__enter__.return_value = folder
+                args = SimpleNamespace(
+                    device="auto",
+                    table_mode="accurate",
+                    ocr_engine="auto",
+                    ocr_language="eng",
+                    force_ocr=True,
+                )
+                payload = docling_backend.collect(
+                    args, Path("book.pdf"), None, None, log=logs.append
+                )
+            self.assertEqual(payload["pages"], [])
+            self.assertEqual(popen.call_count, 2)
+            self.assertNotIn(
+                "LORE_DOCLING_OCR_CPU", popen.call_args_list[0].kwargs["env"]
+            )
+            self.assertEqual(
+                popen.call_args_list[1].kwargs["env"].get("LORE_DOCLING_OCR_CPU"),
+                "1",
+            )
+            self.assertTrue(any("CPU OCR" in line for line in logs))
+
+    def test_collect_prefers_warm_docling_daemon_when_available(self):
+        args = SimpleNamespace(
+            device="auto",
+            table_mode="accurate",
+            ocr_engine="auto",
+            ocr_language="eng",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=True),
+                mock.patch.object(
+                    docling_daemon, "collect_via_daemon", return_value={"pages": [1]}
+                ) as daemon,
+                mock.patch("subprocess.Popen") as popen,
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
+                tmp_dir.return_value.__enter__.return_value = folder
+                payload = docling_backend.collect(args, Path("book.pdf"), None, None)
+            self.assertEqual(payload, {"pages": [1]})
+            daemon.assert_called_once()
+            popen.assert_not_called()
+
+    def test_collect_falls_back_to_oneshot_when_daemon_unavailable(self):
+        fake_process = mock.Mock()
+        fake_process.stderr = iter(["lore-progress 1 1\n"])
+        fake_process.poll.return_value = 0
+        fake_process.wait.return_value = 0
+        args = SimpleNamespace(
+            device="auto",
+            table_mode="accurate",
+            ocr_engine="auto",
+            ocr_language="eng",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            out_json = Path(folder) / "blocks.json"
+            out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
+            with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=True),
+                mock.patch.object(
+                    docling_daemon,
+                    "collect_via_daemon",
+                    side_effect=docling_daemon.DaemonUnavailable("down"),
+                ),
+                mock.patch("subprocess.Popen", return_value=fake_process),
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
+                tmp_dir.return_value.__enter__.return_value = folder
+                payload = docling_backend.collect(args, Path("book.pdf"), None, None)
+            self.assertEqual(payload["pages"], [])
+
+    def test_collect_falls_back_when_daemon_client_raises_unexpected(self):
+        fake_process = mock.Mock()
+        fake_process.stderr = iter(["lore-progress 1 1\n"])
+        fake_process.poll.return_value = 0
+        fake_process.wait.return_value = 0
+        args = SimpleNamespace(
+            device="auto",
+            table_mode="accurate",
+            ocr_engine="auto",
+            ocr_language="eng",
+        )
+        logs: list[str] = []
+        with tempfile.TemporaryDirectory() as folder:
+            out_json = Path(folder) / "blocks.json"
+            out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
+            with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=True),
+                mock.patch.object(
+                    docling_daemon,
+                    "collect_via_daemon",
+                    side_effect=TypeError("unexpected daemon client bug"),
+                ),
+                mock.patch("subprocess.Popen", return_value=fake_process) as popen,
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
+                tmp_dir.return_value.__enter__.return_value = folder
+                payload = docling_backend.collect(
+                    args, Path("book.pdf"), None, None, log=logs.append
+                )
+            self.assertEqual(payload["pages"], [])
+            popen.assert_called_once()
+            self.assertTrue(any("daemon client failed" in line for line in logs), logs)
+
+    def test_collect_retries_oneshot_with_cpu_after_daemon_cuda_failure(self):
+        fake_process = mock.Mock()
+        fake_process.stderr = iter(["lore-progress 1 1\n"])
+        fake_process.poll.return_value = 0
+        fake_process.wait.return_value = 0
+        args = SimpleNamespace(
+            device="auto",
+            table_mode="accurate",
+            ocr_engine="auto",
+            ocr_language="eng",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            out_json = Path(folder) / "blocks.json"
+            out_json.write_text('{"tool":"docling","pages":[]}', encoding="utf-8")
+            with (
+                mock.patch.object(docling_daemon, "daemon_enabled", return_value=True),
+                mock.patch.object(
+                    docling_daemon,
+                    "collect_via_daemon",
+                    side_effect=docling_daemon.DaemonCudaError("CUDA failure RapidOCR"),
+                ),
+                mock.patch("subprocess.Popen", return_value=fake_process) as popen,
+                mock.patch("tempfile.TemporaryDirectory") as tmp_dir,
+            ):
+                tmp_dir.return_value.__enter__.return_value = folder
+                payload = docling_backend.collect(args, Path("book.pdf"), None, None)
+            self.assertEqual(payload["pages"], [])
+            popen.assert_called_once()
+            self.assertEqual(
+                popen.call_args.kwargs["env"].get("LORE_DOCLING_OCR_CPU"), "1"
+            )
+
+    def test_convert_accepts_prebuilt_converter_for_daemon_reuse(self):
+        result_document = SimpleNamespace(
+            pages={}, pictures=[], iterate_items=lambda: iter([])
+        )
+        result = SimpleNamespace(document=result_document)
+        converter = mock.Mock()
+        converter.convert.return_value = result
+        args = SimpleNamespace(
+            pdf=Path("book.pdf"),
+            first_page=None,
+            last_page=None,
+            batch_pages=8,
+            device="auto",
+            table_mode="accurate",
+            ocr=True,
+            ocr_engine="auto",
+            ocr_language="eng",
+            force_ocr=False,
+            tesseract="tesseract",
+            tessdata=None,
+            render_pages=False,
+            include_figures=False,
+            material_out=None,
+        )
+        with mock.patch.object(docling_worker, "build_converter") as build:
+            payload = docling_worker.convert(args, converter=converter)
+        build.assert_not_called()
+        converter.convert.assert_called_once()
+        self.assertEqual(payload["pages"], [])
 
     def test_normalize_material_tolerates_broken_bbox(self):
         class BrokenBbox:
@@ -563,6 +823,34 @@ class ExtractorSelectionTests(unittest.TestCase):
             self.assertFalse(docling_backend.available())
             with self.assertRaisesRegex(RuntimeError, "LORE_DOCLING_PYTHON"):
                 docling_backend.collect(SimpleNamespace(), Path("book.pdf"), 1, 1)
+
+    def test_external_interpreter_must_import_docling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            python = Path(folder) / "python.exe"
+            python.write_bytes(b"broken-venv")
+            failed = SimpleNamespace(returncode=1)
+            with (
+                mock.patch.object(
+                    docling_backend, "external_python", return_value=str(python)
+                ),
+                mock.patch.object(
+                    docling_backend.subprocess, "run", return_value=failed
+                ) as run,
+            ):
+                self.assertFalse(docling_backend.available())
+                run.assert_called_once()
+            with (
+                mock.patch.object(
+                    docling_backend, "external_python", return_value=str(python)
+                ),
+                mock.patch.object(
+                    docling_backend.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0),
+                ),
+            ):
+                docling_backend._DOCLING_IMPORT_CACHE.clear()
+                self.assertTrue(docling_backend.available())
 
     def test_libreoffice_pptx_render_returns_zero_when_missing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -696,6 +984,24 @@ class ExtractorSelectionTests(unittest.TestCase):
 
 
 class TableSectionsAndTextCleanTests(unittest.TestCase):
+    def test_docling_list_item_markers_are_preserved(self):
+        item = SimpleNamespace(
+            label="list_item",
+            text="___________________ hair",
+            marker="a)",
+            enumerated=True,
+        )
+        self.assertEqual(
+            docling_worker.text_of(item, SimpleNamespace()),
+            "a) ___________________ hair",
+        )
+        already = SimpleNamespace(
+            label="list_item", text="1) Already numbered", marker="1)"
+        )
+        self.assertEqual(
+            docling_worker.text_of(already, SimpleNamespace()), "1) Already numbered"
+        )
+
     def test_clock_times_and_all_label_rows_do_not_become_section_headings(self):
         # TV listings / timetable cells that merely look like "6.10 Title"
         # must stay table data; no synthetic heading per row.
@@ -717,15 +1023,26 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
 
     def test_closed_words_and_real_compounds_survive_wrapping(self):
         for separator in ("-\n", "-\r\n", "- "):
-            for left, right in (("self", "ish"), ("self", "ishness"),
-                                ("self", "less"), ("well", "ness"),
-                                ("well", "spring"), ("so", "wie")):
-                self.assertEqual(join_soft_hyphenation(left + separator + right), left + right)
+            for left, right in (
+                ("self", "ish"),
+                ("self", "ishness"),
+                ("self", "less"),
+                ("well", "ness"),
+                ("well", "spring"),
+                ("so", "wie"),
+            ):
+                self.assertEqual(
+                    join_soft_hyphenation(left + separator + right), left + right
+                )
             for left, right in (("self", "regulated"), ("well", "known")):
-                self.assertEqual(join_soft_hyphenation(left + separator + right), left + "-" + right)
+                self.assertEqual(
+                    join_soft_hyphenation(left + separator + right), left + "-" + right
+                )
         for separator in ("\u00ad\n", "\u00ad ", "\u00ad\r\n", "\u00ad"):
-            self.assertEqual(join_soft_hyphenation("Lehr" + separator + "und Lernmittel"),
-                             "Lehr- und Lernmittel")
+            self.assertEqual(
+                join_soft_hyphenation("Lehr" + separator + "und Lernmittel"),
+                "Lehr- und Lernmittel",
+            )
         self.assertEqual(join_soft_hyphenation("Isl\u00ad\nand"), "Island")
 
     def test_soft_hyphenation_is_repaired_without_breaking_compounds(self):
@@ -788,6 +1105,47 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
         self.assertEqual(join_soft_hyphenation("pass\u00ad\nive"), "passive")
         self.assertEqual(join_soft_hyphenation("pass\u00ad\r\nive"), "passive")
         self.assertEqual(join_soft_hyphenation("pas\u00adsive"), "passive")
+
+    def test_numeric_ranges_unicode_hyphens_ligatures_and_metalinguistic_terms(self):
+        self.assertEqual(join_soft_hyphenation("1945-\n1949"), "1945-1949")
+        self.assertEqual(join_soft_hyphenation("S. 12-\n15"), "S. 12-15")
+        self.assertEqual(join_soft_hyphenation("1800- 1850"), "1800-1850")
+        self.assertEqual(join_soft_hyphenation("COVID-\n19"), "COVID-19")
+        self.assertEqual(join_soft_hyphenation("Schü\u2010\nler"), "Schüler")
+        self.assertEqual(join_soft_hyphenation("Schü\u2011\nler"), "Schüler")
+        self.assertEqual(join_soft_hyphenation("E\u2011Mail"), "E-Mail")
+        self.assertEqual(join_soft_hyphenation("x \u2212 y"), "x - y")
+        self.assertEqual(
+            join_soft_hyphenation("ﬁnanzen ﬂießen ﬀ ﬃ ﬄ"),
+            "finanzen fließen ff ffi ffl",
+        )
+        # Grammar worksheet terms stay separate.
+        self.assertEqual(join_soft_hyphenation("Silbe ung"), "Silbe ung")
+        self.assertEqual(join_soft_hyphenation("Endung keit"), "Endung keit")
+        self.assertEqual(join_soft_hyphenation("Bilde ung Wörter"), "Bilde ung Wörter")
+        # Real BPB splits: genuine words join, cross-column double-space junk
+        # does not.
+        self.assertEqual(join_soft_hyphenation("Gescheh nisse"), "Geschehnisse")
+        self.assertEqual(join_soft_hyphenation("Ein heiten"), "Einheiten")
+        self.assertEqual(
+            join_soft_hyphenation("Selbstverständ lichkeit"),
+            "Selbstverständlichkeit",
+        )
+        self.assertEqual(join_soft_hyphenation("Berlin  ung"), "Berlin  ung")
+
+    def test_escaped_pipes_are_preserved_in_table_split_and_misread_checks(self):
+        markdown = (
+            "| Formula | Meaning |\n"
+            "| --- | --- |\n"
+            "| a \\| b | pipe |\n"
+            "| x |y| | absolute value |"
+        )
+        compact = compact_table(markdown)
+        self.assertIn("a \\| b", compact)
+        parts = table_blocks(markdown)
+        self.assertEqual(len(parts), 1)
+        self.assertIn("a \\| b", parts[0]["text"])
+        self.assertFalse(table_looks_like_misread_prose(markdown))
 
 
 class FinalFigureManifestTests(unittest.TestCase):
@@ -1182,12 +1540,19 @@ class AccuracyRegressionTests(unittest.TestCase):
 
     def test_sparse_chapter_keeps_native_explanation_and_equations(self):
         title = "Kapitel 4: Dezimalzahlen"
-        body = ["Dezimalzahlen sind eine andere Schreibweise für Brüche.",
-                "0,5 = 5/10 = 1/2", "0,25 = 25/100 = 1/4"]
+        body = [
+            "Dezimalzahlen sind eine andere Schreibweise für Brüche.",
+            "0,5 = 5/10 = 1/2",
+            "0,25 = 25/100 = 1/4",
+        ]
         blocks = [{"text": text} for text in [title, *body, "9 | @ @", "1234"]]
         for ocr in (False, True):
-            kept, _ = _chapter_opener_blocks({"blocks": blocks, "ocr": ocr}, title, None)
-            self.assertEqual([b["text"] for b in kept], [title] if ocr else [title, *body])
+            kept, _ = _chapter_opener_blocks(
+                {"blocks": blocks, "ocr": ocr}, title, None
+            )
+            self.assertEqual(
+                [b["text"] for b in kept], [title] if ocr else [title, *body]
+            )
 
     def test_chapter_opener_preserves_substantial_index_or_methods_content(self):
         blocks = [
@@ -1276,6 +1641,90 @@ class AccuracyRegressionTests(unittest.TestCase):
                 (7, ["Wg"]),
                 (8, ["Folgen der Kriege aufklären."]),
             ],
+        )
+
+    def test_cross_page_heading_split_preserves_heading_metadata(self):
+        class Bbox:
+            def to_top_left_origin(self, _h):
+                return SimpleNamespace(l=10.0, t=20.0, r=100.0, b=40.0)
+
+        item = SimpleNamespace(
+            label="section_header",
+            text="Chapter One",
+            self_ref="#/texts/1",
+            level=2,
+            prov=[
+                SimpleNamespace(
+                    page_no=3,
+                    charspan=(0, 7),
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 3},
+                ),
+                SimpleNamespace(
+                    page_no=4,
+                    charspan=(8, 12),
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 4},
+                ),
+            ],
+        )
+        document = SimpleNamespace(
+            pages={
+                3: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+                4: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+            },
+            iterate_items=lambda: iter([(item, 0)]),
+        )
+        pages = docling_worker.normalize(document)
+        blocks = [block for page in pages for block in page["blocks"]]
+        self.assertEqual([block["text"] for block in blocks], ["Chapter", "One"])
+        self.assertTrue(all(block["heading"] for block in blocks))
+        self.assertTrue(all(block["level"] == 2 for block in blocks))
+
+    def test_normalize_traverses_picture_children_for_ocr_text(self):
+        class Bbox:
+            def to_top_left_origin(self, _h):
+                return SimpleNamespace(l=10.0, t=20.0, r=100.0, b=40.0)
+
+        picture = SimpleNamespace(
+            label="picture",
+            text="",
+            self_ref="#/pictures/0",
+            prov=[
+                SimpleNamespace(
+                    page_no=5,
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 5},
+                )
+            ],
+        )
+        caption = SimpleNamespace(
+            label="text",
+            text="Tyler had another suggestion.",
+            self_ref="#/texts/2",
+            prov=[
+                SimpleNamespace(
+                    page_no=5,
+                    bbox=Bbox(),
+                    model_dump=lambda mode="json": {"page_no": 5},
+                )
+            ],
+        )
+
+        def iterate(traverse_pictures=False):
+            items = [(picture, 0)]
+            if traverse_pictures:
+                items.append((caption, 1))
+            return iter(items)
+
+        document = SimpleNamespace(
+            pages={5: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0))},
+            iterate_items=iterate,
+        )
+        pages = docling_worker.normalize(document)
+        self.assertEqual(
+            [block["text"] for block in pages[0]["blocks"]],
+            ["Tyler had another suggestion."],
         )
 
     def test_is_scanned_ocr_pdf_flags_ocrmypdf_metadata_on_scanned_pages(self):
@@ -1477,6 +1926,9 @@ class AccuracyRegressionTests(unittest.TestCase):
         )
 
     def test_ocr_runtime_uses_registered_ep_devices_when_available(self):
+        # ORT 1.32's get_ep_devices() may list only CPU even though CUDA is
+        # available through get_available_providers(); the provider list must
+        # win so metadata matches the provider RapidOCR actually uses.
         fake_ort = SimpleNamespace(
             get_available_providers=lambda: [
                 "CUDAExecutionProvider",
@@ -1487,7 +1939,40 @@ class AccuracyRegressionTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}):
             self.assertEqual(
                 docling_worker.ocr_runtime(
-                    SimpleNamespace(ocr_engine="rapidocr", device="cuda")
+                    SimpleNamespace(
+                        ocr_engine="rapidocr", device="cuda", force_ocr=True
+                    )
+                ),
+                "onnxruntime-cuda",
+            )
+        fake_ort_cpu = SimpleNamespace(
+            get_available_providers=lambda: ["CPUExecutionProvider"],
+            get_ep_devices=lambda: [SimpleNamespace(ep_name="CPUExecutionProvider")],
+        )
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort_cpu}):
+            self.assertEqual(
+                docling_worker.ocr_runtime(
+                    SimpleNamespace(
+                        ocr_engine="rapidocr", device="cuda", force_ocr=True
+                    )
+                ),
+                "onnxruntime-cpu",
+            )
+        # onnxruntime-gpu without a usable GPU reports CPU as its device.
+        fake_ort_no_gpu = SimpleNamespace(
+            get_available_providers=lambda: [
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ],
+            get_ep_devices=lambda: [],
+            get_device=lambda: "CPU",
+        )
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort_no_gpu}):
+            self.assertEqual(
+                docling_worker.ocr_runtime(
+                    SimpleNamespace(
+                        ocr_engine="rapidocr", device="cuda", force_ocr=True
+                    )
                 ),
                 "onnxruntime-cpu",
             )
@@ -1501,10 +1986,30 @@ class AccuracyRegressionTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort_gpu}):
             self.assertEqual(
                 docling_worker.ocr_runtime(
-                    SimpleNamespace(ocr_engine="rapidocr", device="cuda")
+                    SimpleNamespace(
+                        ocr_engine="rapidocr", device="cuda", force_ocr=True
+                    )
                 ),
                 "onnxruntime-cuda",
             )
+            # PDF-aware OCR on digital pages deliberately stays on CPU.
+            self.assertEqual(
+                docling_worker.ocr_runtime(
+                    SimpleNamespace(
+                        ocr_engine="rapidocr", device="cuda", force_ocr=False
+                    )
+                ),
+                "onnxruntime-cpu",
+            )
+            with mock.patch.dict(os.environ, {"LORE_DOCLING_OCR_CPU": "1"}):
+                self.assertEqual(
+                    docling_worker.ocr_runtime(
+                        SimpleNamespace(
+                            ocr_engine="rapidocr", device="cuda", force_ocr=True
+                        )
+                    ),
+                    "onnxruntime-cpu",
+                )
 
     def test_macos_accelerator_threads_use_performance_cores(self):
         def env_without_thread_overrides():
@@ -1666,6 +2171,402 @@ class AccuracyRegressionTests(unittest.TestCase):
         self.assertEqual(records[0]["width"], 200)
         self.assertEqual(records[0]["height"], 150)
         self.assertIn("p0001-f03 failed: boom", stderr.getvalue())
+
+
+class DoclingDaemonTests(unittest.TestCase):
+    def _args(self, **overrides):
+        base = dict(
+            device="auto",
+            table_mode="accurate",
+            ocr=True,
+            force_ocr=False,
+            ocr_engine="auto",
+            ocr_language="deu+eng",
+            tesseract="tesseract",
+            tessdata=None,
+            docling_batch=32,
+        )
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def _write_info(self, folder: str, interpreter: str, port: int, token="tok"):
+        info = {
+            "version": docling_daemon.INFO_VERSION,
+            "pid": 1234,
+            "port": port,
+            "token": token,
+            "signature": docling_daemon.module_signature(),
+        }
+        path = Path(folder) / docling_daemon.info_path(interpreter).name
+        path.write_text(json.dumps(info), encoding="utf-8")
+        return path
+
+    def _serve_once(self, messages, received, out_path=None, payload=None):
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+
+        def run():
+            try:
+                conn, _addr = server.accept()
+                with conn:
+                    reader = conn.makefile("r", encoding="utf-8", errors="replace")
+                    line = reader.readline()
+                    received.append(json.loads(line))
+                    if out_path is not None and payload is not None:
+                        out_path.write_text(json.dumps(payload), encoding="utf-8")
+                    for message in messages:
+                        conn.sendall((json.dumps(message) + "\n").encode("utf-8"))
+            finally:
+                server.close()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return port, thread
+
+    def test_relevant_env_only_forwards_docling_settings(self):
+        env = {
+            "LORE_DOCLING_OCR_CPU": "1",
+            "DOCLING_NUM_THREADS": "8",
+            "TESSDATA_PREFIX": "/tess",
+            "OMP_NUM_THREADS": "4",
+            "PATH": "/usr/bin",
+            "LORE_PYTHON": "python",
+            "PYTHONPATH": "/sidecar",
+        }
+        self.assertEqual(
+            docling_daemon.relevant_env(env),
+            {
+                "LORE_DOCLING_OCR_CPU": "1",
+                "DOCLING_NUM_THREADS": "8",
+                "TESSDATA_PREFIX": "/tess",
+                "OMP_NUM_THREADS": "4",
+            },
+        )
+        for value in ("0", "false", "NO", "off"):
+            with mock.patch.dict(os.environ, {"LORE_DOCLING_DAEMON": value}):
+                self.assertFalse(docling_daemon.daemon_enabled())
+        with mock.patch.dict(os.environ, {"LORE_DOCLING_DAEMON": "1"}):
+            self.assertTrue(docling_daemon.daemon_enabled())
+
+    def test_build_request_matches_oneshot_worker_options(self):
+        args = self._args(
+            ocr=False,
+            force_ocr=True,
+            ocr_engine="rapidocr",
+            ocr_language="eng",
+            tesseract=Path("C:/tess.exe"),
+            tessdata=Path("C:/td"),
+            docling_batch=12,
+        )
+        request = docling_daemon.build_request(
+            args, Path("dir/book.pdf"), Path("out/blocks.json"), 3, 7
+        )
+        self.assertEqual(request["first_page"], 3)
+        self.assertEqual(request["last_page"], 7)
+        self.assertEqual(request["batch_pages"], 12)
+        self.assertFalse(request["ocr"])
+        self.assertTrue(request["force_ocr"])
+        self.assertEqual(request["ocr_engine"], "rapidocr")
+        self.assertEqual(request["ocr_language"], "eng")
+        self.assertEqual(request["tesseract"], str(Path("C:/tess.exe")))
+        self.assertEqual(request["tessdata"], str(Path("C:/td")))
+        self.assertFalse(request["render_pages"])
+        self.assertFalse(request["include_figures"])
+        self.assertIsNone(request["material_out"])
+        self.assertEqual(request["max_pages"], 5000)
+        self.assertEqual(request["max_figures"], 5000)
+        self.assertTrue(Path(request["pdf"]).is_absolute())
+        self.assertTrue(Path(request["out"]).is_absolute())
+
+    def test_socket_line_writer_translates_protocol_lines(self):
+        sent = []
+        writer = docling_daemon._SocketLineWriter(sent.append)
+        writer.write("normal log\nlore-heart")
+        writer.write("beat\nlore-progress 2 8\nlore-progress bad\npartial")
+        self.assertEqual(
+            sent,
+            [
+                {"type": "log", "line": "normal log"},
+                {"type": "heartbeat"},
+                {"type": "progress", "done": 2, "total": 8},
+                {"type": "log", "line": "lore-progress bad"},
+            ],
+        )
+        writer.flush()
+        self.assertEqual(sent[-1], {"type": "log", "line": "partial"})
+        self.assertEqual(writer.write(""), 0)
+
+    def test_is_cuda_failure_detection(self):
+        self.assertTrue(
+            docling_daemon._is_cuda_failure("RuntimeError: CUDA failure RapidOCR")
+        )
+        self.assertTrue(
+            docling_daemon._is_cuda_failure("onnxruntimeerror: CUDA error in session")
+        )
+        self.assertFalse(
+            docling_daemon._is_cuda_failure("plain cuDNN failure in torch")
+        )
+        self.assertFalse(docling_daemon._is_cuda_failure("cuda docs missing"))
+
+    def test_collect_via_daemon_streams_progress_and_returns_payload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder_path = Path(folder)
+            out_path = folder_path / "out.json"
+            payload = {"tool": "docling x", "pages": [{"page": 1, "blocks": []}]}
+            received = []
+            port, thread = self._serve_once(
+                [
+                    {"type": "heartbeat"},
+                    {"type": "progress", "done": 4, "total": 8},
+                    {"type": "log", "line": "halo"},
+                    {"type": "done"},
+                ],
+                received,
+                out_path,
+                payload,
+            )
+            self._write_info(folder, "fake-python", port)
+            heartbeats: list[int] = []
+            progress: list[tuple[int, int]] = []
+            logs: list[str] = []
+            with mock.patch.object(
+                docling_daemon.tempfile, "gettempdir", return_value=folder
+            ):
+                result = docling_daemon.collect_via_daemon(
+                    interpreter="fake-python",
+                    env={"LORE_DOCLING_OCR_CPU": "1", "PATH": "/bin"},
+                    args=self._args(),
+                    pdf=folder_path / "book.pdf",
+                    out_path=out_path,
+                    first_page=1,
+                    last_page=8,
+                    on_progress=lambda done, total: progress.append((done, total)),
+                    on_heartbeat=lambda: heartbeats.append(1),
+                    log=logs.append,
+                )
+            thread.join(timeout=3.0)
+            self.assertEqual(result, payload)
+            self.assertEqual(len(heartbeats), 1)
+            self.assertEqual(progress, [(4, 8)])
+            self.assertEqual(logs, ["halo"])
+            self.assertEqual(received[0]["action"], "convert")
+            self.assertEqual(received[0]["token"], "tok")
+            self.assertEqual(received[0]["env"], {"LORE_DOCLING_OCR_CPU": "1"})
+            self.assertEqual(received[0]["args"]["first_page"], 1)
+
+    def test_collect_via_daemon_raises_typed_errors(self):
+        cases = [
+            (
+                {"type": "error", "detail": "CUDA failure RapidOCR", "cuda": True},
+                docling_daemon.DaemonCudaError,
+            ),
+            (
+                {"type": "error", "detail": "corrupt PDF"},
+                docling_daemon.DaemonError,
+            ),
+        ]
+        for message, expected in cases:
+            with self.subTest(expected=expected.__name__):
+                with tempfile.TemporaryDirectory() as folder:
+                    folder_path = Path(folder)
+                    out_path = folder_path / "out.json"
+                    received = []
+                    port, thread = self._serve_once([message], received)
+                    self._write_info(folder, "fake-python", port)
+                    with (
+                        mock.patch.object(
+                            docling_daemon.tempfile,
+                            "gettempdir",
+                            return_value=folder,
+                        ),
+                        self.assertRaises(expected) as raised,
+                    ):
+                        docling_daemon.collect_via_daemon(
+                            interpreter="fake-python",
+                            env={},
+                            args=self._args(),
+                            pdf=folder_path / "book.pdf",
+                            out_path=out_path,
+                            first_page=None,
+                            last_page=None,
+                        )
+                    thread.join(timeout=3.0)
+                    if expected is docling_daemon.DaemonError:
+                        self.assertFalse(raised.exception.cuda)
+                    else:
+                        self.assertTrue(raised.exception.cuda)
+
+    def test_collect_via_daemon_restarts_after_dead_daemon(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder_path = Path(folder)
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.bind(("127.0.0.1", 0))
+            dead_port = probe.getsockname()[1]
+            probe.close()
+            stale_info = self._write_info(
+                folder, "fake-python", dead_port, token="stale"
+            )
+            out_path = folder_path / "out.json"
+            payload = {"pages": []}
+            received = []
+            port, thread = self._serve_once(
+                [{"type": "done"}], received, out_path, payload
+            )
+            live_info = {
+                "version": docling_daemon.INFO_VERSION,
+                "pid": 4321,
+                "port": port,
+                "token": "live",
+                "signature": docling_daemon.module_signature(),
+            }
+            with (
+                mock.patch.object(
+                    docling_daemon.tempfile, "gettempdir", return_value=folder
+                ),
+                mock.patch.object(
+                    docling_daemon, "_ensure_daemon", return_value=live_info
+                ) as ensure,
+            ):
+                result = docling_daemon.collect_via_daemon(
+                    interpreter="fake-python",
+                    env={},
+                    args=self._args(),
+                    pdf=folder_path / "book.pdf",
+                    out_path=out_path,
+                    first_page=None,
+                    last_page=None,
+                )
+            thread.join(timeout=3.0)
+            self.assertEqual(result, payload)
+            ensure.assert_called_once()
+            self.assertEqual(received[0]["token"], "live")
+            self.assertFalse(stale_info.exists())
+
+    def test_ensure_daemon_reuses_valid_info_without_spawning(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_info(folder, "fake-python", 5555, token="reuse")
+            with (
+                mock.patch.object(
+                    docling_daemon.tempfile, "gettempdir", return_value=folder
+                ),
+                mock.patch.object(docling_daemon, "_spawn_daemon") as spawn,
+            ):
+                info = docling_daemon._ensure_daemon("fake-python", {}, None)
+            self.assertEqual(info["token"], "reuse")
+            self.assertEqual(info["port"], 5555)
+            spawn.assert_not_called()
+
+    def test_ensure_daemon_replaces_stale_signature_info(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder_path = Path(folder)
+            info_file = folder_path / docling_daemon.info_path("fake-python").name
+            stale = {
+                "version": docling_daemon.INFO_VERSION,
+                "pid": 1,
+                "port": 1111,
+                "token": "old",
+                "signature": "outdated-signature",
+            }
+            info_file.write_text(json.dumps(stale), encoding="utf-8")
+            fresh = {
+                "version": docling_daemon.INFO_VERSION,
+                "pid": 2,
+                "port": 2222,
+                "token": "new",
+                "signature": docling_daemon.module_signature(),
+            }
+
+            def spawn(_interpreter, _env, target):
+                target.write_text(json.dumps(fresh), encoding="utf-8")
+
+            logs: list[str] = []
+            with (
+                mock.patch.object(
+                    docling_daemon.tempfile, "gettempdir", return_value=folder
+                ),
+                mock.patch.object(docling_daemon, "_spawn_daemon", side_effect=spawn),
+                mock.patch.object(docling_daemon, "_shutdown_stale") as shutdown,
+            ):
+                info = docling_daemon._ensure_daemon("fake-python", {}, logs.append)
+                lock_exists = (
+                    Path(folder_path / docling_daemon.info_path("fake-python").name)
+                    .with_suffix(".lock")
+                    .exists()
+                )
+            self.assertEqual(info["token"], "new")
+            self.assertEqual(info["port"], 2222)
+            shutdown.assert_called_once_with(stale)
+            self.assertTrue(any("ready on port 2222" in line for line in logs))
+            self.assertFalse(lock_exists)
+
+    def test_daemon_loop_serves_authorized_shutdown_and_removes_info(self):
+        with tempfile.TemporaryDirectory() as folder:
+            info_file = Path(folder) / "daemon.json"
+            daemon = docling_daemon.DoclingDaemon(
+                info_file, "secret", idle_timeout=30.0, release_timeout=10.0
+            )
+            errors = []
+
+            def target():
+                try:
+                    daemon.run()
+                except Exception as error:  # pragma: no cover - surfaced below
+                    errors.append(error)
+
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            info = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                try:
+                    info = json.loads(info_file.read_text(encoding="utf-8"))
+                    break
+                except (OSError, ValueError):
+                    time.sleep(0.02)
+            self.assertIsNotNone(info, errors)
+            assert info is not None
+            self.assertEqual(info["token"], "secret")
+            unauthorized = docling_daemon._send_request(
+                {"port": info["port"]},
+                {"action": "shutdown", "token": "wrong"},
+                timeout=2.0,
+            )
+            self.assertEqual(unauthorized["type"], "error")
+            self.assertEqual(unauthorized["message"], "unauthorized")
+            response = docling_daemon._send_request(
+                {"port": info["port"]},
+                {"action": "shutdown", "token": "secret"},
+                timeout=2.0,
+            )
+            self.assertEqual(response, {"type": "done"})
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive(), errors)
+            self.assertFalse(info_file.exists())
+            self.assertEqual(errors, [])
+
+    def test_daemon_releases_idle_converter_after_release_timeout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            daemon = docling_daemon.DoclingDaemon(
+                Path(folder) / "info.json",
+                "t",
+                idle_timeout=30.0,
+                release_timeout=1.0,
+            )
+            daemon.converter = object()
+            daemon.converter_key = "k"
+            daemon.last_activity = time.monotonic() - 5.0
+            daemon._maybe_release_idle_converter()
+            self.assertIsNone(daemon.converter)
+            self.assertIsNone(daemon.converter_key)
+            daemon.converter = object()
+            daemon.converter_key = "k"
+            daemon._begin()
+            daemon._maybe_release_idle_converter()
+            self.assertIsNotNone(daemon.converter)
+            daemon._end()
 
 
 if __name__ == "__main__":

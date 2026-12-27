@@ -91,6 +91,102 @@ fn records_page_ranges_across_pages() {
 }
 
 #[test]
+fn consecutive_level_one_headings_keep_the_chapter_and_attach_the_subunit() {
+    let pages = vec![page(
+        209,
+        vec![
+            heading("Chapter 5 The UK - a Kingdom United?", 1),
+            heading("A1 Dangerous books p.97", 1),
+            heading("4 Creative writing", 2),
+            body(&"Write the dialogue between the footman and his wife. ".repeat(3)),
+        ],
+    )];
+    let chunks = chunk_book("book", &pages, &ChunkOptions::default());
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        chunks[0].chapter.as_deref(),
+        Some("Chapter 5 The UK - a Kingdom United?")
+    );
+    assert!(chunks[0].text.contains("Chapter 5 The UK"));
+    assert!(chunks[0].text.contains("A1 Dangerous books p.97"));
+    assert!(
+        chunks[0]
+            .section
+            .as_deref()
+            .unwrap_or("")
+            .contains("4 Creative writing")
+    );
+}
+
+#[test]
+fn keeps_consecutive_headings_in_the_following_chunk() {
+    let pages = vec![page(
+        1,
+        vec![
+            heading("Because of Winn-Dixie by Kate DiCamillo", 2),
+            heading("Chapter One", 2),
+            body(&"Story text that is long enough to keep the chunk. ".repeat(4)),
+        ],
+    )];
+
+    let chunks = chunk_book("book", &pages, &ChunkOptions::default());
+    assert_eq!(chunks.len(), 1);
+    assert!(
+        chunks[0]
+            .text
+            .starts_with("Because of Winn-Dixie by Kate DiCamillo")
+    );
+    assert!(chunks[0].text.contains("Chapter One"));
+    assert_eq!(
+        chunks[0].section.as_deref(),
+        Some("Because of Winn-Dixie by Kate DiCamillo - Chapter One")
+    );
+}
+
+#[test]
+fn keeps_heading_before_subminimal_fragment_and_next_heading() {
+    let pages = vec![page(
+        226,
+        vec![
+            heading("GF 19 Adverbs of manner", 2),
+            body("a) Use"),
+            heading("Gebrauch", 2),
+            body(&"Adverbien beschreiben, wie etwas geschieht. ".repeat(4)),
+        ],
+    )];
+
+    let chunks = chunk_book("book", &pages, &ChunkOptions::default());
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0].text.contains("GF 19 Adverbs of manner"));
+    assert!(chunks[0].text.contains("Gebrauch"));
+    assert_eq!(
+        chunks[0].section.as_deref(),
+        Some("GF 19 Adverbs of manner - Gebrauch")
+    );
+}
+
+#[test]
+fn consecutive_heading_run_keeps_the_most_descriptive_section_title() {
+    let pages = vec![page(
+        219,
+        vec![
+            heading("Unit 5", 2),
+            heading("GF 11 The will-future Das Futur mit will", 2),
+            heading("a) Use", 2),
+            heading("Gebrauch", 2),
+            body(&"Du verwendest das Futur mit will für die Zukunft. ".repeat(3)),
+        ],
+    )];
+    let chunks = chunk_book("book", &pages, &ChunkOptions::default());
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        chunks[0].section.as_deref(),
+        Some("Unit 5 - GF 11 The will-future Das Futur mit will - a) Use - Gebrauch")
+    );
+    assert!(chunks[0].text.contains("Gebrauch"));
+}
+
+#[test]
 fn drops_heading_only_sections() {
     let pages = vec![page(
         1,
@@ -605,6 +701,52 @@ fn coordinating_word_after_trailing_hyphen_is_not_glued() {
 }
 
 #[test]
+fn cross_block_compounds_preserve_productive_hyphens() {
+    let mut builder = Builder::new("hist");
+    builder.push(&body("Ein deutsch-"), 1, None, true);
+    builder.push(&body("französisch Wörterbuch"), 1, None, true);
+    assert_eq!(builder.lines, vec!["Ein deutsch-französisch Wörterbuch"]);
+
+    for (left, right, expected) in [
+        ("self-", "control", "self-control"),
+        ("self-", "ish", "selfish"),
+        ("well-", "known", "well-known"),
+        ("well-", "ness", "wellness"),
+    ] {
+        let mut builder = Builder::new("en");
+        builder.push(&body(left), 1, None, true);
+        builder.push(&body(right), 1, None, true);
+        assert_eq!(builder.lines, vec![expected]);
+    }
+}
+
+#[test]
+fn table_caption_is_kept_with_a_large_following_table() {
+    let rows = (0..80)
+        .map(|index| format!("| 19{index:02} | {} |", "value ".repeat(10)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let table = format!("| Year | Value |\n| --- | --- |\n{rows}");
+    let pages = vec![page(
+        12,
+        vec![
+            heading("Kapitel 2", 1),
+            body("Tabelle 2: Wahlergebnisse 1949"),
+            table_block(&table),
+        ],
+    )];
+    let chunks = chunk_book("hist", &pages, &ChunkOptions::default());
+    assert!(
+        chunks.iter().any(|chunk| {
+            chunk.kind == "table"
+                && chunk.text.contains("Tabelle 2: Wahlergebnisse 1949")
+                && chunk.text.contains("| 1900 |")
+        }),
+        "table chunk should retain its preceding caption"
+    );
+}
+
+#[test]
 fn method_step_line_does_not_create_duplicate_exercise_label() {
     let pages = vec![page(
         60,
@@ -631,6 +773,16 @@ fn register_lexikon_and_index_classify_as_vocabulary() {
     assert_eq!(classify(None, Some("Lexikon")), "vocabulary");
     assert_eq!(classify(None, Some("Subject Index")), "vocabulary");
     assert_eq!(classify(None, Some("Dictionary")), "vocabulary");
+}
+
+#[test]
+fn embedding_context_keeps_chapter_and_section() {
+    assert_eq!(
+        crate::embedding_context(Some("Unit 3"), Some("Part A")),
+        "Unit 3 — Part A"
+    );
+    assert_eq!(crate::embedding_context(Some("Unit 3"), None), "Unit 3");
+    assert_eq!(crate::embedding_context(None, None), "");
 }
 
 #[test]

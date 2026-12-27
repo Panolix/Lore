@@ -704,13 +704,24 @@ impl LlamaServer {
     }
 
     pub fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
+        self.chat_with_temperature(prompt, max_tokens, 0.2)
+    }
+
+    /// Chat completion with an explicit temperature (use 0.0 for structured
+    /// JSON tasks; summaries/captions keep their tuned defaults).
+    pub fn chat_with_temperature(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, InferError> {
         let response = self.post_json(
             "/v1/chat/completions",
             Duration::from_secs(300),
             json!({
                 "messages": [{ "role": "user", "content": prompt }],
                 "max_tokens": max_tokens,
-                "temperature": 0.2,
+                "temperature": temperature,
                 // Qwen3.5 thinks by default; summaries want the answer only.
                 // Templates that do not define the variable ignore it.
                 "chat_template_kwargs": { "enable_thinking": false }
@@ -751,7 +762,40 @@ fn random_api_key() -> Result<String, InferError> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+const CRASH_LOG_RETENTION: usize = 20;
+
+fn prune_old_logs(kind: &str) {
+    let dir = std::env::temp_dir();
+    let prefix = format!("lore-{kind}-");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut logs: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with(&prefix) || !name.ends_with(".log") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, entry.path()))
+        })
+        .collect();
+    logs.sort_by_key(|(modified, _)| *modified);
+    let excess = logs
+        .len()
+        .saturating_sub(CRASH_LOG_RETENTION.saturating_sub(1));
+    for (_, path) in logs.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn unique_log_path(kind: &str) -> PathBuf {
+    prune_old_logs(kind);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -908,9 +952,9 @@ pub fn attach_job_object(child: &std::process::Child) -> Option<JobGuard> {
 fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<isize> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
     unsafe {
@@ -920,7 +964,11 @@ fn setup_job_object(process: std::os::windows::io::RawHandle) -> Option<isize> {
         }
 
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // Allow an explicitly detached helper (the warm Docling worker) to
+        // outlive the sidecar process it was started by; ordinary children are
+        // still terminated with the job because they do not request breakaway.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
 
         let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
         if SetInformationJobObject(

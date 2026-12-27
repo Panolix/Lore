@@ -312,6 +312,22 @@ fn graphic_only_positions_are_discoverable_with_pagination_without_text_units() 
 }
 
 #[test]
+fn block_reference_matching_handles_hyphen_joins_and_split_tasks() {
+    assert!(chunk_references_block(
+        "Ein deutschfranzösisch Wörterbuch",
+        "deutsch-"
+    ));
+    assert!(chunk_references_block(
+        "Aufgabe 1: Nenne die Zutaten.",
+        "Aufgabe 1: Nenne die Zutaten. Aufgabe 2: Erkläre sie."
+    ));
+    assert!(!chunk_references_block(
+        "A changed extraction reused block numbers for other text.",
+        "Exercise 1\nThe bridge was built in 1900. The school was built in 1950."
+    ));
+}
+
+#[test]
 fn stale_block_ids_only_offer_same_position_context() {
     let (_dir, vault, _store, book, mut chunks) = fixture("docx");
     let exercise = chunks

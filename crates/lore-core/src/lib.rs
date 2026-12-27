@@ -20,6 +20,7 @@ pub mod media;
 pub mod media_description;
 pub mod model;
 pub mod models;
+pub mod ranking;
 pub mod rerank;
 pub mod rescan;
 pub mod rescue;
@@ -51,8 +52,8 @@ pub use catalog::{
 };
 pub use chunk::{
     Chunk, ChunkOptions, PAGE_MARKER_PREFIX, PAGE_MARKER_SUFFIX, PageDoc, chunk_book,
-    chunk_book_unlinked, content_hash, embedding_input, embedding_input_hash, link_solutions,
-    read_blocks, read_chunks,
+    chunk_book_unlinked, content_hash, embedding_context, embedding_input, embedding_input_hash,
+    link_solutions, read_blocks, read_chunks,
 };
 pub use config::{AppConfig, Extractor, UiLanguage, VaultConfig};
 pub use corrections::{

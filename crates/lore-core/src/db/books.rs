@@ -324,8 +324,10 @@ impl Store {
                 params![id],
             )?;
             self.conn.execute(
-                r#"INSERT INTO chunks_fts (chunk_id, title, subject, chapter, section, text)
-                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                r#"INSERT INTO chunks_fts
+                       (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                          b.tags, c.exercise_label
                    FROM chunks c JOIN books b ON b.id = c.book_id
                    WHERE c.book_id = ?1"#,
                 params![id],
@@ -337,8 +339,10 @@ impl Store {
                 params![id],
             )?;
             self.conn.execute(
-                r#"INSERT INTO chunks_trigram_fts (chunk_id, title, subject, chapter, section, text)
-                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text
+                r#"INSERT INTO chunks_trigram_fts
+                       (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                          b.tags, c.exercise_label
                    FROM chunks c JOIN books b ON b.id = c.book_id
                    WHERE c.book_id = ?1"#,
                 params![id],
@@ -358,6 +362,37 @@ impl Store {
             "UPDATE books SET tags = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, tags, now()],
         )?;
+        // Tags are indexed in chunk FTS columns; refresh this book immediately.
+        if self.fts {
+            self.conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            )?;
+            self.conn.execute(
+                r#"INSERT INTO chunks_fts
+                       (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                          b.tags, c.exercise_label
+                   FROM chunks c JOIN books b ON b.id = c.book_id
+                   WHERE c.book_id = ?1"#,
+                params![id],
+            )?;
+        }
+        if self.trigram_fts {
+            self.conn.execute(
+                "DELETE FROM chunks_trigram_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE book_id = ?1)",
+                params![id],
+            )?;
+            self.conn.execute(
+                r#"INSERT INTO chunks_trigram_fts
+                       (chunk_id, title, subject, chapter, section, text, tags, exercise_label)
+                   SELECT c.chunk_id, b.title, b.subject, c.chapter, c.section, c.text,
+                          b.tags, c.exercise_label
+                   FROM chunks c JOIN books b ON b.id = c.book_id
+                   WHERE c.book_id = ?1"#,
+                params![id],
+            )?;
+        }
         Ok(())
     }
 

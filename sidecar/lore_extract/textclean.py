@@ -87,16 +87,28 @@ COMPOUND_PREFIXES = frozenset(
 # forms split at that exact syllable boundary. Broader prefixes
 # ("anti-", "eu-", "pre-") would damage real wraps such as "anti-\nfaschistisch".
 NEWLINE_PRESERVED_PREFIXES = frozenset({"self", "well"})
-_CLOSED_WRAPS = frozenset({
-    "selfish", "selfishly", "selfishness", "selfless", "selflessly",
-    "selflessness", "selfsame", "wellness", "wellspring", "wellsprings",
-    "wellhead", "wellheads", "sowie",
-})
+_CLOSED_WRAPS = frozenset(
+    {
+        "selfish",
+        "selfishly",
+        "selfishness",
+        "selfless",
+        "selflessly",
+        "selflessness",
+        "selfsame",
+        "wellness",
+        "wellspring",
+        "wellsprings",
+        "wellhead",
+        "wellheads",
+        "sowie",
+    }
+)
 
 _NEWLINE_HYPHEN = re.compile(
     r"([A-Za-zÄÖÜäöüß0-9]+)-[ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
 )
-_SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß]{2,})- +([A-Za-zÄÖÜäöüß]{2,})")
+_SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß0-9]{2,})- +([A-Za-zÄÖÜäöüß0-9]{2,})")
 # A Unicode soft hyphen at the end of a wrapped line is a pure break hint:
 # "pass\u00ad\nive" must join to "passive", not leave "pass\nive".
 _SOFT_HYPHEN_BREAK = re.compile(r"\u00ad[ \t]*\r?\n[ \t]*")
@@ -153,15 +165,15 @@ _OCR_PIPE_PRONOUN = re.compile(
 # "Einig\nkeit" -> "Einig keit"). Only join strictly bound German suffixes that
 # cannot stand alone as normal words, and exclude short function words on the left.
 _BOUND_SUFFIX_BREAK = re.compile(
-    r"\b([A-Za-zÄÖÜäöüß]{3,})[ \t]+("
+    r"\b([A-Za-zÄÖÜäöüß]{3,})(?:[ \t]|\r?\n)("
     r"igkeit|keiten|heiten|schaft|schaften|tion|tionen|sion|sionen|"
-    r"keit|heit|ung|ungen|tät|taet|ismus|ismen|nis|nisse|nissen|"
+    r"lichkeit|lichkeiten|keit|heit|ung|ungen|tät|taet|ismus|ismen|nis|nisse|nissen|"
     r"ieren|ierte|ierten|iertem|ierter|lich|liche|lichen|lichem|licher|"
     r"isch|ische|ischen|ischem|ischer|mern"
     r")\b"
 )
 _BOUND_RUNG_BREAK = re.compile(
-    r"\b([A-Za-zÄÖÜäöüß]{4,}(?:ie|e|ä|a|o|u))[ \t]+(rung|rungen)\b"
+    r"\b([A-Za-zÄÖÜäöüß]{4,}(?:ie|e|ä|a|o|u))(?:[ \t]|\r?\n)(rung|rungen)\b"
 )
 _NON_STEM_LEFT = frozenset(
     {
@@ -171,8 +183,6 @@ _NON_STEM_LEFT = frozenset(
         "den",
         "dem",
         "des",
-        "ein",
-        "eine",
         "einer",
         "eines",
         "einem",
@@ -232,6 +242,15 @@ _NON_STEM_LEFT = frozenset(
         "every",
         "above",
         "below",
+        "endung",
+        "silbe",
+        "suffix",
+        "wort",
+        "wörter",
+        "form",
+        "formen",
+        "bilde",
+        "ergänze",
         "white",
         "black",
         "upper",
@@ -262,6 +281,8 @@ def _is_compound_adjective(left: str, right: str) -> bool:
 
 def _join_newline_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
+    if left[-1].isdigit() or right[0].isdigit():
+        return f"{left}-{right}"
     if right.islower() and (left + right).lower() in _CLOSED_WRAPS:
         return left + right
     # A wrapped line can hide the space after a coordination hyphen:
@@ -282,6 +303,8 @@ def _join_newline_break(match: re.Match[str]) -> str:
 
 def _join_space_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
+    if left[-1].isdigit() or right[0].isdigit():
+        return f"{left}-{right}"
     if right.islower() and (left + right).lower() in _CLOSED_WRAPS:
         return left + right
     if right.lower() in COORDINATING_RIGHT:
@@ -367,6 +390,26 @@ def fix_zero_hyphen_breaks(text: str) -> str:
     return text
 
 
+_UNICODE_HYPHENS = str.maketrans(
+    {
+        "\u2010": "-",  # hyphen
+        "\u2011": "-",  # non-breaking hyphen
+        "\u2212": "-",  # minus sign used as a hyphen in PDF text layers
+    }
+)
+_LIGATURES = str.maketrans(
+    {
+        "ﬀ": "ff",
+        "ﬁ": "fi",
+        "ﬂ": "fl",
+        "ﬃ": "ffi",
+        "ﬄ": "ffl",
+        "ﬅ": "st",
+        "ﬆ": "st",
+    }
+)
+
+
 def join_soft_hyphenation(text: str) -> str:
     """Repair line-break hyphen artifacts without touching real compounds.
 
@@ -380,6 +423,7 @@ def join_soft_hyphenation(text: str) -> str:
     if not text:
         return text
     text = strip_pdf_artifacts(text)
+    text = text.translate(_UNICODE_HYPHENS).translate(_LIGATURES)
     if "\u00ad" in text:
         text = _SOFT_COORDINATION.sub(r"\1- ", text)
         text = _SOFT_HYPHEN_BREAK.sub("", text)

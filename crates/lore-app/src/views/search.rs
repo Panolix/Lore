@@ -331,6 +331,39 @@ impl LoreApp {
 
                     ui.add_space(theme::SPACE_SM);
 
+                    if !self.search.media_hits.is_empty() {
+                        ui.label(
+                            RichText::new(t(lang, "Medien-Treffer", "Media matches"))
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        for media in self.search.media_hits.iter().take(3) {
+                            let snippet = media
+                                .caption
+                                .as_deref()
+                                .or(media.description.as_deref())
+                                .unwrap_or(media.snippet.as_str());
+                            let snippet: String = snippet.chars().take(140).collect();
+                            ui.horizontal_wrapped(|ui| {
+                                widgets::badge(
+                                    ui,
+                                    &media.kind,
+                                    theme::ACCENT_SOFT,
+                                    theme::ACCENT,
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · p. {} · {}",
+                                        media.book_title, media.position, snippet
+                                    ))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_MUTED),
+                                );
+                            });
+                        }
+                        ui.add_space(theme::SPACE_SM);
+                    }
+
                     if self.search.input() != previous_input {
                         if self.search.hybrid != previous_input.hybrid
                             || self.search.rerank != previous_input.rerank
@@ -366,7 +399,7 @@ impl LoreApp {
                     return;
                 }
 
-                if self.search.hits.is_empty() {
+                if self.search.hits.is_empty() && self.search.media_hits.is_empty() {
                     if self.search.pending.is_some() {
                         ui.horizontal(|ui| {
                             ui.spinner();

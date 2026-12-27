@@ -92,10 +92,25 @@ pub fn content_hash(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Exact model input for one passage: book title, effective context (section,
-/// otherwise chapter) and passage text.
+/// Exact model input for one passage: book title, effective context (chapter
+/// and section) and passage text.
 pub fn embedding_input(title: &str, context: &str, text: &str) -> String {
     format!("{title}\n{context}\n{text}")
+}
+
+/// Canonical effective context for embeddings: both chapter and section when
+/// both are known, so generic headings ("Part A", "Aufgaben") do not hide the
+/// chapter topic. Must match the SQL expression in `db/search.rs`.
+pub fn embedding_context(chapter: Option<&str>, section: Option<&str>) -> String {
+    let chapter = chapter.map(str::trim).filter(|value| !value.is_empty());
+    let section = section.map(str::trim).filter(|value| !value.is_empty());
+    match (chapter, section) {
+        (Some(chapter), Some(section)) if chapter == section => chapter.to_string(),
+        (Some(chapter), Some(section)) => format!("{chapter} — {section}"),
+        (Some(chapter), None) => chapter.to_string(),
+        (None, Some(section)) => section.to_string(),
+        (None, None) => String::new(),
+    }
 }
 
 /// Internal freshness fingerprint covering the exact embedding model input.
@@ -218,6 +233,117 @@ pub fn read_chunks(path: &Path) -> Result<Vec<Chunk>> {
     Ok(chunks)
 }
 
+// Mirrors `sidecar/lore_extract/textclean.py` compound preservation so a
+// hyphen at a block boundary behaves like a hyphen at a wrapped line.
+const COMPOUND_ADJECTIVES: &[&str] = &[
+    "deutsch",
+    "sowjetisch",
+    "amerikanisch",
+    "britisch",
+    "französisch",
+    "polnisch",
+    "englisch",
+    "russisch",
+    "tschechisch",
+    "österreichisch",
+    "israelisch",
+    "arabisch",
+    "jüdisch",
+    "westdeutsch",
+    "ostdeutsch",
+];
+const ADJECTIVE_INFLECTIONS: &[&str] = &[
+    "", "e", "en", "er", "es", "em", "ern", "ere", "eren", "erer", "eres", "erem",
+];
+const NEWLINE_PRESERVED_PREFIXES: &[&str] = &["self", "well"];
+const CLOSED_WRAPS: &[&str] = &[
+    "selfish",
+    "selfishly",
+    "selfishness",
+    "selfless",
+    "selflessly",
+    "selflessness",
+    "selfsame",
+    "wellness",
+    "wellspring",
+    "wellsprings",
+    "wellhead",
+    "wellheads",
+    "sowie",
+];
+
+fn is_compound_adjective_form(word: &str) -> bool {
+    let word = word.to_lowercase();
+    if COMPOUND_ADJECTIVES.contains(&word.as_str()) {
+        return true;
+    }
+    COMPOUND_ADJECTIVES.iter().any(|adjective| {
+        word.strip_prefix(adjective)
+            .is_some_and(|rest| ADJECTIVE_INFLECTIONS.contains(&rest))
+    })
+}
+
+fn trailing_alpha_word(text: &str) -> String {
+    text.chars()
+        .rev()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn preserve_cross_block_hyphen(left_with_hyphen: &str, right: &str) -> bool {
+    let left = left_with_hyphen.trim_end_matches('-');
+    let left_word = trailing_alpha_word(left);
+    let right_word: String = right
+        .chars()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    if right_word.is_empty() {
+        return false;
+    }
+    if CLOSED_WRAPS.contains(&format!("{left_word}{right_word}").as_str()) {
+        return false;
+    }
+    if NEWLINE_PRESERVED_PREFIXES.contains(&left_word.as_str()) {
+        return true;
+    }
+    is_compound_adjective_form(&left_word) && is_compound_adjective_form(&right_word)
+}
+
+fn is_table_caption(text: &str) -> bool {
+    let compact = text.trim();
+    if compact.is_empty() || compact.chars().count() > 220 {
+        return false;
+    }
+    let lower = compact.to_lowercase();
+    const LABELS: &[&str] = &[
+        "tabelle",
+        "table",
+        "abbildung",
+        "figure",
+        "fig.",
+        "grafik",
+        "diagramm",
+        "diagram",
+        "chart",
+        "schaubild",
+        "übersicht",
+        "overview",
+        "quelle",
+        "source",
+    ];
+    LABELS.iter().any(|label| {
+        lower == *label
+            || lower
+                .strip_prefix(label)
+                .is_some_and(|rest| rest.starts_with([' ', '.', ':', '-', '–']))
+    })
+}
+
 struct Builder<'a> {
     slug: &'a str,
     chapter: Option<String>,
@@ -232,6 +358,8 @@ struct Builder<'a> {
     chars: usize,
     body_chars: usize,
     table_chars: usize,
+    keep_next_table: bool,
+    pending_heading: Option<String>,
     seen_ids: HashSet<String>,
 }
 
@@ -251,6 +379,8 @@ impl<'a> Builder<'a> {
             chars: 0,
             body_chars: 0,
             table_chars: 0,
+            keep_next_table: false,
+            pending_heading: None,
             seen_ids: HashSet::new(),
         }
     }
@@ -314,6 +444,8 @@ impl<'a> Builder<'a> {
                     prev.push_str(text);
                     self.chars += 1;
                     self.body_chars += 1;
+                } else if preserve_cross_block_hyphen(prev, text) {
+                    prev.push_str(text);
                 } else {
                     prev.pop();
                     prev.push_str(text);
@@ -351,9 +483,11 @@ impl<'a> Builder<'a> {
             self.chars = 0;
             self.body_chars = 0;
             self.table_chars = 0;
+            self.keep_next_table = false;
             self.start_page = None;
             self.start_printed = None;
             self.end_printed = None;
+            self.pending_heading = None;
             return;
         }
 
@@ -432,9 +566,11 @@ impl<'a> Builder<'a> {
         self.chars = 0;
         self.body_chars = 0;
         self.table_chars = 0;
+        self.keep_next_table = false;
         self.start_page = None;
         self.start_printed = None;
         self.end_printed = None;
+        self.pending_heading = None;
     }
 }
 
@@ -452,6 +588,16 @@ pub fn chunk_book_unlinked(slug: &str, pages: &[PageDoc], options: &ChunkOptions
     let mut builder = Builder::new(slug);
 
     for page in pages {
+        // Precompute whether the next non-empty block is a table in O(n) per
+        // page instead of scanning forward for every block.
+        let mut next_nonempty_is_table = vec![false; page.blocks.len()];
+        let mut upcoming_is_table = false;
+        for (index, block) in page.blocks.iter().enumerate().rev() {
+            next_nonempty_is_table[index] = upcoming_is_table;
+            if !block.text.trim().is_empty() {
+                upcoming_is_table = block.is_table;
+            }
+        }
         for (block_index, block) in page.blocks.iter().enumerate() {
             let text = block.text.trim();
             if text.is_empty() {
@@ -479,7 +625,13 @@ pub fn chunk_book_unlinked(slug: &str, pages: &[PageDoc], options: &ChunkOptions
                 }
                 continue;
             }
+            let next_is_table = next_nonempty_is_table[block_index];
+            let caption_for_table =
+                !block.heading && !block.is_table && next_is_table && is_table_caption(text);
             push_chunk_block(&mut builder, &mut out, block, page, block_index, options);
+            if caption_for_table {
+                builder.keep_next_table = true;
+            }
         }
 
         // OCR text has no reliable paragraph flow across a page boundary.
@@ -551,11 +703,6 @@ fn push_chunk_block(
     }
 
     if block.heading {
-        // A heading always starts a new section; emit what came before.
-        if !builder.is_empty() {
-            builder.flush(out, options.min_chars);
-        }
-
         // Layout models sometimes label large bold chart/table titles
         // or in-page subheadings as top-level titles. Only a level-1
         // heading that opens its page gets to replace the chapter;
@@ -563,13 +710,49 @@ fn push_chunk_block(
         let opens_page = page.blocks[..block_index]
             .iter()
             .all(|earlier| earlier.text.trim().is_empty() || earlier.heading);
-        if block.level <= 1 && opens_page
-            || (block.level <= 2 && opens_page && is_back_matter_chapter_heading(text))
-        {
+        let starts_new_chapter = block.level <= 1 && opens_page
+            || (block.level <= 2 && opens_page && is_back_matter_chapter_heading(text));
+        // A second level-1 heading immediately after an unfilled chapter
+        // heading is usually a bold subunit ("A1 ...", "4 Creative writing")
+        // rather than a replacement chapter. Keep the chapter title and
+        // attach the new heading as section context instead of dropping it.
+        let continuing_pending_chapter = starts_new_chapter
+            && !builder.is_empty()
+            && builder.body_chars < options.min_chars
+            && builder
+                .chapter
+                .as_deref()
+                .is_some_and(|chapter| builder.pending_heading.as_deref() == Some(chapter));
+        let starts_new_chapter = starts_new_chapter && !continuing_pending_chapter;
+        // A heading always starts a new section; emit what came before. Keep
+        // sub-threshold pending content when the next heading stays inside
+        // the same section so consecutive headings (story title -> chapter
+        // title, "GF 11 ..." -> "a) Use" -> "Gebrauch") remain in the first
+        // chunk instead of being discarded as an empty heading-only section.
+        if !builder.is_empty() && (builder.body_chars >= options.min_chars || starts_new_chapter) {
+            builder.flush(out, options.min_chars);
+        }
+
+        if starts_new_chapter {
             builder.chapter = Some(text.to_string());
             builder.section = None;
+            builder.pending_heading = Some(text.to_string());
+        } else if let Some(existing) = &builder.pending_heading {
+            // Several headings can precede the first body paragraph (page
+            // header, unit title, subheading). Keep all of them as section
+            // context instead of letting a short label like "Gebrauch" erase
+            // "GF 19 Adverbs of manner" or "Test yourself".
+            let lower = text.to_lowercase();
+            if !existing.to_lowercase().contains(&lower) {
+                let combined = format!("{existing} - {text}");
+                if combined.chars().count() <= 180 {
+                    builder.section = Some(combined.clone());
+                    builder.pending_heading = Some(combined);
+                }
+            }
         } else {
             builder.section = Some(text.to_string());
+            builder.pending_heading = Some(text.to_string());
         }
 
         builder.kind = classify(builder.chapter.as_deref(), builder.section.as_deref());
@@ -589,12 +772,17 @@ fn push_chunk_block(
         && (is_glossary_note(text) || is_photo_caption(text));
     if explicit_exercise_start
         || detached_note_after_exercise
-        || (builder.chars + text.chars().count() > options.target_chars && builder.body_chars > 0)
+        || (builder.chars + text.chars().count() > options.target_chars
+            && builder.body_chars > 0
+            && !(block.is_table && builder.keep_next_table))
     {
         builder.flush(out, options.min_chars);
     }
 
     builder.push(block, page.page, page.printed_page.as_deref(), true);
+    if block.is_table {
+        builder.keep_next_table = false;
+    }
 }
 
 /// Detect a glossary/margin definition box such as `Militarismus*: ...` or

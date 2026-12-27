@@ -10,6 +10,8 @@ use crate::db::SearchHit;
 pub const CANDIDATES: usize = 30;
 
 /// One long chunk must not push a batch past the model's context window.
+/// A/B evaluation on the local gold set showed 2000-char passages outperform
+/// 4000-char passages for the bundled rerankers (long tails diluted scores).
 const MAX_DOCUMENT_CHARS: usize = 2000;
 
 /// Build the passage a reranker scores: section context and book title first,
@@ -37,9 +39,40 @@ pub fn document(hit: &SearchHit) -> String {
         text.push_str(hit.book_title.trim());
         text.push('\n');
     }
+    let kind = hit.kind.trim();
+    if !kind.is_empty() {
+        match hit.exercise_label.as_deref().map(str::trim) {
+            Some(label) if !label.is_empty() => {
+                text.push('[');
+                text.push_str(kind);
+                text.push(' ');
+                text.push_str(label);
+                text.push_str("]\n");
+            }
+            _ => {
+                text.push('[');
+                text.push_str(kind);
+                text.push_str("]\n");
+            }
+        }
+    }
     text.push_str(&hit.text);
     if text.chars().count() > MAX_DOCUMENT_CHARS {
-        text = text.chars().take(MAX_DOCUMENT_CHARS).collect();
+        let max = MAX_DOCUMENT_CHARS;
+        let prefix: Vec<char> = text.chars().take(max).collect();
+        let cut = prefix
+            .iter()
+            .rposition(|ch| ch.is_whitespace())
+            .filter(|&index| index >= max * 3 / 4)
+            .map(|index| {
+                prefix[..index]
+                    .iter()
+                    .rposition(|ch| !ch.is_whitespace())
+                    .map(|end| end + 1)
+                    .unwrap_or(index)
+            })
+            .unwrap_or(max);
+        text = prefix[..cut].iter().collect();
     }
     text
 }
@@ -63,6 +96,32 @@ pub fn reorder(hits: &mut Vec<SearchHit>, scores: &[f32]) {
         }
         Some(hit)
     }));
+}
+
+/// Rerank with a small query-title prior. The cross-encoder remains the main
+/// signal; the prior only breaks near-ties in favour of the chunk whose
+/// section title (or opening heading) matches the query. Stored scores are
+/// clamped to 1.0 so probability-like reranker scores stay in range.
+pub fn reorder_with_query(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
+    let keys: Vec<f32> = hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| match scores.get(index) {
+            Some(score) if score.is_finite() => {
+                *score
+                    + (crate::ranking::RERANK_TITLE_WEIGHT
+                        * crate::ranking::title_boost(query, hit)) as f32
+            }
+            Some(score) => *score,
+            None => f32::NAN,
+        })
+        .collect();
+    reorder(hits, &keys);
+    for hit in hits.iter_mut() {
+        if hit.score.is_finite() && hit.score > 1.0 {
+            hit.score = 1.0;
+        }
+    }
 }
 
 fn rank_order(len: usize, scores: &[f32]) -> Vec<usize> {
@@ -115,6 +174,41 @@ mod tests {
     }
 
     #[test]
+    fn query_title_prior_breaks_near_ties_for_section_openers() {
+        let mut reference = hit("reference");
+        reference.section = Some("Master Wu and the magic book".into());
+        reference.text = "Text\nMaster Wu and the magic book\np. 69, exercise 3".into();
+        let mut continuation = hit("continuation");
+        continuation.section = Some("Master Wu and the magic book".into());
+        continuation.text = "This time, when he landed...".into();
+        let mut opener = hit("opener");
+        opener.section = Some("Master Wu and the magic book".into());
+        opener.text = "Master Wu and the magic book\nScan the text.".into();
+        let mut hits = vec![reference, continuation, opener];
+        reorder_with_query(
+            "Master Wu and the magic book",
+            &mut hits,
+            &[0.9991, 0.9957, 0.9890],
+        );
+        assert_eq!(ids(&hits), ["opener", "reference", "continuation"]);
+        assert!(hits.iter().all(|hit| hit.score <= 1.0));
+        assert_eq!(hits[0].score, 1.0);
+    }
+
+    #[test]
+    fn query_title_prior_does_not_override_clear_score_gaps() {
+        let mut weak = hit("weak");
+        weak.section = Some("The tulip garden".into());
+        weak.text = "The tulip garden\nStory.".into();
+        let mut strong = hit("strong");
+        strong.section = Some("Another section".into());
+        strong.text = "Answer text.".into();
+        let mut hits = vec![strong, weak];
+        reorder_with_query("The tulip garden", &mut hits, &[0.9, 0.2]);
+        assert_eq!(ids(&hits), ["strong", "weak"]);
+    }
+
+    #[test]
     fn documents_carry_section_context_and_are_capped() {
         let mut source = hit("a");
         source.chapter = Some("Brüche".into());
@@ -122,8 +216,28 @@ mod tests {
         source.book_title = "Mathematik 6".into();
         source.text = "x".repeat(5000);
         let document = document(&source);
-        assert!(document.starts_with("Brüche — Kapitel 4\nMathematik 6\n"));
+        assert!(document.starts_with("Brüche — Kapitel 4\nMathematik 6\n[explanation]\n"));
         assert_eq!(document.chars().count(), MAX_DOCUMENT_CHARS);
+    }
+
+    #[test]
+    fn document_includes_kind_and_exercise_label() {
+        let mut source = hit("a");
+        source.kind = "exercise".into();
+        source.exercise_label = Some("5.4".into());
+        source.text = "Rewrite the sentences.".into();
+        let document = document(&source);
+        assert!(document.contains("[exercise 5.4]\nRewrite the sentences."));
+    }
+
+    #[test]
+    fn document_truncates_on_word_boundary_when_available() {
+        let mut source = hit("a");
+        source.text = "word ".repeat(1000);
+        let document = document(&source);
+        assert!(document.chars().count() <= MAX_DOCUMENT_CHARS);
+        assert!(!document.ends_with("wor"));
+        assert!(document.ends_with("word"));
     }
 
     #[test]

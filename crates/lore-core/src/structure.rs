@@ -114,9 +114,14 @@ pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
                     .is_some_and(|sec| chunk.text.starts_with(sec))
             {
                 leaked_section = chunk.section.take();
+                // The leaked section belonged to the previous chapter; do not
+                // let it poison leakage detection for a later chapter that
+                // legitimately reuses the same common section name.
+                prev_section = None;
             } else if let Some(leaked) = leaked_section.as_deref() {
                 if chunk.section.as_deref() == Some(leaked) && !chunk.text.starts_with(leaked) {
                     chunk.section = None;
+                    prev_section = None;
                 } else if chunk.section.as_deref() != Some(leaked) {
                     leaked_section = None;
                 }
@@ -257,5 +262,44 @@ mod tests {
         assert_eq!(chunks[1].section, None);
         assert_eq!(chunks[2].section, None);
         assert_eq!(chunks[3].section.as_deref(), Some("Proper nouns"));
+    }
+
+    #[test]
+    fn later_chapter_may_legitimately_reuse_common_section_name() {
+        let file = StructureFile {
+            schema_version: 1,
+            chapters: vec![
+                ChapterBoundary {
+                    start_page: 10,
+                    title: "Unit 1".into(),
+                },
+                ChapterBoundary {
+                    start_page: 20,
+                    title: "Unit 2".into(),
+                },
+                ChapterBoundary {
+                    start_page: 30,
+                    title: "Unit 3".into(),
+                },
+            ],
+        };
+        let mut c1 = chunk("10");
+        c1.section = Some("Part B".into());
+        c1.text = "Part B\n\nIntro".into();
+        let mut c2 = chunk("20");
+        c2.section = Some("Part B".into());
+        c2.text = "Leaked from previous chapter".into();
+        let mut c3 = chunk("25");
+        c3.section = None;
+        c3.text = "Unit 2 continuation without a section".into();
+        let mut c4 = chunk("30");
+        c4.section = Some("Part B".into());
+        c4.text = "Unit 3 body where the heading was extracted earlier on the page".into();
+        let mut chunks = vec![c1, c2, c3, c4];
+        apply(&file, &mut chunks);
+        assert_eq!(chunks[0].section.as_deref(), Some("Part B"));
+        assert_eq!(chunks[1].section, None);
+        assert_eq!(chunks[2].section, None);
+        assert_eq!(chunks[3].section.as_deref(), Some("Part B"));
     }
 }

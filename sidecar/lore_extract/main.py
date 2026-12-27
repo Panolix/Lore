@@ -310,6 +310,59 @@ def recommended_ocr_dpi(page, requested: int) -> int:
     return max(150, min(requested, int(round(native_dpi * 2))))
 
 
+def _largest_image_dpi(images, width_in: float, height_in: float) -> float | None:
+    big = [(w, h) for _, w, h in images if w >= 600 and h >= 600]
+    if not big:
+        return None
+    width_px, height_px = max(big, key=lambda size: size[0] * size[1])
+    return max(width_px / width_in, height_px / height_in)
+
+
+def _image_pixels(page) -> list[tuple[int, int, int]]:
+    try:
+        return [
+            (int(image[0]), int(image[2]), int(image[3]))
+            for image in page.get_images(full=True)
+            if int(image[2]) > 0 and int(image[3]) > 0
+        ]
+    except Exception:
+        return []
+
+
+def _page_text_chars(page) -> int | None:
+    try:
+        return len(page.get_text("text").strip())
+    except Exception:
+        # Synthetic test/mock pages may not provide get_text. Preserve the
+        # conservative native-resolution cap in that case.
+        return None
+
+
+def _image_coverage(
+    page, page_area: float, images: list[tuple[int, int, int]]
+) -> float | None:
+    """Largest fraction of the page covered by one image, or None when unavailable."""
+    try:
+        rects_for = page.get_image_rects
+    except AttributeError:
+        return None
+    if page_area <= 0:
+        return None
+    largest = 0.0
+    for xref, width_px, height_px in images:
+        if width_px < 600 or height_px < 600:
+            continue
+        try:
+            rects = rects_for(xref)
+        except Exception:
+            rects = []
+        for rect in rects:
+            area = max(0.0, float(rect.width)) * max(0.0, float(rect.height))
+            if area / page_area > largest:
+                largest = area / page_area
+    return largest
+
+
 def recommended_render_dpi(page, requested: int, max_edge_px: int = 2000) -> int:
     """Cap rendered reader page-image DPI at native scan size and a max edge.
 
@@ -325,24 +378,34 @@ def recommended_render_dpi(page, requested: int, max_edge_px: int = 2000) -> int
 
     max_dpi = float(requested)
     max_edge_in = max(width_in, height_in)
-    if max_edge_px > 0 and max_edge_in > 0:
-        max_dpi = min(max_dpi, max_edge_px / max_edge_in)
+    min_edge_in = max(min(width_in, height_in), 1e-6)
+    aspect_ratio = max_edge_in / min_edge_in
+    # Foldout timelines/banners can be many times wider than tall. Keeping the
+    # 2000px cap there produces unreadable ~50 dpi pages, while the file is
+    # still modest because the short edge stays small. Allow a larger long edge
+    # only for extreme panoramic pages.
+    edge_cap_px = 6000 if max_edge_px == 2000 and aspect_ratio >= 3.0 else max_edge_px
+    if edge_cap_px > 0 and max_edge_in > 0:
+        max_dpi = min(max_dpi, edge_cap_px / max_edge_in)
 
-    try:
-        images = [
-            (int(image[2]), int(image[3]))
-            for image in page.get_images(full=True)
-            if int(image[2]) > 0 and int(image[3]) > 0
-        ]
-    except Exception:
-        images = []
+    images = _image_pixels(page)
     if images:
-        width_px, height_px = max(images, key=lambda size: size[0] * size[1])
-        # Only cap by native resolution when the image covers most of the page
-        # (a scanned textbook page), not a tiny inline icon on a vector PDF.
-        if width_px >= 600 and height_px >= 600:
-            native_dpi = max(width_px / width_in, height_px / height_in)
-            if native_dpi > 0:
+        native_dpi = _largest_image_dpi(images, width_in, height_in)
+        if native_dpi is not None and native_dpi > 0:
+            # Only cap by native resolution when the image covers most of the
+            # page (a scanned textbook page) or the page has negligible vector
+            # text. A small inline photo on a crisp vector page must not lower
+            # the whole page render DPI.
+            text_chars = _page_text_chars(page)
+            coverage = _image_coverage(
+                page, float(page.rect.width) * float(page.rect.height), images
+            )
+            if text_chars is None or coverage is None:
+                # Compatibility fallback for lightweight page doubles: keep
+                # the historical conservative cap.
+                if text_chars is None or text_chars < 50 or coverage is None:
+                    max_dpi = min(max_dpi, native_dpi)
+            elif text_chars < 50 or coverage >= 0.60:
                 max_dpi = min(max_dpi, native_dpi)
 
     return max(36, int(round(max_dpi)))
@@ -361,24 +424,72 @@ def recommended_figure_dpi(page, rect, requested: int, max_edge_px: int = 1600) 
     if max_edge_px > 0:
         max_dpi = min(max_dpi, max_edge_px / max_crop_in)
 
-    page_w_in = float(page.rect.width) / 72.0
-    page_h_in = float(page.rect.height) / 72.0
-    if page_w_in > 0 and page_h_in > 0:
+    width_in = float(page.rect.width) / 72.0
+    height_in = float(page.rect.height) / 72.0
+    images = _image_pixels(page)
+    if width_in > 0 and height_in > 0 and images:
+        big = [image for image in images if image[1] >= 600 and image[2] >= 600]
+        crop_area = max(1.0, float(rect.width) * float(rect.height))
+        capped = False
         try:
-            images = [
-                (int(image[2]), int(image[3]))
-                for image in page.get_images(full=True)
-                if int(image[2]) > 0 and int(image[3]) > 0
-            ]
-        except Exception:
-            images = []
-        if len(images) == 1 and images[0][0] >= 600 and images[0][1] >= 600:
-            # Scanned full-page PDF: never upscale a crop beyond the scan itself.
-            native_dpi = max(images[0][0] / page_w_in, images[0][1] / page_h_in)
+            rects_for = page.get_image_rects
+            get_rects = True
+        except AttributeError:
+            rects_for = None
+            get_rects = False
+        if get_rects:
+            for xref, width_px, height_px in big:
+                try:
+                    image_rects = rects_for(xref)
+                except Exception:
+                    image_rects = []
+                for image_rect in image_rects:
+                    overlap = fitz_rect_intersection(rect, image_rect)
+                    if overlap <= 0:
+                        continue
+                    # Cap only when this image dominates the crop. This keeps
+                    # vector diagrams sharp without upscaling an embedded scan.
+                    if overlap / crop_area >= 0.50:
+                        displayed_w_in = max(1e-6, float(image_rect.width) / 72.0)
+                        displayed_h_in = max(1e-6, float(image_rect.height) / 72.0)
+                        native_dpi = max(
+                            width_px / displayed_w_in, height_px / displayed_h_in
+                        )
+                        if native_dpi > 0:
+                            max_dpi = min(max_dpi, native_dpi)
+                        capped = True
+                        break
+                if capped:
+                    break
+        elif len(images) == 1 and big:
+            # Compatibility fallback when geometry helpers are unavailable.
+            native_dpi = max(images[0][1] / width_in, images[0][2] / height_in)
             if native_dpi > 0:
                 max_dpi = min(max_dpi, native_dpi)
 
     return max(36, int(round(max_dpi)))
+
+
+def fitz_rect_intersection(a, b) -> float:
+    """Area of the intersection of two rect-like objects (PDF points)."""
+    try:
+        ax0, ay0, ax1, ay1 = (
+            float(a.x0),
+            float(a.y0),
+            float(a.x1),
+            float(a.y1),
+        )
+        bx0, by0, bx1, by1 = (
+            float(b.x0),
+            float(b.y0),
+            float(b.x1),
+            float(b.y1),
+        )
+    except Exception:
+        return 0.0
+    width = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+    height = max(0.0, min(ay1, by1) - max(ay0, by0))
+    return width * height
 
 
 _SPELLED_NUM_WORD = (
@@ -400,7 +511,9 @@ def is_spelled_page_number_footer(text: str) -> bool:
     if not compact or len(compact) > 64:
         return False
     lower = compact.lower()
-    if not any(word in lower for word in ("hundred", "ty", "teen", "hundert", "zig")):
+    if not any(
+        word in lower for word in ("hundred", "ty", "teen", "hundert", "zig")
+    ) and not re.search(r"\d", compact):
         return False
     return _SPELLED_FOOTER_RE.fullmatch(compact) is not None
 
@@ -444,9 +557,17 @@ def is_ocr_garbage_block(block: dict) -> bool:
             return True
 
     # Symbol soup: >= 4 tokens and at least half carry no letters or digits
-    # (e.g. "D > > > D P > F > D >", "> ik =) F > > > P").
+    # (e.g. "D > > > D P > F > D >", "> ik =) F > > > P"). Equations and
+    # fill-in-the-blank worksheet lines contain operator/blank tokens, but
+    # inequality/pipe noise (`<`, `>`, `|`) must remain symbol evidence.
     if len(tokens) >= 4:
-        sym_tokens = sum(1 for tok in tokens if not any(ch.isalnum() for ch in tok))
+        sym_tokens = sum(
+            1
+            for tok in tokens
+            if not any(ch.isalnum() for ch in tok)
+            and not re.fullmatch(r"[=+\-×÷()]+", tok)
+            and not re.fullmatch(r"_+", tok)
+        )
         if sym_tokens / len(tokens) >= 0.50:
             return True
 
@@ -483,6 +604,13 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def _split_markdown_row(line: str) -> list[str]:
+    """Split a Markdown table row on unescaped pipes, preserving ``\\|``."""
+    placeholder = "\x00"
+    protected = line.strip().strip("|").replace("\\|", placeholder)
+    return [cell.replace(placeholder, "\\|") for cell in protected.split("|")]
+
+
 def compact_table(text: str) -> str:
     """Rewrite a padded Markdown table so cells have single spaces.
 
@@ -490,18 +618,14 @@ def compact_table(text: str) -> str:
     thousands of characters of spaces. That padding wastes tokens and makes row
     chunks impossible to size.
     """
-    placeholder = "\x00"
     rows: list[str] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
-        protected = stripped.replace("\\|", placeholder)
         cells = [
-            join_soft_hyphenation(
-                re.sub(r"\s+", " ", cell.strip()).replace(placeholder, "\\|")
-            )
-            for cell in protected.strip("|").split("|")
+            join_soft_hyphenation(re.sub(r"\s+", " ", cell.strip()))
+            for cell in _split_markdown_row(stripped)
         ]
         if cells and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
             cells = ["---"] * len(cells)
@@ -588,8 +712,16 @@ def needs_tesseract_fallback(
     chars = sum(len(block.get("text", "")) for block in blocks)
     if _looks_garbled_text(blocks):
         return True
-    if any(block.get("table") for block in blocks):
-        return False
+    has_tables = any(
+        block.get("table") or block.get("type") == "table" for block in blocks
+    )
+    if has_tables:
+        # Keep structured cells, but do not suppress OCR repair for a page
+        # where Docling only captured a tiny table and missed most of the text.
+        # The caller merges accepted OCR non-table blocks with these tables.
+        if native_chars < 100:
+            return False
+        return chars < native_chars * 0.75
     if chars < threshold:
         # Respect genuinely sparse pages (photo chapter openers, covers) when
         # Docling already captured most of the PDF text layer.
@@ -612,6 +744,46 @@ def needs_tesseract_fallback(
     if native_chars < 100:
         return False
     return chars < native_chars * 0.75
+
+
+def _bbox_overlap_ratio(block: dict, table: dict) -> float:
+    try:
+        b = [float(v) for v in (block.get("bbox") or [])]
+        t = [float(v) for v in (table.get("bbox") or [])]
+        if len(b) != 4 or len(t) != 4:
+            return 0.0
+        area = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+        if area <= 0:
+            return 0.0
+        iw = max(0.0, min(b[2], t[2]) - max(b[0], t[0]))
+        ih = max(0.0, min(b[3], t[3]) - max(b[1], t[1]))
+        return (iw * ih) / area
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _merge_ocr_with_table_blocks(
+    tables: list[dict], ocr_blocks: list[dict]
+) -> list[dict]:
+    """Keep structured Docling tables and add OCR only for other regions."""
+    extras = [
+        block
+        for block in ocr_blocks
+        if not any(_bbox_overlap_ratio(block, table) >= 0.5 for table in tables)
+    ]
+    merged = list(tables) + extras
+
+    def reading_key(block: dict):
+        try:
+            bbox = [float(v) for v in (block.get("bbox") or [])]
+        except (TypeError, ValueError):
+            bbox = []
+        if len(bbox) != 4:
+            return (1, 0.0, 0.0)
+        return (0, bbox[1], bbox[0])
+
+    # Preserve table row order while interleaving OCR paragraphs around it.
+    return sorted(merged, key=reading_key)
 
 
 def _should_accept_tesseract_fallback(
@@ -671,14 +843,14 @@ def table_blocks(text: str, limit: int = TABLE_CHUNK_CHARS) -> list[dict]:
     prefix = "\n".join(header)
 
     # The first line is often the section label itself ("3.1 Active and passive").
-    header_cells = [cell.strip() for cell in header[0].strip("|").split("|")]
+    header_cells = [cell.strip() for cell in _split_markdown_row(header[0])]
     heading: str | None = next(
         (section_label(cell) for cell in header_cells if TABLE_SECTION.match(cell)),
         None,
     )
     body_sections: list[str | None] = []
     for row in body:
-        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        cells = [cell.strip() for cell in _split_markdown_row(row)]
         body_sections.append(
             next((cell for cell in cells if TABLE_SECTION_BODY.match(cell)), None)
         )
@@ -745,7 +917,7 @@ def table_looks_like_misread_prose(markdown: str) -> bool:
         line = line.strip()
         if not line.startswith("|"):
             continue
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        cells = [cell.strip() for cell in _split_markdown_row(line)]
         if (
             cells
             and all(cell and set(cell) <= set("-: ") for cell in cells)
@@ -877,23 +1049,26 @@ def page_blocks(page, textpage=None) -> tuple[list[dict], list[float]]:
         if raw.get("type") != 0:
             continue
 
-        parts: list[str] = []
+        line_texts: list[str] = []
         max_size = 0.0
         bold = False
 
         for line in raw.get("lines", []):
+            line_parts: list[str] = []
             for span in line.get("spans", []):
                 text = span.get("text", "")
-                if not text.strip():
-                    continue
-                parts.append(text)
                 size = float(span.get("size", 0.0))
                 sizes.append(size)
                 max_size = max(max_size, size)
                 if int(span.get("flags", 0)) & 16:
                     bold = True
+                if text:
+                    line_parts.append(text)
+            line_text = "".join(line_parts).strip()
+            if line_text:
+                line_texts.append(line_text)
 
-        text = " ".join(parts).strip()
+        text = "\n".join(line_texts).strip()
         if not text:
             continue
 
@@ -906,7 +1081,159 @@ def page_blocks(page, textpage=None) -> tuple[list[dict], list[float]]:
             }
         )
 
-    return blocks, sizes
+    return _merge_line_blocks(_dedupe_overlapping_blocks(blocks)), sizes
+
+
+_LINE_ITEM_RE = re.compile(r"^\s*(?:\d{1,2}\s*[\n.)]\s*|[A-Za-z]\)\s+|[•·▪–-]\s+)")
+_SENTENCE_END_RE = re.compile(r"[.!?][\"“”'»)]?\s*$")
+_SENTENCE_START_RE = re.compile(r"[A-ZÄÖÜ]|[\"„“'»]")
+_MAX_MERGED_BLOCK_CHARS = 1600
+
+
+def _box_x_overlap(a: list[float], b: list[float]) -> float:
+    """Horizontal overlap of two boxes relative to the narrower one."""
+    left = max(float(a[0]), float(b[0]))
+    right = min(float(a[2]), float(b[2]))
+    if right <= left:
+        return 0.0
+    narrower = min(float(a[2]) - float(a[0]), float(b[2]) - float(b[0]))
+    return (right - left) / max(1.0, narrower)
+
+
+def _same_paragraph(cur: dict, nxt: dict) -> bool:
+    a, b = cur.get("bbox") or [0, 0, 0, 0], nxt.get("bbox") or [0, 0, 0, 0]
+    if float(b[1]) < float(a[1]) - 1.0:
+        return False
+    if _box_x_overlap(a, b) < 0.55:
+        return False
+    ha = max(1.0, float(a[3]) - float(a[1]))
+    hb = max(1.0, float(b[3]) - float(b[1]))
+    gap = float(b[1]) - float(a[3])
+    if gap > max(3.5, 0.45 * min(ha, hb)):
+        return False
+    if gap < -max(2.5, 0.30 * min(ha, hb)):
+        return False
+    if bool(cur.get("bold")) != bool(nxt.get("bold")):
+        return False
+    sa = float(cur.get("size") or 0.0)
+    sb = float(nxt.get("size") or 0.0)
+    if abs(sa - sb) > max(0.9, 0.16 * max(sa, sb)):
+        return False
+    next_text = str(nxt.get("text") or "").lstrip()
+    if _LINE_ITEM_RE.match(next_text):
+        return False
+    cur_text = str(cur.get("text") or "").rstrip()
+    if _SENTENCE_END_RE.search(cur_text) and _SENTENCE_START_RE.match(next_text):
+        return False
+    if len(cur_text) + len(next_text) + 1 > _MAX_MERGED_BLOCK_CHARS:
+        return False
+    return True
+
+
+def _merge_line_blocks(blocks: list[dict]) -> list[dict]:
+    """Join spatially consecutive line fragments into paragraph blocks.
+
+    PDF text layers often store every visual line as its own PyMuPDF block.
+    Keeping them separate fragments headings, headlines and chunks, so join
+    lines in the same column when spacing, font size, weight and reading order
+    agree. Paragraph starts (numbered items, sentence boundaries) and column
+    changes stay separate; text keeps newlines so dehyphenation still applies.
+    """
+    merged: list[dict] = []
+    for block in blocks:
+        if merged and _same_paragraph(merged[-1], block):
+            cur = merged[-1]
+            cur_text = str(cur.get("text") or "")
+            next_text = str(block.get("text") or "").lstrip()
+            ca, cb = len(cur_text), len(next_text)
+            size_a = float(cur.get("size") or 0.0)
+            size_b = float(block.get("size") or 0.0)
+            a, b = cur.get("bbox") or [0, 0, 0, 0], block.get("bbox") or [0, 0, 0, 0]
+            cur["text"] = cur_text.rstrip() + "\n" + next_text
+            cur["bbox"] = [
+                round(min(float(a[0]), float(b[0])), 1),
+                round(min(float(a[1]), float(b[1])), 1),
+                round(max(float(a[2]), float(b[2])), 1),
+                round(max(float(a[3]), float(b[3])), 1),
+            ]
+            cur["size"] = round(
+                (size_a * max(1, ca) + size_b * max(1, cb)) / max(1, ca + cb), 1
+            )
+            continue
+        merged.append(dict(block))
+    return merged
+
+
+def _box_overlap_ratio(a: list[float], b: list[float]) -> float:
+    """Intersection over the smaller block, so slightly shifted duplicates match."""
+    x0 = max(float(a[0]), float(b[0]))
+    y0 = max(float(a[1]), float(b[1]))
+    x1 = min(float(a[2]), float(b[2]))
+    y1 = min(float(a[3]), float(b[3]))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    intersection = (x1 - x0) * (y1 - y0)
+    area_a = max(1.0, (float(a[2]) - float(a[0])) * (float(a[3]) - float(a[1])))
+    area_b = max(1.0, (float(b[2]) - float(b[0])) * (float(b[3]) - float(b[1])))
+    return intersection / min(area_a, area_b)
+
+
+def _dedupe_overlapping_blocks(blocks: list[dict]) -> list[dict]:
+    """Drop overlapping duplicate text layers before line/paragraph assembly.
+
+    Some scanned PDFs carry two OCR text layers drawn at the same coordinates,
+    often with slightly different line breaks or truncation. PyMuPDF returns
+    both, so without this guard the duplicated lines end up inside paragraphs
+    and chunks. Only blocks with strongly overlapping boxes and matching
+    (equal, prefix or contained) text are merged; repeated table cells or
+    headings at different positions are kept.
+    """
+    keys = [
+        " ".join(str(block.get("text") or "").split()).casefold() for block in blocks
+    ]
+    kept: list[dict] = []
+    kept_keys: list[str] = []
+    for block, key in zip(blocks, keys):
+        if not key:
+            kept.append(block)
+            kept_keys.append(key)
+            continue
+        duplicate = False
+        for index, (existing, existing_key) in enumerate(zip(kept, kept_keys)):
+            if not existing_key:
+                continue
+            ratio = _box_overlap_ratio(block["bbox"], existing["bbox"])
+            if ratio < 0.6:
+                continue
+            if key == existing_key:
+                duplicate = True
+                break
+            if ratio < 0.75 or len(key) < 12 or len(existing_key) < 12:
+                continue
+            if existing_key.startswith(key) or key in existing_key:
+                duplicate = True
+                break
+            if key.startswith(existing_key) or existing_key in key:
+                # The new block is longer than an overlapping existing block.
+                # If it also contains text of another overlapping kept block it
+                # is a merged artifact spanning several lines from the duplicate
+                # layer, so drop it instead of replacing the cleaner blocks.
+                also_covers_other = any(
+                    other != index
+                    and other_key
+                    and _box_overlap_ratio(block["bbox"], kept[other]["bbox"]) >= 0.75
+                    and (other_key in key or key in other_key)
+                    for other, other_key in enumerate(kept_keys)
+                )
+                if not also_covers_other and len(key) > len(existing_key):
+                    kept[index] = block
+                    kept_keys[index] = key
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(block)
+            kept_keys.append(key)
+    return kept
 
 
 def repeated_margins(pages: list[dict], page_count: int) -> set[str]:
@@ -2648,7 +2975,15 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 native_chars=native_chars,
                 has_oversized_picture=oversized_picture,
             ):
-                blocks = ocr_blocks
+                tables = [
+                    block
+                    for block in blocks
+                    if block.get("type") == "table" or block.get("table")
+                ]
+                if tables:
+                    blocks = _merge_ocr_with_table_blocks(tables, ocr_blocks or [])
+                else:
+                    blocks = ocr_blocks
                 fallback_pages += 1
                 emit(
                     event="warn",
@@ -2659,7 +2994,12 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                     message=(
                         f"Docling found {docling_chars} characters "
                         f"({native_chars} in the PDF text layer); "
-                        "used Tesseract for this page"
+                        + (
+                            "merged Tesseract text for non-table regions and kept "
+                            "Docling tables"
+                            if tables
+                            else "used Tesseract for this page"
+                        )
                     ),
                 )
             else:
@@ -3493,7 +3833,8 @@ def _chapter_opener_blocks(
     # dividers. A numeric equality has no alphabetic words, so the collage
     # filter would otherwise discard both the example and its explanation.
     equations = {
-        i for i, block in enumerate(raw_blocks)
+        i
+        for i, block in enumerate(raw_blocks)
         if not page.get("ocr") and _numeric_equality(block)
     }
     non_noise_blocks = [
@@ -3511,11 +3852,16 @@ def _chapter_opener_blocks(
         kept = non_noise_blocks
     elif equations:
         kept = [
-            block for i, block in enumerate(raw_blocks)
-            if i in equations or _substantive_opener_paragraph(block)
-            or (i + 1 in equations and block.get("type") != "table"
+            block
+            for i, block in enumerate(raw_blocks)
+            if i in equations
+            or _substantive_opener_paragraph(block)
+            or (
+                i + 1 in equations
+                and block.get("type") != "table"
                 and len(re.findall(r"\b[^\W\d_]{3,}\b", block.get("text") or "")) >= 4
-                and not _is_ocr_noise_block(block.get("text") or ""))
+                and not _is_ocr_noise_block(block.get("text") or "")
+            )
         ]
     else:
         kept = [
@@ -4245,7 +4591,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--tessdata", default=None, help="tessdata folder for Docling's Tesseract OCR"
     )
     extract.add_argument(
-        "--docling-batch", type=int, default=8, help="pages per Docling conversion"
+        "--docling-batch", type=int, default=32, help="pages per Docling conversion"
     )
     extract.add_argument("--no-page-images", dest="page_images", action="store_false")
     extract.add_argument("--no-figures", dest="figures", action="store_false")

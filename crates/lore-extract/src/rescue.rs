@@ -117,7 +117,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 &bytes,
                 "image/png",
                 &rescue_prompt_for(model, book, *page),
-                900,
+                2048,
             )
             .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
         let text = clean_rescue(&text);
@@ -232,11 +232,12 @@ fn rescue_text_ok(text: &str) -> bool {
         .iter()
         .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
         .count();
-    if one_letter * 10 > words.len() * 4 {
+    let symbolic_math = text.chars().any(|ch| "=+×÷<>".contains(ch));
+    if one_letter * 10 > words.len() * 4 && !symbolic_math {
         return false;
     }
-    let alpha = text.chars().filter(|ch| ch.is_alphabetic()).count();
-    if (alpha as f32) / (chars as f32) < 0.35 {
+    let alnum = text.chars().filter(|ch| ch.is_alphanumeric()).count();
+    if (alnum as f32) / (chars as f32) < 0.35 {
         return false;
     }
     let mut previous = "";
@@ -293,6 +294,10 @@ mod tests {
         ));
         assert!(rescue_text_ok("3. USA und Europa"));
         assert!(rescue_text_ok("1. Die Mauer – Ein Symbol der Teilung"));
+        assert!(rescue_text_ok(
+            "1. 2x + 3 = 7\n2. 4y - 5 = 11\n3. x = 2, y = 4, z = 6\n4. 1989 + 1990 - 2001"
+        ));
+        assert!(!rescue_text_ok("||| >>> === --- *** ||| >>> === ---"));
     }
 
     #[test]

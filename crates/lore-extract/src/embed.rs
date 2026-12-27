@@ -19,9 +19,17 @@ pub trait EmbeddingClient {
     fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 }
 
-impl EmbeddingClient for LlamaServer {
+/// A single-model server plus the catalog document prefix for its model.
+pub struct LlamaServerEmbedding<'a> {
+    pub server: &'a LlamaServer,
+    pub document_prefix: &'a str,
+}
+
+impl EmbeddingClient for LlamaServerEmbedding<'_> {
     fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        LlamaServer::embed_documents(self, texts).map_err(|error| CoreError::msg(error.to_string()))
+        self.server
+            .embed_documents_with_prefix(texts, self.document_prefix)
+            .map_err(|error| CoreError::msg(error.to_string()))
     }
 }
 
@@ -84,14 +92,11 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
     let mut reused = 0usize;
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        let context = chunk
-            .section
-            .as_deref()
-            .or(chunk.chapter.as_deref())
-            .unwrap_or("");
+        let context =
+            lore_core::embedding_context(chunk.chapter.as_deref(), chunk.section.as_deref());
         inputs.push(lore_core::embedding_input_hash(
             &book.title,
-            context,
+            &context,
             &chunk.text,
         ));
         if !chunk.text_hash.is_empty()
@@ -126,12 +131,11 @@ pub fn embed_book_with_cancel<C: EmbeddingClient + ?Sized>(
                 .iter()
                 .map(|&idx| {
                     let chunk = &chunks[idx];
-                    let context = chunk
-                        .section
-                        .as_deref()
-                        .or(chunk.chapter.as_deref())
-                        .unwrap_or("");
-                    lore_core::embedding_input(&book.title, context, &chunk.text)
+                    let context = lore_core::embedding_context(
+                        chunk.chapter.as_deref(),
+                        chunk.section.as_deref(),
+                    );
+                    lore_core::embedding_input(&book.title, &context, &chunk.text)
                 })
                 .collect();
 
@@ -393,11 +397,12 @@ mod tests {
         let (outcome, texts) = embed(&store, &vault, &book);
         assert_eq!(outcome.chunks, 2);
         assert_eq!(texts.len(), 2);
-        assert!(texts[0].starts_with("Renamed\nUnit A\nFirst passage"));
-        assert!(texts[1].starts_with("Renamed\nUnit A\nSecond passage"));
+        assert!(texts[0].starts_with("Renamed\nChapter 1 — Unit A\nFirst passage"));
+        assert!(texts[1].starts_with("Renamed\nChapter 1 — Unit A\nSecond passage"));
         assert_eq!(store.model_embedding_count("m1").unwrap(), 2);
 
-        // Chapter change beneath an unchanged section leaves the input intact.
+        // Chapter change beneath an unchanged section also changes the input
+        // because both chapter and section are embedded as context.
         let mut c1_moved = c1.clone();
         c1_moved.chapter = Some("Chapter 2".into());
         let mut c2_moved = c2.clone();
@@ -406,10 +411,8 @@ mod tests {
             .replace_chunks(book_id, &[c1_moved.clone(), c2_moved.clone()])
             .unwrap();
         let (_, texts) = embed(&store, &vault, &book);
-        assert!(
-            texts.is_empty(),
-            "chapter change below section must not re-embed"
-        );
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].starts_with("Renamed\nChapter 2 — Unit A\nFirst passage"));
         c1 = c1_moved;
         c2 = c2_moved;
 
@@ -424,7 +427,11 @@ mod tests {
         let (outcome, texts) = embed(&store, &vault, &book);
         assert_eq!(outcome.chunks, 2);
         assert_eq!(texts.len(), 2);
-        assert!(texts.iter().all(|text| text.contains("\nUnit B\n")));
+        assert!(
+            texts
+                .iter()
+                .all(|text| text.contains("\nChapter 2 — Unit B\n"))
+        );
         c1 = c1_section;
         c2 = c2_section;
 
@@ -439,7 +446,7 @@ mod tests {
         assert_eq!(outcome.chunks, 2);
         assert_eq!(
             texts,
-            vec!["Renamed\nUnit B\nSecond corrected passage".to_string()]
+            vec!["Renamed\nChapter 2 — Unit B\nSecond corrected passage".to_string()]
         );
         let _ = c2_corrected;
     }

@@ -175,6 +175,45 @@ fn optional_bytes(root: &Path, relative: &str) -> Result<Option<Vec<u8>>> {
         .transpose()
 }
 
+fn valid_bbox(bbox: &[f64]) -> bool {
+    bbox.len() == 4
+        && bbox.iter().all(|value| value.is_finite())
+        && bbox[2] > bbox[0]
+        && bbox[3] > bbox[1]
+}
+
+fn bbox_distance(a: &[f64], b: &[f64]) -> f64 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn normalized_link_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn chunk_references_block(chunk_text: &str, block_text: &str) -> bool {
+    let chunk = chunk_text.trim();
+    let block = block_text.trim();
+    if chunk.is_empty() || block.is_empty() {
+        return false;
+    }
+    if chunk.contains(block) || block.contains(chunk) {
+        return true;
+    }
+    // Cross-block hyphen joins drop the trailing hyphen and split exercises
+    // share one source block across chunks; compare whitespace/hyphen-free
+    // forms while still rejecting unrelated stale block text.
+    let chunk_norm = normalized_link_text(chunk);
+    let block_norm = normalized_link_text(block);
+    !chunk_norm.is_empty()
+        && !block_norm.is_empty()
+        && (chunk_norm.contains(&block_norm) || block_norm.contains(&chunk_norm))
+}
+
 impl Catalog {
     pub fn load(vault: &Vault, book: &Book) -> Result<Self> {
         let root = book_root(vault, &book.slug)?;
@@ -350,16 +389,52 @@ impl Catalog {
                 table_shape = json!({"rows": rows, "columns": columns});
             }
         }
-        let nearby = self
+        let asset_bbox = if valid_bbox(&asset.bbox) {
+            Some(asset.bbox.as_slice())
+        } else {
+            asset
+                .provenance
+                .bbox
+                .as_deref()
+                .filter(|bbox| valid_bbox(bbox))
+        };
+        let mut candidates: Vec<(usize, &SourceBlock)> = self
             .blocks
             .iter()
-            .filter(|block| {
+            .enumerate()
+            .filter(|(_, block)| {
                 block.page == asset.position
                     && block.kind != "table"
                     && block.kind != "heading"
                     && !block.text.trim().is_empty()
             })
-            .take(3)
+            .collect();
+        if let Some(asset_bbox) = asset_bbox
+            && candidates.iter().any(|(_, block)| valid_bbox(&block.bbox))
+        {
+            candidates.sort_by(|(left_index, left), (right_index, right)| {
+                let left_distance = if valid_bbox(&left.bbox) {
+                    bbox_distance(asset_bbox, &left.bbox)
+                } else {
+                    f64::INFINITY
+                };
+                let right_distance = if valid_bbox(&right.bbox) {
+                    bbox_distance(asset_bbox, &right.bbox)
+                } else {
+                    f64::INFINITY
+                };
+                left_distance
+                    .total_cmp(&right_distance)
+                    .then(left_index.cmp(right_index))
+            });
+        }
+        let mut selected_indices: Vec<usize> =
+            candidates.iter().take(3).map(|(index, _)| *index).collect();
+        // Keep the nearby excerpt in reading order even after spatial ranking.
+        selected_indices.sort_unstable();
+        let nearby = selected_indices
+            .iter()
+            .filter_map(|index| self.blocks.get(*index))
             .map(|block| block.text.trim())
             .collect::<Vec<_>>()
             .join("\n");
@@ -393,6 +468,23 @@ impl Catalog {
             "description_draft": draft.map(|description| crate::truncate_chars(&description.text, 1200)),
             "description_model": description.and_then(|description| description.model.as_deref()),
         })
+    }
+
+    pub fn unit_context(&self, book: &Book, chunk: &Chunk) -> Result<Value> {
+        let (selected, count) = self.context_assets(chunk)?;
+        let items = selected
+            .iter()
+            .take(CONTEXT_LIMIT)
+            .map(|(asset, relation)| {
+                let mut item = self.descriptor(book, asset)?;
+                item["relation"] = json!(relation);
+                Ok(item)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        bounded_text(
+            json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
+            "note":"unit_content links original blocks; caption_reference links a native caption. same_position/page_context may include unrelated material: inspect the source to decide what the lesson task requires. Use list_media for all assets."}),
+        )
     }
 
     fn descriptor(&self, book: &Book, asset: &Asset) -> Result<Value> {
@@ -462,8 +554,7 @@ impl Catalog {
             .iter()
             .filter(|block| {
                 chunk.block_ids.contains(&block.block_id)
-                    && !block.text.trim().is_empty()
-                    && chunk.text.contains(block.text.trim())
+                    && chunk_references_block(&chunk.text, &block.text)
                     && (start..=end).contains(&block.page)
             })
             .map(|block| block.block_id.as_str())
@@ -571,21 +662,7 @@ pub fn list_payload(
 
 /// Explicitly distinguish exact block/caption evidence from broader page context.
 pub fn unit_context(vault: &Vault, book: &Book, chunk: &Chunk) -> Result<Value> {
-    let catalog = Catalog::load(vault, book)?;
-    let (selected, count) = catalog.context_assets(chunk)?;
-    let items = selected
-        .iter()
-        .take(CONTEXT_LIMIT)
-        .map(|(asset, relation)| {
-            let mut item = catalog.descriptor(book, asset)?;
-            item["relation"] = json!(relation);
-            Ok(item)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    bounded_text(
-        json!({"count":count,"returned":items.len(),"truncated":count>items.len(),"items":items,
-        "note":"unit_content links original blocks; caption_reference links a native caption. same_position/page_context may include unrelated material: inspect the source to decide what the lesson task requires. Use list_media for all assets."}),
-    )
+    Catalog::load(vault, book)?.unit_context(book, chunk)
 }
 
 /// Compact deterministic context for search results and routing. It contains

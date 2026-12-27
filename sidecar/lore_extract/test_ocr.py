@@ -3,12 +3,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lore_extract.main import (
+    _dedupe_overlapping_blocks,
     _heading_noise_reason,
+    _merge_line_blocks,
     _ocr_blocks_from_rows,
     _render_worker_count,
     classify_ocr_blocks,
@@ -40,18 +43,23 @@ def word(block, paragraph, line, left, top, text, conf=95.0, width=40, height=20
 class OcrLayoutTests(unittest.TestCase):
     def test_render_workers_parallelize_only_larger_macos_and_windows_jobs(self):
         for platform in ("darwin", "win32"):
-            with self.subTest(platform=platform), mock.patch.object(
-                sys, "platform", platform
-            ), mock.patch.object(os, "cpu_count", return_value=10):
+            with (
+                self.subTest(platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(os, "cpu_count", return_value=10),
+            ):
                 self.assertEqual(_render_worker_count(20), 8)
                 self.assertEqual(_render_worker_count(8), 8)
                 self.assertEqual(_render_worker_count(7), 1)
-            with self.subTest(platform=platform), mock.patch.object(
-                sys, "platform", platform
-            ), mock.patch.object(os, "cpu_count", return_value=None):
+            with (
+                self.subTest(platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(os, "cpu_count", return_value=None),
+            ):
                 self.assertEqual(_render_worker_count(20), 1)
-        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(
-            os, "cpu_count", return_value=10
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(os, "cpu_count", return_value=10),
         ):
             self.assertEqual(_render_worker_count(20), 1)
 
@@ -129,7 +137,7 @@ class OcrLayoutTests(unittest.TestCase):
         )
         raw = (
             header
-            + "\n5\t1\t1\t1\t1\t1\t10\t10\t20\t20\t90\t\"quote\n"
+            + '\n5\t1\t1\t1\t1\t1\t10\t10\t20\t20\t90\t"quote\n'
             + "5\t1\t1\t1\t1\t2\t40\t10\t20\t20\t90\tnext\n"
         )
         rows = parse_tesseract_tsv(raw)
@@ -195,7 +203,71 @@ class OcrLayoutTests(unittest.TestCase):
         rendered_max_edge = (2771.0 / 72.0) * dpi
         self.assertLessEqual(rendered_max_edge, 2020)
         self.assertLess(dpi, 72)
-        self.assertEqual(recommended_render_dpi(NormalA4Page(), 140, max_edge_px=2000), 140)
+        self.assertEqual(
+            recommended_render_dpi(NormalA4Page(), 140, max_edge_px=2000), 140
+        )
+
+        class WideFoldoutPage:
+            rect = SimpleNamespace(width=2918.0, height=596.0)
+
+            def get_images(self, full=True):
+                return []
+
+        self.assertEqual(
+            recommended_render_dpi(WideFoldoutPage(), 140, max_edge_px=2000), 140
+        )
+
+    def test_render_dpi_does_not_cap_vector_page_for_inline_photo(self):
+        class Rect:
+            x0, y0, x1, y1 = 100.0, 100.0, 300.0, 300.0
+            width = 200.0
+            height = 200.0
+
+        class Page:
+            rect = SimpleNamespace(width=595.0, height=842.0)
+
+            def get_images(self, full=True):
+                return [(7, 0, 640, 640, 8, 0, 0, "")]
+
+            def get_text(self, _kind):
+                return "A full vector textbook page with crisp body text and a single inline photo."
+
+            def get_image_rects(self, _xref):
+                return [Rect()]
+
+        self.assertEqual(recommended_render_dpi(Page(), 140), 140)
+
+    def test_render_dpi_caps_full_page_scan_and_figure_crop_at_native_size(self):
+        class Rect:
+            x0, y0, x1, y1 = 348.0, 300.0, 696.0, 614.0
+            width = 348.0
+            height = 314.0
+
+        class ScanPage:
+            rect = SimpleNamespace(width=595.0, height=842.0)
+
+            def get_images(self, full=True):
+                return [(9, 0, 725, 655, 8, 0, 0, "")]
+
+            def get_text(self, _kind):
+                return "x" * 5000
+
+            def get_image_rects(self, _xref):
+                # 725x655 px displayed at 348x314 pt -> native ~150 dpi.
+                return [Rect()]
+
+        # A full-page image on a text-layer page still caps because it covers
+        # the whole page.
+        class FullPageScan(ScanPage):
+            def get_image_rects(self, _xref):
+                return [
+                    SimpleNamespace(
+                        x0=0.0, y0=0.0, x1=595.0, y1=842.0, width=595.0, height=842.0
+                    )
+                ]
+
+        self.assertLess(recommended_render_dpi(FullPageScan(), 140), 100)
+        self.assertEqual(recommended_figure_dpi(ScanPage(), Rect(), 170), 150)
 
     def test_recommended_figure_dpi_caps_oversized_scanned_crops(self):
         class GiantScanPage:
@@ -239,23 +311,57 @@ class OcrLayoutTests(unittest.TestCase):
             self.assertTrue(is_ocr_garbage_block(block), f"should drop {block!r}")
 
         keep = [
-            {"text": "1 On the way to Sydney", "type": "heading", "heading": True, "confidence": 0.6},
+            {
+                "text": "1 On the way to Sydney",
+                "type": "heading",
+                "heading": True,
+                "confidence": 0.6,
+            },
             {"text": "12", "confidence": 0.9},
             {"text": "dolphin ['dɔlfɪn] Delfin", "confidence": 0.6},
             {"text": "a + b = c / 2 + 1", "confidence": 0.8},
-            {"text": "Stay in The Rocks, the lively historical quarter.", "confidence": 0.96},
+            {
+                "text": "Stay in The Rocks, the lively historical quarter.",
+                "confidence": 0.96,
+            },
             {"text": "A", "confidence": 0.95},
         ]
         for block in keep:
             self.assertFalse(is_ocr_garbage_block(block), f"should keep {block!r}")
+
+    def test_is_ocr_garbage_block_keeps_equations_and_fill_blank_lines(self):
+        for text in (
+            "( x + y ) = ( a - b )",
+            "a) ___ + ___ = ___",
+            "3x + 5 = 20",
+        ):
+            self.assertFalse(
+                is_ocr_garbage_block({"text": text, "confidence": 0.8}),
+                f"should keep {text!r}",
+            )
+        for text in (
+            "D > > > D P > F > D >",
+            "> ik =) F > > > P",
+            "> > > >",
+        ):
+            self.assertTrue(
+                is_ocr_garbage_block({"text": text, "confidence": 0.45}),
+                f"should drop {text!r}",
+            )
 
     def test_is_spelled_page_number_footer(self):
         self.assertTrue(is_spelled_page_number_footer("122 one hundred and twenty-two"))
         self.assertTrue(is_spelled_page_number_footer("one hundred and twenty-three"))
         self.assertTrue(is_spelled_page_number_footer("two hundred and thirty-eight"))
         self.assertTrue(is_spelled_page_number_footer("einhundertzweiundzwanzig 122"))
-        self.assertFalse(is_spelled_page_number_footer("Sydney has more than 100 beaches"))
-        self.assertFalse(is_spelled_page_number_footer("One hundred years ago in Australia"))
+        self.assertTrue(is_spelled_page_number_footer("8 eight"))
+        self.assertTrue(is_spelled_page_number_footer("12 zwölf"))
+        self.assertFalse(
+            is_spelled_page_number_footer("Sydney has more than 100 beaches")
+        )
+        self.assertFalse(
+            is_spelled_page_number_footer("One hundred years ago in Australia")
+        )
         self.assertFalse(is_spelled_page_number_footer("Unit 1"))
 
     def test_url_headings_rejected_and_ultra_low_conf_fragments_dropped(self):
@@ -273,15 +379,176 @@ class OcrLayoutTests(unittest.TestCase):
             )
         )
         self.assertTrue(
-            is_ocr_garbage_block(
-                {"text": "per Post ee “ Er", "confidence": 0.32}
-            )
+            is_ocr_garbage_block({"text": "per Post ee “ Er", "confidence": 0.32})
         )
         self.assertFalse(
             is_ocr_garbage_block(
                 {"text": '„Wirtschaftswunder" im Westen', "confidence": 0.572}
             )
         )
+
+
+class DedupeOverlappingBlockTests(unittest.TestCase):
+    def test_overlapping_duplicate_layers_are_collapsed(self):
+        blocks = [
+            {"text": "Einführung in das Thema", "bbox": [34, 324, 163, 335]},
+            {
+                "text": "Jedes Kapitel beginnt mit einer Auftaktdoppelseite.",
+                "bbox": [29, 338, 301, 349],
+            },
+            {
+                "text": "Einführung in das Thema\nMethode\nJedes Kapitel beginnt mit einer Auftaktdoppelseite.",
+                "bbox": [29, 324, 365, 349],
+            },
+            {"text": "Einführung in das Thema", "bbox": [34, 324, 163, 335]},
+        ]
+        kept = _dedupe_overlapping_blocks(blocks)
+        self.assertEqual(
+            [block["text"] for block in kept],
+            [
+                "Einführung in das Thema",
+                "Jedes Kapitel beginnt mit einer Auftaktdoppelseite.",
+            ],
+        )
+
+    def test_prefix_duplicate_keeps_longer_text_once(self):
+        blocks = [
+            {"text": "Die Mauer war ein Symbol der Teilung", "bbox": [10, 10, 100, 20]},
+            {
+                "text": "Die Mauer war ein Symbol der Teilung Berlins.",
+                "bbox": [10, 10, 200, 20],
+            },
+        ]
+        kept = _dedupe_overlapping_blocks(blocks)
+        self.assertEqual(
+            [block["text"] for block in kept],
+            ["Die Mauer war ein Symbol der Teilung Berlins."],
+        )
+
+    def test_repeated_text_at_distinct_positions_is_kept(self):
+        blocks = [
+            {"text": "Berlin", "bbox": [10, 10, 40, 20]},
+            {"text": "Berlin", "bbox": [110, 10, 140, 20]},
+            {"text": "Berlin", "bbox": [210, 200, 240, 210]},
+        ]
+        self.assertEqual(len(_dedupe_overlapping_blocks(blocks)), 3)
+
+
+class MergeLineBlockTests(unittest.TestCase):
+    def test_merges_consecutive_body_lines_in_same_column(self):
+        blocks = [
+            {
+                "text": "Erste Zeile des Absatzes",
+                "bbox": [30, 100, 300, 112],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "zweite Zeile des Absatzes",
+                "bbox": [30, 112.5, 300, 124.5],
+                "size": 9.2,
+                "bold": False,
+            },
+            {
+                "text": "dritte Zeile.",
+                "bbox": [30, 125, 220, 137],
+                "size": 9.1,
+                "bold": False,
+            },
+        ]
+        merged = _merge_line_blocks(blocks)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(
+            merged[0]["text"],
+            "Erste Zeile des Absatzes\nzweite Zeile des Absatzes\ndritte Zeile.",
+        )
+        self.assertEqual(merged[0]["bbox"], [30.0, 100.0, 300.0, 137.0])
+
+    def test_keeps_columns_and_font_changes_separate(self):
+        blocks = [
+            {
+                "text": "linke Spalte",
+                "bbox": [30, 100, 200, 112],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "rechte Spalte",
+                "bbox": [320, 100, 500, 112],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "Große Überschrift",
+                "bbox": [30, 200, 400, 226],
+                "size": 18.0,
+                "bold": False,
+            },
+            {
+                "text": "Fließtext darunter",
+                "bbox": [30, 228, 400, 240],
+                "size": 9.0,
+                "bold": False,
+            },
+        ]
+        merged = _merge_line_blocks(blocks)
+        self.assertEqual(len(merged), 4)
+
+    def test_splits_numbered_items_and_paragraph_boundaries(self):
+        blocks = [
+            {
+                "text": "Ein vollständiger Satz endet hier.",
+                "bbox": [30, 100, 300, 112],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "Neuer Absatz beginnt danach",
+                "bbox": [30, 112, 300, 124],
+                "size": 9.0,
+                "bold": False,
+            },
+            {"text": "1", "bbox": [30, 130, 38, 138], "size": 9.0, "bold": False},
+            {
+                "text": "Aufgabe eins",
+                "bbox": [30, 140, 300, 152],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "2\nAufgabe zwei",
+                "bbox": [30, 160, 300, 172],
+                "size": 9.0,
+                "bold": False,
+            },
+        ]
+        merged = _merge_line_blocks(blocks)
+        self.assertEqual(
+            [block["text"] for block in merged],
+            [
+                "Ein vollständiger Satz endet hier.",
+                "Neuer Absatz beginnt danach",
+                "1\nAufgabe eins",
+                "2\nAufgabe zwei",
+            ],
+        )
+
+    def test_large_vertical_gap_stays_separate(self):
+        blocks = [
+            {
+                "text": "Ende des Absatzes",
+                "bbox": [30, 100, 300, 112],
+                "size": 9.0,
+                "bold": False,
+            },
+            {
+                "text": "Nächster Abschnitt",
+                "bbox": [30, 150, 300, 162],
+                "size": 9.0,
+                "bold": False,
+            },
+        ]
+        self.assertEqual(len(_merge_line_blocks(blocks)), 2)
 
 
 if __name__ == "__main__":

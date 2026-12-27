@@ -243,6 +243,15 @@ pub(crate) fn save_media_description(
         .position(|row| row.media_id == media_id)
         .ok_or_else(|| "media description not found".to_string())?;
     let mut row = rows[index].clone();
+    let draft = row
+        .ai_draft
+        .clone()
+        .or_else(|| row.ai_generated.then(|| row.text.clone()));
+    if !row.text.is_empty() && row.text != text {
+        row.revisions
+            .push(lore_core::Revision::now(row.text.clone(), row.ai_generated));
+    }
+    row.ai_draft = draft;
     row.text = text.to_string();
     row.ai_generated = false;
     row.reviewed = true;
@@ -261,7 +270,34 @@ pub(crate) fn restore_media_description(
     book: &Book,
     media_id: &str,
 ) -> Result<(), String> {
-    set_media_description_reviewed(vault, store, book, media_id, false)
+    let _guard = review_guard(vault, book)?;
+    let path = description_path(&vault.book_dir(&book.slug));
+    let original = read_media_descriptions(&path).map_err(|error| error.to_string())?;
+    let mut rows = original.clone();
+    let index = rows
+        .iter()
+        .position(|row| row.media_id == media_id)
+        .ok_or_else(|| "media description not found".to_string())?;
+    let mut row = rows[index].clone();
+    if let Some(draft) = row.ai_draft.clone() {
+        if row.text != draft {
+            row.revisions
+                .push(lore_core::Revision::now(row.text.clone(), row.ai_generated));
+        }
+        row.text = draft;
+        row.ai_generated = true;
+        row.ai_draft = None;
+    }
+    row.reviewed = false;
+    rows[index] = row;
+    let restored = rows[index].clone();
+    upsert_media_description(&mut rows, restored).map_err(|error| error.to_string())?;
+    write_media_descriptions(&path, &rows).map_err(|error| error.to_string())?;
+    if let Err(error) = store.sync_media_fts(book.id, &rows) {
+        let _ = write_media_descriptions(&path, &original);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// Re-check that the queued review item still matches the file on disk.
@@ -354,7 +390,12 @@ mod tests {
         assert_eq!(search("edited")[0].media_id, "page:1");
 
         restore_media_description(&vault, &store, &book, "page:1").unwrap();
-        assert!(!read_media_descriptions(&path).unwrap()[0].reviewed);
+        let rows = read_media_descriptions(&path).unwrap();
+        assert!(!rows[0].reviewed);
+        assert_eq!(rows[0].text, "draft");
+        assert!(rows[0].ai_generated);
+        assert!(rows[0].ai_draft.is_none());
+        assert!(!rows[0].revisions.is_empty());
         assert!(search("edited").is_empty());
     }
 
