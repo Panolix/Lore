@@ -186,9 +186,24 @@ descriptors available but actual image retrieval returns an explicit error.
 - A local cross-encoder reranker reorders the top candidates.
 - A small query-aware title prior (`ranking.rs`) boosts chunks whose section or
   chapter heading (or opening heading lines) matches the query, in keyword,
-  hybrid and rerank paths. Continuation chunks sharing a section get a smaller
-  boost than the section opener, and keyword search keeps a wider exact-match
-  pool so title openers are not cut off before rescoring.
+  hybrid and rerank paths. It normalizes punctuation/case and folds accents
+  (`ä/ö/ü/ß` -> `a/o/u/s`) for matching only, splits OCR-glued digit/camelCase
+  tokens, and also matches spaced queries against glued headings at word
+  boundaries (e.g. `A long journey` -> `A longjourney`). Exact openers score
+  highest, title prefixes/contained titles scale by prefix length, chunks whose
+  heading region repeats the query get a stronger opener signal, and
+  continuation chunks sharing a section get less than the section opener;
+  keyword search keeps a wider exact-match pool so title openers are not cut off
+  before rescoring. Page roles refine the prior: table-of-contents pages,
+  back-matter credit pages, and vocabulary/reference chunks (including
+  `Text: <title>` glossary pages and vocabulary tables whose role is propagated
+  to same-section continuation tables) are demoted for ordinary content
+  queries, but stay untouched for explicit reference-intent queries
+  (`vocabulary`, `Worterverzeichnis`/`Woerterverzeichnis`, `contents`,
+  `solutions`, `credits`, ...), and vocabulary tables are only demoted when a
+  main-text title candidate exists. Among chunks sharing an identical section
+  heading, the earlier occurrence is preferred so a main-text section outranks
+  a later solutions copy.
 - Filters: book, kind, subject, grade, material type, language and tag.
   GUI subject/grade/type and curriculum subtree filters select allowed material
   IDs before keyword/dense ranking. Approved stable curriculum IDs, not a matching

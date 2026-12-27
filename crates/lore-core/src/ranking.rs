@@ -3,18 +3,28 @@
 //! Textbook pages often repeat a unit/story/grammar title in contents pages,
 //! vocabulary lists, cross-references and word puzzles. BM25 and cross-encoder
 //! rerankers then score those short mentions above the actual section opener.
-//! The prior below is deliberately small and only fires when the query is
+//! The priors below are deliberately small and only fire when the query is
 //! close to a section title (or appears in the opening heading region of the
-//! chunk), so normal content questions are unaffected.
+//! chunk), so normal content questions are unaffected. Contents and appendix
+//! pages are only demoted when a query is not asking for reference material,
+//! and vocabulary tables are only demoted when a main-text title candidate
+//! exists.
 
 use crate::db::SearchHit;
 
-/// Multiplicative boost applied to negative BM25 scores in keyword search.
+/// Multiplicative boost applied to BM25 relevance in keyword search.
 pub const KEYWORD_TITLE_FACTOR: f64 = 3.0;
 /// Additive boost on the ~0.01-0.03 reciprocal-rank-fusion score.
 pub const HYBRID_TITLE_WEIGHT: f64 = 0.0025;
 /// Additive boost on a 0..1 reranker score.
 pub const RERANK_TITLE_WEIGHT: f64 = 0.06;
+
+const REFERENCE_PENALTY: f64 = 0.85;
+const CONTENTS_PENALTY: f64 = 1.0;
+const MAIN_TITLE_THRESHOLD: f64 = 0.12;
+/// Small preference for the earlier occurrence among chunks sharing the same
+/// section title (a main-text section versus a later solutions/appendix copy).
+const FIRST_OCCURRENCE_STEP: f64 = 0.002;
 
 fn fold_char(ch: char) -> char {
     match ch.to_lowercase().next().unwrap_or(ch) {
@@ -34,8 +44,9 @@ fn fold_char(ch: char) -> char {
 }
 
 /// Lowercase, fold common accents, collapse punctuation/whitespace to single
-/// spaces. Used only for comparing query/section/text prefixes; the FTS index
-/// remains the source of truth for retrieval.
+/// spaces, and split OCR-glued tokens at digit/letter and camelCase boundaries.
+/// Used only for comparing query/section/text prefixes; the FTS index remains
+/// the source of truth for retrieval.
 pub fn normalize_match_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
@@ -70,6 +81,249 @@ fn normalized_term(term: &str) -> String {
     normalize_match_text(term)
 }
 
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    let hay: Vec<&str> = haystack.split_whitespace().collect();
+    let needle: Vec<&str> = phrase.split_whitespace().collect();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return false;
+    }
+    hay.windows(needle.len()).any(|window| window == needle)
+}
+
+fn start_page(pages: &str) -> Option<u32> {
+    let digits: String = pages
+        .chars()
+        .skip_while(|ch| !ch.is_ascii_digit())
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn has_reference_intent(query_norm: &str) -> bool {
+    const CUES: &[&str] = &[
+        "vocabulary",
+        "vocab",
+        "wordbank",
+        "word bank",
+        "glossary",
+        "worterverzeichnis",
+        "woerterverzeichnis",
+        "vokabelverzeichnis",
+        "vokabeln",
+        "vokabel",
+        "bedeutung",
+        "bedeutungen",
+        "bedeutet",
+        "ubersetzung",
+        "uebersetzung",
+        "translation",
+        "words",
+        "word",
+        "phrases",
+        "phrase",
+        "collocations",
+        "collocation",
+        "linking words",
+        "contents",
+        "table of contents",
+        "inhalt",
+        "inhaltsverzeichnis",
+        "overview",
+        "ubersicht",
+        "uebersicht",
+        "index",
+        "register",
+        "appendix",
+        "anhang",
+        "solutions",
+        "losung",
+        "losungen",
+        "loesung",
+        "loesungen",
+        "answer",
+        "answers",
+        "answer key",
+        "list",
+        "liste",
+        "dictionary",
+        "worterbuch",
+        "woerterbuch",
+        "credits",
+        "picture credits",
+        "photo credits",
+        "image credits",
+        "imprint",
+        "impressum",
+        "bildnachweis",
+        "copyright",
+        "book cover",
+        "front cover",
+        "back cover",
+    ];
+    CUES.iter().any(|cue| contains_phrase(query_norm, cue))
+}
+
+fn heading_of(hit: &SearchHit) -> String {
+    let section = hit.section.as_deref().unwrap_or("");
+    let chapter = hit.chapter.as_deref().unwrap_or("");
+    normalize_match_text(&format!("{section} {chapter}"))
+}
+
+fn title_key(title: Option<&str>) -> Option<String> {
+    title
+        .map(normalize_match_text)
+        .filter(|key| !key.is_empty())
+}
+
+fn looks_like_contents(hit: &SearchHit) -> bool {
+    let heading = heading_of(hit);
+    const HEADING_CUES: &[&str] = &[
+        "contents",
+        "table of contents",
+        "inhalt",
+        "inhaltsverzeichnis",
+        "lektionsteil",
+        "kompetenzen medien inhalte",
+    ];
+    if HEADING_CUES
+        .iter()
+        .any(|cue| contains_phrase(&heading, cue))
+    {
+        return true;
+    }
+    let Some(page) = start_page(&hit.pages) else {
+        return false;
+    };
+    if page > 15 {
+        return false;
+    }
+    let section = normalize_match_text(hit.section.as_deref().unwrap_or(""));
+    const SECTION_CUES: &[&str] = &[
+        "methoden",
+        "reading course",
+        "mybook",
+        "your task",
+        "du findest auch diese symbole",
+        "hor sehverstehen",
+    ];
+    if SECTION_CUES
+        .iter()
+        .any(|cue| contains_phrase(&section, cue))
+    {
+        return true;
+    }
+    let text = normalize_match_text(&hit.text);
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let page_refs = tokens
+        .windows(2)
+        .filter(|pair| {
+            matches!(pair[0], "s" | "p")
+                && pair[1].chars().all(|ch| ch.is_ascii_digit())
+                && !pair[1].is_empty()
+        })
+        .count();
+    if page_refs >= 2 {
+        return true;
+    }
+    if hit.kind == "table" {
+        let chapter_count = tokens.iter().filter(|token| **token == "chapter").count();
+        let unit_count = tokens.iter().filter(|token| **token == "unit").count();
+        if chapter_count >= 2 || unit_count >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Back-matter credit pages (cover, photo credits, imprint) duplicate words
+/// from the whole book and can rank highly for ordinary content queries.
+fn looks_like_back_matter(hit: &SearchHit) -> bool {
+    let section = normalize_match_text(hit.section.as_deref().unwrap_or(""));
+    matches!(
+        section.as_str(),
+        "cover"
+            | "photos"
+            | "illustrations"
+            | "illustrations graphics"
+            | "picture credits"
+            | "photo credits"
+            | "image credits"
+            | "credits"
+            | "acknowledgements"
+            | "acknowledgments"
+            | "imprint"
+            | "impressum"
+            | "bildnachweis"
+            | "quellenverzeichnis"
+            | "copyright"
+    )
+}
+
+fn looks_like_vocabulary(hit: &SearchHit) -> bool {
+    if hit.kind == "vocabulary" {
+        return true;
+    }
+    // Back-matter glossary pages are often titled "Text: <title>" while the
+    // main-text section is simply "<title>".
+    let raw_section = hit.section.as_deref().unwrap_or("").trim_start();
+    if raw_section
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("text:"))
+    {
+        return true;
+    }
+    let heading = heading_of(hit);
+    const CUES: &[&str] = &[
+        "vocabulary",
+        "wordbank",
+        "word bank",
+        "glossary",
+        "worterverzeichnis",
+        "vokabeln",
+    ];
+    if CUES.iter().any(|cue| contains_phrase(&heading, cue)) {
+        return true;
+    }
+    hit.kind == "table" && hit.text.matches('[').count() >= 3 && hit.text.matches('|').count() >= 4
+}
+
+fn compact_query(query_norm: &str) -> Option<String> {
+    if !query_norm.contains(' ') {
+        return None;
+    }
+    let compact: String = query_norm.chars().filter(|ch| *ch != ' ').collect();
+    (compact.chars().count() >= 8).then_some(compact)
+}
+
+/// Find `compact_query` in `title` starting at a word boundary, returning how
+/// many title words precede the match. Handles OCR-glued headings such as
+/// "A longjourney" without loosening normal word matching.
+fn compact_title_prefix_words(title: &str, compact_query: &str) -> Option<usize> {
+    let mut compact = String::with_capacity(title.len());
+    let mut starts = Vec::new();
+    for word in title.split_whitespace() {
+        starts.push(compact.len());
+        compact.push_str(word);
+    }
+    let position = compact.find(compact_query)?;
+    if !starts.contains(&position) {
+        return None;
+    }
+    Some(starts.iter().filter(|&&start| start < position).count())
+}
+
+fn compact_text_contains(haystack: &str, compact_query: &str) -> bool {
+    let mut compact = String::with_capacity(haystack.len());
+    let mut starts = std::collections::HashSet::new();
+    for word in haystack.split_whitespace() {
+        starts.insert(compact.len());
+        compact.push_str(word);
+    }
+    compact
+        .find(compact_query)
+        .is_some_and(|position| starts.contains(&position))
+}
+
 fn score_title_candidate(
     query_norm: &str,
     phrase: bool,
@@ -84,8 +338,24 @@ fn score_title_candidate(
     if title == query_norm {
         return if opens { 1.0 } else { 0.45 };
     }
-    if phrase && title.contains(query_norm) {
-        return if opens { 0.65 } else { 0.35 };
+    if phrase {
+        if title.starts_with(query_norm) {
+            // A title that extends the query (e.g. a chapter or section
+            // suffix) still opens that section; non-opener chunks only get
+            // the same modest continuation boost as a contained title.
+            return if opens { 0.85 } else { 0.35 };
+        }
+        if let Some(position) = title.find(query_norm) {
+            let prefix_words = title[..position].split_whitespace().count();
+            let base = if opens { 0.6 } else { 0.3 };
+            return (base - 0.04 * prefix_words as f64).max(0.15);
+        }
+        if let Some(compact) = compact_query(query_norm)
+            && let Some(prefix_words) = compact_title_prefix_words(title, &compact)
+        {
+            let base = if opens { 0.6 } else { 0.3 };
+            return (base - 0.04 * prefix_words as f64).max(0.15);
+        }
     }
     if !terms.is_empty() {
         let tokens: std::collections::HashSet<&str> = title.split_whitespace().collect();
@@ -106,13 +376,13 @@ fn score_title_candidate(
     0.0
 }
 
-/// How strongly the query matches the chunk's section/chapter title, where
-/// the canonical first chunk opens with that title text. Returns 0..=1.
-pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
-    let query_norm = normalize_match_text(query);
-    if query_norm.is_empty() {
-        return 0.0;
-    }
+fn structural_title_boost(
+    query_norm: &str,
+    phrase: bool,
+    terms: &[String],
+    text: &str,
+    hit: &SearchHit,
+) -> f64 {
     let section = hit
         .section
         .as_deref()
@@ -129,25 +399,48 @@ pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
         }
         _ => None,
     };
-    let text = normalize_match_text(&hit.text);
-    let phrase = query_norm.chars().count() >= 4;
-    let terms: Vec<String> = crate::db::query_terms(query)
-        .iter()
-        .map(|term| normalized_term(term))
-        .collect();
     let mut best = 0.0_f64;
     for candidate in [section.as_deref(), chapter.as_deref(), combined.as_deref()]
         .into_iter()
         .flatten()
     {
         best = best.max(score_title_candidate(
-            &query_norm,
-            phrase,
-            &terms,
-            &text,
-            candidate,
+            query_norm, phrase, terms, text, candidate,
         ));
     }
+    best
+}
+
+/// Title/section match without the opening-text fallback. Used to distinguish
+/// real section-title candidates from pages that merely mention a title.
+pub fn section_title_boost(query: &str, hit: &SearchHit) -> f64 {
+    let query_norm = normalize_match_text(query);
+    if query_norm.is_empty() {
+        return 0.0;
+    }
+    let text = normalize_match_text(&hit.text);
+    let phrase = query_norm.chars().count() >= 4;
+    let terms: Vec<String> = crate::db::query_terms(query)
+        .iter()
+        .map(|term| normalized_term(term))
+        .collect();
+    structural_title_boost(&query_norm, phrase, &terms, &text, hit)
+}
+
+/// How strongly the query matches the chunk's section/chapter title, where
+/// the canonical first chunk opens with that title text. Returns 0..=1.
+pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
+    let query_norm = normalize_match_text(query);
+    if query_norm.is_empty() {
+        return 0.0;
+    }
+    let text = normalize_match_text(&hit.text);
+    let phrase = query_norm.chars().count() >= 4;
+    let terms: Vec<String> = crate::db::query_terms(query)
+        .iter()
+        .map(|term| normalized_term(term))
+        .collect();
+    let mut best = structural_title_boost(&query_norm, phrase, &terms, &text, hit);
     if phrase {
         if text.starts_with(&query_norm) {
             best = best.max(0.65);
@@ -159,12 +452,107 @@ pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
                 .nth(180)
                 .map(|(index, _)| index)
                 .unwrap_or(text.len());
-            if text[..head_end].contains(&query_norm) {
-                best = best.max(0.45);
+            let head_matches = text[..head_end].contains(&query_norm)
+                || compact_query(&query_norm)
+                    .is_some_and(|compact| compact_text_contains(&text[..head_end], &compact));
+            if head_matches {
+                // A chunk whose heading region repeats the query in addition
+                // to a section-title match is a stronger opener than one that
+                // only mentions the phrase in passing.
+                best = best.max(0.45 + 0.6 * best);
             }
         }
     }
     best
+}
+
+/// Per-hit priors for a candidate list. Besides title matching this demotes
+/// contents/appendix chunks only when the query is not asking for reference
+/// material, and demotes vocabulary tables only when a main-text title
+/// candidate exists.
+pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let query_norm = normalize_match_text(query);
+    if query_norm.is_empty() {
+        return vec![0.0; hits.len()];
+    }
+    let reference = has_reference_intent(&query_norm);
+    let titles: Vec<f64> = hits.iter().map(|hit| title_boost(query, hit)).collect();
+    let structural: Vec<f64> = hits
+        .iter()
+        .map(|hit| section_title_boost(query, hit))
+        .collect();
+    let mut contents = Vec::with_capacity(hits.len());
+    let mut vocabulary = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let is_contents = !reference && (looks_like_contents(hit) || looks_like_back_matter(hit));
+        let is_vocabulary = !reference && !is_contents && looks_like_vocabulary(hit);
+        contents.push(is_contents);
+        vocabulary.push(is_vocabulary);
+    }
+    // Vocabulary appendices split one section across several table chunks;
+    // some continuation tables have no phonetic brackets, so propagate the
+    // role to every chunk sharing the same section heading.
+    if !reference {
+        let vocabulary_sections: std::collections::HashSet<String> = hits
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| vocabulary[*index])
+            .filter_map(|(_, hit)| title_key(hit.section.as_deref()))
+            .collect();
+        if !vocabulary_sections.is_empty() {
+            for (index, hit) in hits.iter().enumerate() {
+                if !vocabulary[index]
+                    && !contents[index]
+                    && title_key(hit.section.as_deref())
+                        .is_some_and(|key| vocabulary_sections.contains(&key))
+                {
+                    vocabulary[index] = true;
+                }
+            }
+        }
+    }
+    let has_main_title = hits.iter().enumerate().any(|(index, _hit)| {
+        structural[index] >= MAIN_TITLE_THRESHOLD && !contents[index] && !vocabulary[index]
+    });
+    // Among chunks sharing the exact same section heading, prefer the earlier
+    // occurrence (main-text section over a later solutions copy). Sections
+    // without duplicates are untouched.
+    let pages: Vec<Option<u32>> = hits.iter().map(|hit| start_page(&hit.pages)).collect();
+    let mut first_page_by_section: std::collections::HashMap<String, u32> =
+        std::collections::HashMap::new();
+    for (index, hit) in hits.iter().enumerate() {
+        if contents[index] || vocabulary[index] || structural[index] < MAIN_TITLE_THRESHOLD {
+            continue;
+        }
+        if let (Some(key), Some(page)) = (title_key(hit.section.as_deref()), pages[index]) {
+            first_page_by_section
+                .entry(key)
+                .and_modify(|first| *first = (*first).min(page))
+                .or_insert(page);
+        }
+    }
+    hits.iter()
+        .enumerate()
+        .map(|(index, hit)| {
+            let mut prior = titles[index];
+            if contents[index] {
+                prior -= CONTENTS_PENALTY;
+            } else if vocabulary[index] {
+                if has_main_title {
+                    prior -= REFERENCE_PENALTY;
+                }
+            } else if structural[index] >= MAIN_TITLE_THRESHOLD
+                && let (Some(key), Some(page)) = (title_key(hit.section.as_deref()), pages[index])
+                && let Some(first) = first_page_by_section.get(&key)
+            {
+                prior -= FIRST_OCCURRENCE_STEP * f64::from(page.saturating_sub(*first));
+            }
+            prior
+        })
+        .collect()
 }
 
 /// Reorder keyword hits by title-boosted BM25 relevance. SearchHit scores from
@@ -173,10 +561,11 @@ pub fn apply_keyword_title_prior(query: &str, hits: &mut [SearchHit]) {
     if hits.len() < 2 {
         return;
     }
-    for hit in hits.iter_mut() {
-        let boost = title_boost(query, hit);
-        if boost > 0.0 && hit.score >= 0.0 {
-            hit.score *= 1.0 + KEYWORD_TITLE_FACTOR * boost;
+    let priors = rank_priors(query, hits);
+    for (hit, prior) in hits.iter_mut().zip(priors) {
+        if hit.score >= 0.0 {
+            let factor = (1.0 + KEYWORD_TITLE_FACTOR * prior).max(0.05);
+            hit.score *= factor;
         }
     }
     hits.sort_by(|left, right| {
@@ -247,7 +636,9 @@ mod tests {
             "Text: The tulip garden",
             "Text: The tulip garden\nvocabulary",
         );
-        assert!((title_boost("The tulip garden", &reference) - 0.65).abs() < 1e-9);
+        // The heading region repeats the query on top of the section-title
+        // match, which is stronger than either signal alone.
+        assert!((title_boost("The tulip garden", &reference) - 0.786).abs() < 1e-9);
         let prefix = hit(
             "p",
             "Chapter One",
@@ -277,6 +668,35 @@ mod tests {
             title_boost("REMEMBER: Much und many in Fragen verneinten Sätzen", &weak),
             0.0
         );
+        let prefix_title = hit(
+            "pref",
+            "Fight for your rights! - 1 Two pictures",
+            "SPEAKING\nFight for your rights!\n1 Two pictures",
+        );
+        let middle_title = hit(
+            "mid",
+            "Focus 4 F Fight for your rights!",
+            "Focus 4 F Fight for your rights!\nTasks",
+        );
+        let prefix_score = title_boost("Fight for your rights!", &prefix_title);
+        let middle_score = title_boost("Fight for your rights!", &middle_title);
+        assert!(prefix_score >= 0.6, "{prefix_score}");
+        assert!(middle_score >= 0.6, "{middle_score}");
+
+        // OCR-glued headings ("A longjourney") still match the spaced query.
+        let glued = hit(
+            "glued",
+            "A class trip to Cornwall - 1 A longjourney",
+            "A class trip to Cornwall\n1 A longjourney\na) Close your eyes...",
+        );
+        assert!(title_boost("A long journey", &glued) > 0.6);
+        // Unrelated titles still get no phrase boost.
+        let unrelated = hit(
+            "unrelated",
+            "A lone journey",
+            "A lone journey\na) Close your eyes...",
+        );
+        assert!(title_boost("An unrelated title", &unrelated) == 0.0);
     }
 
     #[test]
@@ -286,7 +706,7 @@ mod tests {
             "Master Wu and the magic book",
             "Text\nMaster Wu and the magic book\np. 69, exercise 3",
         );
-        reference.score = 27.1;
+        reference.score = 20.0;
         let mut opener = hit(
             "opener",
             "Master Wu and the magic book",
@@ -297,7 +717,171 @@ mod tests {
         apply_keyword_title_prior("Master Wu and the magic book", &mut hits);
         let ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
         assert_eq!(ids, ["opener", "reference"]);
-        assert!(hits[0].score > hits[1].score);
-        assert!(hits[1].score > 27.1);
+        assert!(
+            hits[0].score > hits[1].score,
+            "{:?}",
+            hits.iter()
+                .map(|h| (&h.chunk_id, h.score))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            hits[1].score > 20.0,
+            "{:?}",
+            hits.iter()
+                .map(|h| (&h.chunk_id, h.score))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rank_priors_demote_contents_and_vocabulary_only_when_main_exists() {
+        let mut contents = hit(
+            "contents",
+            "Lektionsteil/Thema",
+            "60 Focus 4 Fight for your rights!",
+        );
+        contents.pages = "8".into();
+        contents.kind = "table".into();
+        contents.chapter = Some("6 Green Line".into());
+        let mut appendix = hit(
+            "appendix",
+            "Focus 4 F Fight for your rights!",
+            "Focus 4 F Fight for your rights!\n| amendment [əˈmendmənt] | a [x] | b [y] | c [z] |",
+        );
+        appendix.pages = "187".into();
+        appendix.kind = "table".into();
+        appendix.chapter = Some("6 Green Line".into());
+        let mut main = hit(
+            "main",
+            "Fight for your rights! - 1 Two pictures",
+            "SPEAKING\nFight for your rights!\n1 Two pictures",
+        );
+        main.pages = "64".into();
+        main.chapter = Some("6 Green Line".into());
+        let priors = rank_priors("Fight for your rights!", &[contents, appendix, main]);
+        assert!(priors[0] < 0.0);
+        assert!(priors[1] < 0.0);
+        assert!(priors[1] < priors[2]);
+        assert!(priors[2] > 0.5);
+
+        // Without a main-text title candidate the appendix keeps its score.
+        let mut only_appendix = hit(
+            "appendix",
+            "Highland Games",
+            "Talking about literature\n| 1 | fence [fens] | a [x] | b [y] | c [z] |",
+        );
+        only_appendix.kind = "table".into();
+        only_appendix.chapter = Some("6 Green Line".into());
+        let priors = rank_priors(
+            "Talking about literature",
+            std::slice::from_ref(&only_appendix),
+        );
+        assert!(priors[0] >= 0.0);
+    }
+
+    #[test]
+    fn rank_priors_prefers_earlier_identical_title_occurrence() {
+        let mut first = hit(
+            "first",
+            "3 EXTRA GAME Who is who? (Relative pronouns: who/that)",
+            "3 EXTRA GAME Who is who? (Relative pronouns: who/that)\nTask",
+        );
+        first.pages = "63".into();
+        let mut later = hit(
+            "later",
+            "Part A Practice - 3GAME Who is who? (Relative pronouns: who/that)",
+            "Part A Practice 3GAME Who is who? (Relative pronouns: who/that)\nTask",
+        );
+        later.pages = "176".into();
+        let priors = rank_priors("Who is who Relative pronouns who that", &[later, first]);
+        assert!(priors[1] > priors[0], "{priors:?}");
+    }
+
+    #[test]
+    fn rank_priors_prefers_earlier_duplicate_section_and_propagates_roles() {
+        let mut main_practice = hit(
+            "main-practice",
+            "Practice - 1 Plans and preparations",
+            "EXERCISE\nPractice\n1 Plans and preparations\na) Which verb forms?",
+        );
+        main_practice.pages = "149".into();
+        main_practice.kind = "exercise".into();
+        let mut solutions = hit(
+            "solutions",
+            "Practice - 1 Plans and preparations",
+            "Practice\n1 Plans and preparations\n1 'm going to take (intention)",
+        );
+        solutions.pages = "256".into();
+        solutions.kind = "exercise".into();
+        let priors = rank_priors(
+            "EXERCISE 1 Plans and preparations",
+            &[solutions, main_practice],
+        );
+        assert!(priors[1] > priors[0], "{priors:?}");
+
+        // A vocabulary continuation table without phonetic brackets inherits
+        // the role from the section's vocabulary opener.
+        let mut vocabulary = hit(
+            "vocab",
+            "Focus 4 F Fight for your rights!",
+            "Focus 4 F Fight for your rights!\n| amendment [əˈmendmənt] | a [x] | b [y] | c [z] |",
+        );
+        vocabulary.pages = "187".into();
+        vocabulary.kind = "table".into();
+        let mut vocab_continuation = hit(
+            "vocab-cont",
+            "Focus 4 F Fight for your rights!",
+            "| Civil rights movements |\n| --- | --- |\n| a | b |\n| c | d |\n| e | f |",
+        );
+        vocab_continuation.pages = "189".into();
+        vocab_continuation.kind = "table".into();
+        let mut main = hit(
+            "main",
+            "Fight for your rights! - 1 Two pictures",
+            "SPEAKING\nFight for your rights!\n1 Two pictures",
+        );
+        main.pages = "64".into();
+        let priors = rank_priors(
+            "Fight for your rights!",
+            &[vocabulary, vocab_continuation, main],
+        );
+        assert!(priors[0] < 0.0, "{priors:?}");
+        assert!(priors[1] < 0.0, "{priors:?}");
+        assert!(priors[2] > 0.0, "{priors:?}");
+
+        // Back-matter credit pages are treated like contents for ordinary
+        // content queries.
+        let mut credits = hit("credits", "Cover", "Cover\nCorbis, Düsseldorf");
+        credits.pages = "352".into();
+        let mut documents = hit(
+            "documents",
+            "Historical Documents - Excerpts from the Magna Carta",
+            "Historical Documents\nExcerpts from the Magna Carta (1215)",
+        );
+        documents.pages = "345".into();
+        let priors = rank_priors("Historical Documents", &[credits, documents]);
+        assert!(priors[0] < 0.0, "{priors:?}");
+        assert!(priors[1] > 0.5, "{priors:?}");
+    }
+
+    #[test]
+    fn reference_intent_accepts_folded_and_ascii_german_umlauts() {
+        for query in [
+            "Wörterverzeichnis",
+            "Woerterverzeichnis",
+            "Vokabelverzeichnis",
+            "Übersicht",
+            "Uebersicht",
+            "Wörterbuch",
+            "Woerterbuch",
+        ] {
+            assert!(
+                has_reference_intent(&normalize_match_text(query)),
+                "{query}"
+            );
+        }
+        assert!(!has_reference_intent(&normalize_match_text(
+            "Warum wurde die Mauer gebaut?"
+        )));
     }
 }

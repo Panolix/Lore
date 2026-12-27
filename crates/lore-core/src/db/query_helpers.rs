@@ -509,16 +509,16 @@ pub(super) fn fuse_hybrid_results(
     let mut hits: Vec<SearchHit> = fused
         .into_values()
         .map(|(mut hit, score)| {
-            let boost = crate::ranking::title_boost(query, &hit);
-            hit.score = score as f64
-                + if boost > 0.0 {
-                    crate::ranking::HYBRID_TITLE_WEIGHT * boost
-                } else {
-                    0.0
-                };
+            hit.score = score as f64;
             hit
         })
         .collect();
+    let priors = crate::ranking::rank_priors(query, &hits);
+    for (hit, prior) in hits.iter_mut().zip(priors) {
+        if prior != 0.0 {
+            hit.score += crate::ranking::HYBRID_TITLE_WEIGHT * prior;
+        }
+    }
     hits.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)

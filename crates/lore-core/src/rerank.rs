@@ -103,14 +103,15 @@ pub fn reorder(hits: &mut Vec<SearchHit>, scores: &[f32]) {
 /// section title (or opening heading) matches the query. Stored scores are
 /// clamped to 1.0 so probability-like reranker scores stay in range.
 pub fn reorder_with_query(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
+    let priors = crate::ranking::rank_priors(query, hits);
     let keys: Vec<f32> = hits
         .iter()
         .enumerate()
-        .map(|(index, hit)| match scores.get(index) {
+        .map(|(index, _hit)| match scores.get(index) {
             Some(score) if score.is_finite() => {
                 *score
                     + (crate::ranking::RERANK_TITLE_WEIGHT
-                        * crate::ranking::title_boost(query, hit)) as f32
+                        * priors.get(index).copied().unwrap_or(0.0)) as f32
             }
             Some(score) => *score,
             None => f32::NAN,
