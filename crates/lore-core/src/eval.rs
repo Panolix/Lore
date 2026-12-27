@@ -284,7 +284,7 @@ fn evaluate_inner(
         negative_total,
         negative_correct,
         negative_accuracy: (negative_total > 0)
-            .then(|| negative_correct as f32 / negative_total as f32),
+            .then_some(negative_correct as f32 / negative_total as f32),
         results,
     })
 }

@@ -242,17 +242,9 @@ fn bundled_runtime_dir() -> Option<PathBuf> {
 /// Windows bundles the small CPU build; CUDA builds stay downloadable from the
 /// Models screen. macOS bundles the single Apple Silicon Metal build.
 pub fn is_bundled(spec: &RuntimeSpec) -> bool {
-    if spec.platform != current_platform() || bundled_runtime_dir().is_none() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        spec.backend == Backend::Cpu
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+    spec.platform == current_platform()
+        && bundled_runtime_dir().is_some()
+        && (!cfg!(windows) || spec.backend == Backend::Cpu)
 }
 
 fn marker_path(root: &Path, spec: &RuntimeSpec) -> PathBuf {
