@@ -789,6 +789,14 @@ pub fn ingest(
             );
         }
     }
+    // Import optional Textbook Scanner sidecar flags (`<pdf>.lore-sidecar.json`).
+    let scanner_sidecar = request.source.with_extension("lore-sidecar.json");
+    if scanner_sidecar.is_file() {
+        let _ = std::fs::copy(&scanner_sidecar, staging_dir.join("scanner-sidecar.json"));
+    }
+    // Seed canonical section roles from PDF bookmarks when no manual
+    // `structure.json` exists yet (never overwrites teacher edits).
+    let _ = lore_core::write_structure_from_outline_if_absent(&staging_dir);
     let (chunks, correction_report) = match chunks_from_disk(&staging_dir, &slug) {
         Ok(result) => result,
         Err(error) => {
@@ -1363,6 +1371,7 @@ const EXTRACTION_OUTPUTS: &[&str] = &[
     "blocks.jsonl",
     "chunks.jsonl",
     "meta.json",
+    "scanner-sidecar.json",
     "figures.json",
     "docling.json",
     "pages",

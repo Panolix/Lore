@@ -621,10 +621,59 @@ pub fn rescue_candidate_report(
                 .or_insert(reasons);
         }
     }
+    // Merge optional Textbook Scanner handoff flags (glare/edge warnings) when
+    // `scanner-sidecar.json` is present alongside the extracted book files.
+    for (page, flag_reasons) in read_scanner_sidecar_flags(book_dir) {
+        by_page
+            .entry(page)
+            .and_modify(|existing| {
+                for r in &flag_reasons {
+                    if !existing.contains(r) {
+                        existing.push(r.clone());
+                    }
+                }
+            })
+            .or_insert(flag_reasons);
+    }
     Ok(by_page
         .into_iter()
         .map(|(page, reasons)| RescueCandidate { page, reasons })
         .collect())
+}
+
+fn read_scanner_sidecar_flags(book_dir: &std::path::Path) -> Vec<(u32, Vec<String>)> {
+    let path = book_dir.join("scanner-sidecar.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&raw)) else {
+        return Vec::new();
+    };
+    let Some(pages) = val.get("pages").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in pages {
+        let Some(page) = item.get("pdf_page").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let Some(flags) = item.get("flags").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut reasons = Vec::new();
+        for flag in flags.iter().filter_map(serde_json::Value::as_str) {
+            match flag {
+                "glare_clipped" => reasons.push("scanner_glare_clipped".to_string()),
+                "glare_detected" => reasons.push("scanner_glare_detected".to_string()),
+                "low_edge_confidence" => reasons.push("scanner_low_edge_confidence".to_string()),
+                _ => {}
+            }
+        }
+        if !reasons.is_empty() {
+            out.push((page as u32, reasons));
+        }
+    }
+    out
 }
 
 /// Pages worth sending to a vision model: low OCR confidence, or almost no
@@ -976,5 +1025,24 @@ mod tests {
             report[0].reasons,
             vec!["needs_ocr", "sparse_text", "layout_fragmented", "low_confidence"]
         );
+    }
+
+    #[test]
+    fn rescue_candidate_report_merges_scanner_sidecar_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":500,"needs_ocr":false,"ocr":false,"ocr_confidence":95.0}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scanner-sidecar.json"),
+            r#"{"schema_version":1,"pages":[{"pdf_page":1,"flags":["single_page","glare_clipped"]}]}"#,
+        )
+        .unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].page, 1);
+        assert_eq!(report[0].reasons, vec!["scanner_glare_clipped"]);
     }
 }

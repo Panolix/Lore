@@ -1925,8 +1925,45 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         )
 
     render_pages: list[tuple[int, int]] = []
+    # Resumable page-batch checkpointing for long scans (ROADMAP Priority 5):
+    # keyed by PDF fingerprint + extraction args so a stale checkpoint is ignored.
+    ckpt_path = out / "extract-checkpoint.json"
+    pdf_stat = pdf.stat()
+    ckpt_key = {
+        "pdf_name": pdf.name,
+        "pdf_size": pdf_stat.st_size,
+        "pdf_mtime_ns": getattr(pdf_stat, "st_mtime_ns", int(pdf_stat.st_mtime * 1e9)),
+        "first_page": first_page,
+        "last_page": last_page,
+        "ocr": bool(args.ocr),
+        "ocr_language": ocr_language,
+        "ocr_dpi": int(args.ocr_dpi),
+    }
+    ckpt_pages: dict[int, dict] = {}
+    if ckpt_path.is_file():
+        try:
+            saved = json.loads(ckpt_path.read_text(encoding="utf-8"))
+            if saved.get("key") == ckpt_key and isinstance(saved.get("pages"), list):
+                for entry in saved["pages"]:
+                    pno = int(entry.get("page", 0))
+                    if first_page <= pno <= last_page:
+                        ckpt_pages[pno] = entry
+                if ckpt_pages:
+                    log(f"resuming extraction from checkpoint ({len(ckpt_pages)}/{pages_total} pages)")
+        except Exception:
+            ckpt_pages = {}
+
     for index, page in enumerate(doc, start=1):
         if index < first_page or index > last_page:
+            continue
+        if index in ckpt_pages:
+            saved_page = ckpt_pages[index]
+            pages.append(saved_page)
+            if saved_page.get("ocr"):
+                ocr_pages += 1
+            if args.page_images:
+                render_pages.append((index, recommended_render_dpi(page, args.dpi)))
+            emit(event="progress", page=index - first_page + 1, total=pages_total)
             continue
         blocks, sizes = page_blocks(page)
         ocr_used = False
@@ -2005,12 +2042,23 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         if args.page_images:
             render_pages.append((index, recommended_render_dpi(page, args.dpi)))
 
+        if len(pages) % 10 == 0 or index == last_page:
+            try:
+                tmp_ckpt = out / ".extract-checkpoint.tmp"
+                tmp_ckpt.write_text(
+                    json.dumps({"key": ckpt_key, "pages": pages}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                tmp_ckpt.replace(ckpt_path)
+            except Exception:
+                pass
+
         emit(event="progress", page=index - first_page + 1, total=pages_total)
 
     if args.page_images:
         rendered = _render_page_images(doc, pdf, page_dir, render_pages)
 
-    return _finalize(
+    result = _finalize(
         ExtractRun(
             args=args,
             pdf=pdf,
@@ -2038,6 +2086,11 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             ocr_tessdata=ocr_tessdata,
         )
     )
+    try:
+        ckpt_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return result
 
 
 def _sample_page_indices(first_page: int, last_page: int, limit: int = 12) -> list[int]:

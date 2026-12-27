@@ -165,6 +165,33 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     Ok(outcome)
 }
 
+/// Opt-in Stage 2 cropped-region VLM OCR recovery (keeps RapidOCR/Docling as
+/// the fast Stage 1 default). Sends a single PNG crop to the configured OCR VLM
+/// (`"OCR:"` for PaddleOCR-VL) and returns `Some(text)` only when the output
+/// passes both quality gating and the non-regression score comparison against
+/// the baseline RapidOCR block text.
+pub fn rescue_region_crop<C: ModelClient + ?Sized>(
+    client: &C,
+    crop_png: &[u8],
+    baseline_text: &str,
+    model: &str,
+) -> Result<Option<String>> {
+    let prompt = if model.to_lowercase().contains("paddleocr") {
+        "OCR:".to_string()
+    } else {
+        "Transcribe only the clearly visible text in reading order. Plain text only.".to_string()
+    };
+    let raw = client.describe_image(crop_png, "image/png", &prompt, 768)?;
+    let cleaned = clean_rescue(&raw);
+    if !rescue_text_ok(&cleaned) {
+        return Ok(None);
+    }
+    if !lore_core::should_accept_rescue(baseline_text, &cleaned) {
+        return Ok(None);
+    }
+    Ok(Some(cleaned))
+}
+
 fn read_existing_page_texts(book_dir: &std::path::Path) -> std::collections::HashMap<u32, String> {
     let mut out = std::collections::HashMap::new();
     let path = book_dir.join("blocks.jsonl");
@@ -658,5 +685,23 @@ mod tests {
         let out = rescue_book(&weaker, &vault, &store, &book, "fake-vlm", 50.0, false, &mut progress).unwrap();
         assert_eq!(out.written, 0);
         assert_eq!(out.skipped, 1);
+    }
+
+    #[test]
+    fn rescue_region_crop_keeps_rapidocr_unless_vlm_improves_it() {
+        let clean = "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven.";
+        let garbage = "| > > > D P > F > D > x x | } { % $";
+
+        let better_vlm = Fake { text: clean.into() };
+        assert_eq!(
+            rescue_region_crop(&better_vlm, b"png", garbage, "paddleocr-vl-1.6-q8").unwrap(),
+            Some(clean.to_string())
+        );
+
+        let weaker_vlm = Fake { text: "Kurzer Fragmenttext.".into() };
+        assert_eq!(
+            rescue_region_crop(&weaker_vlm, b"png", clean, "paddleocr-vl-1.6-q8").unwrap(),
+            None
+        );
     }
 }
