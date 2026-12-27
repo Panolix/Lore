@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.13"
+  #define AppVersion "1.1.14"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\Lore-" + AppVersion + "-windows-x64"

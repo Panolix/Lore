@@ -98,6 +98,8 @@ struct UnitRecord {
     block_ids: Vec<String>,
     citation: Citation,
     tags: Vec<String>,
+    verbatim: bool,
+    contains_ai_transcription: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,12 +202,18 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("structure.json"),
             true,
         )?;
+        copy_if(
+            &book_dir.join("corrections.jsonl"),
+            &out_dir.join("corrections.jsonl"),
+            true,
+        )?;
         // Vision-rescue records carry the transcription provenance for any
-        // passage whose blocks were replaced by a rescued page.
+        // passage whose blocks were replaced by a rescued page. Omit them
+        // (along with rescued units below) when exclude_ai is requested.
         copy_if(
             &book_dir.join("rescue.json"),
             &out_dir.join("rescue.json"),
-            true,
+            !options.exclude_ai,
         )?;
 
         let mut figures = read_figures(&book_dir.join("figures.json"))?;
@@ -259,7 +267,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
         let units_path = out_dir.join("units.jsonl");
         let mut units_text = String::new();
         let mut exercise_labels: Vec<String> = Vec::new();
+        let mut exported_units = 0usize;
         for chunk in &chunks {
+            if options.exclude_ai && crate::lookup::contains_transcription(&chunk.block_ids) {
+                continue;
+            }
             let unit = unit_record(book, format, chunk, &mut page_labels);
             for tag in &book.tags {
                 if !tags.contains(tag) {
@@ -274,10 +286,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             }
             units_text.push_str(&serde_json::to_string(&unit)?);
             units_text.push('\n');
+            exported_units += 1;
         }
         crate::fsutil::write_text_atomic(&units_path, &units_text)?;
-        report.units += chunks.len();
-        *counts.entry("units".to_string()).or_default() += chunks.len();
+        report.units += exported_units;
+        *counts.entry("units".to_string()).or_default() += exported_units;
 
         let chapters = store
             .distinct_chapters(book.id)?
@@ -291,7 +304,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             grade: book.grade,
             grades: book.effective_grades(),
             material_type: book.material_type.clone(),
-            units: chunks.len(),
+            units: exported_units,
             figures: figures.len(),
             chapters,
             exercise_labels,
@@ -322,6 +335,7 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
     let mut excluded = Vec::new();
     if options.exclude_ai {
         excluded.push("ai-generated captions, summaries and topic overviews".to_string());
+        excluded.push("vision-rescued transcriptions".to_string());
     }
     if !options.include_images {
         excluded.push("page images and figure crops".to_string());
@@ -435,6 +449,8 @@ fn unit_record(
             source_location: format.location(&chunk.pages, printed.as_deref()),
         },
         tags: book.tags.clone(),
+        verbatim: !crate::lookup::contains_transcription(&chunk.block_ids),
+        contains_ai_transcription: crate::lookup::contains_transcription(&chunk.block_ids),
     }
 }
 

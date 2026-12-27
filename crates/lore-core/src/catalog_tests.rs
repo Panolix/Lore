@@ -95,6 +95,20 @@ fn topic_names_strip_numbering_and_skip_exercises() {
         Some("Resolution und Unabhängigkeit")
     );
     assert_eq!(topic_name("Tests und Prüfungen").as_deref(), None);
+    // Preserve years and year ranges in history chapter titles.
+    assert_eq!(
+        topic_name("1945–1989: Deutschland nach dem Krieg").as_deref(),
+        Some("1945–1989: Deutschland nach dem Krieg")
+    );
+    assert_eq!(
+        topic_name("1492 Entdeckung Amerikas").as_deref(),
+        Some("1492 Entdeckung Amerikas")
+    );
+    assert_eq!(
+        topic_name("800 Karl der Große").as_deref(),
+        Some("800 Karl der Große")
+    );
+    assert_eq!(topic_name("101. Einführung").as_deref(), Some("Einführung"));
 }
 
 #[test]

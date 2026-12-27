@@ -810,15 +810,30 @@ pub fn topic_name(title: &str) -> Option<String> {
         }
     }
 
-    let name = name.trim_start_matches(|c: char| {
-        c.is_ascii_digit() || c == '.' || c == ')' || c == '-' || c.is_whitespace()
-    });
-    let name = name.trim();
+    let name = strip_leading_chapter_number(name);
     if name.is_empty() {
         None
     } else {
         Some(name.to_string())
     }
+}
+
+fn strip_leading_chapter_number(s: &str) -> &str {
+    let trimmed = s.trim_start();
+    let digit_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    // Preserve 4-digit years and 3-digit years (unless followed by `.`/`)`
+    // like a rare chapter number "101. Intro").
+    if digit_len == 0
+        || digit_len >= 4
+        || (digit_len == 3 && !matches!(trimmed.as_bytes().get(3), Some(b'.' | b')')))
+    {
+        return trimmed;
+    }
+    trimmed
+        .trim_start_matches(|c: char| {
+            c.is_ascii_digit() || c == '.' || c == ')' || c == '-' || c.is_whitespace()
+        })
+        .trim()
 }
 
 #[cfg(test)]

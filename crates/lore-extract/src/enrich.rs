@@ -296,8 +296,8 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
     }
 
     store.begin_stage(book.id, Stage::Caption)?;
-    let result: Result<usize> = (|| {
-        let mut written = 0usize;
+    let mut written = 0usize;
+    let result: Result<()> = (|| {
         for asset in selected {
             if cancelled(cancel) {
                 return Err(CoreError::msg("Canceled by user"));
@@ -335,24 +335,24 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
             write_media_descriptions(&path, &rows)?;
         }
         store.sync_media_fts(book.id, &rows)?;
-        Ok(written)
+        Ok(())
     })();
 
-    let written = match result {
-        Ok(written) => written,
-        Err(error) => {
-            let message = job_error_message(cancel, error);
-            let _ = store.finish_stage(
-                book.id,
-                Stage::Caption,
-                StageStatus::Failed,
-                Some(&message),
-                Some(model_id),
-            );
-            write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
-            return Err(CoreError::msg(message));
+    if let Err(error) = result {
+        if written > 0 {
+            let _ = store.sync_media_fts(book.id, &rows);
         }
-    };
+        let message = job_error_message(cancel, error);
+        let _ = store.finish_stage(
+            book.id,
+            Stage::Caption,
+            StageStatus::Failed,
+            Some(&message),
+            Some(model_id),
+        );
+        write_stage_manifest(store, book.id, &vault.book_dir(&book.slug));
+        return Err(CoreError::msg(message));
+    }
 
     let message = format!("{written} media description(s) · {model_id}");
     store.finish_stage(

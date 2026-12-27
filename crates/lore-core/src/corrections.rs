@@ -64,7 +64,7 @@ pub fn load_corrections(path: &Path) -> Result<Vec<Correction>> {
     let text = std::fs::read_to_string(path)?;
     let mut corrections = Vec::new();
 
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in crate::fsutil::strip_bom(&text).lines().enumerate() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -144,8 +144,8 @@ pub fn apply_corrections(pages: &mut [PageDoc], corrections: &[Correction]) -> A
                 CorrectionOp::EditText => {
                     if let Some(text) = &correction.text {
                         block.text = text.clone();
+                        report.applied += 1;
                     }
-                    report.applied += 1;
                     kept.push(block);
                 }
                 CorrectionOp::Delete => {
@@ -269,5 +269,21 @@ mod tests {
         let report = apply_corrections(&mut pages, &corrections);
         assert_eq!(report.applied, 0);
         assert_eq!(report.unknown_blocks, vec!["missing".to_string()]);
+    }
+
+    #[test]
+    fn load_corrections_strips_utf8_bom_and_noop_edit_is_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrections.jsonl");
+        let edit = new_correction("b1", "Original", CorrectionOp::EditText, None, None);
+        let content = format!("\u{feff}{}\n", serde_json::to_string(&edit).unwrap());
+        std::fs::write(&path, content).unwrap();
+
+        let loaded = load_corrections(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let mut pages = vec![page(vec![block("b1", "Original")])];
+        let report = apply_corrections(&mut pages, &loaded);
+        assert_eq!(report.applied, 0);
+        assert_eq!(pages[0].blocks[0].text, "Original");
     }
 }

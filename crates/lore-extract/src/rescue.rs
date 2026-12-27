@@ -183,7 +183,7 @@ pub fn rescue_region_crop<C: ModelClient + ?Sized>(
     };
     let raw = client.describe_image(crop_png, "image/png", &prompt, 768)?;
     let cleaned = clean_rescue(&raw);
-    if !rescue_text_ok(&cleaned) {
+    if !rescue_text_ok_with_limits(&cleaned, 3, 1) {
         return Ok(None);
     }
     if !lore_core::should_accept_rescue(baseline_text, &cleaned) {
@@ -267,8 +267,12 @@ fn clean_rescue(text: &str) -> String {
 }
 
 fn rescue_text_ok(text: &str) -> bool {
+    rescue_text_ok_with_limits(text, 12, 3)
+}
+
+fn rescue_text_ok_with_limits(text: &str, min_chars: usize, min_words: usize) -> bool {
     let chars = text.chars().count();
-    if !(12..=20_000).contains(&chars) {
+    if !(min_chars..=20_000).contains(&chars) {
         return false;
     }
     let lower = text.to_lowercase();
@@ -286,7 +290,7 @@ fn rescue_text_ok(text: &str) -> bool {
         return false;
     }
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() < 3 {
+    if words.len() < min_words {
         return false;
     }
     let one_letter = words
@@ -709,6 +713,28 @@ mod tests {
         };
         assert_eq!(
             rescue_region_crop(&weaker_vlm, b"png", clean, "paddleocr-vl-1.6-q8").unwrap(),
+            None
+        );
+
+        // Short valid crop labels (e.g. "Unit 4", "1945–1949", "Aufgabe 3")
+        // pass region-crop minima when replacing worse baseline text.
+        for label in ["Unit 4", "1945–1949", "Aufgabe 3"] {
+            let label_vlm = Fake { text: label.into() };
+            assert_eq!(
+                rescue_region_crop(&label_vlm, b"png", "|||", "paddleocr-vl-1.6-q8").unwrap(),
+                Some(label.to_string()),
+                "{label}"
+            );
+        }
+        // Refusals and punctuation noise are still rejected for short crops.
+        assert_eq!(
+            rescue_region_crop(
+                &Fake { text: "!!!".into() },
+                b"png",
+                "",
+                "paddleocr-vl-1.6-q8"
+            )
+            .unwrap(),
             None
         );
     }

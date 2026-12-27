@@ -85,10 +85,11 @@ pub fn section_sources(chunks: &[Chunk]) -> Vec<SummarySource> {
         }
     }
 
+    let mut seen_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     groups
         .into_iter()
-        .map(|group| SummarySource {
-            id: format!(
+        .map(|group| {
+            let base_id = format!(
                 "section-{}",
                 &crate::chunk::content_hash(&format!(
                     "{}\n{}\n{}",
@@ -96,17 +97,27 @@ pub fn section_sources(chunks: &[Chunk]) -> Vec<SummarySource> {
                     group.section.as_deref().unwrap_or_default(),
                     group.start_page
                 ))[..10]
-            ),
-            level: "section",
-            title: group
-                .section
-                .as_deref()
-                .or(group.chapter.as_deref())
-                .unwrap_or("Book overview")
-                .to_string(),
-            pages: pages_label(&group.start_page, &group.end_page),
-            text: group.text,
-            chapter: group.chapter,
+            );
+            let count = seen_ids.entry(base_id.clone()).or_insert(0);
+            *count += 1;
+            let id = if *count == 1 {
+                base_id
+            } else {
+                format!("{base_id}-{count}")
+            };
+            SummarySource {
+                id,
+                level: "section",
+                title: group
+                    .section
+                    .as_deref()
+                    .or(group.chapter.as_deref())
+                    .unwrap_or("Book overview")
+                    .to_string(),
+                pages: pages_label(&group.start_page, &group.end_page),
+                text: group.text,
+                chapter: group.chapter,
+            }
         })
         .collect()
 }
@@ -300,6 +311,23 @@ mod tests {
         assert_eq!(sources[1].pages, "4");
         assert_eq!(sources[2].title, "Einführung");
         assert_eq!(sources[2].chapter.as_deref(), Some("Kapitel 2"));
+    }
+
+    #[test]
+    fn repeated_section_on_same_page_gets_disambiguated_id() {
+        let chunks = vec![
+            chunk(Some("Kapitel 1"), Some("Übung"), "5", "Erste Übung"),
+            chunk(Some("Kapitel 1"), Some("Text"), "5", "Zwischentext"),
+            chunk(Some("Kapitel 1"), Some("Übung"), "5", "Zweite Übung"),
+        ];
+        let sources = section_sources(&chunks);
+        assert_eq!(sources.len(), 3);
+        let expected_base = format!(
+            "section-{}",
+            &crate::chunk::content_hash("Kapitel 1\nÜbung\n5")[..10]
+        );
+        assert_eq!(sources[0].id, expected_base);
+        assert_eq!(sources[2].id, format!("{expected_base}-2"));
     }
 
     #[test]

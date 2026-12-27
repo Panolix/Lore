@@ -1081,4 +1081,69 @@ fn rescue_provenance_survives_bundle_roundtrip() {
     assert_eq!(page["ai_generated"], true);
     assert_eq!(page["reviewed"], false);
     assert_eq!(page["model"], "fake-vision");
+
+    // Exported unit records expose verbatim and contains_ai_transcription, and
+    // corrections.jsonl is preserved in portable bundles.
+    let units_text = std::fs::read_to_string(out.join("books/geschichte/units.jsonl")).unwrap();
+    let unit_json: serde_json::Value = serde_json::from_str(units_text.trim()).unwrap();
+    assert_eq!(unit_json["verbatim"], false);
+    assert_eq!(unit_json["contains_ai_transcription"], true);
+
+    crate::write_corrections(
+        &vault.book_dir("geschichte").join("corrections.jsonl"),
+        &[crate::new_correction(
+            "b1",
+            "orig",
+            crate::CorrectionOp::EditText,
+            Some("fixed".into()),
+            None,
+        )],
+    )
+    .unwrap();
+    let mut with_plain = store.chunks(id).unwrap();
+    with_plain.push(Chunk {
+        chunk_id: "plain-unit".into(),
+        chapter: None,
+        section: None,
+        pages: "1".into(),
+        kind: "explanation".into(),
+        tokens: 10,
+        text: "Original source text.".into(),
+        text_hash: crate::content_hash("Original source text."),
+        printed_pages: None,
+        exercise_label: None,
+        solution_unit_id: None,
+        pipeline_version: "test".into(),
+        block_ids: vec!["p0001_b001".into()],
+    });
+    store.replace_chunks(id, &with_plain).unwrap();
+
+    let out_with_corr = dir.path().join("bundle-corr");
+    export(&vault, &store, &ExportOptions::new(&out_with_corr)).unwrap();
+    assert!(
+        out_with_corr
+            .join("books/geschichte/corrections.jsonl")
+            .is_file()
+    );
+
+    // exclude_ai omits both rescue.json and rescued units from units.jsonl.
+    let out_no_ai = dir.path().join("bundle-no-ai");
+    let mut no_ai_opts = ExportOptions::new(&out_no_ai);
+    no_ai_opts.exclude_ai = true;
+    let no_ai_report = export(&vault, &store, &no_ai_opts).unwrap();
+    assert!(!out_no_ai.join("books/geschichte/rescue.json").exists());
+    assert_eq!(no_ai_report.units, 1);
+    let no_ai_units =
+        std::fs::read_to_string(out_no_ai.join("books/geschichte/units.jsonl")).unwrap();
+    assert!(!no_ai_units.contains("rescued-unit"));
+    assert!(no_ai_units.contains("plain-unit"));
+    let manifest: Manifest =
+        serde_json::from_str(&std::fs::read_to_string(out_no_ai.join("manifest.json")).unwrap())
+            .unwrap();
+    assert!(
+        manifest
+            .excluded
+            .iter()
+            .any(|item| item.contains("vision-rescued"))
+    );
 }

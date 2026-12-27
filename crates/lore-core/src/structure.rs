@@ -28,6 +28,70 @@ pub enum SectionRole {
     Skills,
 }
 
+fn has_word(lower: &str, needle: &str) -> bool {
+    lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| word == needle)
+}
+
+fn is_toc_title(lower: &str) -> bool {
+    has_word(lower, "inhalt")
+        || lower.starts_with("inhaltsverzeichnis")
+        || lower.starts_with("inhaltsübersicht")
+        || lower.starts_with("inhaltsuebersicht")
+        || has_word(lower, "contents")
+        || lower.contains("table of contents")
+}
+
+fn is_solutions_title(lower: &str) -> bool {
+    if lower.contains("musterlösung")
+        || lower.contains("musterloesung")
+        || lower.contains("lösungsteil")
+        || lower.contains("loesungsteil")
+        || lower.contains("lösungshinweis")
+        || lower.contains("loesungshinweis")
+        || lower.contains("answer key")
+    {
+        return true;
+    }
+    let mentions_solution = has_word(lower, "solution")
+        || has_word(lower, "solutions")
+        || has_word(lower, "lösung")
+        || has_word(lower, "loesung")
+        || has_word(lower, "lösungen")
+        || has_word(lower, "loesungen");
+    if !mentions_solution {
+        return false;
+    }
+    let science_context = [
+        "mixture",
+        "mixtures",
+        "aqueous",
+        "acid",
+        "acids",
+        "base",
+        "bases",
+        "basen",
+        "molarity",
+        "solvent",
+        "solute",
+        "säure",
+        "säuren",
+        "saeure",
+        "saeuren",
+        "wässrig",
+        "waessrig",
+        "gemisch",
+        "gemische",
+        "konzentration",
+        "salz",
+        "salze",
+    ]
+    .iter()
+    .any(|word| has_word(lower, word));
+    !science_context
+}
+
 /// Conservatively classify a chapter/unit title into a canonical page role so
 /// ingestion and ranking do not rely solely on query-time text heuristics.
 pub fn classify_chapter_role(title: &str) -> SectionRole {
@@ -48,15 +112,7 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
     {
         return SectionRole::FrontMatter;
     }
-    if [
-        "table of contents",
-        "contents",
-        "inhalt",
-        "inhaltsverzeichnis",
-    ]
-    .iter()
-    .any(|k| lower.contains(k))
-    {
+    if is_toc_title(&lower) {
         return SectionRole::Contents;
     }
     if [
@@ -73,10 +129,7 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
     {
         return SectionRole::Vocabulary;
     }
-    if ["solution", "answer key", "lösung", "loesung", "lösungen"]
-        .iter()
-        .any(|k| lower.contains(k))
-    {
+    if is_solutions_title(&lower) {
         return SectionRole::Solutions;
     }
     if ["appendix", "anhang", "grammar", "grammatik", "reference"]
@@ -198,33 +251,63 @@ pub fn role_for_page(file: &StructureFile, page: u32) -> SectionRole {
 #[derive(Debug, Clone, Deserialize)]
 pub struct OutlineEntry {
     pub level: u32,
+    #[serde(default)]
     pub title: String,
-    pub page: u32,
+    /// Signed because some PDFs carry placeholder entries with page -1; a
+    /// single bad entry must not discard the whole bookmark outline.
+    #[serde(default)]
+    pub page: i64,
+}
+
+impl OutlineEntry {
+    /// Positive 1-based page number, or `None` for placeholder bookmarks.
+    pub fn positive_page(&self) -> Option<u32> {
+        (self.page > 0)
+            .then(|| u32::try_from(self.page).ok())
+            .flatten()
+    }
+}
+
+/// Choose the chapter outline level after discarding placeholder/empty entries.
+/// Many PDFs wrap all real chapters under a single document-title root bookmark;
+/// step down one level when the shallowest level has only one entry and the
+/// next level has at least two.
+pub fn select_outline_chapter_level(entries: &[OutlineEntry]) -> Option<u32> {
+    let valid: Vec<&OutlineEntry> = entries
+        .iter()
+        .filter(|e| e.positive_page().is_some() && !e.title.trim().is_empty())
+        .collect();
+    let shallowest = valid.iter().map(|e| e.level).min()?;
+    let top_count = valid.iter().filter(|e| e.level == shallowest).count();
+    let next_count = valid.iter().filter(|e| e.level == shallowest + 1).count();
+    Some(if top_count >= 2 || next_count < 2 {
+        shallowest
+    } else {
+        shallowest + 1
+    })
 }
 
 /// Convert PDF outline/bookmark entries (such as `doc.get_toc()` output in
 /// `meta.json`) into a canonical `StructureFile` using top-level chapters
-/// (falling back to the shallowest available level when level 1 is absent).
+/// (stepping down past a single root wrapper bookmark when present).
 pub fn from_outline_entries(entries: &[OutlineEntry]) -> StructureFile {
-    let min_level = entries
-        .iter()
-        .filter(|e| e.page > 0 && !e.title.trim().is_empty())
-        .map(|e| e.level)
-        .min();
-    let Some(target_level) = min_level else {
+    let Some(target_level) = select_outline_chapter_level(entries) else {
         return StructureFile::default();
     };
     let chapters: Vec<ChapterBoundary> = entries
         .iter()
-        .filter(|e| e.level == target_level && e.page > 0 && !e.title.trim().is_empty())
-        .map(|e| {
+        .filter_map(|e| {
+            let start_page = e.positive_page()?;
+            if e.level != target_level || e.title.trim().is_empty() {
+                return None;
+            }
             let title = e.title.trim().to_string();
             let role = Some(classify_chapter_role(&title));
-            ChapterBoundary {
-                start_page: e.page,
+            Some(ChapterBoundary {
+                start_page,
                 title,
                 role,
-            }
+            })
         })
         .collect();
     StructureFile {
@@ -551,5 +634,72 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(kept.chapters[0].title, "Teacher Custom");
+    }
+
+    #[test]
+    fn classify_role_avoids_math_and_chemistry_false_positives() {
+        assert_eq!(classify_chapter_role("Flächeninhalt"), SectionRole::Main);
+        assert_eq!(classify_chapter_role("Rauminhalt"), SectionRole::Main);
+        assert_eq!(classify_chapter_role("Inhaltsangabe"), SectionRole::Main);
+        assert_eq!(classify_chapter_role("Inhalt"), SectionRole::Contents);
+        assert_eq!(
+            classify_chapter_role("Inhaltsverzeichnis"),
+            SectionRole::Contents
+        );
+        assert_eq!(
+            classify_chapter_role("Inhaltsübersicht"),
+            SectionRole::Contents
+        );
+        assert_eq!(
+            classify_chapter_role("Brief Contents"),
+            SectionRole::Contents
+        );
+        assert_eq!(
+            classify_chapter_role("Solutions and Mixtures"),
+            SectionRole::Main
+        );
+        assert_eq!(
+            classify_chapter_role("Säuren, Basen und Lösungen"),
+            SectionRole::Main
+        );
+        assert_eq!(classify_chapter_role("Solution"), SectionRole::Solutions);
+        assert_eq!(classify_chapter_role("Lösung"), SectionRole::Solutions);
+        assert_eq!(
+            classify_chapter_role("Musterlösungen"),
+            SectionRole::Solutions
+        );
+        assert_eq!(classify_chapter_role("Answer Key"), SectionRole::Solutions);
+    }
+
+    #[test]
+    fn from_outline_entries_handles_negative_pages_and_single_root_wrapper() {
+        let entries = vec![
+            OutlineEntry {
+                level: 1,
+                title: "Whole Book".into(),
+                page: 1,
+            },
+            OutlineEntry {
+                level: 1,
+                title: "Invalid Placeholder".into(),
+                page: -1,
+            },
+            OutlineEntry {
+                level: 2,
+                title: "Chapter 1".into(),
+                page: 4,
+            },
+            OutlineEntry {
+                level: 2,
+                title: "Chapter 2".into(),
+                page: 20,
+            },
+        ];
+        let file = from_outline_entries(&entries);
+        assert_eq!(file.chapters.len(), 2);
+        assert_eq!(file.chapters[0].title, "Chapter 1");
+        assert_eq!(file.chapters[0].start_page, 4);
+        assert_eq!(file.chapters[1].title, "Chapter 2");
+        assert_eq!(file.chapters[1].start_page, 20);
     }
 }

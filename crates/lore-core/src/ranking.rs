@@ -38,21 +38,35 @@ fn fold_char(ch: char) -> char {
         'í' | 'ì' | 'î' | 'ï' => 'i',
         'ç' => 'c',
         'ñ' => 'n',
-        'ß' => 's',
         other => other,
     }
 }
 
-/// Lowercase, fold common accents, collapse punctuation/whitespace to single
-/// spaces, and split OCR-glued tokens at digit/letter and camelCase boundaries.
-/// Used only for comparing query/section/text prefixes; the FTS index remains
-/// the source of truth for retrieval.
+/// Lowercase, fold common accents (expanding `'ß'` / `'ẞ'` to `"ss"`), collapse
+/// punctuation/whitespace to single spaces, and split OCR-glued tokens at
+/// digit/letter and camelCase boundaries. Used only for comparing
+/// query/section/text prefixes; the FTS index remains the source of truth for
+/// retrieval.
 pub fn normalize_match_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     let mut previous_folded: Option<char> = None;
     let mut previous_raw: Option<char> = None;
     for ch in text.chars() {
+        if matches!(ch, 'ß' | 'ẞ') {
+            if !out.is_empty() {
+                let digit_boundary = previous_folded.is_some_and(|prev| prev.is_ascii_digit());
+                let camel_boundary = ch == 'ẞ' && previous_raw.is_some_and(char::is_lowercase);
+                if pending_space || digit_boundary || camel_boundary {
+                    out.push(' ');
+                }
+            }
+            out.push_str("ss");
+            pending_space = false;
+            previous_folded = Some('s');
+            previous_raw = Some(if ch == 'ẞ' { 'S' } else { 's' });
+            continue;
+        }
         let folded = fold_char(ch);
         if folded.is_alphanumeric() {
             if !out.is_empty() {
@@ -510,20 +524,20 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
     }
     // Vocabulary appendices split one section across several table chunks;
     // some continuation tables have no phonetic brackets, so propagate the
-    // role to every chunk sharing the same section heading.
+    // role to every chunk sharing the same section heading within the same book.
     if !reference {
-        let vocabulary_sections: std::collections::HashSet<String> = hits
+        let vocabulary_sections: std::collections::HashSet<(i64, String)> = hits
             .iter()
             .enumerate()
             .filter(|(index, _)| vocabulary[*index])
-            .filter_map(|(_, hit)| title_key(hit.section.as_deref()))
+            .filter_map(|(_, hit)| title_key(hit.section.as_deref()).map(|key| (hit.book_id, key)))
             .collect();
         if !vocabulary_sections.is_empty() {
             for (index, hit) in hits.iter().enumerate() {
                 if !vocabulary[index]
                     && !contents[index]
                     && title_key(hit.section.as_deref())
-                        .is_some_and(|key| vocabulary_sections.contains(&key))
+                        .is_some_and(|key| vocabulary_sections.contains(&(hit.book_id, key)))
                 {
                     vocabulary[index] = true;
                 }
@@ -533,11 +547,11 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
     let has_main_title = hits.iter().enumerate().any(|(index, _hit)| {
         structural[index] >= MAIN_TITLE_THRESHOLD && !contents[index] && !vocabulary[index]
     });
-    // Among chunks sharing the exact same section heading, prefer the earlier
-    // occurrence (main-text section over a later solutions copy). Sections
-    // without duplicates are untouched.
+    // Among chunks sharing the exact same section heading within the same book,
+    // prefer the earlier occurrence (main-text section over a later solutions
+    // copy). Sections without duplicates are untouched.
     let pages: Vec<Option<u32>> = hits.iter().map(|hit| start_page(&hit.pages)).collect();
-    let mut first_page_by_section: std::collections::HashMap<String, u32> =
+    let mut first_page_by_section: std::collections::HashMap<(i64, String), u32> =
         std::collections::HashMap::new();
     for (index, hit) in hits.iter().enumerate() {
         if contents[index] || vocabulary[index] || structural[index] < MAIN_TITLE_THRESHOLD {
@@ -545,7 +559,7 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
         }
         if let (Some(key), Some(page)) = (title_key(hit.section.as_deref()), pages[index]) {
             first_page_by_section
-                .entry(key)
+                .entry((hit.book_id, key))
                 .and_modify(|first| *first = (*first).min(page))
                 .or_insert(page);
         }
@@ -562,7 +576,7 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
                 }
             } else if structural[index] >= MAIN_TITLE_THRESHOLD
                 && let (Some(key), Some(page)) = (title_key(hit.section.as_deref()), pages[index])
-                && let Some(first) = first_page_by_section.get(&key)
+                && let Some(first) = first_page_by_section.get(&(hit.book_id, key))
             {
                 prior -= FIRST_OCCURRENCE_STEP * f64::from(page.saturating_sub(*first));
             }
@@ -619,45 +633,66 @@ fn page_span(pages: &str) -> Option<(u32, u32)> {
 /// ranges (e.g. pages 44 and 45 become `"44-45"`), preserving rank order by
 /// highest member score without dropping any contributing chunk id.
 pub fn group_spread_hits(hits: &[SearchHit]) -> Vec<SpreadGroup> {
-    let mut groups: Vec<SpreadGroup> = Vec::new();
+    type SpreadKey = (String, Option<String>);
+    type SpreadItem<'a> = (u32, u32, &'a SearchHit);
+    let mut buckets: std::collections::BTreeMap<SpreadKey, Vec<SpreadItem<'_>>> =
+        std::collections::BTreeMap::new();
     for hit in hits {
         let Some((s, e)) = page_span(&hit.pages) else {
             continue;
         };
-        let sec_key = title_key(hit.section.as_deref());
-        let merged = groups.iter_mut().find(|g| {
-            g.book_slug == hit.book_slug
-                && title_key(g.section.as_deref()) == sec_key
-                && s <= g.end_page.saturating_add(1)
-                && e.saturating_add(1) >= g.start_page
-        });
-        if let Some(group) = merged {
-            group.start_page = group.start_page.min(s);
-            group.end_page = group.end_page.max(e);
-            group.page_range = if group.start_page == group.end_page {
-                group.start_page.to_string()
-            } else {
-                format!("{}-{}", group.start_page, group.end_page)
-            };
-            group.best_score = group.best_score.max(hit.score);
-            group.chunk_ids.push(hit.chunk_id.clone());
-        } else {
-            groups.push(SpreadGroup {
-                book_slug: hit.book_slug.clone(),
-                section: hit.section.clone(),
-                start_page: s,
-                end_page: e,
-                page_range: if s == e {
-                    s.to_string()
+        let key = (hit.book_slug.clone(), title_key(hit.section.as_deref()));
+        buckets.entry(key).or_default().push((s, e, hit));
+    }
+
+    let mut groups: Vec<SpreadGroup> = Vec::new();
+    for ((book_slug, _), mut items) in buckets {
+        // Sort ascending by page span before merging so out-of-order bridging
+        // pages (e.g. 44, 46, 45) always coalesce into 44-46.
+        items.sort_by_key(|(s, e, _)| (*s, *e));
+        let mut current: Option<SpreadGroup> = None;
+        for (s, e, hit) in items {
+            if let Some(group) = current.as_mut()
+                && s <= group.end_page.saturating_add(1)
+            {
+                group.start_page = group.start_page.min(s);
+                group.end_page = group.end_page.max(e);
+                group.page_range = if group.start_page == group.end_page {
+                    group.start_page.to_string()
                 } else {
-                    format!("{s}-{e}")
-                },
-                best_score: hit.score,
-                chunk_ids: vec![hit.chunk_id.clone()],
-            });
+                    format!("{}-{}", group.start_page, group.end_page)
+                };
+                group.best_score = group.best_score.max(hit.score);
+                group.chunk_ids.push(hit.chunk_id.clone());
+            } else {
+                if let Some(finished) = current.take() {
+                    groups.push(finished);
+                }
+                current = Some(SpreadGroup {
+                    book_slug: book_slug.clone(),
+                    section: hit.section.clone(),
+                    start_page: s,
+                    end_page: e,
+                    page_range: if s == e {
+                        s.to_string()
+                    } else {
+                        format!("{s}-{e}")
+                    },
+                    best_score: hit.score,
+                    chunk_ids: vec![hit.chunk_id.clone()],
+                });
+            }
+        }
+        if let Some(finished) = current {
+            groups.push(finished);
         }
     }
-    groups.sort_by(|a, b| b.best_score.total_cmp(&a.best_score));
+    groups.sort_by(|a, b| {
+        b.best_score
+            .total_cmp(&a.best_score)
+            .then_with(|| a.book_slug.cmp(&b.book_slug))
+            .then_with(|| a.start_page.cmp(&b.start_page))
+    });
     groups
 }
 
@@ -702,7 +737,15 @@ mod tests {
         );
         assert_eq!(
             normalize_match_text("Überblick: Straße"),
-            "uberblick strase"
+            "uberblick strasse"
+        );
+        assert_eq!(
+            normalize_match_text("Straße"),
+            normalize_match_text("Strasse")
+        );
+        assert_eq!(
+            normalize_match_text("STRAẞE"),
+            normalize_match_text("Strasse")
         );
     }
 
@@ -988,5 +1031,51 @@ mod tests {
         assert_eq!(groups[0].chunk_ids, vec!["c1", "c2"]);
         assert!((groups[0].best_score - 0.85).abs() < 1e-6);
         assert_eq!(groups[1].page_range, "80");
+
+        // Out-of-order bridging page (44, 46, 45) still coalesces into 44-46.
+        let mut b1 = hit("b1", "Die Mauer", "Teil 1");
+        b1.pages = "44".into();
+        b1.score = 0.90;
+        let mut b2 = hit("b2", "Die Mauer", "Teil 3");
+        b2.pages = "46".into();
+        b2.score = 0.80;
+        let mut b3 = hit("b3", "Die Mauer", "Teil 2");
+        b3.pages = "45".into();
+        b3.score = 0.70;
+        let bridged = group_spread_hits(&[b1, b2, b3]);
+        assert_eq!(bridged.len(), 1);
+        assert_eq!(bridged[0].page_range, "44-46");
+        assert_eq!(bridged[0].chunk_ids, vec!["b1", "b3", "b2"]);
+    }
+
+    #[test]
+    fn rank_priors_scope_sections_to_each_book() {
+        // Book 1 has a vocabulary section named "Introduction" on page 10.
+        // Book 2 has a main-text section named "Introduction" on page 20 and a
+        // duplicate on page 5; Book 1's vocab role must not leak into Book 2.
+        let mut b1_vocab = hit(
+            "b1-v",
+            "Introduction",
+            "Introduction\n| word [wɜːd] | a [x] | b [y] | c [z] |",
+        );
+        b1_vocab.book_id = 1;
+        b1_vocab.book_slug = "book-1".into();
+        b1_vocab.pages = "10".into();
+        b1_vocab.kind = "table".into();
+
+        let mut b2_main = hit("b2-m", "Introduction", "Introduction\nMain chapter text.");
+        b2_main.book_id = 2;
+        b2_main.book_slug = "book-2".into();
+        b2_main.pages = "20".into();
+
+        let priors = rank_priors("Introduction", &[b1_vocab, b2_main]);
+        assert!(
+            priors[0] < 0.2,
+            "book 1 vocab should be demoted (1.0 - 0.85 = 0.15): {priors:?}"
+        );
+        assert!(
+            priors[1] > 0.9,
+            "book 2 main section must not inherit book 1 vocab role: {priors:?}"
+        );
     }
 }

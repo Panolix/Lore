@@ -170,15 +170,16 @@ pub struct TagFile {
 
 pub fn load_curriculum(path: &Path) -> Result<Curriculum> {
     let text = std::fs::read_to_string(path)?;
+    let clean = crate::fsutil::strip_bom(&text);
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
     let curriculum: Curriculum = if extension == "json" {
-        serde_json::from_str(&text)?
+        serde_json::from_str(clean)?
     } else {
-        serde_saphyr::from_str(&text).map_err(|error| crate::CoreError::msg(error.to_string()))?
+        serde_saphyr::from_str(clean).map_err(|error| crate::CoreError::msg(error.to_string()))?
     };
     Ok(curriculum)
 }
@@ -768,6 +769,40 @@ const STOPWORDS: &[&str] = &[
     "writing",
     "more",
     "about",
+    // German function words and textbook boilerplate
+    "der",
+    "die",
+    "das",
+    "den",
+    "dem",
+    "des",
+    "ein",
+    "eine",
+    "einer",
+    "eines",
+    "und",
+    "oder",
+    "von",
+    "für",
+    "mit",
+    "auf",
+    "aus",
+    "bei",
+    "nach",
+    "über",
+    "zum",
+    "zur",
+    "im",
+    "am",
+    "kapitel",
+    "abschnitt",
+    "übung",
+    "übungen",
+    "aufgabe",
+    "aufgaben",
+    "seite",
+    "teil",
+    "thema",
 ];
 
 fn tokens(text: &str) -> Vec<String> {
@@ -978,5 +1013,28 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), before);
         drop(file);
         save_suggestions(&vault, "book", "course", Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn load_curriculum_strips_utf8_bom_and_filters_german_stopwords() {
+        let dir = tempfile::tempdir().unwrap();
+        let json_path = dir.path().join("curr.json");
+        let yaml_path = dir.path().join("curr.yaml");
+        let data = sample();
+        std::fs::write(
+            &json_path,
+            format!("\u{feff}{}", serde_json::to_string(&data).unwrap()),
+        )
+        .unwrap();
+        std::fs::write(
+            &yaml_path,
+            format!("\u{feff}{}", serde_saphyr::to_string(&data).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(load_curriculum(&json_path).unwrap().id, "GY-EN-2019");
+        assert_eq!(load_curriculum(&yaml_path).unwrap().id, "GY-EN-2019");
+
+        let parsed = tokens("Kapitel 3: Die Aufgaben und Übungen zum Thema Demokratie");
+        assert_eq!(parsed, vec!["demokratie".to_string()]);
     }
 }

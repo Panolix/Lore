@@ -383,8 +383,8 @@ def _join_bound_suffix(match: re.Match[str]) -> str:
 
 
 def fix_zero_hyphen_breaks(text: str) -> str:
-    """Repair German words split by spaces when a PDF omits line-break hyphens."""
-    if not text or " " not in text and "\t" not in text:
+    """Repair German words split by spaces or newlines when a PDF omits line-break hyphens."""
+    if not text or (" " not in text and "\t" not in text and "\n" not in text):
         return text
     for pattern, replacement in _KNOWN_SPLIT_PROPER:
         text = pattern.sub(replacement, text)

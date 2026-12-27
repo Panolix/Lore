@@ -83,7 +83,8 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
             "backup folder cannot live inside the disposable .lore cache",
         ));
     }
-    if out.exists() {
+    let created_out = !out.exists();
+    if !created_out {
         let mut entries = fs::read_dir(&out).map_err(|error| CoreError::msg(error.to_string()))?;
         if entries.next().is_some() {
             return Err(CoreError::msg(format!(
@@ -95,26 +96,37 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
         fs::create_dir_all(&out).map_err(|error| CoreError::msg(error.to_string()))?;
     }
 
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    for entry in fs::read_dir(&root).map_err(|error| CoreError::msg(error.to_string()))? {
-        let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
-        let name = entry.file_name();
-        if name == ".lore" || name == "backups" {
-            continue;
+    let result = (|| -> Result<(usize, u64, PathBuf)> {
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        for entry in fs::read_dir(&root).map_err(|error| CoreError::msg(error.to_string()))? {
+            let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
+            let name = entry.file_name();
+            if name == ".lore" || name == "backups" {
+                continue;
+            }
+            let source = entry.path();
+            let destination = out.join(&name);
+            copy_entry(&source, &destination, &out, &mut files, &mut bytes)?;
         }
-        let source = entry.path();
-        let destination = out.join(&name);
-        copy_entry(&source, &destination, &out, &mut files, &mut bytes)?;
-    }
 
-    let manifest = write_manifest(&out)?;
-    Ok(BackupReport {
-        out,
-        files,
-        bytes,
-        manifest,
-    })
+        let manifest = write_manifest(&out)?;
+        Ok((files, bytes, manifest))
+    })();
+    match result {
+        Ok((files, bytes, manifest)) => Ok(BackupReport {
+            out,
+            files,
+            bytes,
+            manifest,
+        }),
+        Err(error) => {
+            if created_out {
+                let _ = fs::remove_dir_all(&out);
+            }
+            Err(error)
+        }
+    }
 }
 
 fn copy_entry(
@@ -196,7 +208,7 @@ fn collect_files(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Re
         if metadata.is_dir() {
             collect_files(root, &path, entries)?;
         } else if metadata.is_file() {
-            entries.push(relative.to_string_lossy().into_owned());
+            entries.push(relative.to_string_lossy().replace('\\', "/"));
         }
     }
     Ok(())

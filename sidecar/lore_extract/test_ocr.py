@@ -550,6 +550,27 @@ class MergeLineBlockTests(unittest.TestCase):
         ]
         self.assertEqual(len(_merge_line_blocks(blocks)), 2)
 
+    def test_zero_hyphen_newline_only_break(self):
+        from lore_extract.textclean import fix_zero_hyphen_breaks
+
+        self.assertEqual(
+            fix_zero_hyphen_breaks("Entnazifizie\nrung"),
+            "Entnazifizierung",
+        )
+        self.assertEqual(
+            fix_zero_hyphen_breaks("Einig\nkeit"),
+            "Einigkeit",
+        )
+        # Paragraph breaks (double newline) and unrelated words stay untouched.
+        self.assertEqual(
+            fix_zero_hyphen_breaks("Entnazifizie\n\nrung"),
+            "Entnazifizie\n\nrung",
+        )
+        self.assertEqual(
+            fix_zero_hyphen_breaks("Haus\nbaum"),
+            "Haus\nbaum",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,11 +158,23 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
+    let rescue_signatures = crate::rescue::page_signatures(&book_dir);
+    let current_rescued_pages: HashSet<u32> = crate::rescue::read_rescues(&book_dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|rescue| {
+            !rescue.text.trim().is_empty()
+                && crate::rescue::rescue_is_current(rescue, &rescue_signatures)
+        })
+        .map(|rescue| rescue.page)
+        .collect();
+
     let ocr_pages = labels.iter().filter(|label| label.ocr).count();
     let low: Vec<&PageLabel> = labels
         .iter()
         .filter(|label| {
             !label.chapter_opener
+                && !current_rescued_pages.contains(&label.page)
                 && label
                     .ocr_confidence
                     .is_some_and(|value| value < LOW_CONFIDENCE)
@@ -170,7 +182,11 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         .collect();
     let needs_ocr: Vec<&PageLabel> = labels
         .iter()
-        .filter(|label| !label.chapter_opener && (label.needs_ocr || label.chars < 40))
+        .filter(|label| {
+            !label.chapter_opener
+                && !current_rescued_pages.contains(&label.page)
+                && (label.needs_ocr || label.chars < 40)
+        })
         .collect();
 
     let mut issues = Vec::new();
@@ -268,7 +284,11 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
 
     let fragmented: Vec<String> = labels
         .iter()
-        .filter(|label| !label.chapter_opener && label.layout_fragmented)
+        .filter(|label| {
+            !label.chapter_opener
+                && !current_rescued_pages.contains(&label.page)
+                && label.layout_fragmented
+        })
         .map(|label| label.page.to_string())
         .collect();
     if !fragmented.is_empty() {
@@ -448,16 +468,16 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
     let truncated: Vec<String> = chunks
         .iter()
         .filter(|chunk| {
-            // OCR line breaks routinely cut sentences; the signal is not
-            // reliable enough to report on an OCR page.
-            if chunk_overlaps_ocr(chunk, &ocr_page_numbers) {
+            // Markdown tables end with '|' and OCR line breaks routinely cut
+            // sentences; neither is reliable enough to report as truncated.
+            if chunk.kind == "table" || chunk_overlaps_ocr(chunk, &ocr_page_numbers) {
                 return false;
             }
             let text = chunk.text.trim_end();
             text.chars().count() > 80
                 && !matches!(
                     text.chars().last(),
-                    Some('.' | '!' | '?' | ':' | ';' | '"' | '”' | '’' | ')')
+                    Some('.' | '!' | '?' | ':' | ';' | '"' | '”' | '“' | '’' | '»' | ')' | ']')
                 )
         })
         .map(|chunk| chunk.chunk_id.clone())
@@ -588,8 +608,10 @@ pub fn rescue_candidate_report(
 ) -> Result<Vec<RescueCandidate>> {
     let mut by_page: std::collections::BTreeMap<u32, Vec<String>> =
         std::collections::BTreeMap::new();
+    let mut chapter_openers = HashSet::new();
     for label in read_page_labels(book_dir)? {
         if label.chapter_opener {
+            chapter_openers.insert(label.page);
             continue;
         }
         let mut reasons = Vec::new();
@@ -624,6 +646,9 @@ pub fn rescue_candidate_report(
     // Merge optional Textbook Scanner handoff flags (glare/edge warnings) when
     // `scanner-sidecar.json` is present alongside the extracted book files.
     for (page, flag_reasons) in read_scanner_sidecar_flags(book_dir) {
+        if chapter_openers.contains(&page) {
+            continue;
+        }
         by_page
             .entry(page)
             .and_modify(|existing| {
@@ -654,7 +679,11 @@ fn read_scanner_sidecar_flags(book_dir: &std::path::Path) -> Vec<(u32, Vec<Strin
     };
     let mut out = Vec::new();
     for item in pages {
-        let Some(page) = item.get("pdf_page").and_then(serde_json::Value::as_u64) else {
+        let Some(page) = item
+            .get("pdf_page")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|page| *page > 0)
+        else {
             continue;
         };
         let Some(flags) = item.get("flags").and_then(serde_json::Value::as_array) else {
@@ -1049,5 +1078,101 @@ mod tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].page, 1);
         assert_eq!(report[0].reasons, vec!["scanner_glare_clipped"]);
+    }
+
+    #[test]
+    fn health_exempts_tables_quotes_and_current_rescues_and_guards_scanner_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut book = crate::Book::new("de", "Deutsch", None, "Deutsch", Some(9), "de", "sha");
+        book.page_count = 2;
+        book.status = BookStatus::Ready;
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir("de");
+        crate::write_book_file(&book_dir, &book, "test").unwrap();
+        crate::write_json_atomic(
+            &book_dir.join("meta.json"),
+            &serde_json::json!({"page_labels":[
+                {"page":1,"chars":10,"needs_ocr":true,"ocr":true,"ocr_confidence":20.0,"layout_fragmented":true},
+                {"page":2,"chars":200,"ocr":false,"chapter_opener":true}
+            ]}),
+        )
+        .unwrap();
+        let sig1 = crate::rescue::page_signature(&book_dir, 1).unwrap();
+        crate::write_rescues(
+            &book_dir,
+            &[crate::RescuePage {
+                page: 1,
+                text: "Sauberer geretteter Text für Seite eins.".into(),
+                model: "vision".into(),
+                ai_generated: true,
+                reviewed: false,
+                created_at: "now".into(),
+                page_signature: Some(sig1),
+            }],
+        )
+        .unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    crate::Chunk {
+                        chunk_id: "tbl".into(),
+                        chapter: None,
+                        section: None,
+                        pages: "2".into(),
+                        kind: "table".into(),
+                        tokens: 30,
+                        text: "| Spalte A | Spalte B | Spalte C | Sehr langer Tabelleninhalt für den Testlauf mit vielen Zeichen |".into(),
+                        text_hash: "h1".into(),
+                        printed_pages: None,
+                        exercise_label: None,
+                        solution_unit_id: None,
+                        pipeline_version: "test".into(),
+                        block_ids: Vec::new(),
+                    },
+                    crate::Chunk {
+                        chunk_id: "quote".into(),
+                        chapter: None,
+                        section: None,
+                        pages: "2".into(),
+                        kind: "explanation".into(),
+                        tokens: 30,
+                        text: "Ein ausreichend langer deutscher Quellentext, der regulär mit einem typografischen Anführungszeichen schließt “".into(),
+                        text_hash: "h2".into(),
+                        printed_pages: None,
+                        exercise_label: None,
+                        solution_unit_id: None,
+                        pipeline_version: "test".into(),
+                        block_ids: Vec::new(),
+                    },
+                ],
+            )
+            .unwrap();
+        std::fs::write(
+            book_dir.join("scanner-sidecar.json"),
+            r#"{"schema_version":1,"pages":[{"pdf_page":0,"flags":["glare_clipped"]},{"pdf_page":2,"flags":["glare_clipped"]}]}"#,
+        )
+        .unwrap();
+
+        let report = check_book(&vault, &store, "de").unwrap();
+        for code in [
+            "needs_ocr",
+            "ocr_low_confidence",
+            "layout_fragmented",
+            "units_end_mid_sentence",
+        ] {
+            assert!(
+                report.issues.iter().all(|issue| issue.code != code),
+                "unexpected issue {code}: {:?}",
+                report.issues
+            );
+        }
+        let candidates = rescue_candidate_report(&book_dir, 50.0).unwrap();
+        assert!(
+            candidates.iter().all(|c| c.page != 0 && c.page != 2),
+            "pdf_page 0 and chapter_opener page 2 must be ignored: {candidates:?}"
+        );
     }
 }

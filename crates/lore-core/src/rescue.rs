@@ -202,14 +202,23 @@ pub fn rescue_text_quality_score(text: &str) -> f32 {
         .count();
     let word_ratio = plausible as f32 / words.len() as f32;
 
-    // Penalize implausibly glued long non-URL tokens (>= 26 letters with no break).
+    // Penalize implausibly glued long non-URL tokens (>= 32 letters with no
+    // break so real German compounds like Wiedervereinigungsvertrag pass, or
+    // >= 20 letters with an internal lowercase->uppercase boundary).
     let glued = words
         .iter()
         .filter(|w| {
-            !w.contains("http")
-                && !w.contains('/')
-                && !w.contains('-')
-                && w.chars().filter(|c| c.is_alphabetic()).count() >= 26
+            if w.contains("http") || w.contains('/') || w.contains('-') {
+                return false;
+            }
+            let alpha = w.chars().filter(|c| c.is_alphabetic()).count();
+            if alpha >= 32 {
+                return true;
+            }
+            alpha >= 20
+                && w.chars()
+                    .zip(w.chars().skip(1))
+                    .any(|(prev, next)| prev.is_lowercase() && next.is_uppercase())
         })
         .count();
     let glued_penalty = (glued as f32 / words.len() as f32 * 2.0).min(0.40);
@@ -257,7 +266,14 @@ pub fn should_accept_rescue(existing_ocr: &str, candidate: &str) -> bool {
     if base_score >= 0.80 {
         cand_score > base_score + 0.02
     } else {
-        cand_score + 0.02 >= base_score
+        // Length saturates at ~250 chars, so allow a clean, substantially more
+        // complete transcription to replace partial/truncated baseline OCR.
+        let base_chars = existing_trimmed.chars().count();
+        let cand_chars = candidate.trim().chars().count();
+        let much_more_complete = cand_score >= 0.75
+            && cand_chars >= base_chars.saturating_add(150)
+            && cand_chars.saturating_mul(2) >= base_chars.saturating_mul(3);
+        much_more_complete || cand_score + 0.02 >= base_score
     }
 }
 
@@ -376,5 +392,57 @@ mod tests {
         assert!(!should_accept_rescue("", "!!!"));
         // Slightly weaker AI paraphrase does not replace already-clean OCR
         assert!(!should_accept_rescue(clean, "Die Mauer stand in Berlin."));
+    }
+
+    #[test]
+    fn rescue_quality_gate_respects_german_compounds_and_completeness() {
+        let compound_page = "Der Wiedervereinigungsvertrag und das Bundesverfassungsgericht regelten den Sozialversicherungsbeitrag nach der Unabhängigkeitserklärung in den Bundesländern.";
+        let normal_page = "Der Vertrag und das Gericht regelten den Beitrag nach dem Beschluss in den Ländern des Bundes und der Gemeinden mit ihren Behörden.";
+        assert!(
+            rescue_text_quality_score(compound_page) > 0.80,
+            "legitimate German compounds must not trigger glued-word penalty: {}",
+            rescue_text_quality_score(compound_page)
+        );
+        assert!(
+            (rescue_text_quality_score(compound_page) - rescue_text_quality_score(normal_page))
+                .abs()
+                < 0.10
+        );
+        let glued_camel = "ThisIsClearlyGluedTextWithoutSpacesBetweenMultipleWords";
+        assert!(rescue_text_quality_score(glued_camel) < rescue_text_quality_score(normal_page));
+
+        // Partial/noisy baseline OCR (260+ chars, score < 0.80) should accept a
+        // much more complete clean VLM transcription even though length_factor
+        // saturates at 250.
+        let partial_base = "| a b Die Mauer wurde 1961 gebaut. # c d Die Stadt war geteilt. > e f Menschen lebten an der Grenze. $ g h Viele Familien wurden getrennt und konnten sich Jahre nicht sehen. % i j Die Teilung prägte den Alltag. ! k l Quellen zeigen Ost und West in Berlin.";
+        assert!(partial_base.chars().count() >= 250);
+        let partial_score = rescue_text_quality_score(partial_base);
+        assert!(
+            partial_score < 0.80,
+            "expected noisy partial OCR < 0.80, got {partial_score}"
+        );
+        let full_clean = format!(
+            "{} {} {}",
+            "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989.",
+            "Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit.",
+            "Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven aus Ost- und West-Berlin, darunter Berichte von Zeitzeugen, Fotos vom Grenzübergang Bornholmer Straße sowie Auszüge aus Verträgen und Reden der damaligen Politiker."
+        );
+        assert!(full_clean.chars().count() >= partial_base.chars().count() + 150);
+        assert!(rescue_text_quality_score(&full_clean) >= 0.75);
+        assert!(should_accept_rescue(partial_base, &full_clean));
+
+        // Clean baseline OCR (>= 0.80) must NOT be replaced by a weaker
+        // verbose candidate, protecting output quality against hallucination.
+        let clean_base = "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven.";
+        assert!(rescue_text_quality_score(clean_base) >= 0.80);
+        let weaker_verbose = format!(
+            "{full_clean} x y z | | | # # # > > > $ $ $ % % % x y z | | | # # # > > > $ $ $ % % %"
+        );
+        let weaker_score = rescue_text_quality_score(&weaker_verbose);
+        assert!(
+            weaker_score < rescue_text_quality_score(clean_base),
+            "expected weaker verbose < clean base: {weaker_score}"
+        );
+        assert!(!should_accept_rescue(clean_base, &weaker_verbose));
     }
 }

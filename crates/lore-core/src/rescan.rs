@@ -255,16 +255,35 @@ pub fn chunks_from_files(
     let chunks_path = book_dir.join("chunks.jsonl");
     let (mut chunks, report) = if blocks_path.is_file() {
         let mut pages = read_blocks(&blocks_path)?;
+        let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
+        // Resolve last-write-wins per block_id (matching apply_corrections) so
+        // a later Delete or EditText(None) does not accidentally preserve a
+        // low-confidence block via an earlier EditText.
+        let mut effective_by_block: std::collections::HashMap<
+            &str,
+            &crate::corrections::Correction,
+        > = std::collections::HashMap::new();
+        for correction in &corrections {
+            effective_by_block.insert(correction.block_id.as_str(), correction);
+        }
         let low_confidence = crate::health::low_confidence_page_numbers(book_dir, 50.0)?;
         if !low_confidence.is_empty() {
             for page in &mut pages {
                 if low_confidence.contains(&page.page) {
-                    page.blocks.clear();
+                    page.blocks.retain(|block| {
+                        block.block_id.as_deref().is_some_and(|id| {
+                            effective_by_block.get(id).is_some_and(|correction| {
+                                correction.op == crate::corrections::CorrectionOp::EditText
+                                    && correction.text.is_some()
+                                    && crate::corrections::text_hash(&block.text)
+                                        == correction.text_hash
+                            })
+                        })
+                    });
                 }
             }
         }
         let had_rescue = crate::rescue::apply_rescued_pages(book_dir, &mut pages);
-        let corrections = load_corrections(&book_dir.join("corrections.jsonl"))?;
         let report = apply_corrections(&mut pages, &corrections);
         let mut options = ChunkOptions::default();
         if had_rescue {
@@ -341,22 +360,7 @@ fn fill_missing_chapters_forward(chunks: &mut [crate::chunk::Chunk]) {
     }
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-struct OutlineEntry {
-    level: u8,
-    #[serde(default)]
-    title: String,
-    /// Signed because some PDFs carry placeholder entries with page -1; a
-    /// single bad entry must not discard the whole bookmark outline.
-    #[serde(default)]
-    page: i64,
-}
-
-fn outline_page(entry: &OutlineEntry) -> Option<u32> {
-    (entry.page > 0)
-        .then(|| u32::try_from(entry.page).ok())
-        .flatten()
-}
+use crate::structure::OutlineEntry;
 
 fn normalized_heading(text: &str) -> String {
     text.replace('\u{ad}', "")
@@ -369,33 +373,20 @@ fn normalized_heading(text: &str) -> String {
 /// Rebuild chapter/section labels from PDF bookmarks.
 ///
 /// Many books have one root title (the whole document) and start real chapters
-/// at the next level. Pick the shallowest level with at least two entries when
-/// the shallowest has only the document title; otherwise use the shallowest
-/// level. Chapter labels then follow bookmark page order, and subsection labels
-/// only come from bookmarks on or before the chunk's page (preferring one whose
-/// heading actually appears in the chunk). Layout-derived captions such as
-/// chart titles can therefore no longer hijack chapters.
+/// at the next level. Pick the shallowest level with at least two valid entries
+/// when the shallowest has only the document title; otherwise use the
+/// shallowest level. Chapter labels then follow bookmark page order, and
+/// subsection labels only come from bookmarks on or before the chunk's page
+/// (preferring one whose heading actually appears in the chunk). Layout-derived
+/// captions such as chart titles can therefore no longer hijack chapters.
 fn apply_outline(entries: &[OutlineEntry], chunks: &mut [crate::chunk::Chunk]) {
-    let Some(shallowest) = entries.iter().map(|entry| entry.level).min() else {
+    let Some(chapter_level) = crate::structure::select_outline_chapter_level(entries) else {
         return;
-    };
-    let top_count = entries
-        .iter()
-        .filter(|entry| entry.level == shallowest)
-        .count();
-    let next_count = entries
-        .iter()
-        .filter(|entry| entry.level == shallowest + 1)
-        .count();
-    let chapter_level = if top_count >= 2 || next_count < 2 {
-        shallowest
-    } else {
-        shallowest + 1
     };
     let chapters: Vec<(&OutlineEntry, u32)> = entries
         .iter()
         .filter_map(|entry| {
-            let page = outline_page(entry)?;
+            let page = entry.positive_page()?;
             (entry.level == chapter_level && !entry.title.trim().is_empty())
                 .then_some((entry, page))
         })
@@ -407,11 +398,15 @@ fn apply_outline(entries: &[OutlineEntry], chunks: &mut [crate::chunk::Chunk]) {
     // first unit). Never project the last bookmark chapter across pages the
     // outline does not describe; beyond its last page the extractor/chunker
     // headings stay authoritative.
-    let outline_max_page = entries.iter().filter_map(outline_page).max().unwrap_or(0);
+    let outline_max_page = entries
+        .iter()
+        .filter_map(OutlineEntry::positive_page)
+        .max()
+        .unwrap_or(0);
     let subsections: Vec<(&OutlineEntry, u32)> = entries
         .iter()
         .filter_map(|entry| {
-            let page = outline_page(entry)?;
+            let page = entry.positive_page()?;
             (entry.level > chapter_level && !entry.title.trim().is_empty()).then_some((entry, page))
         })
         .collect();
@@ -972,7 +967,8 @@ mod tests {
         .unwrap();
         let blocks = [
             r#"{"page":1,"tier":1,"block_id":"b1","text":"Original ordinary passage on a clean page with enough words.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
-            r#"{"page":2,"tier":1,"block_id":"b2","text":"Garbled low confidence OCR text that must be cleared before corrections apply.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+            r#"{"page":2,"tier":1,"block_id":"b2","text":"Garbled low confidence OCR text that has a valid manual edit.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
+            r#"{"page":2,"tier":1,"block_id":"b2-stale","text":"Garbled low confidence OCR text whose correction is stale.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
             r#"{"page":3,"tier":1,"block_id":"b3","text":"Garbled rescued OCR text that is replaced by the rescue record.","heading":false,"level":0,"size":10.0,"bold":false,"type":"text"}"#,
         ]
         .join("\n");
@@ -1009,8 +1005,13 @@ mod tests {
             ),
             edit(
                 "b2",
-                "Garbled low confidence OCR text that must be cleared before corrections apply.",
-                "Should never appear from low-confidence page.",
+                "Garbled low confidence OCR text that has a valid manual edit.",
+                "Manually corrected passage on low-confidence page.",
+            ),
+            edit(
+                "b2-stale",
+                "Different earlier text hash.",
+                "Should never appear from stale low-confidence edit.",
             ),
             edit(
                 "b3",
@@ -1026,10 +1027,10 @@ mod tests {
         crate::write_corrections(&book_dir.join("corrections.jsonl"), &corrections).unwrap();
 
         let (chunks, report) = chunks_from_files(book_dir, "demo").unwrap();
-        assert_eq!(report.applied, 1);
+        assert_eq!(report.applied, 2);
         assert!(report.conflicts.is_empty());
         let unknown: HashSet<&str> = report.unknown_blocks.iter().map(String::as_str).collect();
-        assert_eq!(unknown, HashSet::from(["b2", "b3", "missing-block"]));
+        assert_eq!(unknown, HashSet::from(["b2-stale", "b3", "missing-block"]));
 
         let joined: String = chunks
             .iter()
@@ -1038,8 +1039,10 @@ mod tests {
             .join("\n");
         assert!(joined.contains("Corrected ordinary passage"));
         assert!(!joined.contains("Original ordinary passage"));
+        assert!(joined.contains("Manually corrected passage on low-confidence page."));
+        assert!(!joined.contains("Should never appear from stale"));
         assert!(joined.contains("Rescued replacement text"));
-        assert!(!joined.contains("Should never appear"));
+        assert!(!joined.contains("Should never appear from rescued"));
         assert!(!joined.contains("Garbled low confidence"));
         assert!(!joined.contains("Garbled rescued"));
         assert!(
