@@ -521,6 +521,7 @@ def _rapidocr_cuda_params() -> dict[str, object]:
     the capturing path; Docling's PR #4168 pins the same value.
     """
     return {
+        "EngineConfig.onnxruntime.cuda_ep_cfg.arena_extend_strategy": "kSameAsRequested",
         "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "DEFAULT",
     }
 

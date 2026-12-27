@@ -279,9 +279,16 @@ class FallbackTests(unittest.TestCase):
         cuda_params = docling_worker._rapidocr_cuda_params()
         self.assertEqual(
             cuda_params,
-            {"EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "DEFAULT"},
+            {
+                "EngineConfig.onnxruntime.cuda_ep_cfg.arena_extend_strategy": "kSameAsRequested",
+                "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "DEFAULT",
+            },
         )
         cpu_params = docling_worker._rapidocr_cpu_params()
+        self.assertEqual(
+            cpu_params["EngineConfig.onnxruntime.cuda_ep_cfg.arena_extend_strategy"],
+            "kSameAsRequested",
+        )
         self.assertEqual(
             cpu_params["EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search"],
             "DEFAULT",

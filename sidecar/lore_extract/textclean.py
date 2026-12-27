@@ -147,6 +147,9 @@ _CONTROL_AND_PUA = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]+")
 _MULTI_HSPACE = re.compile(r"[ \t]{2,}")
 # Common OCR confusion in English textbook scans where pronoun "I" is read as "|".
 # Restricted strictly to non-table lines and followed by unambiguous English verbs/auxiliaries.
+# Vocabulary/dictionary lines with IPA transcriptions use "|" as an entry
+# separator ("Frühstück | have breakfast"); do not treat that as pronoun "I".
+_IPA_ENTRY = re.compile(r"\[[^\]]{2,40}\]")
 _OCR_PIPE_PRONOUN = re.compile(
     r"(?:(?<=^)|(?<=[\s(\"'“‘]))\|(?=\s+(?:"
     r"am|was|were|have|had|will|would|can|could|shall|should|shouldn['’]t|"
@@ -354,18 +357,18 @@ def strip_pdf_artifacts(text: str) -> str:
 
 
 def fix_ocr_pipe_pronoun(text: str) -> str:
-    """Repair ``|`` misread for English pronoun ``I`` outside Markdown table rows."""
+    """Repair ``|`` misread for English pronoun ``I`` outside tables and IPA entries."""
     if not text or "|" not in text:
         return text
     lines: list[str] = []
     for line in text.split("\n"):
         stripped = line.lstrip()
-        # Never modify Markdown table rows (`| col1 | col2 |`).
+        # Never modify Markdown table rows (`| col1 | col2 |`) or IPA glossary lines.
         if (
             stripped.startswith("| ")
             and line.count("|") >= 2
             and stripped.rstrip().endswith("|")
-        ):
+        ) or _IPA_ENTRY.search(line):
             lines.append(line)
         else:
             lines.append(_OCR_PIPE_PRONOUN.sub("I", line))
