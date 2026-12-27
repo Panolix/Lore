@@ -189,6 +189,69 @@ pub fn role_for_page(file: &StructureFile, page: u32) -> SectionRole {
         .unwrap_or(SectionRole::Main)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct OutlineEntry {
+    pub level: u32,
+    pub title: String,
+    pub page: u32,
+}
+
+/// Convert PDF outline/bookmark entries (such as `doc.get_toc()` output in
+/// `meta.json`) into a canonical `StructureFile` using top-level chapters
+/// (falling back to the shallowest available level when level 1 is absent).
+pub fn from_outline_entries(entries: &[OutlineEntry]) -> StructureFile {
+    let min_level = entries
+        .iter()
+        .filter(|e| e.page > 0 && !e.title.trim().is_empty())
+        .map(|e| e.level)
+        .min();
+    let Some(target_level) = min_level else {
+        return StructureFile::default();
+    };
+    let chapters: Vec<ChapterBoundary> = entries
+        .iter()
+        .filter(|e| e.level == target_level && e.page > 0 && !e.title.trim().is_empty())
+        .map(|e| {
+            let title = e.title.trim().to_string();
+            let role = Some(classify_chapter_role(&title));
+            ChapterBoundary {
+                start_page: e.page,
+                title,
+                role,
+            }
+        })
+        .collect();
+    StructureFile {
+        schema_version: STRUCTURE_SCHEMA_VERSION,
+        chapters: normalized_chapters(&chapters),
+    }
+}
+
+/// Seed `structure.json` from `meta.json`'s PDF outline when no manual
+/// `structure.json` already exists. Never overwrites teacher edits.
+pub fn write_structure_from_outline_if_absent(book_dir: &Path) -> Result<bool> {
+    let dest = structure_path(book_dir);
+    if dest.exists() {
+        return Ok(false);
+    }
+    let meta_path = book_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(meta_path)?;
+    let meta: serde_json::Value = serde_json::from_str(crate::fsutil::strip_bom(&raw))?;
+    let Some(outline_val) = meta.get("outline") else {
+        return Ok(false);
+    };
+    let entries: Vec<OutlineEntry> = serde_json::from_value(outline_val.clone()).unwrap_or_default();
+    let file = from_outline_entries(&entries);
+    if file.chapters.is_empty() {
+        return Ok(false);
+    }
+    write_structure(&dest, &file)?;
+    Ok(true)
+}
+
 pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
     let mut prev_chapter: Option<String> = None;
     let mut prev_section: Option<String> = None;
@@ -442,5 +505,40 @@ mod tests {
             role: Some(SectionRole::Vocabulary),
         };
         assert_eq!(explicit.effective_role(), SectionRole::Vocabulary);
+    }
+
+    #[test]
+    fn outline_seeds_structure_only_when_absent_and_tags_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = serde_json::json!({
+            "outline": [
+                {"level": 1, "title": "Front matter", "page": 1},
+                {"level": 1, "title": "Unit 1 · Australia", "page": 12},
+                {"level": 2, "title": "Part A", "page": 14},
+                {"level": 1, "title": "Vocabulary", "page": 180}
+            ]
+        });
+        std::fs::write(dir.path().join("meta.json"), meta.to_string()).unwrap();
+
+        assert!(write_structure_from_outline_if_absent(dir.path()).unwrap());
+        let seeded = read_structure(&structure_path(dir.path())).unwrap().unwrap();
+        assert_eq!(seeded.chapters.len(), 3);
+        assert_eq!(role_for_page(&seeded, 1), SectionRole::FrontMatter);
+        assert_eq!(role_for_page(&seeded, 15), SectionRole::Main);
+        assert_eq!(role_for_page(&seeded, 185), SectionRole::Vocabulary);
+
+        // Existing manual structure.json is never overwritten.
+        let manual = StructureFile {
+            schema_version: 1,
+            chapters: vec![ChapterBoundary {
+                start_page: 5,
+                title: "Teacher Custom".into(),
+                role: None,
+            }],
+        };
+        write_structure(&structure_path(dir.path()), &manual).unwrap();
+        assert!(!write_structure_from_outline_if_absent(dir.path()).unwrap());
+        let kept = read_structure(&structure_path(dir.path())).unwrap().unwrap();
+        assert_eq!(kept.chapters[0].title, "Teacher Custom");
     }
 }

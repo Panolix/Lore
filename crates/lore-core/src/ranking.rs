@@ -592,6 +592,75 @@ pub fn apply_keyword_title_prior(query: &str, hits: &mut [SearchHit]) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpreadGroup {
+    pub book_slug: String,
+    pub section: Option<String>,
+    pub start_page: u32,
+    pub end_page: u32,
+    pub page_range: String,
+    pub best_score: f64,
+    pub chunk_ids: Vec<String>,
+}
+
+fn page_span(pages: &str) -> Option<(u32, u32)> {
+    let trimmed = pages.trim();
+    if let Some((a, b)) = trimmed.split_once('-') {
+        let start = start_page(a)?;
+        let end = start_page(b).unwrap_or(start);
+        Some((start.min(end), start.max(end)))
+    } else {
+        let p = start_page(trimmed)?;
+        Some((p, p))
+    }
+}
+
+/// Group adjacent hits from the same book and section into spread-aware page
+/// ranges (e.g. pages 44 and 45 become `"44-45"`), preserving rank order by
+/// highest member score without dropping any contributing chunk id.
+pub fn group_spread_hits(hits: &[SearchHit]) -> Vec<SpreadGroup> {
+    let mut groups: Vec<SpreadGroup> = Vec::new();
+    for hit in hits {
+        let Some((s, e)) = page_span(&hit.pages) else {
+            continue;
+        };
+        let sec_key = title_key(hit.section.as_deref());
+        let merged = groups.iter_mut().find(|g| {
+            g.book_slug == hit.book_slug
+                && title_key(g.section.as_deref()) == sec_key
+                && s <= g.end_page.saturating_add(1)
+                && e.saturating_add(1) >= g.start_page
+        });
+        if let Some(group) = merged {
+            group.start_page = group.start_page.min(s);
+            group.end_page = group.end_page.max(e);
+            group.page_range = if group.start_page == group.end_page {
+                group.start_page.to_string()
+            } else {
+                format!("{}-{}", group.start_page, group.end_page)
+            };
+            group.best_score = group.best_score.max(hit.score);
+            group.chunk_ids.push(hit.chunk_id.clone());
+        } else {
+            groups.push(SpreadGroup {
+                book_slug: hit.book_slug.clone(),
+                section: hit.section.clone(),
+                start_page: s,
+                end_page: e,
+                page_range: if s == e {
+                    s.to_string()
+                } else {
+                    format!("{s}-{e}")
+                },
+                best_score: hit.score,
+                chunk_ids: vec![hit.chunk_id.clone()],
+            });
+        }
+    }
+    groups.sort_by(|a, b| b.best_score.total_cmp(&a.best_score));
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,5 +968,25 @@ mod tests {
         assert!(!has_reference_intent(&normalize_match_text(
             "Warum wurde die Mauer gebaut?"
         )));
+    }
+
+    #[test]
+    fn group_spread_hits_merges_adjacent_same_section_pages() {
+        let mut h1 = hit("c1", "Die Mauer", "Mauerbau 1961");
+        h1.pages = "44".into();
+        h1.score = 0.85;
+        let mut h2 = hit("c2", "Die Mauer", "Folgen der Teilung");
+        h2.pages = "45".into();
+        h2.score = 0.72;
+        let mut h3 = hit("c3", "Die Mauer", "Späteres Kapitel");
+        h3.pages = "80".into();
+        h3.score = 0.60;
+
+        let groups = group_spread_hits(&[h1, h2, h3]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].page_range, "44-45");
+        assert_eq!(groups[0].chunk_ids, vec!["c1", "c2"]);
+        assert!((groups[0].best_score - 0.85).abs() < 1e-6);
+        assert_eq!(groups[1].page_range, "80");
     }
 }

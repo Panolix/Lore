@@ -78,8 +78,8 @@ pub use export::{
 };
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{
-    BookHealth, HealthIssue, HealthMetrics, check_all, check_book, low_confidence_page_numbers,
-    rescue_candidate_pages, write_health,
+    BookHealth, HealthIssue, HealthMetrics, RescueCandidate, check_all, check_book,
+    low_confidence_page_numbers, rescue_candidate_pages, rescue_candidate_report, write_health,
 };
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
@@ -111,9 +111,10 @@ pub use rescue::{
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{
-    ChapterBoundary, STRUCTURE_SCHEMA_VERSION, SectionRole, StructureFile,
+    ChapterBoundary, OutlineEntry, STRUCTURE_SCHEMA_VERSION, SectionRole, StructureFile,
     apply as apply_structure, boundary_for_page, chapter_for_page, classify_chapter_role,
-    read_structure, role_for_page, structure_path, write_structure,
+    from_outline_entries, read_structure, role_for_page, structure_path, write_structure,
+    write_structure_from_outline_if_absent,
 };
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,

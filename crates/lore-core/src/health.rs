@@ -573,26 +573,68 @@ pub fn low_confidence_page_numbers(
         .collect())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RescueCandidate {
+    pub page: u32,
+    pub reasons: Vec<String>,
+}
+
+/// Pages worth sending to a vision model together with exact reason codes
+/// (`needs_ocr`, `sparse_text`, `layout_fragmented`, `low_confidence`) so the
+/// Health UI and CLI rescue can explain why each page was flagged.
+pub fn rescue_candidate_report(
+    book_dir: &std::path::Path,
+    threshold: f64,
+) -> Result<Vec<RescueCandidate>> {
+    let mut by_page: std::collections::BTreeMap<u32, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for label in read_page_labels(book_dir)? {
+        if label.chapter_opener {
+            continue;
+        }
+        let mut reasons = Vec::new();
+        if label.needs_ocr {
+            reasons.push("needs_ocr".to_string());
+        }
+        if label.chars < 40 {
+            reasons.push("sparse_text".to_string());
+        }
+        if label.layout_fragmented {
+            reasons.push("layout_fragmented".to_string());
+        }
+        if label
+            .ocr_confidence
+            .is_some_and(|confidence| confidence < threshold)
+        {
+            reasons.push("low_confidence".to_string());
+        }
+        if !reasons.is_empty() {
+            by_page
+                .entry(label.page)
+                .and_modify(|existing| {
+                    for r in &reasons {
+                        if !existing.contains(r) {
+                            existing.push(r.clone());
+                        }
+                    }
+                })
+                .or_insert(reasons);
+        }
+    }
+    Ok(by_page
+        .into_iter()
+        .map(|(page, reasons)| RescueCandidate { page, reasons })
+        .collect())
+}
+
 /// Pages worth sending to a vision model: low OCR confidence, or almost no
 /// text despite being a rendered page. These are the pages that would otherwise
 /// be dropped from the index.
 pub fn rescue_candidate_pages(book_dir: &std::path::Path, threshold: f64) -> Result<Vec<u32>> {
-    let mut pages: Vec<u32> = read_page_labels(book_dir)?
+    Ok(rescue_candidate_report(book_dir, threshold)?
         .into_iter()
-        .filter(|label| {
-            !label.chapter_opener
-                && (label.needs_ocr
-                    || label.chars < 40
-                    || label.layout_fragmented
-                    || label
-                        .ocr_confidence
-                        .is_some_and(|confidence| confidence < threshold))
-        })
-        .map(|label| label.page)
-        .collect();
-    pages.sort_unstable();
-    pages.dedup();
-    Ok(pages)
+        .map(|item| item.page)
+        .collect())
 }
 
 fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
@@ -914,5 +956,25 @@ mod tests {
         assert!(!read_ocr_language_missing(&dir));
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rescue_candidate_report_records_exact_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":2,"chars":10,"needs_ocr":true,"ocr":true,"ocr_confidence":32.0,"layout_fragmented":true},
+                {"page":5,"chars":500,"needs_ocr":false,"ocr":false,"ocr_confidence":95.0}
+            ]}"#,
+        )
+        .unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].page, 2);
+        assert_eq!(
+            report[0].reasons,
+            vec!["needs_ocr", "sparse_text", "layout_fragmented", "low_confidence"]
+        );
     }
 }
