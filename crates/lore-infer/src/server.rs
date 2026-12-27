@@ -116,6 +116,9 @@ impl Router {
         let log = std::fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
 
+        let empty_cache = std::env::temp_dir().join("lore-router-empty-cache");
+        let _ = std::fs::create_dir_all(&empty_cache);
+
         let mut command = Command::new(binary);
         command
             .arg("--models-dir")
@@ -131,6 +134,12 @@ impl Router {
             .arg("--log-verbosity")
             .arg("3")
             .arg("--jinja")
+            // Keep llama-server router mode from scanning unrelated global
+            // Hugging Face / llama.cpp caches (Windows symlink/reparse-point
+            // errors there crash semantic search and reranking).
+            .env("HF_HOME", &empty_cache)
+            .env("HF_HUB_CACHE", &empty_cache)
+            .env("LLAMA_CACHE", &empty_cache)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
