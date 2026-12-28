@@ -314,6 +314,47 @@ pub fn write_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) {
     let _ = write_json_atomic(&book_dir.join("stages.json"), &payload);
 }
 
+/// Restore `stages.json` rows written on another machine back into SQLite's
+/// `stage_runs` cache during `rescan` so UI stage badges reflect real state.
+pub fn restore_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) -> Result<()> {
+    let path = book_dir.join("stages.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&path)?;
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(crate::fsutil::strip_bom(&text))?;
+    let existing = store.stages(book_id).unwrap_or_default();
+    for entry in entries {
+        let Some(stage_str) = entry.get("stage").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(stage) = stage_str.parse::<crate::Stage>() else {
+            continue;
+        };
+        let Some(status_str) = entry.get("status").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(status) = status_str.parse::<crate::StageStatus>() else {
+            continue;
+        };
+        // Never overwrite an active/already-populated local row.
+        if existing.iter().any(|row| row.stage == stage) {
+            continue;
+        }
+        // Only restore terminal statuses; a stale "running" from another machine is not active here.
+        let safe_status = if status == crate::StageStatus::Running {
+            continue;
+        } else {
+            status
+        };
+        let message = entry.get("message").and_then(|v| v.as_str());
+        let tool = entry.get("tool").and_then(|v| v.as_str());
+        store.finish_stage(book_id, stage, safe_status, message, tool)?;
+    }
+    Ok(())
+}
+
 /// Read `summaries.json`. A missing file is an empty list, not an error.
 pub fn read_summaries(path: &Path) -> Result<Vec<crate::summaries::SummaryRow>> {
     if !path.is_file() {

@@ -55,7 +55,32 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
         let _ = file.sync_all();
     }
 
-    match std::fs::rename(&temporary, path) {
+    #[cfg(windows)]
+    let rename_result = {
+        let mut last = Ok(());
+        for delay_ms in [0u64, 10, 30, 80] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            match std::fs::rename(&temporary, path) {
+                Ok(()) => {
+                    last = Ok(());
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    last = Err(error);
+                }
+                Err(error) => {
+                    last = Err(error);
+                    break;
+                }
+            }
+        }
+        last
+    };
+    #[cfg(not(windows))]
+    let rename_result = std::fs::rename(&temporary, path);
+    match rename_result {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = std::fs::remove_file(&temporary);

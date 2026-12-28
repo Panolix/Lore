@@ -32,6 +32,29 @@ COORDINATING_RIGHT = frozenset(
     }
 )
 
+# Additional German/English function words that follow a suspended hyphen
+# ("Vor- statt Nachteile", "mit- ohne Risiko") ONLY when an explicit space
+# follows the hyphen (`- `). Do NOT merge these into COORDINATING_RIGHT:
+# newline wraps such as "da-\nmit", "ent-\ngegen", "da-\nfür", "Werk-\nstatt",
+# "an-\nstatt", "ab-\nsondern" must still join into single words.
+SPACE_COORDINATING_RIGHT = frozenset(
+    {
+        "statt",
+        "anstatt",
+        "beziehungsweise",
+        "respektive",
+        "ohne",
+        "gegen",
+        "für",
+        "aber",
+        "sondern",
+        "nicht",
+        "versus",
+        "vs",
+        "mit",
+    }
+)
+
 # Productive hyphenated adjective pairs and common German/English prefixes
 # ("deutsch-französisch", "self-control", "NS-Regime", "DDR-Bürgern").
 COMPOUND_ADJECTIVES = frozenset(
@@ -151,7 +174,7 @@ _MULTI_HSPACE = re.compile(r"[ \t]{2,}")
 # separator ("Frühstück | have breakfast"); do not treat that as pronoun "I".
 _IPA_ENTRY = re.compile(r"\[[^\]]{2,40}\]")
 _OCR_PIPE_PRONOUN = re.compile(
-    r"(?:(?<=^)|(?<=[\s(\"'“‘]))\|(?=\s+(?:"
+    r"(?:(?<=^)|(?<=[\s(\"'“‘]))\|(?=(?:['’](?:m|ve|ll|d)\b)|\s+(?:"
     r"am|was|were|have|had|will|would|can|could|shall|should|shouldn['’]t|"
     r"couldn['’]t|wouldn['’]t|won['’]t|can['’]t|don['’]t|didn['’]t|haven['’]t|"
     r"do|did|know|knew|think|thought|want|wanted|wonder|wondered|ask|asked|"
@@ -310,7 +333,7 @@ def _join_space_break(match: re.Match[str]) -> str:
         return f"{left}-{right}"
     if right.islower() and (left + right).lower() in _CLOSED_WRAPS:
         return left + right
-    if right.lower() in COORDINATING_RIGHT:
+    if right.lower() in COORDINATING_RIGHT or right.lower() in SPACE_COORDINATING_RIGHT:
         return f"{left}- {right}"
     if right[0].isupper():
         # "DDR- Bürgern", "EU- Zone" -> "DDR-Bürgern", "EU-Zone"
@@ -397,9 +420,11 @@ _UNICODE_HYPHENS = str.maketrans(
     {
         "\u2010": "-",  # hyphen
         "\u2011": "-",  # non-breaking hyphen
-        "\u2212": "-",  # minus sign used as a hyphen in PDF text layers
     }
 )
+# Only convert U+2212 (minus sign) to ASCII hyphen when it immediately ends a
+# wrapped word at a line break, preserving inline math/unit minus signs.
+_LINEBREAK_MINUS = re.compile(r"(?<=[^\W\d_])\u2212(?=[ \t]*\r?\n)")
 _LIGATURES = str.maketrans(
     {
         "ﬀ": "ff",
@@ -426,6 +451,8 @@ def join_soft_hyphenation(text: str) -> str:
     if not text:
         return text
     text = strip_pdf_artifacts(text)
+    if "\u2212" in text:
+        text = _LINEBREAK_MINUS.sub("-", text)
     text = text.translate(_UNICODE_HYPHENS).translate(_LIGATURES)
     if "\u00ad" in text:
         text = _SOFT_COORDINATION.sub(r"\1- ", text)

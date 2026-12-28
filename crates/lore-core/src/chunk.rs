@@ -439,6 +439,10 @@ impl<'a> Builder<'a> {
                         | "zur"
                         | "and"
                         | "or"
+                        | "beziehungsweise"
+                        | "respektive"
+                        | "versus"
+                        | "vs"
                 ) {
                     prev.push(' ');
                     prev.push_str(text);

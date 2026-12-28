@@ -699,18 +699,18 @@ impl Store {
                 [],
             )?;
         }
-        tx.commit()?;
         if self.media_fts {
             let book_ids: Vec<i64> = {
-                let mut stmt = self.conn.prepare("SELECT id FROM books")?;
+                let mut stmt = tx.prepare("SELECT id FROM books")?;
                 let rows = stmt.query_map([], |row| row.get(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             for book_id in book_ids {
                 let descriptions = self.existing_media_descriptions(book_id)?;
-                self.sync_media_fts(book_id, &descriptions)?;
+                self.sync_media_fts_in_tx(&tx, book_id, &descriptions)?;
             }
         }
+        tx.commit()?;
         self.stats().map(|stats| stats.chunks)
     }
 

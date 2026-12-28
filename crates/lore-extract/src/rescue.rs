@@ -64,8 +64,9 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     }
 
     let mut records = read_rescues(&dir)?;
-    // Parse page signatures once for the whole rescue operation.
+    // Parse page signatures and optional glare ROIs once for the whole rescue.
     let signatures = lore_core::rescue_page_signatures(&dir);
+    let glare_bboxes = lore_core::read_scanner_glare_bboxes(&dir);
     let existing_ocr = read_existing_page_texts(&dir);
     let mut outcome = RescueOutcome {
         candidates: candidates.len(),
@@ -113,15 +114,29 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             }
         }
         let bytes = std::fs::read(&image_path)?;
-        let text = client
-            .describe_image(
-                &bytes,
-                "image/png",
-                &rescue_prompt_for(model, book, *page),
-                2048,
-            )
-            .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
-        let text = clean_rescue(&text);
+        // When Textbook Scanner exported a localized glare ROI for this page
+        // and baseline OCR exists, try targeted patch rescue first so clean
+        // paragraphs outside the glare spot are never altered.
+        let mut text = String::new();
+        if let Some(&bbox) = glare_bboxes.get(page)
+            && let Some(baseline) = existing_ocr.get(page)
+            && !baseline.trim().is_empty()
+            && let Some(crop_png) = lore_core::crop_png_norm(&bytes, bbox, 0.04)
+            && let Ok(Some(patch_text)) = rescue_region_crop(client, &crop_png, baseline, model)
+        {
+            text = patch_text;
+        }
+        if text.is_empty() {
+            let raw_text = client
+                .describe_image(
+                    &bytes,
+                    "image/png",
+                    &rescue_prompt_for(model, book, *page),
+                    2048,
+                )
+                .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
+            text = clean_rescue(&raw_text);
+        }
         if !rescue_text_ok(&text) {
             if std::env::var("LORE_RESCUE_DEBUG").is_ok() {
                 eprintln!("page {page} raw rescue output: {text:?}");
@@ -231,7 +246,9 @@ fn rescue_prompt(book: &Book, page: u32) -> String {
          Include headings, subheadings, captions, map and table labels, dates, \
          exercise numbers and source citations. Do not describe pictures. Do not \
          guess or complete missing words. If a region is illegible, skip it. \
-         Output plain text only, with no commentary or code fences.",
+         Output clean text with no commentary or code fences; use Markdown \
+         headings (`#`, `##`) for clear headings and Markdown pipe tables \
+         (`| col | col |`) for tables when present.",
         book.title
     )
 }

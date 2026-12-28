@@ -848,11 +848,11 @@ fn topic_key(name: &str) -> String {
 }
 
 fn page_start(pages: &str) -> &str {
-    pages.split('-').next().unwrap_or(pages)
+    pages.split(['-', '–', '—']).next().unwrap_or(pages)
 }
 
 fn page_end(pages: &str) -> &str {
-    pages.rsplit('-').next().unwrap_or(pages)
+    pages.rsplit(['-', '–', '—']).next().unwrap_or(pages)
 }
 
 fn pages_label(start: &str, end: &str) -> String {

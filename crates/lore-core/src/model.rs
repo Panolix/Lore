@@ -515,6 +515,10 @@ pub fn infer_subject(text: &str) -> Option<String> {
         &["chemie", "chemistry"],
         &["erdkunde", "geografie", "geographie", "geography"],
         &["politik", "politics", "political"],
+        &["gemeinschaftskunde", "sozialkunde", "grw"],
+        &["französisch", "franzoesisch", "french"],
+        &["spanisch", "spanish"],
+        &["latein", "latin"],
         &["religion"],
         &["ethik", "ethics"],
         &["kunst", "art"],
@@ -527,6 +531,9 @@ pub fn infer_subject(text: &str) -> Option<String> {
     for group in TERMS {
         for term in *group {
             if contains_term(&lower, term) {
+                if *term == "grw" {
+                    return Some("GRW".to_string());
+                }
                 return Some(
                     term.split_whitespace()
                         .map(|word| {

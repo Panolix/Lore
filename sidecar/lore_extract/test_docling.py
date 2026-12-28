@@ -1121,7 +1121,19 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
         self.assertEqual(join_soft_hyphenation("Schü\u2010\nler"), "Schüler")
         self.assertEqual(join_soft_hyphenation("Schü\u2011\nler"), "Schüler")
         self.assertEqual(join_soft_hyphenation("E\u2011Mail"), "E-Mail")
-        self.assertEqual(join_soft_hyphenation("x \u2212 y"), "x - y")
+        self.assertEqual(join_soft_hyphenation("x \u2212 y"), "x \u2212 y")
+        self.assertEqual(join_soft_hyphenation("Temp\u2212\neratur"), "Temperatur")
+        self.assertEqual(
+            join_soft_hyphenation("Vor- statt Nachteile"), "Vor- statt Nachteile"
+        )
+        self.assertEqual(join_soft_hyphenation("ent-\ngegen"), "entgegen")
+        self.assertEqual(join_soft_hyphenation("da-\nmit"), "damit")
+        self.assertEqual(join_soft_hyphenation("Werk-\nstatt"), "Werkstatt")
+        self.assertEqual(join_soft_hyphenation("da-\nfür"), "dafür")
+        self.assertEqual(
+            join_soft_hyphenation("|'m happy and |'ve been |'ll go |'d stay"),
+            "I'm happy and I've been I'll go I'd stay",
+        )
         self.assertEqual(
             join_soft_hyphenation("ﬁnanzen ﬂießen ﬀ ﬃ ﬄ"),
             "finanzen fließen ff ffi ffl",
@@ -1139,6 +1151,15 @@ class TableSectionsAndTextCleanTests(unittest.TestCase):
             "Selbstverständlichkeit",
         )
         self.assertEqual(join_soft_hyphenation("Berlin  ung"), "Berlin  ung")
+
+    def test_canonical_textclean_fixture(self):
+        fixture = Path(__file__).parent / "textclean_cases.json"
+        data = json.loads(fixture.read_text(encoding="utf-8"))
+        for case in data["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(
+                    join_soft_hyphenation(case["input"]), case["expected_dehyp"]
+                )
 
     def test_escaped_pipes_are_preserved_in_table_split_and_misread_checks(self):
         markdown = (

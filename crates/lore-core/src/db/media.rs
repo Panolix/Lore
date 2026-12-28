@@ -98,6 +98,20 @@ impl Store {
             return Ok(());
         }
         let tx = self.conn.unchecked_transaction()?;
+        self.sync_media_fts_in_tx(&tx, book_id, approved_descriptions)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn sync_media_fts_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        book_id: i64,
+        approved_descriptions: &[crate::MediaDescription],
+    ) -> Result<()> {
+        if !self.media_fts {
+            return Ok(());
+        }
         tx.execute("DELETE FROM media_fts WHERE book_id = ?1", params![book_id])?;
 
         let Some((title, subject)): Option<(String, String)> = tx
@@ -108,7 +122,6 @@ impl Store {
             )
             .optional()?
         else {
-            tx.commit()?;
             return Ok(());
         };
 
@@ -188,7 +201,6 @@ impl Store {
             )?;
         }
 
-        tx.commit()?;
         Ok(())
     }
 

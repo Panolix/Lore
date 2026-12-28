@@ -52,7 +52,7 @@ pub fn page_signatures(book_dir: &Path) -> HashMap<u32, String> {
     let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
         return HashMap::new();
     };
-    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&text)) else {
         return HashMap::new();
     };
     let Some(labels) = meta
@@ -85,6 +85,75 @@ pub fn rescue_is_current(rescue: &RescuePage, signatures: &HashMap<u32, String>)
         }
         None => true,
     }
+}
+
+/// Read normalized glare ROI boxes (`[x0, y0, x1, y1]`) exported by
+/// Textbook Scanner in `scanner-sidecar.json` for targeted patch rescue.
+pub fn read_scanner_glare_bboxes(book_dir: &Path) -> HashMap<u32, [f64; 4]> {
+    let mut out = HashMap::new();
+    let Ok(raw) = std::fs::read_to_string(book_dir.join("scanner-sidecar.json")) else {
+        return out;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&raw)) else {
+        return out;
+    };
+    let Some(pages) = json.get("pages").and_then(serde_json::Value::as_array) else {
+        return out;
+    };
+    for entry in pages {
+        let Some(page) = entry.get("pdf_page").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let Some(arr) = entry.get("glare_bbox_norm").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        if arr.len() != 4 {
+            continue;
+        }
+        let coords: Vec<f64> = arr.iter().filter_map(serde_json::Value::as_f64).collect();
+        if coords.len() == 4
+            && coords.iter().all(|v| v.is_finite())
+            && 0.0 <= coords[0]
+            && coords[0] < coords[2]
+            && coords[2] <= 1.0
+            && 0.0 <= coords[1]
+            && coords[1] < coords[3]
+            && coords[3] <= 1.0
+        {
+            out.insert(page as u32, [coords[0], coords[1], coords[2], coords[3]]);
+        }
+    }
+    out
+}
+
+/// Crop a localized glare region (`area < 0.70`) from a PNG page image with
+/// fractional padding, returning PNG bytes for `rescue_region_crop()`.
+pub fn crop_png_norm(png_bytes: &[u8], bbox: [f64; 4], pad: f64) -> Option<Vec<u8>> {
+    let [x0, y0, x1, y1] = bbox;
+    if !(0.0 <= x0 && x0 < x1 && x1 <= 1.0 && 0.0 <= y0 && y0 < y1 && y1 <= 1.0) {
+        return None;
+    }
+    if (x1 - x0) * (y1 - y0) >= 0.70 {
+        return None;
+    }
+    let img = image::load_from_memory(png_bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w < 16 || h < 16 {
+        return None;
+    }
+    let px0 = ((x0 - pad).clamp(0.0, 1.0) * w as f64).floor() as u32;
+    let py0 = ((y0 - pad).clamp(0.0, 1.0) * h as f64).floor() as u32;
+    let px1 = ((x1 + pad).clamp(0.0, 1.0) * w as f64).ceil() as u32;
+    let py1 = ((y1 + pad).clamp(0.0, 1.0) * h as f64).ceil() as u32;
+    let cw = px1.saturating_sub(px0).min(w.saturating_sub(px0));
+    let ch = py1.saturating_sub(py0).min(h.saturating_sub(py0));
+    if cw < 8 || ch < 8 {
+        return None;
+    }
+    let cropped = img.crop_imm(px0, py0, cw, ch);
+    let mut out = std::io::Cursor::new(Vec::new());
+    cropped.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
 }
 
 pub fn rescue_path(book_dir: &Path) -> PathBuf {
@@ -134,7 +203,7 @@ pub fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
     let mut applied = false;
     for page in pages.iter_mut() {
         if let Some(rescue) = by_page.get(&page.page) {
-            page.blocks = vec![rescue_block(rescue)];
+            page.blocks = rescue_blocks(rescue);
             page.ocr = true;
             applied = true;
         }
@@ -150,7 +219,7 @@ pub fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
             ocr: true,
             width: 0.0,
             height: 0.0,
-            blocks: vec![rescue_block(rescue)],
+            blocks: rescue_blocks(rescue),
         });
         applied = true;
     }
@@ -160,16 +229,107 @@ pub fn apply_rescued_pages(book_dir: &Path, pages: &mut Vec<PageDoc>) -> bool {
     applied
 }
 
-fn rescue_block(rescue: &RescuePage) -> Block {
-    Block {
-        block_id: Some(format!("rescue-p{:04}", rescue.page)),
-        text: rescue.text.clone(),
-        size: 0.0,
-        bold: false,
-        heading: false,
-        level: 0,
-        is_table: false,
+fn parse_atx_heading(line: &str) -> Option<(u8, &str)> {
+    let trimmed = line.trim();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
     }
+    let rest = trimmed.get(hashes..)?.strip_prefix(' ')?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((hashes as u8, rest))
+}
+
+fn is_pipe_table_row(line: &str) -> Option<usize> {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3) {
+        return None;
+    }
+    let cols = trimmed[1..trimmed.len() - 1].split('|').count();
+    (cols >= 2).then_some(cols)
+}
+
+/// Split a rescued page into structural `Block`s when it contains strict ATX
+/// Markdown headings (`# Title`) or pipe-delimited Markdown tables. Pure
+/// plain-text rescues stay a single block with the legacy `rescue-p{:04}` id.
+fn rescue_blocks(rescue: &RescuePage) -> Vec<Block> {
+    let lines: Vec<&str> = rescue.text.lines().collect();
+    let mut blocks: Vec<(String, bool, u8, bool)> = Vec::new();
+    let mut para: Vec<&str> = Vec::new();
+    let flush_para = |para: &mut Vec<&str>, out: &mut Vec<(String, bool, u8, bool)>| {
+        let text = para.join("\n").trim().to_string();
+        para.clear();
+        if !text.is_empty() {
+            out.push((text, false, 0, false));
+        }
+    };
+
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some((level, title)) = parse_atx_heading(line) {
+            flush_para(&mut para, &mut blocks);
+            blocks.push((title.to_string(), true, level, false));
+            i += 1;
+            continue;
+        }
+        if let Some(cols) = is_pipe_table_row(line) {
+            let mut j = i + 1;
+            while j < lines.len() && is_pipe_table_row(lines[j]) == Some(cols) {
+                j += 1;
+            }
+            if j - i >= 2 {
+                flush_para(&mut para, &mut blocks);
+                blocks.push((lines[i..j].join("\n"), false, 0, true));
+                i = j;
+                continue;
+            }
+        }
+        if line.trim().is_empty() {
+            flush_para(&mut para, &mut blocks);
+        } else {
+            para.push(line);
+        }
+        i += 1;
+    }
+    flush_para(&mut para, &mut blocks);
+
+    let has_structure = blocks.iter().any(|(_, heading, _, is_table)| *heading || *is_table);
+    if !has_structure || blocks.len() <= 1 {
+        let (heading, level, is_table) = blocks
+            .first()
+            .map(|(_, h, l, t)| (*h, *l, *t))
+            .unwrap_or((false, 0, false));
+        let text = if heading && blocks.len() == 1 {
+            blocks[0].0.clone()
+        } else {
+            rescue.text.clone()
+        };
+        return vec![Block {
+            block_id: Some(format!("rescue-p{:04}", rescue.page)),
+            text,
+            size: 0.0,
+            bold: heading,
+            heading,
+            level,
+            is_table,
+        }];
+    }
+    blocks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (text, heading, level, is_table))| Block {
+            block_id: Some(format!("rescue-p{:04}-b{:02}", rescue.page, idx + 1)),
+            text,
+            size: 0.0,
+            bold: heading,
+            heading,
+            level,
+            is_table,
+        })
+        .collect()
 }
 
 /// Deterministic heuristic score (`0.0..=1.0`) for comparing baseline OCR text
@@ -261,15 +421,20 @@ pub fn should_accept_rescue(existing_ocr: &str, candidate: &str) -> bool {
         return true;
     }
     let base_score = rescue_text_quality_score(existing_trimmed);
+    let base_chars = existing_trimmed.chars().count();
+    let cand_chars = candidate.trim().chars().count();
     // Require clear non-regression; when existing text is already high quality
-    // (>= 0.80), demand a strict improvement before substituting AI text.
+    // (>= 0.80), demand a strict improvement OR a clean, substantially more
+    // complete transcription (e.g. glare erased half of the page while the
+    // visible half scored >= 0.80).
     if base_score >= 0.80 {
-        cand_score > base_score + 0.02
+        let much_more_complete = cand_score >= 0.80
+            && cand_chars >= base_chars.saturating_add(150)
+            && cand_chars.saturating_mul(2) >= base_chars.saturating_mul(3);
+        much_more_complete || cand_score > base_score + 0.02
     } else {
         // Length saturates at ~250 chars, so allow a clean, substantially more
         // complete transcription to replace partial/truncated baseline OCR.
-        let base_chars = existing_trimmed.chars().count();
-        let cand_chars = candidate.trim().chars().count();
         let much_more_complete = cand_score >= 0.75
             && cand_chars >= base_chars.saturating_add(150)
             && cand_chars.saturating_mul(2) >= base_chars.saturating_mul(3);
@@ -444,5 +609,30 @@ mod tests {
             "expected weaker verbose < clean base: {weaker_score}"
         );
         assert!(!should_accept_rescue(clean_base, &weaker_verbose));
+
+        // Clean baseline OCR (>= 0.80) that was truncated by glare should accept
+        // a clean (>= 0.80) transcription that is substantially more complete.
+        assert!(rescue_text_quality_score(&full_clean) >= 0.80);
+        assert!(full_clean.chars().count() >= clean_base.chars().count() + 150);
+        assert!(should_accept_rescue(clean_base, &full_clean));
+
+        // Structured Markdown rescue preserves headings and pipe tables while
+        // keeping `#1` and plain-text rescues clean.
+        let md_rescue = RescuePage {
+            page: 8,
+            text: "## Kapitel 3\n\nText #1 über die Mauer.\n\n| Jahr | Ereignis |\n| --- | --- |\n| 1961 | Mauerbau |".into(),
+            model: "test-vlm".into(),
+            ai_generated: true,
+            reviewed: false,
+            created_at: "2026-12-28T00:00:00Z".into(),
+            page_signature: None,
+        };
+        let blocks = rescue_blocks(&md_rescue);
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks[0].heading && blocks[0].level == 2);
+        assert_eq!(blocks[0].block_id.as_deref(), Some("rescue-p0008-b01"));
+        assert!(!blocks[1].heading && !blocks[1].is_table);
+        assert!(blocks[2].is_table);
+        assert!(crate::lookup::contains_transcription(&[blocks[0].block_id.clone().unwrap()]));
     }
 }

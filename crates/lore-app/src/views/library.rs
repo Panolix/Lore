@@ -12,6 +12,8 @@ impl LoreApp {
     pub(crate) fn library_view(&mut self, ctx: &egui::Context) {
         let lang = self.ui_language;
         let mut export = false;
+        let mut rescan = false;
+        let vault_busy = self.vault_write_busy();
         let stats = self.stats.clone();
         let category =
             library_category_label(lang, self.library_subject.as_deref(), self.library_grade);
@@ -49,6 +51,22 @@ impl LoreApp {
                             {
                                 export = true;
                             }
+                            let rescan_btn = ui
+                                .add_enabled_ui(!vault_busy, |ui| {
+                                    widgets::secondary_button(
+                                        ui,
+                                        t(lang, "Tresor neu einlesen", "Rescan vault"),
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(t(
+                                    lang,
+                                    "Synchronisierte Bücher aus dem Vault-Ordner in die lokale Datenbank einlesen",
+                                    "Scan synced books from the vault folder into the local database",
+                                ));
+                            if rescan_btn.clicked() {
+                                rescan = true;
+                            }
                         },
                     );
                 }
@@ -63,6 +81,9 @@ impl LoreApp {
 
         if export {
             self.open_export_dialog(None, self.library_subject.clone(), self.library_grade);
+        }
+        if rescan {
+            self.rescan_vault();
         }
     }
 

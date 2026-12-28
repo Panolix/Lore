@@ -54,12 +54,21 @@ fn is_solutions_title(lower: &str) -> bool {
     {
         return true;
     }
-    let mentions_solution = has_word(lower, "solution")
-        || has_word(lower, "solutions")
-        || has_word(lower, "lösung")
-        || has_word(lower, "loesung")
+    // Singular "lösung"/"solution" appears in ordinary prose titles such as
+    // "Frieden – die einzige Lösung für die Zukunft" (history textbook).
+    // Only treat singular forms as an answer key when they stand alone or
+    // clearly head an exercise solution section.
+    let trimmed = lower.trim();
+    let mentions_solution = has_word(lower, "solutions")
         || has_word(lower, "lösungen")
-        || has_word(lower, "loesungen");
+        || has_word(lower, "loesungen")
+        || matches!(trimmed, "solution" | "lösung" | "loesung")
+        || trimmed.starts_with("solution:")
+        || trimmed.starts_with("solution to ")
+        || trimmed.starts_with("lösung:")
+        || trimmed.starts_with("loesung:")
+        || trimmed.starts_with("lösung zu ")
+        || trimmed.starts_with("loesung zu ");
     if !mentions_solution {
         return false;
     }
@@ -132,9 +141,10 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
     if is_solutions_title(&lower) {
         return SectionRole::Solutions;
     }
-    if ["appendix", "anhang", "grammar", "grammatik", "reference"]
+    if ["appendix", "anhang", "reference"]
         .iter()
         .any(|k| lower.contains(k))
+        || is_grammar_reference_title(&lower)
     {
         return SectionRole::Appendix;
     }
@@ -145,6 +155,46 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
         return SectionRole::Skills;
     }
     SectionRole::Main
+}
+
+/// Only treat "grammar" / "grammatik" as an appendix when it names a
+/// standalone reference section (e.g. "Grammar", "Grammar File", "Grammar
+/// Appendix", "Grammatikanhang"), never main-text units like "Unit 3: Grammar".
+fn is_grammar_reference_title(lower: &str) -> bool {
+    let trimmed = lower.trim();
+    if [
+        "grammatikanhang",
+        "kurzgrammatik",
+        "grammar file",
+        "grammar reference",
+        "grammar appendix",
+        "grammar section",
+        "grammar summary",
+        "grammar overview",
+    ]
+    .iter()
+    .any(|k| trimmed.contains(k))
+    {
+        return true;
+    }
+    if matches!(trimmed, "grammar" | "grammatik") {
+        return true;
+    }
+    let has_unit_prefix = [
+        "unit ",
+        "chapter ",
+        "kapitel ",
+        "lektion ",
+        "modul ",
+        "module ",
+        "teil ",
+        "part ",
+        "section ",
+    ]
+    .iter()
+    .any(|p| trimmed.starts_with(p));
+    !has_unit_prefix
+        && (trimmed.starts_with("grammar ") || trimmed.starts_with("grammatik "))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -349,7 +399,7 @@ pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
     for chunk in chunks {
         let Some(page) = chunk
             .pages
-            .split('-')
+            .split(['-', '–', '—'])
             .next()
             .and_then(|page| page.trim().parse::<u32>().ok())
         else {
@@ -588,6 +638,26 @@ mod tests {
         assert_eq!(role_for_page(&parsed, 185), SectionRole::Vocabulary);
         assert_eq!(role_for_page(&parsed, 225), SectionRole::Solutions);
         assert_eq!(role_for_page(&parsed, 245), SectionRole::Appendix);
+
+        // Main-text language chapters containing "Grammar"/"Grammatik" stay Main.
+        assert_eq!(classify_chapter_role("Unit 3: Grammar — Passive Voice"), SectionRole::Main);
+        assert_eq!(classify_chapter_role("Kapitel 2: Grammatik"), SectionRole::Main);
+        assert_eq!(classify_chapter_role("Grammar"), SectionRole::Appendix);
+        assert_eq!(classify_chapter_role("Grammatik"), SectionRole::Appendix);
+        assert_eq!(classify_chapter_role("Grammar File"), SectionRole::Appendix);
+        assert_eq!(classify_chapter_role("Grammatikanhang"), SectionRole::Appendix);
+        // Real Entdecken und Verstehen 9-10 bookmark: singular "Lösung" in prose stays Main.
+        assert_eq!(
+            classify_chapter_role("Frieden – die einzige Lösung für die Zukunft"),
+            SectionRole::Main
+        );
+        assert_eq!(
+            classify_chapter_role("Lösungsversuche für den Nahen Osten"),
+            SectionRole::Main
+        );
+        assert_eq!(classify_chapter_role("Lösung"), SectionRole::Solutions);
+        assert_eq!(classify_chapter_role("Lösungen"), SectionRole::Solutions);
+        assert_eq!(classify_chapter_role("Lösung zu Aufgabe 3"), SectionRole::Solutions);
 
         let explicit = ChapterBoundary {
             start_page: 10,

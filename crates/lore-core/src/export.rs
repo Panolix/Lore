@@ -207,6 +207,11 @@ pub fn export(vault: &Vault, store: &Store, options: &ExportOptions) -> Result<E
             &out_dir.join("corrections.jsonl"),
             true,
         )?;
+        copy_if(
+            &book_dir.join("scanner-sidecar.json"),
+            &out_dir.join("scanner-sidecar.json"),
+            true,
+        )?;
         // Vision-rescue records carry the transcription provenance for any
         // passage whose blocks were replaced by a rescued page. Omit them
         // (along with rescued units below) when exclude_ai is requested.
@@ -508,9 +513,9 @@ fn load_printed_labels(path: &Path) -> HashMap<u32, String> {
 }
 
 fn printed_range_from_map(map: &HashMap<u32, String>, pages: &str) -> Option<String> {
-    let start = pages.split('-').next()?.trim().parse::<u32>().ok()?;
+    let start = pages.split(['-', '–', '—']).next()?.trim().parse::<u32>().ok()?;
     let end = pages
-        .rsplit('-')
+        .rsplit(['-', '–', '—'])
         .next()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(start);

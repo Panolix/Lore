@@ -149,6 +149,8 @@ fn has_reference_intent(query_norm: &str) -> bool {
         "register",
         "appendix",
         "anhang",
+        "grammar",
+        "grammatik",
         "solutions",
         "losung",
         "losungen",
@@ -516,11 +518,25 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
         .collect();
     let mut contents = Vec::with_capacity(hits.len());
     let mut vocabulary = Vec::with_capacity(hits.len());
+    let mut ref_section = Vec::with_capacity(hits.len());
     for hit in hits {
         let is_contents = !reference && (looks_like_contents(hit) || looks_like_back_matter(hit));
         let is_vocabulary = !reference && !is_contents && looks_like_vocabulary(hit);
+        let is_ref_section = !reference
+            && !is_contents
+            && !is_vocabulary
+            && matches!(
+                hit.chapter
+                    .as_deref()
+                    .map(crate::structure::classify_chapter_role),
+                Some(
+                    crate::structure::SectionRole::Solutions
+                        | crate::structure::SectionRole::Appendix
+                )
+            );
         contents.push(is_contents);
         vocabulary.push(is_vocabulary);
+        ref_section.push(is_ref_section);
     }
     // Vocabulary appendices split one section across several table chunks;
     // some continuation tables have no phonetic brackets, so propagate the
@@ -545,7 +561,10 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
         }
     }
     let has_main_title = hits.iter().enumerate().any(|(index, _hit)| {
-        structural[index] >= MAIN_TITLE_THRESHOLD && !contents[index] && !vocabulary[index]
+        structural[index] >= MAIN_TITLE_THRESHOLD
+            && !contents[index]
+            && !vocabulary[index]
+            && !ref_section[index]
     });
     // Among chunks sharing the exact same section heading within the same book,
     // prefer the earlier occurrence (main-text section over a later solutions
@@ -570,7 +589,7 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
             let mut prior = titles[index];
             if contents[index] {
                 prior -= CONTENTS_PENALTY;
-            } else if vocabulary[index] {
+            } else if vocabulary[index] || ref_section[index] {
                 if has_main_title {
                     prior -= REFERENCE_PENALTY;
                 }
@@ -619,7 +638,7 @@ pub struct SpreadGroup {
 
 fn page_span(pages: &str) -> Option<(u32, u32)> {
     let trimmed = pages.trim();
-    if let Some((a, b)) = trimmed.split_once('-') {
+    if let Some((a, b)) = trimmed.split_once(['-', '–', '—']) {
         let start = start_page(a)?;
         let end = start_page(b).unwrap_or(start);
         Some((start.min(end), start.max(end)))

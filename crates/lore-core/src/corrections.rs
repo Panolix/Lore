@@ -157,8 +157,11 @@ pub fn apply_corrections(pages: &mut [PageDoc], corrections: &[Correction]) -> A
         page.blocks = kept;
     }
 
+    let mut reported_unknown = HashSet::new();
     for correction in corrections {
-        if !seen.contains(&correction.block_id) {
+        if !seen.contains(&correction.block_id)
+            && reported_unknown.insert(correction.block_id.as_str())
+        {
             report.unknown_blocks.push(correction.block_id.clone());
         }
     }

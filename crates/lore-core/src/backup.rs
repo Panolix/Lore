@@ -6,9 +6,12 @@
 //! `vault.json`, so future root-level master files are covered automatically.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{CoreError, Result, Vault, sha256_file};
+use sha2::{Digest, Sha256};
+
+use crate::{CoreError, Result, Vault};
 
 #[derive(Debug, Clone)]
 pub struct BackupReport {
@@ -99,6 +102,7 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
     let result = (|| -> Result<(usize, u64, PathBuf)> {
         let mut files = 0usize;
         let mut bytes = 0u64;
+        let mut hashes: Vec<(String, String)> = Vec::new();
         for entry in fs::read_dir(&root).map_err(|error| CoreError::msg(error.to_string()))? {
             let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
             let name = entry.file_name();
@@ -107,10 +111,10 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
             }
             let source = entry.path();
             let destination = out.join(&name);
-            copy_entry(&source, &destination, &out, &mut files, &mut bytes)?;
+            copy_entry(&source, &destination, &out, &out, &mut files, &mut bytes, &mut hashes)?;
         }
 
-        let manifest = write_manifest(&out)?;
+        let manifest = write_manifest(&out, hashes)?;
         Ok((files, bytes, manifest))
     })();
     match result {
@@ -133,8 +137,10 @@ fn copy_entry(
     source: &Path,
     destination: &Path,
     exclude: &Path,
+    backup_root: &Path,
     files: &mut usize,
     bytes: &mut u64,
+    hashes: &mut Vec<(String, String)>,
 ) -> Result<()> {
     if resolve_for_compare(source) == exclude {
         return Ok(());
@@ -152,38 +158,76 @@ fn copy_entry(
             let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
             let child = entry.path();
             let child_destination = destination.join(entry.file_name());
-            copy_entry(&child, &child_destination, exclude, files, bytes)?;
+            copy_entry(
+                &child,
+                &child_destination,
+                exclude,
+                backup_root,
+                files,
+                bytes,
+                hashes,
+            )?;
         }
         return Ok(());
     }
     if metadata.is_file() {
-        copy_file(source, destination, files, bytes)?;
+        let hash = copy_file_and_hash(source, destination, files, bytes)?;
+        let relative = destination
+            .strip_prefix(backup_root)
+            .map_err(|error| CoreError::msg(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative != "manifest.sha256" {
+            hashes.push((relative, hash));
+        }
     }
     Ok(())
 }
 
-fn copy_file(source: &Path, destination: &Path, files: &mut usize, bytes: &mut u64) -> Result<()> {
+fn copy_file_and_hash(
+    source: &Path,
+    destination: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> Result<String> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|error| CoreError::msg(error.to_string()))?;
     }
-    let copied =
-        fs::copy(source, destination).map_err(|error| CoreError::msg(error.to_string()))?;
+    let mut reader = fs::File::open(source).map_err(|error| CoreError::msg(error.to_string()))?;
+    let mut writer =
+        fs::File::create(destination).map_err(|error| CoreError::msg(error.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let read = reader
+            .read(&mut buf)
+            .map_err(|error| CoreError::msg(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        writer
+            .write_all(&buf[..read])
+            .map_err(|error| CoreError::msg(error.to_string()))?;
+        hasher.update(&buf[..read]);
+        copied = copied.saturating_add(read as u64);
+    }
+    writer
+        .flush()
+        .map_err(|error| CoreError::msg(error.to_string()))?;
     *files += 1;
     *bytes = bytes.saturating_add(copied);
-    Ok(())
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn write_manifest(root: &Path) -> Result<PathBuf> {
-    let mut entries = Vec::new();
-    collect_files(root, root, &mut entries)?;
-    entries.sort();
+fn write_manifest(root: &Path, mut entries: Vec<(String, String)>) -> Result<PathBuf> {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut text = String::new();
-    for relative in entries {
-        let path = root.join(&relative);
-        let hash = sha256_file(&path)?;
+    for (relative, hash) in entries {
         text.push_str(&hash);
         text.push_str("  ");
-        text.push_str(&relative.replace('\\', "/"));
+        text.push_str(&relative);
         text.push('\n');
     }
     let manifest = root.join("manifest.sha256");
@@ -191,6 +235,7 @@ fn write_manifest(root: &Path) -> Result<PathBuf> {
     Ok(manifest)
 }
 
+#[cfg(test)]
 fn collect_files(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Result<()> {
     for entry in fs::read_dir(directory).map_err(|error| CoreError::msg(error.to_string()))? {
         let entry = entry.map_err(|error| CoreError::msg(error.to_string()))?;
@@ -198,8 +243,6 @@ fn collect_files(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Re
         let relative = path
             .strip_prefix(root)
             .map_err(|error| CoreError::msg(error.to_string()))?;
-        // Only the backup's own root manifest is generated metadata; a nested
-        // file with the same name belongs to the vault and must be included.
         if relative == Path::new("manifest.sha256") {
             continue;
         }

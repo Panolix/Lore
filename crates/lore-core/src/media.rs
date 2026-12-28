@@ -103,8 +103,10 @@ pub struct Catalog {
     root: PathBuf,
     assets: Vec<Asset>,
     blocks: Vec<SourceBlock>,
+    blocks_by_page: HashMap<u32, Vec<usize>>,
     labels: HashMap<u32, String>,
     descriptions: Vec<MediaDescription>,
+    descriptions_by_id: HashMap<String, usize>,
 }
 
 fn valid_relative(value: &str) -> bool {
@@ -326,7 +328,7 @@ impl Catalog {
         }
         let pages = root.join("pages");
         if pages.is_dir() {
-            if !pages.canonicalize()?.starts_with(root.canonicalize()?) {
+            if !pages.canonicalize()?.starts_with(&root) {
                 return Err(CoreError::msg(
                     "page images folder is outside the material folder",
                 ));
@@ -367,12 +369,23 @@ impl Catalog {
         if assets.iter().any(|asset| !ids.insert(&asset.id)) {
             return Err(CoreError::msg("duplicate source media IDs"));
         }
+        let mut blocks_by_page: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (idx, block) in blocks.iter().enumerate() {
+            blocks_by_page.entry(block.page).or_default().push(idx);
+        }
+        let mut descriptions_by_id: HashMap<String, usize> =
+            HashMap::with_capacity(descriptions.len());
+        for (idx, desc) in descriptions.iter().enumerate() {
+            descriptions_by_id.entry(desc.media_id.clone()).or_insert(idx);
+        }
         Ok(Self {
             root,
             assets,
             blocks,
+            blocks_by_page,
             labels,
             descriptions,
+            descriptions_by_id,
         })
     }
 
@@ -399,16 +412,21 @@ impl Catalog {
                 .filter(|bbox| valid_bbox(bbox))
         };
         let mut candidates: Vec<(usize, &SourceBlock)> = self
-            .blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, block)| {
-                block.page == asset.position
-                    && block.kind != "table"
-                    && block.kind != "heading"
-                    && !block.text.trim().is_empty()
+            .blocks_by_page
+            .get(&asset.position)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .copied()
+                    .map(|idx| (idx, &self.blocks[idx]))
+                    .filter(|(_, block)| {
+                        block.kind != "table"
+                            && block.kind != "heading"
+                            && !block.text.trim().is_empty()
+                    })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
         if let Some(asset_bbox) = asset_bbox
             && candidates.iter().any(|(_, block)| valid_bbox(&block.bbox))
         {
@@ -443,9 +461,9 @@ impl Catalog {
             .as_ref()
             .and_then(|figure| figure.caption.as_deref());
         let description = self
-            .descriptions
-            .iter()
-            .find(|description| description.media_id == asset.id);
+            .descriptions_by_id
+            .get(&asset.id)
+            .map(|&idx| &self.descriptions[idx]);
         let reviewed = description.filter(|description| description.reviewed);
         let draft = description.filter(|description| !description.reviewed);
         let description_status = if reviewed.is_some() {

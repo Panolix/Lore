@@ -789,10 +789,37 @@ pub fn ingest(
             );
         }
     }
-    // Import optional Textbook Scanner sidecar flags (`<pdf>.lore-sidecar.json`).
+    // Import optional Textbook Scanner sidecar flags (`<pdf>.lore-sidecar.json`),
+    // falling back to `<stem>_raw.lore-sidecar.json` for searchable PDFs when it
+    // is a validated Textbook Scanner sidecar.
     let scanner_sidecar = request.source.with_extension("lore-sidecar.json");
-    if scanner_sidecar.is_file() {
-        let _ = std::fs::copy(&scanner_sidecar, staging_dir.join("scanner-sidecar.json"));
+    let raw_fallback = request
+        .source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        .then(|| {
+            let stem = request.source.file_stem()?.to_string_lossy();
+            (!stem.ends_with("_raw"))
+                .then(|| request.source.with_file_name(format!("{stem}_raw.lore-sidecar.json")))
+        })
+        .flatten();
+    let sidecar_source = if scanner_sidecar.is_file() {
+        Some(scanner_sidecar)
+    } else {
+        raw_fallback.filter(|candidate| {
+            candidate.is_file()
+                && std::fs::read_to_string(candidate)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .is_some_and(|json| {
+                        json.get("producer").and_then(|v| v.as_str()) == Some("textbook-scanner")
+                            && json.get("schema_version").and_then(|v| v.as_u64()).is_some()
+                            && json.get("pages").and_then(|v| v.as_array()).is_some()
+                    })
+        })
+    };
+    if let Some(sidecar_path) = sidecar_source {
+        let _ = std::fs::copy(&sidecar_path, staging_dir.join("scanner-sidecar.json"));
     }
     // Seed canonical section roles from PDF bookmarks when no manual
     // `structure.json` exists yet (never overwrites teacher edits).

@@ -214,6 +214,8 @@ fn rescan_impl(
         if write_masters {
             write_book_file(&book_dir, &final_book, &pipeline_version)?;
         }
+        // Restore stage badges written by Windows/another machine (never fatal if corrupt).
+        let _ = crate::vault::restore_stage_manifest(store, book_id, &book_dir);
 
         report.books += 1;
         report.chunks += final_book.chunk_count;
@@ -337,7 +339,7 @@ fn fill_missing_chapters_forward(chunks: &mut [crate::chunk::Chunk]) {
     order.sort_by_key(|&index| {
         chunks[index]
             .pages
-            .split('-')
+            .split(['-', '–', '—'])
             .next()
             .and_then(|page| page.trim().parse::<u32>().ok())
             .unwrap_or(u32::MAX)
@@ -414,7 +416,7 @@ fn apply_outline(entries: &[OutlineEntry], chunks: &mut [crate::chunk::Chunk]) {
     for chunk in chunks.iter_mut() {
         let Some(page) = chunk
             .pages
-            .split('-')
+            .split(['-', '–', '—'])
             .next()
             .and_then(|page| page.trim().parse::<u32>().ok())
         else {

@@ -126,8 +126,9 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
-    let labels = read_page_labels(&book_dir)?;
-    let ocr_language_missing = read_ocr_language_missing(&book_dir);
+    let meta_json = read_meta_json(&book_dir)?;
+    let labels = page_labels_from_meta(meta_json.as_ref())?;
+    let ocr_language_missing = ocr_language_missing_from_meta(meta_json.as_ref());
     let chunks = store.chunks(book.id)?;
     let figures = read_figures(&book_dir.join("figures.json"))?;
     let summaries = read_summaries(&book_dir.join("summaries.json"))?;
@@ -526,6 +527,34 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
+    let scanner_flags = read_scanner_sidecar_flags(&book_dir);
+    let glared_pages: Vec<String> = scanner_flags
+        .into_iter()
+        .filter(|(page, flags)| {
+            *page > 0
+                && !current_rescued_pages.contains(page)
+                && flags.iter().any(|flag| flag == "glare_clipped")
+        })
+        .map(|(page, _)| page.to_string())
+        .collect();
+    let mut glared_pages = glared_pages;
+    glared_pages.sort_by_key(|p| p.parse::<u32>().unwrap_or(0));
+    glared_pages.dedup();
+    if !glared_pages.is_empty() {
+        issues.push(HealthIssue {
+            code: "scanner_glare_clipped".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} page(s) flagged with clipped glare by Textbook Scanner",
+                glared_pages.len()
+            ),
+            count: glared_pages.len(),
+            pages: glared_pages,
+            units: Vec::new(),
+            fix: Some("Run `lore rescue` to transcribe glared pages with a vision model.".into()),
+        });
+    }
+
     let metrics = HealthMetrics {
         pages: book.page_count as usize,
         ocr_pages,
@@ -715,30 +744,38 @@ pub fn rescue_candidate_pages(book_dir: &std::path::Path, threshold: f64) -> Res
         .collect())
 }
 
-fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
+fn read_meta_json(book_dir: &std::path::Path) -> Result<Option<serde_json::Value>> {
     let path = book_dir.join("meta.json");
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let meta: serde_json::Value = serde_json::from_str(&text)?;
-    match meta.get("page_labels") {
+    Ok(Some(serde_json::from_str(crate::fsutil::strip_bom(&text))?))
+}
+
+fn page_labels_from_meta(meta: Option<&serde_json::Value>) -> Result<Vec<PageLabel>> {
+    match meta.and_then(|value| value.get("page_labels")) {
         Some(labels) => Ok(serde_json::from_value(labels.clone())?),
         None => Ok(Vec::new()),
     }
 }
 
 /// Older extraction outputs have no field, so only an explicit `false` counts.
-fn read_ocr_language_missing(book_dir: &std::path::Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
-        return false;
-    };
-    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    meta.get("ocr_language_available")
+fn ocr_language_missing_from_meta(meta: Option<&serde_json::Value>) -> bool {
+    meta.and_then(|value| value.get("ocr_language_available"))
         .and_then(|value| value.as_bool())
         == Some(false)
+}
+
+fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
+    page_labels_from_meta(read_meta_json(book_dir)?.as_ref())
+}
+
+#[cfg(test)]
+fn read_ocr_language_missing(book_dir: &std::path::Path) -> bool {
+    read_meta_json(book_dir)
+        .ok()
+        .is_some_and(|meta| ocr_language_missing_from_meta(meta.as_ref()))
 }
 
 fn chunk_overlaps_ocr(chunk: &crate::chunk::Chunk, ocr_pages: &HashSet<u32>) -> bool {
@@ -747,14 +784,14 @@ fn chunk_overlaps_ocr(chunk: &crate::chunk::Chunk, ocr_pages: &HashSet<u32>) -> 
     }
     let start = chunk
         .pages
-        .split('-')
+        .split(['-', '–', '—'])
         .next()
-        .and_then(|page| page.parse().ok());
+        .and_then(|page| page.trim().parse().ok());
     let end = chunk
         .pages
-        .rsplit('-')
+        .rsplit(['-', '–', '—'])
         .next()
-        .and_then(|page| page.parse().ok());
+        .and_then(|page| page.trim().parse().ok());
     match (start, end) {
         (Some(start), Some(end)) => (start..=end).any(|page| ocr_pages.contains(&page)),
         _ => false,
