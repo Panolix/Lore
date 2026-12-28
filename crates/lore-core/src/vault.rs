@@ -322,8 +322,7 @@ pub fn restore_stage_manifest(store: &Store, book_id: i64, book_dir: &Path) -> R
         return Ok(());
     }
     let text = std::fs::read_to_string(&path)?;
-    let entries: Vec<serde_json::Value> =
-        serde_json::from_str(crate::fsutil::strip_bom(&text))?;
+    let entries: Vec<serde_json::Value> = serde_json::from_str(crate::fsutil::strip_bom(&text))?;
     let existing = store.stages(book_id).unwrap_or_default();
     for entry in entries {
         let Some(stage_str) = entry.get("stage").and_then(|v| v.as_str()) else {

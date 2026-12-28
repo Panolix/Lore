@@ -74,7 +74,9 @@ impl LoreApp {
                                             .corner_radius(CornerRadius::same(5)),
                                     );
                                 }
-                                ui.label(theme::semibold_text("Lore", 15.5).color(theme::TEXT));
+                                ui.label(
+                                    theme::semibold_text("Lore", theme::FONT_H2).color(theme::TEXT),
+                                );
                             })
                             .response
                             .interact(egui::Sense::click())
@@ -127,10 +129,10 @@ impl LoreApp {
                         egui::Frame::NONE
                             .fill(theme::BG_APP)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                             .inner_margin(Margin::same(3))
                             .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.spacing_mut().item_spacing.x = 2.0;
                                 if widgets::pillar_tab_icon(
                                     ui,
                                     Icon::Library,

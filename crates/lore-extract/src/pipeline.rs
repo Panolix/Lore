@@ -799,8 +799,11 @@ pub fn ingest(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         .then(|| {
             let stem = request.source.file_stem()?.to_string_lossy();
-            (!stem.ends_with("_raw"))
-                .then(|| request.source.with_file_name(format!("{stem}_raw.lore-sidecar.json")))
+            (!stem.ends_with("_raw")).then(|| {
+                request
+                    .source
+                    .with_file_name(format!("{stem}_raw.lore-sidecar.json"))
+            })
         })
         .flatten();
     let sidecar_source = if scanner_sidecar.is_file() {
@@ -813,7 +816,10 @@ pub fn ingest(
                     .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                     .is_some_and(|json| {
                         json.get("producer").and_then(|v| v.as_str()) == Some("textbook-scanner")
-                            && json.get("schema_version").and_then(|v| v.as_u64()).is_some()
+                            && json
+                                .get("schema_version")
+                                .and_then(|v| v.as_u64())
+                                .is_some()
                             && json.get("pages").and_then(|v| v.as_array()).is_some()
                     })
         })

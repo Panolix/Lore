@@ -59,51 +59,65 @@ impl LoreApp {
         ui.add_space(theme::SPACE_SM);
 
         let tab_row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-            let reader_label = i18n::reader_tab_label(lang, detail.source_format);
-            if widgets::tab_icon(ui, Icon::Text, reader_label, detail.tab == DetailTab::Text)
-                .clicked()
-            {
-                detail.tab = DetailTab::Text;
-            }
-            if widgets::tab_icon(
-                ui,
-                Icon::Figures,
-                &format!(
-                    "{} ({})",
-                    t(lang, "Abbildungen", "Figures"),
-                    detail.figures.len()
-                ),
-                detail.tab == DetailTab::Figures,
-            )
-            .clicked()
-            {
-                detail.tab = DetailTab::Figures;
-            }
-            if widgets::tab_icon(
-                ui,
-                Icon::Summaries,
-                &format!(
-                    "{} ({})",
-                    t(lang, "Zusammenfassungen", "Summaries"),
-                    detail.summaries.len()
-                ),
-                detail.tab == DetailTab::Summaries,
-            )
-            .clicked()
-            {
-                detail.tab = DetailTab::Summaries;
-            }
-            if widgets::tab_icon(
-                ui,
-                Icon::Structure,
-                t(lang, "Struktur", "Structure"),
-                detail.tab == DetailTab::Structure,
-            )
-            .clicked()
-            {
-                detail.tab = DetailTab::Structure;
-            }
+            egui::Frame::NONE
+                .fill(theme::BG_APP)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let reader_label = i18n::reader_tab_label(lang, detail.source_format);
+                        if widgets::tab_icon(
+                            ui,
+                            Icon::Text,
+                            reader_label,
+                            detail.tab == DetailTab::Text,
+                        )
+                        .clicked()
+                        {
+                            detail.tab = DetailTab::Text;
+                        }
+                        if widgets::tab_icon(
+                            ui,
+                            Icon::Figures,
+                            &format!(
+                                "{} ({})",
+                                t(lang, "Abbildungen", "Figures"),
+                                detail.figures.len()
+                            ),
+                            detail.tab == DetailTab::Figures,
+                        )
+                        .clicked()
+                        {
+                            detail.tab = DetailTab::Figures;
+                        }
+                        if widgets::tab_icon(
+                            ui,
+                            Icon::Summaries,
+                            &format!(
+                                "{} ({})",
+                                t(lang, "Zusammenfassungen", "Summaries"),
+                                detail.summaries.len()
+                            ),
+                            detail.tab == DetailTab::Summaries,
+                        )
+                        .clicked()
+                        {
+                            detail.tab = DetailTab::Summaries;
+                        }
+                        if widgets::tab_icon(
+                            ui,
+                            Icon::Structure,
+                            t(lang, "Struktur", "Structure"),
+                            detail.tab == DetailTab::Structure,
+                        )
+                        .clicked()
+                        {
+                            detail.tab = DetailTab::Structure;
+                        }
+                    });
+                });
         });
         let line_y = tab_row.response.rect.bottom() + 0.5;
         ui.painter().hline(
@@ -334,7 +348,7 @@ fn header(
 
                 ui.add(
                     egui::Label::new(
-                        theme::semibold_text(&book.title, 21.0).color(theme::TEXT),
+                        theme::semibold_text(&book.title, theme::FONT_TITLE).color(theme::TEXT),
                     )
                     .wrap(),
                 );

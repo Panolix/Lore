@@ -376,7 +376,9 @@ impl Catalog {
         let mut descriptions_by_id: HashMap<String, usize> =
             HashMap::with_capacity(descriptions.len());
         for (idx, desc) in descriptions.iter().enumerate() {
-            descriptions_by_id.entry(desc.media_id.clone()).or_insert(idx);
+            descriptions_by_id
+                .entry(desc.media_id.clone())
+                .or_insert(idx);
         }
         Ok(Self {
             root,

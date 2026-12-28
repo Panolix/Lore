@@ -52,7 +52,8 @@ pub fn page_signatures(book_dir: &Path) -> HashMap<u32, String> {
     let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
         return HashMap::new();
     };
-    let Ok(meta) = serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&text)) else {
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(crate::fsutil::strip_bom(&text))
+    else {
         return HashMap::new();
     };
     let Some(labels) = meta
@@ -104,7 +105,10 @@ pub fn read_scanner_glare_bboxes(book_dir: &Path) -> HashMap<u32, [f64; 4]> {
         let Some(page) = entry.get("pdf_page").and_then(serde_json::Value::as_u64) else {
             continue;
         };
-        let Some(arr) = entry.get("glare_bbox_norm").and_then(serde_json::Value::as_array) else {
+        let Some(arr) = entry
+            .get("glare_bbox_norm")
+            .and_then(serde_json::Value::as_array)
+        else {
             continue;
         };
         if arr.len() != 4 {
@@ -296,7 +300,9 @@ fn rescue_blocks(rescue: &RescuePage) -> Vec<Block> {
     }
     flush_para(&mut para, &mut blocks);
 
-    let has_structure = blocks.iter().any(|(_, heading, _, is_table)| *heading || *is_table);
+    let has_structure = blocks
+        .iter()
+        .any(|(_, heading, _, is_table)| *heading || *is_table);
     if !has_structure || blocks.len() <= 1 {
         let (heading, level, is_table) = blocks
             .first()
@@ -633,6 +639,9 @@ mod tests {
         assert_eq!(blocks[0].block_id.as_deref(), Some("rescue-p0008-b01"));
         assert!(!blocks[1].heading && !blocks[1].is_table);
         assert!(blocks[2].is_table);
-        assert!(crate::lookup::contains_transcription(&[blocks[0].block_id.clone().unwrap()]));
+        assert!(crate::lookup::contains_transcription(&[blocks[0]
+            .block_id
+            .clone()
+            .unwrap()]));
     }
 }

@@ -181,20 +181,12 @@ fn is_grammar_reference_title(lower: &str) -> bool {
         return true;
     }
     let has_unit_prefix = [
-        "unit ",
-        "chapter ",
-        "kapitel ",
-        "lektion ",
-        "modul ",
-        "module ",
-        "teil ",
-        "part ",
+        "unit ", "chapter ", "kapitel ", "lektion ", "modul ", "module ", "teil ", "part ",
         "section ",
     ]
     .iter()
     .any(|p| trimmed.starts_with(p));
-    !has_unit_prefix
-        && (trimmed.starts_with("grammar ") || trimmed.starts_with("grammatik "))
+    !has_unit_prefix && (trimmed.starts_with("grammar ") || trimmed.starts_with("grammatik "))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -640,12 +632,21 @@ mod tests {
         assert_eq!(role_for_page(&parsed, 245), SectionRole::Appendix);
 
         // Main-text language chapters containing "Grammar"/"Grammatik" stay Main.
-        assert_eq!(classify_chapter_role("Unit 3: Grammar — Passive Voice"), SectionRole::Main);
-        assert_eq!(classify_chapter_role("Kapitel 2: Grammatik"), SectionRole::Main);
+        assert_eq!(
+            classify_chapter_role("Unit 3: Grammar — Passive Voice"),
+            SectionRole::Main
+        );
+        assert_eq!(
+            classify_chapter_role("Kapitel 2: Grammatik"),
+            SectionRole::Main
+        );
         assert_eq!(classify_chapter_role("Grammar"), SectionRole::Appendix);
         assert_eq!(classify_chapter_role("Grammatik"), SectionRole::Appendix);
         assert_eq!(classify_chapter_role("Grammar File"), SectionRole::Appendix);
-        assert_eq!(classify_chapter_role("Grammatikanhang"), SectionRole::Appendix);
+        assert_eq!(
+            classify_chapter_role("Grammatikanhang"),
+            SectionRole::Appendix
+        );
         // Real Entdecken und Verstehen 9-10 bookmark: singular "Lösung" in prose stays Main.
         assert_eq!(
             classify_chapter_role("Frieden – die einzige Lösung für die Zukunft"),
@@ -657,7 +658,10 @@ mod tests {
         );
         assert_eq!(classify_chapter_role("Lösung"), SectionRole::Solutions);
         assert_eq!(classify_chapter_role("Lösungen"), SectionRole::Solutions);
-        assert_eq!(classify_chapter_role("Lösung zu Aufgabe 3"), SectionRole::Solutions);
+        assert_eq!(
+            classify_chapter_role("Lösung zu Aufgabe 3"),
+            SectionRole::Solutions
+        );
 
         let explicit = ChapterBoundary {
             start_page: 10,

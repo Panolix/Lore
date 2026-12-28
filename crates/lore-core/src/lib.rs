@@ -106,8 +106,8 @@ pub use rescan::{
 pub use rescue::{
     RescuePage, apply_rescued_pages, crop_png_norm, page_signature as rescue_page_signature,
     page_signatures as rescue_page_signatures, read_rescues, read_scanner_glare_bboxes,
-    rescue_is_current, rescue_path, rescue_text_quality_score, should_accept_rescue,
-    upsert_rescue, write_rescues,
+    rescue_is_current, rescue_path, rescue_text_quality_score, should_accept_rescue, upsert_rescue,
+    write_rescues,
 };
 pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};

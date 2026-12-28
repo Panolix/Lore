@@ -85,6 +85,36 @@ fn paint_button(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Records the starting shape index so Silk Press can transform the entire widget uniformly on GPU.
+fn silk_press_start(ui: &Ui) -> egui::layers::ShapeIdx {
+    ui.ctx().graphics(|gx| {
+        gx.get(ui.layer_id())
+            .map_or(egui::layers::ShapeIdx(0), |l| l.next_idx())
+    })
+}
+
+/// Scales fill, border, icon, and text glyph meshes together around `center` (zero font-atlas churn),
+/// matching CSS `transform: scale(0.982)` identically to TeacherPro & Textbook-Scanner.
+fn apply_silk_press_transform(
+    ui: &Ui,
+    start_idx: egui::layers::ShapeIdx,
+    center: Pos2,
+    scale: f32,
+) {
+    if (scale - 1.0).abs() < 0.0005 {
+        return;
+    }
+    let c = center.to_vec2();
+    let transform = egui::emath::TSTransform::from_translation(c)
+        * egui::emath::TSTransform::from_scaling(scale)
+        * egui::emath::TSTransform::from_translation(-c);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        let end_idx = list.next_idx();
+        list.transform_range(start_idx, end_idx, transform);
+    });
+}
+
 fn paint_button_weighted(
     ui: &mut Ui,
     label: &str,
@@ -122,12 +152,8 @@ fn paint_button_weighted(
         pressed,
         0.11,
     ));
-    let press_scale = 1.0 - 0.018 * prs_t;
-    let paint_rect = egui::Rect::from_center_size(rect.center(), rect.size() * press_scale);
+    let press_scale = 1.0 - 0.020 * prs_t;
     let mut bg = theme::lerp_color(fill, hover_fill, hov_t);
-    if bg != Color32::TRANSPARENT {
-        bg = theme::scale_brightness(bg, 1.0 - 0.07 * prs_t);
-    }
     let mut text_color = theme::lerp_color(fg, hover_fg, hov_t);
     let mut stroke = stroke;
     if !enabled {
@@ -139,13 +165,14 @@ fn paint_button_weighted(
         text_color = text_color.gamma_multiply(0.50);
         stroke.color = stroke.color.gamma_multiply(0.45);
     }
+    let start_idx = silk_press_start(ui);
     if bg != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(paint_rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     }
     if stroke != Stroke::NONE {
         ui.painter().rect_stroke(
-            paint_rect,
+            rect,
             CornerRadius::same(theme::RADIUS_SM),
             stroke,
             StrokeKind::Inside,
@@ -154,17 +181,15 @@ fn paint_button_weighted(
 
     let has_vector_glyph = matches!(label, "✕" | "×" | "«" | "»" | "+" | "−" | "‹" | "›" | "•••");
     if has_vector_glyph && is_fixed_icon {
-        paint_control_glyph(ui.painter(), paint_rect.center(), label, text_color);
+        paint_control_glyph(ui.painter(), rect.center(), label, text_color);
     } else {
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_string(), font, text_color);
-        ui.painter().galley(
-            paint_rect.center() - galley.size() * 0.5,
-            galley,
-            text_color,
-        );
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, text_color);
     }
+    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
     if response.has_focus() {
         let focus_color = if fg == theme::RED {
@@ -375,14 +400,19 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
             response.is_pointer_button_down_on(),
             0.11,
         ));
-        let paint_rect =
-            egui::Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.018 * prs_t));
-        let bg = theme::scale_brightness(
-            theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hov_t),
-            1.0 - 0.07 * prs_t,
+        let press_scale = 1.0 - 0.020 * prs_t;
+        let bg = theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hov_t);
+        let fg = theme::ON_ACCENT;
+        let start_idx = silk_press_start(ui);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
         );
         ui.painter()
-            .rect_filled(paint_rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            .galley_with_override_text_color(text_pos, galley, fg);
+        apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect.expand(2.0),
@@ -391,12 +421,6 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
                 StrokeKind::Inside,
             );
         }
-        let text_pos = egui::pos2(
-            paint_rect.center().x - galley.size().x * 0.5,
-            paint_rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley, theme::ON_ACCENT);
     }
 
     response
@@ -495,11 +519,8 @@ fn pillar_tab_inner(
     active: bool,
     slot_width: f32,
 ) -> Response {
-    let font_id = if active {
-        FontId::new(theme::FONT_SMALL, theme::semibold_family())
-    } else {
-        FontId::new(theme::FONT_SMALL, theme::medium_family())
-    };
+    // Keep weight constant (Medium 500) so switching tabs never shifts width.
+    let font_id = FontId::new(theme::FONT_SMALL, theme::medium_family());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, Color32::WHITE);
@@ -518,41 +539,39 @@ fn pillar_tab_inner(
             response.hovered() && !active,
             0.20,
         ));
+        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            response.id.with("prs"),
+            response.is_pointer_button_down_on(),
+            0.11,
+        ));
+        let press_scale = 1.0 - 0.020 * prs_t;
         let bg = if active {
-            theme::lerp_color(theme::PANEL_ELEVATED, theme::ACCENT_FAINT, 0.55)
+            theme::BUTTON_BG
         } else {
-            theme::lerp_color(Color32::TRANSPARENT, theme::tint(theme::TEXT, 12), hover_t)
+            Color32::TRANSPARENT
         };
         let fg = if active {
-            theme::TEXT
+            theme::ACCENT
         } else {
             theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
         };
         let icon_color = if active {
-            theme::ACCENT_HOVER
+            theme::ACCENT
         } else {
             theme::lerp_color(theme::TEXT_SOFT, theme::TEXT_MUTED, hover_t)
         };
 
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        let start_idx = silk_press_start(ui);
         if active {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x55)),
-                StrokeKind::Inside,
+            ui.painter().rect_filled(
+                rect.translate(Vec2::new(0.0, 1.0)),
+                CornerRadius::same(5),
+                Color32::from_black_alpha(105),
             );
         }
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.0_f32, theme::ACCENT),
-                StrokeKind::Inside,
-            );
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
         }
-
         let start_x = rect.center().x - content_w * 0.5;
         if let Some(icon) = icon {
             paint_icon_sized(
@@ -566,6 +585,15 @@ fn pillar_tab_inner(
         let text_pos = egui::pos2(start_x + icon_gap, rect.center().y - galley.size().y * 0.5);
         ui.painter()
             .galley_with_override_text_color(text_pos, galley, fg);
+        apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.0_f32, theme::ACCENT),
+                StrokeKind::Inside,
+            );
+        }
     }
 
     response
@@ -594,6 +622,12 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
         response.hovered(),
         0.20,
     ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("prs"),
+        response.is_pointer_button_down_on(),
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.020 * prs_t;
     let base_bg = if failed {
         theme::tint(theme::RED, 0x20)
     } else if active {
@@ -616,6 +650,7 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
     } else {
         theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t)
     };
+    let start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter().rect_stroke(
@@ -650,6 +685,7 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
         galley,
         text_color,
     );
+    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, label));
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -684,11 +720,11 @@ pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response
         Pos2::new(rect.left(), rect.center().y - box_sz * 0.5),
         Vec2::splat(box_sz),
     );
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hov"),
         enabled && response.hovered(),
-        0.10,
-    );
+        0.20,
+    ));
     if *checked {
         let fill = if enabled {
             theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
@@ -750,6 +786,12 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
             response.hovered() && !active,
             0.20,
         ));
+        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            response.id.with("prs"),
+            response.is_pointer_button_down_on(),
+            0.11,
+        ));
+        let press_scale = 1.0 - 0.020 * prs_t;
         let bg = if active {
             theme::ACCENT_SOFT
         } else {
@@ -761,8 +803,11 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
             theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
         };
 
+        let start_idx = silk_press_start(ui);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        paint_icon(ui.painter(), rect.center(), icon, fg);
+        apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect,
@@ -771,7 +816,6 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
                 StrokeKind::Inside,
             );
         }
-        paint_icon(ui.painter(), rect.center(), icon, fg);
     }
 
     response
@@ -801,6 +845,12 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
         selected,
         0.20,
     ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        enabled && response.is_pointer_button_down_on(),
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.020 * prs_t;
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
     let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
@@ -816,6 +866,7 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
         select_t.max(hover_t * 0.8),
     );
 
+    let start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter().rect_stroke(
@@ -828,6 +879,7 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
     let galley = ui.painter().layout_no_wrap(label.clone(), font, text_color);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -1180,23 +1232,32 @@ pub fn tinted_chip(
         return response;
     }
     let enabled = response.enabled();
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         enabled && response.hovered(),
-        0.12,
-    );
+        0.20,
+    ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        enabled && response.is_pointer_button_down_on(),
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.020 * prs_t;
     let bg = theme::lerp_color(fill, hover_fill, hover_t);
+    let fg_dim = fg;
+    let start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0_f32, fg),
+        Stroke::new(1.0_f32, fg_dim),
         StrokeKind::Inside,
     );
-    let galley = ui.painter().layout_no_wrap(label.clone(), font, fg);
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, fg_dim);
     ui.painter()
-        .galley(rect.center() - galley.size() * 0.5, galley, fg);
+        .galley(rect.center() - galley.size() * 0.5, galley, fg_dim);
+    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -1226,17 +1287,14 @@ pub fn tab_icon(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Respons
 }
 
 fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
-    let font = if selected {
-        FontId::new(theme::FONT_BODY, theme::semibold_family())
-    } else {
-        FontId::new(theme::FONT_BODY, theme::medium_family())
-    };
+    // Keep weight constant (Medium 500) so switching tabs never shifts the bar width.
+    let font = FontId::new(theme::FONT_SMALL, theme::medium_family());
     let probe = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT);
-    let icon_gap = if icon.is_some() { 20.0 } else { 0.0 };
+    let icon_gap = if icon.is_some() { 19.0 } else { 0.0 };
     let content_w = probe.size().x + icon_gap;
-    let size = Vec2::new(content_w + 22.0, 34.0);
+    let size = Vec2::new(content_w + 24.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
@@ -1249,18 +1307,34 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
         selected,
         0.20,
     ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.020 * prs_t;
 
-    if hover_t > 0.01 {
-        let bg = theme::lerp_color(Color32::TRANSPARENT, theme::PANEL, hover_t);
+    let start_idx = silk_press_start(ui);
+    if select_t > 0.01 {
+        ui.painter().rect_filled(
+            rect.translate(Vec2::new(0.0, 1.0)),
+            CornerRadius::same(5),
+            Color32::from_black_alpha((105.0 * select_t).round() as u8),
+        );
+        let pill_bg = theme::lerp_color(Color32::TRANSPARENT, theme::BUTTON_BG, select_t);
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            .rect_filled(rect, CornerRadius::same(5), pill_bg);
     }
 
-    let text_color = theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, select_t.max(hover_t * 0.7));
+    let text_color = theme::lerp_color(
+        theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t),
+        theme::ACCENT,
+        select_t,
+    );
     let icon_color = theme::lerp_color(
-        theme::TEXT_SOFT,
-        theme::ACCENT_HOVER,
-        select_t.max(hover_t * 0.5),
+        theme::lerp_color(theme::TEXT_SOFT, theme::TEXT_MUTED, hover_t),
+        theme::ACCENT,
+        select_t,
     );
     let galley = ui
         .painter()
@@ -1269,7 +1343,7 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
     if let Some(icon) = icon {
         paint_icon_sized(
             ui.painter(),
-            Pos2::new(start_x + 7.0, rect.center().y),
+            Pos2::new(start_x + 6.5, rect.center().y),
             icon,
             icon_color,
             0.72,
@@ -1280,17 +1354,7 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
         galley,
         text_color,
     );
-
-    if select_t > 0.01 {
-        let max_w = rect.width() - 16.0;
-        let line_w = max_w * select_t;
-        let underline = egui::Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.bottom() - 1.0),
-            Vec2::new(line_w, 2.0),
-        );
-        ui.painter()
-            .rect_filled(underline, CornerRadius::same(1), theme::ACCENT);
-    }
+    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -1346,18 +1410,29 @@ pub fn book_card_with_progress(
         return response;
     }
 
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        0.20,
+    ));
+    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("select"),
+        selected,
+        0.20,
+    ));
+    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.11,
+    ));
+    let press_scale = 1.0 - 0.010 * prs_t;
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
     let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
     let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
     let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
 
+    let card_start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), bg);
     ui.painter().rect_stroke(
@@ -1442,7 +1517,7 @@ pub fn book_card_with_progress(
 
     // Body: SemiBold 1-2 line title + quiet full-word stats directly underneath.
     let body_width = (rect.width() - pad_x * 2.0).max(60.0);
-    let title_font = FontId::new(15.5, theme::semibold_family());
+    let title_font = FontId::new(theme::FONT_H2, theme::semibold_family());
     let line_h = ui
         .painter()
         .layout(
@@ -1579,6 +1654,8 @@ pub fn book_card_with_progress(
                 .rect_filled(filled, CornerRadius::same(2), theme::ACCENT);
         }
     }
+
+    apply_silk_press_transform(ui, card_start_idx, rect.center(), press_scale);
 
     if response.has_focus() {
         ui.painter().rect_stroke(

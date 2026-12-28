@@ -111,7 +111,15 @@ pub fn backup_vault(vault: &Vault, out: &Path) -> Result<BackupReport> {
             }
             let source = entry.path();
             let destination = out.join(&name);
-            copy_entry(&source, &destination, &out, &out, &mut files, &mut bytes, &mut hashes)?;
+            copy_entry(
+                &source,
+                &destination,
+                &out,
+                &out,
+                &mut files,
+                &mut bytes,
+                &mut hashes,
+            )?;
         }
 
         let manifest = write_manifest(&out, hashes)?;

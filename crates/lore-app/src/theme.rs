@@ -41,13 +41,13 @@ pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(40, 46, 61);
 // for uppercase labels, status and page markers, never running prose.
 pub const FONT_DISPLAY: f32 = 26.0;
 pub const FONT_TITLE: f32 = 20.0;
-pub const FONT_H2: f32 = 15.5;
+pub const FONT_H2: f32 = 16.0;
 pub const FONT_BODY: f32 = 14.0;
 pub const FONT_SMALL: f32 = 13.0;
-pub const FONT_CAPTION: f32 = 12.5;
+pub const FONT_CAPTION: f32 = 13.0;
 /// Labels only: uppercase, tracked, never running prose. Anything a person
 /// must read at a glance uses CAPTION or larger.
-pub const FONT_MICRO: f32 = 11.5;
+pub const FONT_MICRO: f32 = 13.0;
 
 // Uppercase labels need a little tracking to stop reading as shouted body text.
 pub const TRACKING: f32 = 0.6;
@@ -100,17 +100,30 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Calm Studio deceleration curve matching CSS `cubic-bezier(0.22, 1, 0.36, 1)`.
+/// Exact Calm Studio curve matching CSS `cubic-bezier(0.22, 1.0, 0.36, 1.0)`.
 pub fn ease_out_calm(t: f32) -> f32 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - u * u * u
-}
-
-/// Silk Press gentle luminance dimming (keeps text ink unchanged — zero strobe flash).
-pub fn scale_brightness(color: Color32, factor: f32) -> Color32 {
-    let f = factor.clamp(0.0, 2.0);
-    let ch = |v: u8| -> u8 { ((v as f32) * f).round().clamp(0.0, 255.0) as u8 };
-    Color32::from_rgba_unmultiplied(ch(color.r()), ch(color.g()), ch(color.b()), color.a())
+    let x = t.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    const X1: f32 = 0.22;
+    const Y1: f32 = 1.0;
+    const X2: f32 = 0.36;
+    const Y2: f32 = 1.0;
+    let bezier = |u: f32, p1: f32, p2: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        if bezier(mid, X1, X2) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(0.5 * (lo + hi), Y1, Y2)
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,6 +257,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.open = widget(PANEL_ELEVATED, BORDER_SOFT, TEXT);
     visuals.hyperlink_color = ACCENT_HOVER;
 
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);

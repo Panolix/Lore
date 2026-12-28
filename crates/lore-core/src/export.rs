@@ -513,7 +513,12 @@ fn load_printed_labels(path: &Path) -> HashMap<u32, String> {
 }
 
 fn printed_range_from_map(map: &HashMap<u32, String>, pages: &str) -> Option<String> {
-    let start = pages.split(['-', '–', '—']).next()?.trim().parse::<u32>().ok()?;
+    let start = pages
+        .split(['-', '–', '—'])
+        .next()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
     let end = pages
         .rsplit(['-', '–', '—'])
         .next()

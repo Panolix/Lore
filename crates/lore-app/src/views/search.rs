@@ -810,7 +810,7 @@ fn query_edit_localized(
                 "Fractions with common denominator…",
             ))
             .desired_width(width)
-            .font(egui::FontId::proportional(14.5))
+            .font(egui::FontId::proportional(theme::FONT_BODY))
             .frame(false)
             .margin(Vec2::new(0.0, 0.0))
             .vertical_align(Align::Center),
@@ -1229,8 +1229,11 @@ fn hit_context_inner(
                             ui.set_width(title_w);
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
-                                theme::semibold_text(widgets::truncate(&hit.book_title, 44), 15.5)
-                                    .color(theme::TEXT),
+                                theme::semibold_text(
+                                    widgets::truncate(&hit.book_title, 44),
+                                    theme::FONT_H2,
+                                )
+                                .color(theme::TEXT),
                             );
                             ui.label(
                                 RichText::new(format!("{format_tag} · {citation}"))
@@ -1251,8 +1254,11 @@ fn hit_context_inner(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
-                        theme::semibold_text(widgets::truncate(&hit.book_title, 44), 15.5)
-                            .color(theme::TEXT),
+                        theme::semibold_text(
+                            widgets::truncate(&hit.book_title, 44),
+                            theme::FONT_H2,
+                        )
+                        .color(theme::TEXT),
                     );
                     ui.label(
                         RichText::new(format!("{format_tag} · {citation}"))
@@ -1296,7 +1302,7 @@ fn hit_context_inner(
 
                     if let Some(section) = &hit.section {
                         ui.label(
-                            theme::semibold_text(widgets::truncate(section, 76), 16.0)
+                            theme::semibold_text(widgets::truncate(section, 76), theme::FONT_H2)
                                 .color(theme::TEXT),
                         );
                     }
