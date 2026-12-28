@@ -115,6 +115,7 @@ fn apply_silk_press_transform(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_button_weighted(
     ui: &mut Ui,
     label: &str,
