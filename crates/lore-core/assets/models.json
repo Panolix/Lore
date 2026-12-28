@@ -88,7 +88,7 @@
       "reviewed": "2026-11",
       "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "4B quality candidate, not locally validated. Replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Download metadata verified; prompt-template compatibility and gold-set quality must be tested before enabling reranking. Reranking remains opt-in."
+      "notes": "4B quality candidate, not locally validated. Replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Download metadata verified; prompt-template compatibility and gold-set quality must still be tested before replacing the 0.6B default."
     },
     {
       "id": "qwen3-reranker-0.6b-q8",
@@ -113,8 +113,8 @@
       "released": "2026-06",
       "reviewed": "2026-11",
       "status": "recommended",
-      "measured": { "tokens_per_s": null, "gold_set": 0.90 },
-      "notes": "Installed locally. On the full-book set hybrid + 0.6B rerank scored recall@5 0.94 / MRR 0.90, against recall@5 1.00 / MRR 0.94 for hybrid without rerank. Keep it opt-in until a verified 4B reranker is available."
+      "measured": { "tokens_per_s": null, "gold_set": 0.982 },
+      "notes": "Installed locally. Default reranker when installed: on the 2026-12-29 40-question German eval with MIN_RERANK_SCORE=0.05 it reached recall@5 1.00 / MRR 0.982 / 3-3 negatives, versus recall@5 1.00 / MRR 0.9595 / 1-3 negatives for hybrid without rerank. An older full-book check before the abstention floor scored recall@5 0.94 / MRR 0.90. Re-evaluate on the expanded corpus before changing fusion or weights."
     },
     {
       "id": "qwen3vl-8b-instruct-q4",
@@ -253,7 +253,7 @@
       "reviewed": "2026-11",
       "status": "recommended",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Reserved for a future OCR backend; the current ingest pipeline uses Docling/Tesseract engine settings and does not load this model. 0.9B document-OCR model with 100+ languages."
+      "notes": "Preferred model for `lore rescue` when downloaded with its mmproj; falls back to the configured helper vision model. 0.9B document-OCR model with 100+ languages, Apache 2.0. Rescue speed/quality has not yet been benchmarked locally against qwen3vl."
     },
     {
       "id": "granite-docling-258m-q8",

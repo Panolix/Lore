@@ -21,7 +21,7 @@ use cli::{
 };
 use helpers::{
     apply_rerank, ellipsis, existing_vault, mode_label, open_vault, read_only_store, read_vault,
-    report, start_embedding, start_reranker, start_router,
+    report, select_rescue_model, start_embedding, start_reranker, start_router,
 };
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
@@ -330,6 +330,24 @@ async fn real_main() -> CliResult {
         } => {
             let vault = read_vault(&cli.vault);
             let store = Store::open_read_only(vault.db_path())?;
+            let raw_query = query.clone();
+            let fields = lore_core::query_fields::parse_query_fields(&query)?;
+            if !fields.has_any() {
+                return Err("query must not be empty".into());
+            }
+            let query = fields.text.clone();
+            let kind = match (kind, fields.kind.clone()) {
+                (Some(cli_kind), Some(query_kind))
+                    if !cli_kind.eq_ignore_ascii_case(&query_kind) =>
+                {
+                    return Err(
+                        "conflicting --kind filter and kind: query field; keep only one".into(),
+                    );
+                }
+                (Some(cli_kind), _) => Some(cli_kind),
+                (None, Some(query_kind)) => Some(query_kind),
+                (None, None) => None,
+            };
 
             let book_id = match &book {
                 Some(slug) => Some(
@@ -384,23 +402,32 @@ async fn real_main() -> CliResult {
             let filters = SearchFilters {
                 book_id,
                 kind,
+                include_non_content: fields
+                    .role
+                    .is_some_and(lore_core::structure::SectionRole::is_non_content),
                 book_ids: allowed.map(|ids| ids.into_iter().collect()),
             };
             let config = VaultConfig::load(&vault.config_path());
-            let want_rerank = !no_rerank;
-            let candidates = if want_rerank {
+            let want_rerank = !no_rerank && !query.trim().is_empty();
+            let has_post_filters = fields.role.is_some() || fields.page.is_some();
+            let mut candidates = if want_rerank {
                 limit.max(lore_core::rerank::CANDIDATES)
             } else {
                 limit
             };
+            if has_post_filters {
+                candidates = candidates.saturating_mul(6).min(300);
+            }
 
-            let embedding = if hybrid {
+            let embedding = if hybrid && !query.trim().is_empty() {
                 Some(start_embedding(&config)?)
             } else {
                 None
             };
 
-            let mut hits = if let Some((server, model)) = &embedding {
+            let mut hits = if query.trim().is_empty() {
+                store.browse_chunks(&filters, candidates)?
+            } else if let Some((server, model)) = &embedding {
                 let prefix = models::by_id(model)
                     .map(|spec| spec.server.query_prefix.as_str())
                     .unwrap_or("");
@@ -411,6 +438,10 @@ async fn real_main() -> CliResult {
             } else {
                 store.search(&query, &filters, candidates)?
             };
+            hits.retain(|hit| lore_core::query_fields::hit_matches_query_fields(hit, &fields));
+            if hits.len() > candidates {
+                hits.truncate(candidates);
+            }
 
             let mut reranked = false;
             if want_rerank
@@ -425,6 +456,7 @@ async fn real_main() -> CliResult {
             hits.truncate(limit);
 
             if json {
+                let spreads = lore_core::ranking::group_spread_hits(&hits);
                 let mut brief_cache = lore_core::media::UnitBriefCache::default();
                 let mut results = Vec::with_capacity(hits.len());
                 for hit in &hits {
@@ -435,27 +467,41 @@ async fn real_main() -> CliResult {
                     brief_cache.attach(&vault, &store, hit.book_id, &hit.chunk_id, &mut value)?;
                     results.push(value);
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "query": query,
-                        "mode": mode_label(hybrid, reranked),
-                        "count": results.len(),
-                        "results": results,
-                        "citation_rule": lore_core::lookup::SEARCH_CITATION_RULE,
-                    }))?
-                );
+                let media_hits = if query.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    store.search_media(&query, &filters, limit.min(5))?
+                };
+                let mut payload = serde_json::json!({
+                    "query": raw_query,
+                    "query_text": query,
+                    "mode": mode_label(hybrid, reranked),
+                    "count": results.len(),
+                    "results": results,
+                    "spreads": spreads,
+                    "citation_rule": lore_core::lookup::SEARCH_CITATION_RULE,
+                });
+                if !media_hits.is_empty() {
+                    payload["media_hits"] = serde_json::json!(media_hits);
+                }
+                let hit_book_ids: Vec<i64> = hits.iter().map(|hit| hit.book_id).collect();
+                let related =
+                    lore_core::relations::related_materials_for_books(&store, &hit_book_ids)?;
+                if !related.is_empty() {
+                    payload["related_materials"] = serde_json::json!(related);
+                }
+                println!("{}", serde_json::to_string_pretty(&payload)?);
                 return Ok(());
             }
             if hits.is_empty() {
-                println!("No matches for '{query}'.");
+                println!("No matches for '{raw_query}'.");
                 return Ok(());
             }
 
             println!(
                 "{} hit(s) for '{}' [{}]\n",
                 hits.len(),
-                query,
+                raw_query,
                 mode_label(hybrid, reranked)
             );
             for (index, hit) in hits.iter().enumerate() {
@@ -539,8 +585,15 @@ async fn real_main() -> CliResult {
             } else {
                 page
             };
-            let payload = lore_core::page_payload(&vault, &book, scan_page)?
-                .ok_or_else(|| format!("no source position {scan_page}"))?;
+            let payload = match lore_core::page_payload(&vault, &book, scan_page)? {
+                Some(payload) => payload,
+                None => {
+                    let hint = lore_core::source_position_range(&vault, &book, material.page_count)
+                        .map(|(first, last)| format!("; valid source positions are {first}–{last}"))
+                        .unwrap_or_default();
+                    return Err(format!("no source position {scan_page}{hint}").into());
+                }
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
@@ -1256,6 +1309,10 @@ async fn real_main() -> CliResult {
                             .rerank(query, &documents)
                             .map_err(|error| lore_core::CoreError::msg(error.to_string()))?;
                         lore_core::rerank::reorder_with_query(query, &mut hits, &scores);
+                        lore_core::rerank::retain_relevant(
+                            &mut hits,
+                            lore_core::rerank::MIN_RERANK_SCORE,
+                        );
                         hits.truncate(limit);
                     }
 
@@ -1575,27 +1632,10 @@ async fn real_main() -> CliResult {
             page,
             threshold,
             force,
+            dry_run,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
-            let config = VaultConfig::load(&vault.config_path());
-            let spec = models::by_id(&config.helper_model).ok_or_else(|| {
-                format!(
-                    "selected helper model '{}' is not in the catalog. Run: lore models list",
-                    config.helper_model
-                )
-            })?;
-            let models_dir = models::default_models_dir();
-            if !spec.installed(&models_dir) {
-                return Err(format!(
-                    "{} is not downloaded. Run: lore models pull {}",
-                    spec.id, spec.id
-                )
-                .into());
-            }
-            if spec.mmproj_path(&models_dir).is_none() {
-                return Err(format!("{} has no vision projector", spec.id).into());
-            }
             let books = if let Some(slug) = book {
                 vec![
                     store
@@ -1613,6 +1653,37 @@ async fn real_main() -> CliResult {
                 println!("No ready materials to rescue.");
                 return Ok(());
             }
+            if dry_run {
+                for book in &books {
+                    let report =
+                        lore_core::rescue_candidate_report(&vault.book_dir(&book.slug), threshold)?;
+                    let report: Vec<_> = report
+                        .into_iter()
+                        .filter(|candidate| page.is_none_or(|only| candidate.page == only))
+                        .collect();
+                    println!(
+                        "{} ({}) · {} candidate page(s)",
+                        book.title,
+                        book.slug,
+                        report.len()
+                    );
+                    if report.is_empty() {
+                        println!("  no candidates");
+                    }
+                    for candidate in report {
+                        println!(
+                            "  page {}: {}",
+                            candidate.page,
+                            candidate.reasons.join(", ")
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            let config = VaultConfig::load(&vault.config_path());
+            let models_dir = models::default_models_dir();
+            let spec = select_rescue_model(&config, &models_dir)
+                .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
             let router = start_router()?;
             let helper = lore_extract::RouterHelper {
                 router: &router,

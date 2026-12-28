@@ -188,6 +188,61 @@ pub(super) const NUMBER_LABEL_WORDS: &[&str] = &[
     "klasse",
 ];
 
+/// Natural-language questions are allowed to relax strict AND retrieval into
+/// a pooled OR pass so a missing modifier ("Berliner") does not hide a strong
+/// title/section match. Short keyword queries keep the stricter behavior.
+pub(super) fn is_natural_language_query(query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.ends_with('?') {
+        return true;
+    }
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphabetic())
+        .to_lowercase();
+    matches!(
+        first.as_str(),
+        "wie"
+            | "was"
+            | "warum"
+            | "wieso"
+            | "weshalb"
+            | "wer"
+            | "wen"
+            | "wem"
+            | "wessen"
+            | "welche"
+            | "welcher"
+            | "welches"
+            | "welchen"
+            | "welchem"
+            | "wo"
+            | "wann"
+            | "woher"
+            | "wohin"
+            | "inwiefern"
+            | "inwieweit"
+            | "how"
+            | "what"
+            | "why"
+            | "who"
+            | "whom"
+            | "which"
+            | "where"
+            | "when"
+            | "did"
+            | "does"
+            | "do"
+            | "can"
+            | "could"
+            | "is"
+            | "are"
+            | "were"
+    )
+}
+
 /// Meaningful query words used by keyword search and UI match highlighting.
 /// Splits on punctuation, drops single characters (except single digits right
 /// after a label word like `Unit 2` or `Aufgabe 3`), removes common function
@@ -234,6 +289,157 @@ pub(super) fn trigram_terms_query(terms: &[String], joiner: &str) -> String {
         .map(|term| format!("\"{}\"", term.replace('"', "")))
         .collect::<Vec<_>>()
         .join(joiner)
+}
+
+/// Widely used school-subject acronyms and their full forms. Expansion is
+/// limited to ALL-CAPS query tokens so ordinary words like "who" or "un" do
+/// not trigger it. German and English forms are included where both are
+/// common in teaching materials.
+const ACRONYM_ALIASES: &[(&str, &[&[&str]])] = &[
+    (
+        "ddr",
+        &[
+            &["deutsche", "demokratische", "republik"],
+            &["german", "democratic", "republic"],
+        ],
+    ),
+    ("brd", &[&["bundesrepublik", "deutschland"]]),
+    ("gdr", &[&["german", "democratic", "republic"]]),
+    ("frg", &[&["federal", "republic", "germany"]]),
+    (
+        "udssr",
+        &[
+            &["sowjetunion"],
+            &["union", "sowjetischen", "sozialistischen", "republiken"],
+        ],
+    ),
+    ("sowjetunion", &[&["udssr"]]),
+    ("usa", &[&["vereinigte", "staaten"], &["united", "states"]]),
+    ("uk", &[&["united", "kingdom"], &["großbritannien"]]),
+    ("eu", &[&["europäische", "union"], &["european", "union"]]),
+    ("un", &[&["vereinte", "nationen"], &["united", "nations"]]),
+    ("uno", &[&["vereinte", "nationen"], &["united", "nations"]]),
+    (
+        "nato",
+        &[
+            &["north", "atlantic", "treaty", "organization"],
+            &["nordatlantikpakt"],
+        ],
+    ),
+    (
+        "ksze",
+        &[&["konferenz", "sicherheit", "zusammenarbeit", "europa"]],
+    ),
+    ("ewg", &[&["europäische", "wirtschaftsgemeinschaft"]]),
+    ("eg", &[&["europäische", "gemeinschaft"]]),
+    (
+        "nsdap",
+        &[&["nationalsozialistische", "deutsche", "arbeiterpartei"]],
+    ),
+    ("fdj", &[&["freie", "deutsche", "jugend"]]),
+    ("rgw", &[&["rat", "gegenseitige", "wirtschaftshilfe"]]),
+    ("gatt", &[&["general", "agreement", "tariffs", "trade"]]),
+    ("wto", &[&["world", "trade", "organization"]]),
+];
+
+fn is_all_caps_acronym(term: &str) -> bool {
+    let mut letters = 0usize;
+    for ch in term.chars() {
+        if ch.is_alphabetic() {
+            letters += 1;
+            if !ch.is_uppercase() {
+                return false;
+            }
+        }
+    }
+    letters >= 2
+}
+
+fn phrase_and_group(words: &[&str]) -> String {
+    let parts: Vec<String> = words
+        .iter()
+        .map(|word| format!("\"{}\"*", word.replace('"', "")))
+        .collect();
+    format!("({})", parts.join(" AND "))
+}
+
+fn alias_groups(term: &str) -> Vec<String> {
+    if !is_all_caps_acronym(term) {
+        return Vec::new();
+    }
+    let lower = term.to_lowercase();
+    ACRONYM_ALIASES
+        .iter()
+        .filter(|(acronym, _)| *acronym == lower)
+        .flat_map(|(_, alternatives)| alternatives.iter().map(|words| phrase_and_group(words)))
+        .collect()
+}
+
+fn has_vowel(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch.to_lowercase().next().unwrap_or(ch),
+            'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y'
+        )
+    })
+}
+
+/// Dictionary-free compound candidates for long alphabetic query terms.
+/// Each part must be at least four characters and contain a vowel; at most
+/// three splits are offered. The FTS index itself decides which candidates
+/// actually match, so nonsense splits simply contribute no hit.
+fn compound_groups(term: &str) -> Vec<String> {
+    if !term.chars().all(char::is_alphabetic) {
+        return Vec::new();
+    }
+    let chars: Vec<char> = term.chars().collect();
+    if chars.len() < 8 {
+        return Vec::new();
+    }
+    let mut groups = Vec::new();
+    for split in 4..=chars.len().saturating_sub(4) {
+        let head: String = chars[..split].iter().collect();
+        let tail: String = chars[split..].iter().collect();
+        if has_vowel(&head) && has_vowel(&tail) {
+            groups.push(format!(
+                "(\"{}\"* AND \"{}\"*)",
+                head.replace('"', ""),
+                tail.replace('"', "")
+            ));
+            if groups.len() >= 3 {
+                break;
+            }
+        }
+    }
+    groups
+}
+
+/// Expand acronyms (ALL-CAPS query terms) and long closed compounds into
+/// complete-match alternatives while preserving the AND relation between the
+/// original query terms. Returns `None` when nothing can be expanded.
+pub(super) fn alias_expanded_fts_query(terms: &[String]) -> Option<String> {
+    let mut changed = false;
+    let mut groups = Vec::with_capacity(terms.len());
+    for term in terms {
+        let aliases = alias_groups(term);
+        let alias_changed = !aliases.is_empty();
+        let compounds = if alias_changed {
+            Vec::new()
+        } else {
+            compound_groups(term)
+        };
+        let compound_changed = !compounds.is_empty();
+        changed |= alias_changed || compound_changed;
+        let mut alternatives = vec![format!("\"{}\"*", term.replace('"', ""))];
+        alternatives.extend(aliases);
+        alternatives.extend(compounds);
+        if alternatives.len() == 1 {
+            groups.push(alternatives.remove(0));
+        } else {
+            groups.push(format!("({})", alternatives.join(" OR ")));
+        }
+    }
+    changed.then(|| groups.join(" AND "))
 }
 
 /// Generate conservative German/English FTS orthographic variant groups:
@@ -374,9 +580,17 @@ pub(super) fn clean_snippet(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn row_role(row: &Row<'_>, index: usize) -> rusqlite::Result<crate::structure::SectionRole> {
+    let role: Option<String> = row.get(index)?;
+    Ok(role
+        .as_deref()
+        .map(crate::structure::SectionRole::from_db)
+        .unwrap_or_default())
+}
+
 pub(super) fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
-    let source_file: String = row.get(11)?;
-    let format = source_format_from_row(&source_file, 11)?;
+    let source_file: String = row.get(12)?;
+    let format = source_format_from_row(&source_file, 12)?;
     let text: String = row.get(10)?;
     let snippet = clean_snippet(&text, 220);
     Ok(SearchHit {
@@ -398,6 +612,7 @@ pub(super) fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit
         snippet,
         score: 0.0,
         dense_score: None,
+        role: row_role(row, 11)?,
         source_file,
         source_location: format.location(
             &row.get::<_, String>(6)?,
@@ -407,8 +622,8 @@ pub(super) fn semantic_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit
 }
 
 pub(super) fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
-    let source_file: String = row.get(13)?;
-    let format = source_format_from_row(&source_file, 13)?;
+    let source_file: String = row.get(14)?;
+    let format = source_format_from_row(&source_file, 14)?;
     let score: f64 = row.get(12)?;
     Ok(SearchHit {
         chunk_id: row.get(0)?,
@@ -427,8 +642,9 @@ pub(super) fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> 
         exercise_label: row.get(9)?,
         text: row.get(10)?,
         snippet: row.get(11)?,
-        score: -score,
+        score: if score == 0.0 { 0.0 } else { -score },
         dense_score: None,
+        role: row_role(row, 13)?,
         source_file,
         source_location: format.location(
             &row.get::<_, String>(6)?,
@@ -472,7 +688,17 @@ pub(super) fn fuse_hybrid_results(
     mut semantic: Vec<SearchHit>,
     limit: usize,
     dense_floor: f32,
+    include_non_content: bool,
 ) -> Result<Vec<SearchHit>> {
+    let keep_non_content = include_non_content || crate::ranking::is_reference_query(query);
+    if semantic.is_empty() && (keep_non_content || keyword.is_empty()) {
+        keyword.truncate(limit);
+        return Ok(keyword);
+    }
+    if !keep_non_content {
+        keyword.retain(|hit| !hit.role.is_non_content());
+        semantic.retain(|hit| !hit.role.is_non_content());
+    }
     if semantic.is_empty() {
         keyword.truncate(limit);
         return Ok(keyword);
@@ -513,7 +739,7 @@ pub(super) fn fuse_hybrid_results(
             hit
         })
         .collect();
-    let priors = crate::ranking::rank_priors(query, &hits);
+    let priors = crate::ranking::rank_priors_with(query, &hits, false);
     for (hit, prior) in hits.iter_mut().zip(priors) {
         if prior != 0.0 {
             hit.score += crate::ranking::HYBRID_TITLE_WEIGHT * prior;

@@ -17,7 +17,7 @@ pub const KEYWORD_TITLE_FACTOR: f64 = 3.0;
 /// Additive boost on the ~0.01-0.03 reciprocal-rank-fusion score.
 pub const HYBRID_TITLE_WEIGHT: f64 = 0.0025;
 /// Additive boost on a 0..1 reranker score.
-pub const RERANK_TITLE_WEIGHT: f64 = 0.06;
+pub const RERANK_TITLE_WEIGHT: f64 = 0.08;
 
 const REFERENCE_PENALTY: f64 = 0.85;
 const CONTENTS_PENALTY: f64 = 1.0;
@@ -175,8 +175,25 @@ fn has_reference_intent(query_norm: &str) -> bool {
         "book cover",
         "front cover",
         "back cover",
+        "front matter",
+        "frontmatter",
+        "vorspann",
+        "vorwort",
+        "preface",
+        "title page",
+        "titelblatt",
+        "leihschein",
+        "leihformular",
+        "loan form",
+        "ausleih",
     ];
     CUES.iter().any(|cue| contains_phrase(query_norm, cue))
+}
+
+/// Whether the query explicitly asks for reference/navigation/boilerplate
+/// material rather than lesson content.
+pub fn is_reference_query(query: &str) -> bool {
+    has_reference_intent(&normalize_match_text(query))
 }
 
 fn heading_of(hit: &SearchHit) -> String {
@@ -192,6 +209,9 @@ fn title_key(title: Option<&str>) -> Option<String> {
 }
 
 fn looks_like_contents(hit: &SearchHit) -> bool {
+    if hit.role == crate::structure::SectionRole::Contents {
+        return true;
+    }
     let heading = heading_of(hit);
     if matches!(
         hit.chapter
@@ -262,6 +282,9 @@ fn looks_like_contents(hit: &SearchHit) -> bool {
 /// Back-matter credit pages (cover, photo credits, imprint) duplicate words
 /// from the whole book and can rank highly for ordinary content queries.
 fn looks_like_back_matter(hit: &SearchHit) -> bool {
+    if hit.role == crate::structure::SectionRole::FrontMatter {
+        return true;
+    }
     let section = normalize_match_text(hit.section.as_deref().unwrap_or(""));
     matches!(
         section.as_str(),
@@ -284,7 +307,7 @@ fn looks_like_back_matter(hit: &SearchHit) -> bool {
 }
 
 fn looks_like_vocabulary(hit: &SearchHit) -> bool {
-    if hit.kind == "vocabulary" {
+    if hit.role == crate::structure::SectionRole::Vocabulary || hit.kind == "vocabulary" {
         return true;
     }
     if matches!(
@@ -356,10 +379,146 @@ fn compact_text_contains(haystack: &str, compact_query: &str) -> bool {
         .is_some_and(|position| starts.contains(&position))
 }
 
+/// Question framing/light words that should not dilute a title match. They
+/// still participate in BM25 and phrase matching; only title-candidate overlap
+/// ignores them, so "Welche Rolle spielte Bismarck?" can recognise a
+/// "Bismarck im Rückblick" chapter without requiring the generic words.
+const TITLE_IGNORE_TERMS: &[&str] = &[
+    "rolle",
+    "spielte",
+    "spielten",
+    "spielt",
+    "spielen",
+    "bedeutet",
+    "bedeuten",
+    "entstand",
+    "entstanden",
+    "entsteht",
+    "kam",
+    "kamen",
+    "kommt",
+    "kommen",
+    "passierte",
+    "passiert",
+    "geschah",
+    "geschehen",
+    "funktioniert",
+    "funktionierte",
+    "entwickelte",
+    "entwickeln",
+    "entwickelt",
+    "hatten",
+    "hatte",
+    "haben",
+    "aufgaben",
+    "bedeutung",
+    "unterschied",
+    "unterschiede",
+    "ursachen",
+    "ziele",
+    "gründe",
+    "gruende",
+    "entwicklung",
+    "information",
+    "informationen",
+    "fragen",
+    "probleme",
+    "merkmale",
+    "definition",
+    "erklärung",
+    "erklaerung",
+    "überblick",
+    "ueberblick",
+    "zusammenfassung",
+    "beispiel",
+    "beispiele",
+];
+
+/// Light inflection normaliser used only for title matching. It is deliberately
+/// small and never changes the FTS index or stored text.
+fn title_token_stem(word: &str) -> String {
+    let mut stem = word;
+    if stem == "gebaut" {
+        return "bau".to_string();
+    }
+    if stem.chars().count() > 7
+        && let Some(rest) = stem.strip_prefix("ge")
+        && rest.chars().count() >= 5
+    {
+        stem = rest;
+    }
+    const SUFFIXES: &[&str] = &[
+        "ungen", "ung", "ation", "iert", "ieren", "ierte", "ierten", "eten", "ete", "et", "ten",
+        "te", "en", "er", "es", "em", "e", "n", "s",
+    ];
+    for suffix in SUFFIXES {
+        if let Some(rest) = stem.strip_suffix(suffix)
+            && rest.chars().count() >= 4
+        {
+            return rest.to_string();
+        }
+    }
+    stem.to_string()
+}
+
+fn title_tokens_match(left: &str, right: &str) -> bool {
+    left == right || title_token_stem(left) == title_token_stem(right)
+}
+
+fn title_term_matches(term: &str, title_words: &[&str]) -> bool {
+    if title_words
+        .iter()
+        .any(|word| title_tokens_match(word, term))
+    {
+        return true;
+    }
+    // German compounds: "Mauerbau" matches a title containing both "Bau" and
+    // "Mauer" even though no single title token equals the compound.
+    let chars: Vec<char> = term.chars().collect();
+    if chars.len() >= 7 {
+        for split in 4..=chars.len().saturating_sub(3) {
+            let head: String = chars[..split].iter().collect();
+            let tail: String = chars[split..].iter().collect();
+            if title_words
+                .iter()
+                .any(|word| title_tokens_match(word, &head))
+                && title_words
+                    .iter()
+                    .any(|word| title_tokens_match(word, &tail))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn title_overlap_terms(terms: &[String], allow_single: bool) -> Vec<String> {
+    let filtered: Vec<String> = terms
+        .iter()
+        .filter(|term| {
+            let lower = term.to_lowercase();
+            !TITLE_IGNORE_TERMS.contains(&lower.as_str())
+        })
+        .cloned()
+        .collect();
+    // Keyword-only search benefits from recognising "Bismarck" inside
+    // "Welche Rolle spielte Bismarck?". Hybrid/rerank candidates already carry
+    // semantic signal, and boosting every title containing one broad entity
+    // ("DDR", "Koreakrieg") crowds out the best passage, so require at least
+    // two meaningful title terms there.
+    if filtered.is_empty() || (!allow_single && filtered.len() < 2) {
+        terms.to_vec()
+    } else {
+        filtered
+    }
+}
+
 fn score_title_candidate(
     query_norm: &str,
     phrase: bool,
     terms: &[String],
+    allow_single_title_term: bool,
     text: &str,
     title: &str,
 ) -> f64 {
@@ -390,18 +549,30 @@ fn score_title_candidate(
         }
     }
     if !terms.is_empty() {
-        let tokens: std::collections::HashSet<&str> = title.split_whitespace().collect();
-        let matched = terms
+        // Question framing/light words are ignored when they would dilute the
+        // match, while content words use light inflection and compound
+        // matching (e.g. "Mauerbau" against "Der Bau der Mauer").
+        let overlap_terms = title_overlap_terms(terms, allow_single_title_term);
+        let title_words: Vec<&str> = title.split_whitespace().collect();
+        let matched = overlap_terms
             .iter()
-            .filter(|term| tokens.contains(term.as_str()))
+            .filter(|term| title_term_matches(term, &title_words))
             .count();
-        let overlap = matched as f64 / terms.len() as f64;
+        let overlap = matched as f64 / overlap_terms.len() as f64;
         if overlap >= 0.6 {
             // Strong section matches help content questions that paraphrase
             // the heading; continuation chunks sharing the section get half
             // the boost so the section opener stays preferred. One shared
             // generic word must not move results.
-            let base = overlap * 0.35;
+            // A full multi-word title match is much stronger evidence than a
+            // single broad entity term ("DDR", "NATO") appearing in many
+            // section headings. Reserve the opener bonus for >=2 query terms.
+            let base = overlap * 0.35
+                + if overlap >= 0.99 && overlap_terms.len() >= 2 {
+                    0.25
+                } else {
+                    0.0
+                };
             return if opens { base } else { base * 0.5 };
         }
     }
@@ -412,6 +583,7 @@ fn structural_title_boost(
     query_norm: &str,
     phrase: bool,
     terms: &[String],
+    allow_single_title_term: bool,
     text: &str,
     hit: &SearchHit,
 ) -> f64 {
@@ -437,7 +609,12 @@ fn structural_title_boost(
         .flatten()
     {
         best = best.max(score_title_candidate(
-            query_norm, phrase, terms, text, candidate,
+            query_norm,
+            phrase,
+            terms,
+            allow_single_title_term,
+            text,
+            candidate,
         ));
     }
     best
@@ -446,6 +623,10 @@ fn structural_title_boost(
 /// Title/section match without the opening-text fallback. Used to distinguish
 /// real section-title candidates from pages that merely mention a title.
 pub fn section_title_boost(query: &str, hit: &SearchHit) -> f64 {
+    section_title_boost_with(query, hit, true)
+}
+
+fn section_title_boost_with(query: &str, hit: &SearchHit, allow_single_title_term: bool) -> f64 {
     let query_norm = normalize_match_text(query);
     if query_norm.is_empty() {
         return 0.0;
@@ -456,12 +637,23 @@ pub fn section_title_boost(query: &str, hit: &SearchHit) -> f64 {
         .iter()
         .map(|term| normalized_term(term))
         .collect();
-    structural_title_boost(&query_norm, phrase, &terms, &text, hit)
+    structural_title_boost(
+        &query_norm,
+        phrase,
+        &terms,
+        allow_single_title_term,
+        &text,
+        hit,
+    )
 }
 
 /// How strongly the query matches the chunk's section/chapter title, where
 /// the canonical first chunk opens with that title text. Returns 0..=1.
 pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
+    title_boost_with(query, hit, true)
+}
+
+fn title_boost_with(query: &str, hit: &SearchHit, allow_single_title_term: bool) -> f64 {
     let query_norm = normalize_match_text(query);
     if query_norm.is_empty() {
         return 0.0;
@@ -472,7 +664,14 @@ pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
         .iter()
         .map(|term| normalized_term(term))
         .collect();
-    let mut best = structural_title_boost(&query_norm, phrase, &terms, &text, hit);
+    let mut best = structural_title_boost(
+        &query_norm,
+        phrase,
+        &terms,
+        allow_single_title_term,
+        &text,
+        hit,
+    );
     if phrase {
         if text.starts_with(&query_norm) {
             best = best.max(0.65);
@@ -503,6 +702,18 @@ pub fn title_boost(query: &str, hit: &SearchHit) -> f64 {
 /// material, and demotes vocabulary tables only when a main-text title
 /// candidate exists.
 pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
+    rank_priors_with(query, hits, true)
+}
+
+/// Like [`rank_priors`], with control over whether a single ignored-framing
+/// title term may boost a candidate. Keyword-only search uses `true`; hybrid
+/// fusion and reranking use `false` to keep broad entity matches from
+/// crowding out the best semantic passage.
+pub fn rank_priors_with(
+    query: &str,
+    hits: &[SearchHit],
+    allow_single_title_term: bool,
+) -> Vec<f64> {
     if hits.is_empty() {
         return Vec::new();
     }
@@ -511,10 +722,13 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
         return vec![0.0; hits.len()];
     }
     let reference = has_reference_intent(&query_norm);
-    let titles: Vec<f64> = hits.iter().map(|hit| title_boost(query, hit)).collect();
+    let titles: Vec<f64> = hits
+        .iter()
+        .map(|hit| title_boost_with(query, hit, allow_single_title_term))
+        .collect();
     let structural: Vec<f64> = hits
         .iter()
-        .map(|hit| section_title_boost(query, hit))
+        .map(|hit| section_title_boost_with(query, hit, allow_single_title_term))
         .collect();
     let mut contents = Vec::with_capacity(hits.len());
     let mut vocabulary = Vec::with_capacity(hits.len());
@@ -525,7 +739,10 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
         let is_ref_section = !reference
             && !is_contents
             && !is_vocabulary
-            && matches!(
+            && (matches!(
+                hit.role,
+                crate::structure::SectionRole::Solutions | crate::structure::SectionRole::Appendix
+            ) || matches!(
                 hit.chapter
                     .as_deref()
                     .map(crate::structure::classify_chapter_role),
@@ -533,7 +750,7 @@ pub fn rank_priors(query: &str, hits: &[SearchHit]) -> Vec<f64> {
                     crate::structure::SectionRole::Solutions
                         | crate::structure::SectionRole::Appendix
                 )
-            );
+            ));
         contents.push(is_contents);
         vocabulary.push(is_vocabulary);
         ref_section.push(is_ref_section);
@@ -625,14 +842,20 @@ pub fn apply_keyword_title_prior(query: &str, hits: &mut [SearchHit]) {
     });
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SpreadGroup {
     pub book_slug: String,
     pub section: Option<String>,
     pub start_page: u32,
     pub end_page: u32,
     pub page_range: String,
+    /// Printed page range when known (e.g. `"56-57"`), otherwise omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub printed_page_range: Option<String>,
+    /// Highest-ranked hit in the group; its chunk id leads an evidence bundle.
+    pub best_chunk_id: String,
     pub best_score: f64,
+    /// Contributing chunk ids in page order.
     pub chunk_ids: Vec<String>,
 }
 
@@ -648,32 +871,61 @@ fn page_span(pages: &str) -> Option<(u32, u32)> {
     }
 }
 
+fn merge_optional_page_span(current: &mut Option<(u32, u32)>, next: Option<(u32, u32)>) {
+    if let Some((start, end)) = next {
+        *current = Some(match *current {
+            Some((a, b)) => (a.min(start), b.max(end)),
+            None => (start, end),
+        });
+    }
+}
+
+fn format_page_span(span: Option<(u32, u32)>) -> Option<String> {
+    span.map(|(start, end)| {
+        if start == end {
+            start.to_string()
+        } else {
+            format!("{start}-{end}")
+        }
+    })
+}
+
 /// Group adjacent hits from the same book and section into spread-aware page
 /// ranges (e.g. pages 44 and 45 become `"44-45"`), preserving rank order by
-/// highest member score without dropping any contributing chunk id.
+/// highest member score without dropping any contributing chunk id. Groups
+/// are sorted by their best score; each group names its highest-ranked hit as
+/// `best_chunk_id` and carries printed page numbers when the source provides
+/// them. Inputs with an unparseable page value are skipped.
 pub fn group_spread_hits(hits: &[SearchHit]) -> Vec<SpreadGroup> {
     type SpreadKey = (String, Option<String>);
-    type SpreadItem<'a> = (u32, u32, &'a SearchHit);
+    type SpreadItem<'a> = (u32, u32, Option<(u32, u32)>, &'a SearchHit);
     let mut buckets: std::collections::BTreeMap<SpreadKey, Vec<SpreadItem<'_>>> =
         std::collections::BTreeMap::new();
     for hit in hits {
         let Some((s, e)) = page_span(&hit.pages) else {
             continue;
         };
+        let printed = hit.printed_pages.as_deref().and_then(page_span);
         let key = (hit.book_slug.clone(), title_key(hit.section.as_deref()));
-        buckets.entry(key).or_default().push((s, e, hit));
+        buckets.entry(key).or_default().push((s, e, printed, hit));
+    }
+
+    struct Building {
+        group: SpreadGroup,
+        printed: Option<(u32, u32)>,
     }
 
     let mut groups: Vec<SpreadGroup> = Vec::new();
     for ((book_slug, _), mut items) in buckets {
         // Sort ascending by page span before merging so out-of-order bridging
         // pages (e.g. 44, 46, 45) always coalesce into 44-46.
-        items.sort_by_key(|(s, e, _)| (*s, *e));
-        let mut current: Option<SpreadGroup> = None;
-        for (s, e, hit) in items {
-            if let Some(group) = current.as_mut()
-                && s <= group.end_page.saturating_add(1)
+        items.sort_by_key(|(s, e, _, _)| (*s, *e));
+        let mut current: Option<Building> = None;
+        for (s, e, printed, hit) in items {
+            if let Some(building) = current.as_mut()
+                && s <= building.group.end_page.saturating_add(1)
             {
+                let group = &mut building.group;
                 group.start_page = group.start_page.min(s);
                 group.end_page = group.end_page.max(e);
                 group.page_range = if group.start_page == group.end_page {
@@ -681,29 +933,41 @@ pub fn group_spread_hits(hits: &[SearchHit]) -> Vec<SpreadGroup> {
                 } else {
                     format!("{}-{}", group.start_page, group.end_page)
                 };
-                group.best_score = group.best_score.max(hit.score);
+                merge_optional_page_span(&mut building.printed, printed);
+                group.printed_page_range = format_page_span(building.printed);
+                if hit.score > group.best_score
+                    || (hit.score == group.best_score && hit.chunk_id < group.best_chunk_id)
+                {
+                    group.best_score = hit.score;
+                    group.best_chunk_id = hit.chunk_id.clone();
+                }
                 group.chunk_ids.push(hit.chunk_id.clone());
             } else {
                 if let Some(finished) = current.take() {
-                    groups.push(finished);
+                    groups.push(finished.group);
                 }
-                current = Some(SpreadGroup {
-                    book_slug: book_slug.clone(),
-                    section: hit.section.clone(),
-                    start_page: s,
-                    end_page: e,
-                    page_range: if s == e {
-                        s.to_string()
-                    } else {
-                        format!("{s}-{e}")
+                current = Some(Building {
+                    group: SpreadGroup {
+                        book_slug: book_slug.clone(),
+                        section: hit.section.clone(),
+                        start_page: s,
+                        end_page: e,
+                        page_range: if s == e {
+                            s.to_string()
+                        } else {
+                            format!("{s}-{e}")
+                        },
+                        printed_page_range: format_page_span(printed),
+                        best_chunk_id: hit.chunk_id.clone(),
+                        best_score: hit.score,
+                        chunk_ids: vec![hit.chunk_id.clone()],
                     },
-                    best_score: hit.score,
-                    chunk_ids: vec![hit.chunk_id.clone()],
+                    printed,
                 });
             }
         }
         if let Some(finished) = current {
-            groups.push(finished);
+            groups.push(finished.group);
         }
     }
     groups.sort_by(|a, b| {
@@ -711,6 +975,7 @@ pub fn group_spread_hits(hits: &[SearchHit]) -> Vec<SpreadGroup> {
             .total_cmp(&a.best_score)
             .then_with(|| a.book_slug.cmp(&b.book_slug))
             .then_with(|| a.start_page.cmp(&b.start_page))
+            .then_with(|| a.best_chunk_id.cmp(&b.best_chunk_id))
     });
     groups
 }
@@ -735,6 +1000,7 @@ mod tests {
             snippet: text.into(),
             score: 0.0,
             dense_score: None,
+            role: Default::default(),
             source_file: "source.pdf".into(),
             source_location: crate::SourceFormat::Pdf.location("1", None),
         }
@@ -1096,5 +1362,70 @@ mod tests {
             priors[1] > 0.9,
             "book 2 main section must not inherit book 1 vocab role: {priors:?}"
         );
+    }
+
+    #[test]
+    fn title_priors_handle_question_framing_inflection_and_compounds() {
+        let wall = hit(
+            "wall",
+            "Der Bau der Mauer 1961",
+            "Der Bau der Mauer 1961\n\nAm 13. August 1961 begann die DDR mit der Errichtung der Mauer.",
+        );
+        assert!(title_boost("Warum wurde die Mauer gebaut?", &wall) >= 0.55);
+        assert!(title_boost("Wie kam es zum Bau der Berliner Mauer?", &wall) >= 0.2);
+        assert!(
+            title_boost("Aufgaben zum Mauerbau", &wall) >= 0.3,
+            "Mauerbau compound should match a title containing Bau and Mauer"
+        );
+
+        let nato = hit(
+            "nato",
+            "Blockbildung - Gründung der  NATO",
+            "Blockbildung\n\nGründung der NATO\n\nDie Ereignisse in der Tschechoslowakei...",
+        );
+        assert!(title_boost("Warum wurde die NATO gegründet?", &nato) >= 0.55);
+
+        let bismarck = hit(
+            "bismarck",
+            "Bismarck im Rückblick",
+            "Bismarck im Rückblick\n\nKaum ein anderer deutscher Politiker ist so umstritten.",
+        );
+        assert!(title_boost("Welche Rolle spielte Bismarck?", &bismarck) >= 0.3);
+
+        // Asking for consequences must not be satisfied by a section title
+        // that only names the topic; the passage itself has to mention
+        // "Folgen" (or the query must ask for the entity directly).
+        let korea = hit(
+            "korea",
+            "Der Koreakrieg",
+            "Der Koreakrieg\n\nNach der Kapitulation Japans 1945 wurde Korea geteilt.",
+        );
+        assert_eq!(
+            title_boost("Welche Folgen hatte der Koreakrieg?", &korea),
+            0.0
+        );
+        assert!(title_boost("Koreakrieg", &korea) >= 0.3);
+
+        // A single broad entity term after stripping the question framing is
+        // only used by keyword-only search, not by hybrid/rerank candidates.
+        assert!(title_boost_with("Wie entstand die DDR?", &wall, false) < 0.1);
+        let ddr = hit(
+            "ddr",
+            "Krisen in der DDR",
+            "Krisen in der DDR\n\nIn der DDR führte die Planwirtschaft...",
+        );
+        assert_eq!(title_boost_with("Wie entstand die DDR?", &ddr, false), 0.0);
+        assert!(title_boost_with("Wie entstand die DDR?", &ddr, true) >= 0.3);
+    }
+
+    #[test]
+    fn reference_intent_covers_front_matter_and_credits() {
+        assert!(is_reference_query("Inhaltsverzeichnis"));
+        assert!(is_reference_query("Wo ist das Impressum?"));
+        assert!(is_reference_query("front matter"));
+        assert!(!is_reference_query(
+            "Wie kam es zum Bau der Berliner Mauer?"
+        ));
+        assert!(!is_reference_query("Aufgaben zum Mauerbau"));
     }
 }

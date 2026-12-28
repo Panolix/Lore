@@ -231,7 +231,7 @@ fn old_cache_is_readable_without_migration_then_migrates_on_write() {
     ))
     .unwrap();
     conn.execute_batch(
-        "ALTER TABLE chunks DROP COLUMN block_ids; ALTER TABLE figures DROP COLUMN provenance;",
+        "ALTER TABLE chunks DROP COLUMN block_ids; ALTER TABLE chunks DROP COLUMN role; ALTER TABLE figures DROP COLUMN provenance;",
     )
     .unwrap();
     conn.execute(
@@ -246,7 +246,13 @@ fn old_cache_is_readable_without_migration_then_migrates_on_write() {
     assert!(!read_only.book_extractor);
     assert!(!read_only.book_source_file);
     assert!(!read_only.chunk_block_ids);
+    assert!(!read_only.chunk_roles);
     assert!(!read_only.figure_provenance);
+    let old_hits = read_only
+        .search("Original source", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(old_hits.len(), 1);
+    assert_eq!(old_hits[0].role, crate::structure::SectionRole::Main);
     assert!(
         read_only
             .chunk("old-unit")
@@ -292,6 +298,7 @@ fn old_cache_is_readable_without_migration_then_migrates_on_write() {
     drop(read_only);
 
     let store = Store::open(&path).unwrap();
+    assert!(store.chunk_roles);
     let book = store.find_by_slug("old").unwrap().unwrap();
     let mut unit = store.chunk("old-unit").unwrap().unwrap();
     unit.block_ids = vec!["source-block".into()];
@@ -1312,6 +1319,7 @@ fn reference_hybrid(
         semantic.into_iter().map(|(_, hit)| hit).collect(),
         limit,
         MIN_HYBRID_DENSE_SIMILARITY,
+        false,
     )
     .unwrap()
 }
@@ -2034,6 +2042,7 @@ fn fuse_hybrid_results_filters_weak_semantic_tail_when_keyword_empty() {
         snippet: "text".into(),
         score: 0.0,
         dense_score: Some(dense),
+        role: Default::default(),
         source_file: "source.pdf".into(),
         source_location: crate::SourceFormat::Pdf.location("1", None),
     };
@@ -2042,7 +2051,7 @@ fn fuse_hybrid_results_filters_weak_semantic_tail_when_keyword_empty() {
         make("border", 0.45),
         make("weak", 0.21),
     ];
-    let fused = fuse_hybrid_results("", Vec::new(), true, semantic, 10, 0.45).unwrap();
+    let fused = fuse_hybrid_results("", Vec::new(), true, semantic, 10, 0.45, false).unwrap();
     let ids: Vec<&str> = fused.iter().map(|h| h.chunk_id.as_str()).collect();
     assert_eq!(ids, vec!["strong", "border"]);
 }
@@ -2314,4 +2323,192 @@ fn old_fts_schema_stays_readable_and_migrates_on_writable_open() {
             .len(),
         1
     );
+}
+
+#[test]
+fn non_content_roles_are_hidden_from_ordinary_search_and_kept_for_reference_queries() {
+    use crate::structure::SectionRole;
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    let make = |id: &str, pages: &str, section: &str, kind: &str, text: &str| {
+        let mut c = chunk(id, text, kind);
+        c.pages = pages.into();
+        c.section = Some(section.into());
+        c
+    };
+    let chunks = vec![
+        make(
+            "loan-form",
+            "2",
+            "Vor- und Zuname",
+            "explanation",
+            "Freie Montessorischule Huckepack. Schuljahr. Vor- und Zuname. Gruppe.",
+        ),
+        make(
+            "toc",
+            "6",
+            "Inhaltsverzeichnis",
+            "explanation",
+            "Inhaltsverzeichnis\n\n1. Die Mauer - Ein Symbol der Teilung 6\nAufgaben 59",
+        ),
+        make(
+            "front-note",
+            "5",
+            "Aufgaben",
+            "explanation",
+            "Aufgaben\n\n1 In den Arbeitsaufgaben werdet ihr dazu angeleitet, aus den Texten Informationen zu entnehmen.",
+        ),
+        make(
+            "main-task",
+            "59",
+            "Der Bau der Mauer 1961",
+            "exercise",
+            "4 Erläutert die Aufgaben der Politiker beim Bau der Mauer.",
+        ),
+    ];
+    let roles = [
+        SectionRole::FrontMatter,
+        SectionRole::Contents,
+        SectionRole::FrontMatter,
+        SectionRole::Main,
+    ];
+    store
+        .replace_chunks_with_roles(id, &chunks, Some(&roles))
+        .unwrap();
+
+    // PII / front matter never leaks into ordinary agent search.
+    assert!(
+        store
+            .search("Huckepack", &SearchFilters::default(), 5)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .search("Schuljahr", &SearchFilters::default(), 5)
+            .unwrap()
+            .is_empty()
+    );
+    // An explicit role:front_matter request can still retrieve it.
+    let front_filters = SearchFilters {
+        include_non_content: true,
+        ..Default::default()
+    };
+    let front = store.search("Huckepack", &front_filters, 5).unwrap();
+    assert_eq!(front.len(), 1);
+    assert_eq!(front[0].chunk_id, "loan-form");
+    assert_eq!(front[0].role, SectionRole::FrontMatter);
+    let hits = store
+        .search("Aufgaben", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chunk_id, "main-task");
+    assert_eq!(hits[0].role, SectionRole::Main);
+
+    // Navigation/boilerplate remains reachable through explicit reference queries.
+    let toc = store
+        .search("Inhaltsverzeichnis", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(toc.len(), 1);
+    assert_eq!(toc[0].chunk_id, "toc");
+    assert_eq!(toc[0].role, SectionRole::Contents);
+
+    // A mismatched role list is rejected instead of silently mislabeling chunks.
+    assert!(
+        store
+            .replace_chunks_with_roles(id, &chunks, Some(&[SectionRole::Main]))
+            .is_err()
+    );
+}
+
+#[test]
+fn natural_question_pools_title_matches_while_short_keyword_query_stays_strict() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    let mut title_chunk = chunk(
+        "mauer-title",
+        "Der Bau der Mauer 1961\n\nAm 13. August 1961 begann die DDR mit der Errichtung der Mauer.",
+        "explanation",
+    );
+    title_chunk.pages = "58".into();
+    title_chunk.section = Some("Der Bau der Mauer 1961".into());
+    let mut distractor = chunk(
+        "distractor",
+        "Der gebaute Deich schützt die Küste. Eine Mauer aus Steinen steht am Hafen.",
+        "explanation",
+    );
+    distractor.pages = "190".into();
+    distractor.section = Some("Hafenbau".into());
+    store
+        .replace_chunks(id, &[title_chunk, distractor])
+        .unwrap();
+
+    let hits = store
+        .search(
+            "Warum wurde die Mauer gebaut?",
+            &SearchFilters::default(),
+            5,
+        )
+        .unwrap();
+    assert!(
+        hits.first()
+            .is_some_and(|hit| hit.chunk_id == "mauer-title"),
+        "natural-language question should surface the title passage first: {hits:?}"
+    );
+
+    // A short keyword query keeps strict all-term precision (no OR pool).
+    let strict = store
+        .search("Mauer gebaut", &SearchFilters::default(), 5)
+        .unwrap();
+    assert!(
+        strict.iter().all(|hit| hit.chunk_id == "distractor"),
+        "{strict:?}"
+    );
+}
+
+#[test]
+fn acronym_and_compound_expansion_add_equivalent_complete_matches() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.upsert_book(&sample()).unwrap();
+    let mut ddr = chunk("ddr-literal", "Die DDR entstand 1949.", "explanation");
+    ddr.section = Some("DDR".into());
+    ddr.pages = "28".into();
+    let mut full = chunk(
+        "ddr-full",
+        "Die Gründung der Deutschen Demokratischen Republik 1949.",
+        "explanation",
+    );
+    full.section = Some("Die Gründung der Deutschen Demokratischen Republik".into());
+    full.pages = "28".into();
+    let mut compound = chunk(
+        "compound",
+        "Der Mauerbau begann am 13. August 1961.",
+        "explanation",
+    );
+    compound.section = Some("Der Bau der Mauer 1961".into());
+    compound.pages = "58".into();
+    let mut split = chunk(
+        "split",
+        "Der Bau der Mauer und der Mauerbau in Berlin.",
+        "explanation",
+    );
+    split.section = Some("Der Bau der Mauer 1961".into());
+    split.pages = "58".into();
+    store
+        .replace_chunks(id, &[ddr, full, compound, split])
+        .unwrap();
+
+    let hits = store
+        .search("DDR 1949", &SearchFilters::default(), 10)
+        .unwrap();
+    let ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+    assert!(ids.contains(&"ddr-literal"), "{ids:?}");
+    assert!(ids.contains(&"ddr-full"), "{ids:?}");
+
+    let hits = store
+        .search("Mauerbau 1961", &SearchFilters::default(), 10)
+        .unwrap();
+    let ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+    assert!(ids.contains(&"compound"), "{ids:?}");
+    assert!(ids.contains(&"split"), "{ids:?}");
 }

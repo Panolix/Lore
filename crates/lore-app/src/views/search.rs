@@ -1489,6 +1489,7 @@ mod tests {
             snippet: "A passage about Brücken".into(),
             score: 1.0,
             dense_score: None,
+            role: Default::default(),
             source_file: "source.pdf".into(),
             source_location: lore_core::SourceFormat::Pdf.location("7", Some("7")),
         };
@@ -1744,6 +1745,7 @@ mod tests {
             snippet: "text".into(),
             score,
             dense_score,
+            role: Default::default(),
             source_file: "source.pdf".into(),
             source_location: lore_core::SourceFormat::Pdf.location("1", Some("1")),
         };

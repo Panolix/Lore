@@ -152,6 +152,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
     let pages = if path.is_file() {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+        let text = lore_core::textfix::normalize_fused_function_words(&text);
         let pages = crate::app::parse_book_pages(&text);
         if !text.trim().is_empty() && pages.is_empty() {
             return Err("book.md has no valid page markers".into());

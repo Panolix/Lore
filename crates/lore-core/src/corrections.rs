@@ -56,6 +56,16 @@ pub fn text_hash(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// A correction may have been created against the raw extracted block or
+/// against its normalized display text (`textfix`), so accept either hash.
+pub(crate) fn text_matches_hash(text: &str, expected: &str) -> bool {
+    if text_hash(text) == expected {
+        return true;
+    }
+    let normalized = crate::textfix::normalize_fused_function_words(text);
+    normalized != text && text_hash(&normalized) == expected
+}
+
 pub fn load_corrections(path: &Path) -> Result<Vec<Correction>> {
     if !path.is_file() {
         return Ok(Vec::new());
@@ -130,7 +140,7 @@ pub fn apply_corrections(pages: &mut [PageDoc], corrections: &[Correction]) -> A
             seen.insert(block_id.clone());
 
             let actual = text_hash(&block.text);
-            if actual != correction.text_hash {
+            if !text_matches_hash(&block.text, &correction.text_hash) {
                 report.conflicts.push(CorrectionConflict {
                     block_id,
                     expected: correction.text_hash.clone(),
@@ -256,6 +266,37 @@ mod tests {
         assert_eq!(report.applied, 0);
         assert_eq!(report.conflicts.len(), 1);
         assert_eq!(pages[0].blocks[0].text, "Changed upstream");
+    }
+
+    #[test]
+    fn correction_hashes_match_both_raw_and_textfix_normalized_text() {
+        // A correction created before textfix stores the raw glued hash; one
+        // created while the UI already showed normalized text stores that hash.
+        let raw = "DerKoreakrieg";
+        let normalized = crate::textfix::normalize_fused_function_words(raw);
+        assert_eq!(normalized, "Der Koreakrieg");
+        let mut pages = vec![page(vec![block("raw", raw), block("norm", raw)])];
+        let corrections = vec![
+            new_correction(
+                "raw",
+                raw,
+                CorrectionOp::EditText,
+                Some("Edited raw".into()),
+                None,
+            ),
+            new_correction(
+                "norm",
+                &normalized,
+                CorrectionOp::EditText,
+                Some("Edited norm".into()),
+                None,
+            ),
+        ];
+        let report = apply_corrections(&mut pages, &corrections);
+        assert_eq!(report.applied, 2);
+        assert!(report.conflicts.is_empty());
+        assert_eq!(pages[0].blocks[0].text, "Edited raw");
+        assert_eq!(pages[0].blocks[1].text, "Edited norm");
     }
 
     #[test]

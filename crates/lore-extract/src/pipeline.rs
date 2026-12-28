@@ -830,21 +830,24 @@ pub fn ingest(
     // Seed canonical section roles from PDF bookmarks when no manual
     // `structure.json` exists yet (never overwrites teacher edits).
     let _ = lore_core::write_structure_from_outline_if_absent(&staging_dir);
-    let (chunks, correction_report) = match chunks_from_disk(&staging_dir, &slug) {
-        Ok(result) => result,
-        Err(error) => {
-            return fail(
-                store,
-                book_id,
-                job_id,
-                emit,
-                previous_status,
-                Stage::Chunk,
-                &book_dir,
-                error.to_string(),
-            );
-        }
-    };
+    let (chunks, correction_report) =
+        match chunks_from_disk(&staging_dir, &slug, &title, &material_type) {
+            Ok(result) => result,
+            Err(error) => {
+                return fail(
+                    store,
+                    book_id,
+                    job_id,
+                    emit,
+                    previous_status,
+                    Stage::Chunk,
+                    &book_dir,
+                    error.to_string(),
+                );
+            }
+        };
+    let chunk_roles =
+        lore_core::structure::chunk_roles(&staging_dir, &chunks, &title, &material_type);
     if !correction_report.conflicts.is_empty() || !correction_report.unknown_blocks.is_empty() {
         emit(PipelineEvent::Extract {
             book_id,
@@ -973,7 +976,7 @@ pub fn ingest(
             book_id,
             stage: Stage::Chunk,
         });
-        let chunk_count = store.replace_chunks(book_id, &chunks)?;
+        let chunk_count = store.replace_chunks_with_roles(book_id, &chunks, Some(&chunk_roles))?;
         let chunk_message = plural(chunk_count, "chunk");
         store.finish_stage(
             book_id,
@@ -1141,9 +1144,12 @@ pub fn edit_and_rechunk(
     store.replace_figures(book_id, &figures)?;
     write_figures(&book_dir.join("figures.json"), &figures)?;
 
-    let (chunks, report) = chunks_from_disk(&book_dir, &book.slug)?;
+    let (chunks, report) =
+        chunks_from_disk(&book_dir, &book.slug, &book.title, &book.material_type)?;
+    let roles =
+        lore_core::structure::chunk_roles(&book_dir, &chunks, &book.title, &book.material_type);
     write_chunks(&book_dir.join("chunks.jsonl"), &chunks)?;
-    store.replace_chunks(book_id, &chunks)?;
+    store.replace_chunks_with_roles(book_id, &chunks, Some(&roles))?;
 
     store.finish_stage(
         book_id,
@@ -1177,8 +1183,13 @@ pub fn edit_and_rechunk(
 
 /// Delegate to the shared loader so pipeline rechunking and `lore rescan`
 /// agree on `blocks.jsonl` vs bundle `chunks.jsonl` fallback.
-fn chunks_from_disk(book_dir: &Path, slug: &str) -> Result<(Vec<Chunk>, ApplyReport)> {
-    lore_core::rescan::chunks_from_files(book_dir, slug)
+fn chunks_from_disk(
+    book_dir: &Path,
+    slug: &str,
+    title: &str,
+    material_type: &str,
+) -> Result<(Vec<Chunk>, ApplyReport)> {
+    lore_core::rescan::chunks_from_files_with_context(book_dir, slug, title, material_type)
 }
 
 /// Verify the copy before replacing the original; interrupted copies have
@@ -1711,7 +1722,7 @@ mod tests {
         )
         .unwrap();
 
-        let (chunks, _) = chunks_from_disk(dir.path(), "buch").unwrap();
+        let (chunks, _) = chunks_from_disk(dir.path(), "buch", "Buch", "book").unwrap();
         assert!(chunks.iter().any(|chunk| chunk.text.contains("Die Mauer")));
         assert!(chunks.iter().all(|chunk| !chunk.text.contains("Drlrl sar")));
         assert!(

@@ -9,6 +9,12 @@ use crate::db::SearchHit;
 /// How many candidates the reranker sees before results are cut to the limit.
 pub const CANDIDATES: usize = 30;
 
+/// Conservative reranker abstention floor. On the local Qwen3 reranker,
+/// out-of-domain questions score near 0 while relevant teaching passages score
+/// well above 0.7; 0.05 rejects clear non-answers without touching positives.
+/// Applied only after the reranker has actually scored every candidate.
+pub const MIN_RERANK_SCORE: f32 = 0.05;
+
 /// One long chunk must not push a batch past the model's context window.
 /// A/B evaluation on the local gold set showed 2000-char passages outperform
 /// 4000-char passages for the bundled rerankers (long tails diluted scores).
@@ -98,12 +104,19 @@ pub fn reorder(hits: &mut Vec<SearchHit>, scores: &[f32]) {
     }));
 }
 
+/// Drop reranked hits below `threshold`. Call after
+/// [`reorder_with_query`] and before truncating to the requested limit.
+pub fn retain_relevant(hits: &mut Vec<SearchHit>, threshold: f32) {
+    let threshold = f64::from(threshold);
+    hits.retain(|hit| hit.score.is_finite() && hit.score >= threshold);
+}
+
 /// Rerank with a small query-title prior. The cross-encoder remains the main
 /// signal; the prior only breaks near-ties in favour of the chunk whose
 /// section title (or opening heading) matches the query. Stored scores are
 /// clamped to 1.0 so probability-like reranker scores stay in range.
 pub fn reorder_with_query(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
-    let priors = crate::ranking::rank_priors(query, hits);
+    let priors = crate::ranking::rank_priors_with(query, hits, false);
     let keys: Vec<f32> = hits
         .iter()
         .enumerate()
@@ -156,6 +169,7 @@ mod tests {
             snippet: format!("snippet of {id}"),
             score: 0.0,
             dense_score: None,
+            role: Default::default(),
             source_file: "source.pdf".into(),
             source_location: crate::SourceFormat::Pdf.location("1", None),
         }
@@ -253,5 +267,13 @@ mod tests {
         let mut hits = vec![hit("a"), hit("b"), hit("c")];
         reorder(&mut hits, &[1.0, 1.0, 1.0]);
         assert_eq!(ids(&hits), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn rerank_floor_drops_only_below_threshold_hits() {
+        let mut hits = vec![hit("a"), hit("b"), hit("c")];
+        reorder(&mut hits, &[0.001, 0.75, 0.049]);
+        retain_relevant(&mut hits, MIN_RERANK_SCORE);
+        assert_eq!(ids(&hits), ["b"]);
     }
 }

@@ -37,6 +37,11 @@ already has fixed versions of the recent `bytes`,
   ships its pinned Python stack and collected notices under
   `licenses/python-stack/`. See [`BINARY-LICENSING.md`](../BINARY-LICENSING.md)
   and [`LICENSING.md`](LICENSING.md).
+  - Current tree drift: `sidecar/requirements.txt` and `sidecar/pyproject.toml`
+    pin `pymupdf==2.3`, while the prebuilt bundle lock files still pin
+    `pymupdf==2.2` (and the installed bundle reports 2.2). Regenerate both
+    bundle locks deliberately together with the release docs before shipping
+    the 2.3 source pin.
 - PyMuPDF **2.2 requires Python 3.11+** even though older docs said 3.10+. Keep the
   interpreter floor and pinned wheel aligned; 3.10 would resolve to a vulnerable
   older PyMuPDF.

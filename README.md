@@ -22,7 +22,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 - **Native desktop app.** Library browsing, page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window.
 - **PDF, Office and image import.** PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling. Original formats and table structure are preserved.
 - **Citable retrieval.** Content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels and solution links when detected; source media (figures, tables, captions) delivered with context.
-- **Search and organization.** Keyword or hybrid retrieval, optional reranking, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles.
+- **Search and organization.** Keyword or hybrid retrieval, optional reranking with out-of-domain abstention, fielded query tokens (`kind:`, `role:`, `page:`), spread/page bundles, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles. Material-type-aware unit classification (textbook, worksheet, answer key, slides), canonical section roles, title-aware ranking for natural-language questions, acronym/compound expansion, and omission of front-matter/table-of-contents noise (and student loan-form data) from ordinary agent searches.
 - **Reviewable enrichment.** Optional tags, captions, summaries and media-description drafts reviewed in the app before use; corrections and vector text hashes prevent stale embeddings.
 - **Local models.** Optional embedding, reranker and enrichment models run through llama.cpp; an in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are not supported) with resumable verified downloads.
 - **Read-only CLI and MCP.** Scriptable JSON commands and a stdio MCP server for lesson-planning agents, with the same filters and citation guarantees.
@@ -111,12 +111,12 @@ cargo audit # optional local check (blocking in CI)
 
 Sidecar tests: `PYTHONPATH=sidecar python -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'` (in PowerShell, set `$env:PYTHONPATH = 'sidecar'` first).
 
-Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF page ranges) and `scripts/ocr_scan_benchmark.py` (ground-truth OCR scan scoring). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology, results and findings, and [docs/VALIDATION.md](docs/VALIDATION.md) for end-to-end format/workflow/scale validation.
+Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF page ranges) and `scripts/ocr_scan_benchmark.py` (ground-truth OCR scan scoring). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology, results and findings, and [docs/VALIDATION.md](docs/VALIDATION.md) for end-to-end format/workflow/scale validation. Retrieval regression gate: put `*.jsonl` evaluation sets in `<vault>/eval/` and run `python3 scripts/eval_gate.py --vault <vault> --min-recall 0.95 --min-mrr 0.9 --min-negative-accuracy 0.8` (tests: `python3 -m unittest scripts/test_eval_gate.py`).
 
 ## Documentation
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
-- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
+- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Quality audit 2026-12-28](docs/QUALITY_AUDIT_2026-12-28.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
 - [Release notes v1.3.1](docs/releases/v1.3.1.md)
 - [Future improvement roadmap](docs/ROADMAP.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)

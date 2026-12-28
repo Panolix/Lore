@@ -20,7 +20,10 @@ pub mod media;
 pub mod media_description;
 pub mod model;
 pub mod models;
+pub mod query_fields;
 pub mod ranking;
+mod reading_order;
+pub mod relations;
 pub mod rerank;
 pub mod rescan;
 pub mod rescue;
@@ -30,6 +33,7 @@ pub mod source;
 pub mod structure;
 pub mod summaries;
 pub mod taxonomy;
+pub mod textfix;
 pub mod vault;
 
 pub use assist::{
@@ -83,7 +87,7 @@ pub use health::{
 };
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
-    topics_payload, truncate_chars, unit_payload,
+    source_position_range, topics_payload, truncate_chars, unit_payload,
 };
 pub use machine::{MachineProfile, machine_path};
 pub use media_description::{
@@ -100,8 +104,8 @@ pub use models::{
     ModelRole, ModelSpec, ServerSettings, catalog, default_models_dir, recommended_set,
 };
 pub use rescan::{
-    RescanReport, chunks_from_files, rescan, rescan_books_with_masters, rescan_cache_only,
-    rescan_with_control, scope_figures,
+    RescanReport, chunks_from_files, chunks_from_files_with_context, rescan,
+    rescan_books_with_masters, rescan_cache_only, rescan_with_control, scope_figures,
 };
 pub use rescue::{
     RescuePage, apply_rescued_pages, crop_png_norm, page_signature as rescue_page_signature,
@@ -113,9 +117,9 @@ pub use revision::Revision;
 pub use source::{SOURCE_EXTENSIONS, SourceFormat, SourceLocation, source_filename, source_path};
 pub use structure::{
     ChapterBoundary, OutlineEntry, STRUCTURE_SCHEMA_VERSION, SectionRole, StructureFile,
-    apply as apply_structure, boundary_for_page, chapter_for_page, classify_chapter_role,
-    from_outline_entries, read_structure, role_for_page, structure_path, write_structure,
-    write_structure_from_outline_if_absent,
+    apply as apply_structure, boundary_for_page, chapter_for_page, chunk_roles,
+    classify_chapter_role, from_outline_entries, normalize_chunk_roles, read_structure,
+    role_for_page, structure_path, write_structure, write_structure_from_outline_if_absent,
 };
 pub use summaries::{
     SummaryRow, SummarySource, apply_review, attach_parents, chapter_sources, restore_draft,

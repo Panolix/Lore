@@ -80,6 +80,59 @@ fn semantic_tag_flags_are_opt_in_and_old_rule_commands_still_parse() {
 }
 
 #[test]
+fn rescue_model_prefers_installed_ocr_then_falls_back_to_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = VaultConfig {
+        ocr_model: "paddleocr-vl-1.6-q8".into(),
+        ..VaultConfig::default()
+    };
+    let ocr = models::by_id(&config.ocr_model).unwrap();
+    std::fs::write(ocr.path(dir.path()), b"weights").unwrap();
+    std::fs::write(ocr.mmproj_path(dir.path()).unwrap(), b"mmproj").unwrap();
+    assert_eq!(
+        select_rescue_model(&config, dir.path()).unwrap().id,
+        "paddleocr-vl-1.6-q8"
+    );
+    // Without the OCR projector, the configured helper shadows in only when
+    // installed; before that the error names both options.
+    std::fs::remove_file(ocr.mmproj_path(dir.path()).unwrap()).unwrap();
+    let error = select_rescue_model(&config, dir.path()).unwrap_err();
+    assert!(error.contains("paddleocr-vl-1.6-q8"), "{error}");
+    assert!(error.contains(&config.helper_model), "{error}");
+    let helper = models::by_id(&config.helper_model).unwrap();
+    std::fs::write(helper.path(dir.path()), b"weights").unwrap();
+    std::fs::write(helper.mmproj_path(dir.path()).unwrap(), b"mmproj").unwrap();
+    assert_eq!(
+        select_rescue_model(&config, dir.path()).unwrap().id,
+        config.helper_model
+    );
+}
+
+#[test]
+fn rescue_dry_run_parses_without_model_flags() {
+    let cli = Cli::try_parse_from([
+        "lore",
+        "rescue",
+        "--book",
+        "synthetic",
+        "--dry-run",
+        "--threshold",
+        "60",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Rescue {
+            ref book,
+            page: None,
+            threshold,
+            dry_run: true,
+            ..
+        } if book.as_deref() == Some("synthetic") && (threshold - 60.0).abs() < f64::EPSILON
+    ));
+}
+
+#[test]
 fn search_accepts_subject_grade_and_material_type_filters() {
     let cli = Cli::try_parse_from([
         "lore",

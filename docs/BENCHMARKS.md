@@ -196,9 +196,12 @@ answerable questions with expected pages + 4 negative questions
   miss for a paraphrased question without needing reranking; it is the best
   quality/latency trade-off (current app default when vectors exist).
 - The installed **qwen3-reranker-0.6b-q8_0** improved ordering (keyword MRR
-  0.907→0.944; hybrid MRR 0.972→1.000) but costs ~10× wall time including a
-  cold server start; keeping reranking opt-in, as configured today, makes
-  sense.
+  0.907→0.944; hybrid MRR 0.972→1.000) on this 31-chunk corpus. It costs ~10×
+  wall time including a cold server start. After the later `0.05` abstention
+  floor on the 2026-12-29 40-question German eval, hybrid+rerank leads
+  (recall@5 1.000, MRR 0.982, negatives 3/3) over hybrid without rerank
+  (recall@5 1.000, MRR 0.9595, negatives 1/3), so search reranks by default
+  when the configured reranker is installed.
 - One negative question ("Welche Note bekommt man für gute mündliche
   Mitarbeit?") retrieves passages in every mode because its content words
   appear individually and dense similarity finds the education domain; the

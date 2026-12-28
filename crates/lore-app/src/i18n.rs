@@ -480,6 +480,26 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
                     .into(),
             ),
         ),
+        "answer_key_label_mismatch" => (
+            format!(
+                "{} Aufgabennummer(n) weichen von der verknüpften Lösung ab",
+                issue.count
+            ),
+            Some(
+                "Vergleiche Arbeitsblatt und Lösung bei den aufgeführten Nummern und prüfe die Aufgabentrennung."
+                    .into(),
+            ),
+        ),
+        "reading_order" => (
+            format!(
+                "{} Seite(n) hatten spaltenweise verschränkte Extraktionsreihenfolge; der Chunker ordnet sie geometrisch neu",
+                issue.count
+            ),
+            Some(
+                "Der Text wird beim Chunking geometrisch neu geordnet. Nutze bei weiterhin unleserlichem Layout unter Bibliothek → Seiten „Seite per Vision reparieren“ (oder `lore rescue`)."
+                    .into(),
+            ),
+        ),
         _ => (issue.message.clone(), issue.fix.clone()),
     }
 }

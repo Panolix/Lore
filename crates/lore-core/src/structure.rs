@@ -28,6 +28,39 @@ pub enum SectionRole {
     Skills,
 }
 
+impl SectionRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::FrontMatter => "front_matter",
+            Self::Contents => "contents",
+            Self::Vocabulary => "vocabulary",
+            Self::Solutions => "solutions",
+            Self::Appendix => "appendix",
+            Self::Skills => "skills",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "front_matter" => Self::FrontMatter,
+            "contents" => Self::Contents,
+            "vocabulary" => Self::Vocabulary,
+            "solutions" => Self::Solutions,
+            "appendix" => Self::Appendix,
+            "skills" => Self::Skills,
+            _ => Self::Main,
+        }
+    }
+
+    /// Front matter and tables of contents are navigation/boilerplate rather
+    /// than lesson knowledge. Ordinary agent searches omit them unless the
+    /// query explicitly asks for reference material.
+    pub fn is_non_content(self) -> bool {
+        matches!(self, Self::FrontMatter | Self::Contents)
+    }
+}
+
 fn has_word(lower: &str, needle: &str) -> bool {
     lower
         .split(|ch: char| !ch.is_alphanumeric())
@@ -131,7 +164,14 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
         "glossary",
         "wörterverzeichnis",
         "woerterverzeichnis",
+        "worterverzeichnis",
+        "worterklärungen",
+        "wörterklärungen",
+        "worterklaerungen",
+        "woerterklaerungen",
         "vokabel",
+        "lexikon",
+        "register",
     ]
     .iter()
     .any(|k| lower.contains(k))
@@ -145,6 +185,16 @@ pub fn classify_chapter_role(title: &str) -> SectionRole {
         .iter()
         .any(|k| lower.contains(k))
         || is_grammar_reference_title(&lower)
+        || [
+            "quellenverzeichnis",
+            "textquellen",
+            "bildquellen",
+            "literaturverzeichnis",
+            "credits",
+            "copyright",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
     {
         return SectionRole::Appendix;
     }
@@ -382,6 +432,183 @@ pub fn write_structure_from_outline_if_absent(book_dir: &Path) -> Result<bool> {
     }
     write_structure(&dest, &file)?;
     Ok(true)
+}
+
+fn start_page_of(pages: &str) -> Option<u32> {
+    pages
+        .trim()
+        .split(['-', '–', '—'])
+        .next()
+        .and_then(|page| page.trim().parse::<u32>().ok())
+}
+
+fn role_match_key(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        let mapped = match ch {
+            'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' => Some('a'),
+            'ö' | 'ó' | 'ò' | 'ô' | 'õ' => Some('o'),
+            'ü' | 'ú' | 'ù' | 'û' => Some('u'),
+            'ß' => None,
+            other if other.is_alphanumeric() => Some(other),
+            _ => None,
+        };
+        if ch == 'ß' {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else if let Some(ch) = mapped {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push(ch);
+            pending_space = false;
+        } else if !out.is_empty() {
+            pending_space = true;
+        }
+    }
+    out
+}
+
+/// Whether an outline boundary at the start of a book is the book/root
+/// bookmark rather than the first teaching unit.
+fn is_book_root_title(outline_title: &str, book_title: &str) -> bool {
+    let outline = role_match_key(outline_title);
+    let book = role_match_key(book_title);
+    if outline.is_empty() || book.is_empty() {
+        return false;
+    }
+    book == outline
+        || book.starts_with(&format!("{outline} "))
+        || outline.starts_with(&format!("{book} "))
+}
+
+fn text_looks_like_toc(text: &str) -> bool {
+    let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    let lower = first.to_lowercase();
+    matches!(
+        lower.trim_matches(|ch: char| !ch.is_alphanumeric()),
+        "inhaltsverzeichnis"
+            | "inhaltsübersicht"
+            | "inhaltsuebersicht"
+            | "inhalt"
+            | "contents"
+            | "table of contents"
+    ) || lower.starts_with("inhaltsverzeichnis")
+}
+
+/// Classify every chunk into a canonical section role. Explicit manual roles
+/// in `structure.json` win; PDF outline bookmarks are the fallback for older
+/// vaults that never seeded a structure file. Front matter is the page range
+/// before the first teaching chapter when the outline starts with the book's
+/// own root bookmark, and table-of-contents pages are marked as such.
+pub fn chunk_roles(
+    book_dir: &Path,
+    chunks: &[Chunk],
+    book_title: &str,
+    _material_type: &str,
+) -> Vec<SectionRole> {
+    let structure = read_structure(&structure_path(book_dir)).ok().flatten();
+    let mut toc_pages = std::collections::HashSet::new();
+    let meta: Option<serde_json::Value> = std::fs::read_to_string(book_dir.join("meta.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(crate::fsutil::strip_bom(&raw)).ok());
+    if let Some(meta) = &meta
+        && let Some(labels) = meta.get("page_labels").and_then(|v| v.as_array())
+    {
+        for label in labels {
+            let Some(page) = label.get("page").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if let Some(section) = label.get("section_title").and_then(|v| v.as_str())
+                && classify_chapter_role(section) == SectionRole::Contents
+            {
+                toc_pages.insert(page as u32);
+            }
+        }
+    }
+    let chapters: Vec<ChapterBoundary> = if let Some(structure) = structure {
+        structure.chapters
+    } else {
+        meta.as_ref()
+            .and_then(|meta| meta.get("outline"))
+            .and_then(|outline| serde_json::from_value::<Vec<OutlineEntry>>(outline.clone()).ok())
+            .map(|entries| from_outline_entries(&entries).chapters)
+            .unwrap_or_default()
+    };
+    let chapter_map = StructureFile {
+        schema_version: STRUCTURE_SCHEMA_VERSION,
+        chapters: chapters.clone(),
+    };
+
+    // A root bookmark (the book title) followed later by chapter/unit
+    // bookmarks implies that everything before the first teaching chapter is
+    // front matter. If Unit 1 starts on page 1 this never triggers.
+    let mut first_learning_page = None;
+    if let Some(first) = chapters.first()
+        && first.start_page <= 2
+        && first.effective_role() == SectionRole::Main
+        && is_book_root_title(&first.title, book_title)
+    {
+        let next_main = chapters
+            .iter()
+            .skip(1)
+            .find(|chapter| chapter.effective_role() == SectionRole::Main)
+            .map(|chapter| chapter.start_page);
+        if let Some(page) = next_main
+            && page > first.start_page
+        {
+            first_learning_page = Some(page);
+        }
+    }
+
+    chunks
+        .iter()
+        .map(|chunk| {
+            let page = start_page_of(&chunk.pages);
+            let mut role = page
+                .and_then(|page| boundary_for_page(&chapter_map, page))
+                .map(ChapterBoundary::effective_role)
+                .unwrap_or(SectionRole::Main);
+            if role == SectionRole::Main
+                && let Some(section_role) = chunk
+                    .section
+                    .as_deref()
+                    .map(classify_chapter_role)
+                    .filter(|role| *role != SectionRole::Main)
+            {
+                role = section_role;
+            }
+            if page.is_some_and(|page| toc_pages.contains(&page))
+                || text_looks_like_toc(&chunk.text)
+            {
+                role = SectionRole::Contents;
+            }
+            if let Some(cutoff) = first_learning_page
+                && page.is_some_and(|page| page < cutoff)
+                && role != SectionRole::Contents
+            {
+                role = SectionRole::FrontMatter;
+            }
+            role
+        })
+        .collect()
+}
+
+/// Real tasks sometimes get labeled as headings by layout extraction. They
+/// must not replace the current section heading; keeping the classification
+/// local avoids polluting the following chunks with a prompt as their title.
+pub fn normalize_chunk_roles(chunks: &mut [Chunk], roles: &[SectionRole]) {
+    for (chunk, role) in chunks.iter_mut().zip(roles) {
+        if role.is_non_content() && matches!(chunk.kind.as_str(), "exercise" | "solution") {
+            chunk.kind = "explanation".to_string();
+            chunk.exercise_label = None;
+            chunk.solution_unit_id = None;
+        }
+    }
 }
 
 pub fn apply(file: &StructureFile, chunks: &mut [Chunk]) {
@@ -775,5 +1002,108 @@ mod tests {
         assert_eq!(file.chapters[0].start_page, 4);
         assert_eq!(file.chapters[1].title, "Chapter 2");
         assert_eq!(file.chapters[1].start_page, 20);
+    }
+
+    fn role_chunk(pages: &str, section: Option<&str>, kind: &str, text: &str) -> Chunk {
+        Chunk {
+            chunk_id: format!("c-{pages}"),
+            chapter: None,
+            section: section.map(str::to_string),
+            pages: pages.to_string(),
+            kind: kind.to_string(),
+            tokens: 20,
+            text: text.to_string(),
+            text_hash: String::new(),
+            printed_pages: None,
+            exercise_label: (kind == "exercise").then(|| "5.1".to_string()),
+            solution_unit_id: None,
+            pipeline_version: String::new(),
+            block_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn chunk_roles_mark_book_root_front_matter_and_toc_before_first_chapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = serde_json::json!({
+            "outline": [
+                {"level": 1, "title": "Entdecken und Verstehen", "page": 1},
+                {"level": 1, "title": "1. Die Mauer - Ein Symbol der Teilung", "page": 8},
+                {"level": 1, "title": "Lexikon", "page": 246}
+            ],
+            "page_labels": [
+                {"page": 6, "section_title": "Inhaltsverzeichnis"},
+                {"page": 7, "section_title": "Inhaltsverzeichnis"}
+            ]
+        });
+        std::fs::write(dir.path().join("meta.json"), meta.to_string()).unwrap();
+        let mut chunks = vec![
+            role_chunk(
+                "2",
+                None,
+                "explanation",
+                "Freie Schule\nSchuljahr\nVor- und Zuname",
+            ),
+            role_chunk(
+                "5",
+                Some("Aufgaben"),
+                "exercise",
+                "Aufgaben\n1 In den Arbeitsaufgaben...",
+            ),
+            role_chunk(
+                "6",
+                Some("Inhaltsverzeichnis"),
+                "explanation",
+                "Inhaltsverzeichnis\n1. Die Mauer 6",
+            ),
+            role_chunk("7", Some("25 Jahre"), "explanation", "25 Jahre\nAchtung"),
+            role_chunk(
+                "9",
+                Some("Die Potsdamer Konferenz"),
+                "explanation",
+                "Die Potsdamer Konferenz",
+            ),
+            role_chunk(
+                "246",
+                Some("Lexikon"),
+                "vocabulary",
+                "Lexikon\nDemokratie ...",
+            ),
+        ];
+        let roles = chunk_roles(dir.path(), &chunks, "Entdecken und Verstehen 9/10", "book");
+        assert_eq!(
+            roles,
+            vec![
+                SectionRole::FrontMatter,
+                SectionRole::FrontMatter,
+                SectionRole::Contents,
+                SectionRole::Contents,
+                SectionRole::Main,
+                SectionRole::Vocabulary,
+            ]
+        );
+        normalize_chunk_roles(&mut chunks, &roles);
+        assert_eq!(chunks[1].kind, "explanation");
+        assert_eq!(chunks[1].exercise_label, None);
+        assert_eq!(chunks[2].kind, "explanation");
+        assert_eq!(chunks[4].kind, "explanation");
+    }
+
+    #[test]
+    fn chunk_roles_do_not_treat_first_unit_as_front_matter_without_root_bookmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = serde_json::json!({
+            "outline": [
+                {"level": 1, "title": "Unit 1: Who are you?", "page": 1},
+                {"level": 1, "title": "Unit 2: Australia", "page": 40}
+            ]
+        });
+        std::fs::write(dir.path().join("meta.json"), meta.to_string()).unwrap();
+        let chunks = vec![
+            role_chunk("2", Some("Lead in"), "explanation", "Lead in"),
+            role_chunk("41", Some("Australia"), "explanation", "Australia"),
+        ];
+        let roles = chunk_roles(dir.path(), &chunks, "English G Access 6", "book");
+        assert_eq!(roles, vec![SectionRole::Main, SectionRole::Main]);
     }
 }

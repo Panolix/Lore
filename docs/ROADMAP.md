@@ -93,8 +93,14 @@ text; Office formats still have shallower structure than PDF.
   prefix splitting (`DerVietnamkrieg` -> `Der Vietnamkrieg`), careful quote
   restoration only on OCR prose; never on born-digital text, tables, formulas,
   code, URLs, or STEM allowlists.
+- Done: function-word prefix gluing is repaired in chunk/page text
+  (`DerKoreakrieg`, `DieFDJ`, `OderNeiße`); broader OCR-specific quote/value
+  cleanup remains open.
 - PPTX/DOCX: preserve speaker notes, fallback slide-title selection when no
   title placeholder exists, and optionally crop charts/SmartArt for captioning.
+- Done: PPTX speaker notes from `notesSlide` parts are appended to each slide
+  with `speaker-notes:slide-N` provenance and indexed with that slide; slide
+  style/title fallback and chart/SmartArt cropping remain open.
 
 **Success signal:** fewer reading-order health warnings and cleaner body prose
 on layout-heavy textbook and worksheet samples.
@@ -128,6 +134,11 @@ remaining extraction risk.
 - Surface flagged pages in Health with one-click/batch rescue.
 - Compare old vs new text deterministically and keep the better result by
   default; keep AI transcriptions reviewable and provenance intact.
+- Done: column-interleaved pages are detected from block geometry as
+  `reading_order` rescue candidates, geometrically repaired at chunk time only
+  on flagged pages, and `lore rescue --dry-run` lists all candidates/reasons.
+  The gated reorder kept all four German eval modes unchanged and fixed text on
+  all five flagged pages.
 
 **Success signal:** bad pages are detected and recovered without manual page
 hunting, with no regressions on clean extractions.
@@ -162,4 +173,6 @@ representative held-out corpus before release.
 - **Changing default OCR/extractor models** without a benchmark showing a
   quality win on German and English material.
 - **Changing default embedding/reranker models** without held-out evaluation;
-  keep Qwen3-Embedding 4B as baseline and reranker opt-in as configured.
+  keep Qwen3-Embedding 4B as the baseline and the installed 0.6B reranker as
+  the default when enabled, but do not tune further fusion/weights on the
+  saturated 40-question set before the expanded corpus exists.

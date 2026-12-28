@@ -25,6 +25,113 @@ class MaterialTests(unittest.TestCase):
         self.assertIn("#/texts/3",pages[1]["source_refs"])
         self.assertEqual(pages[0]["blocks"][0]["level"],1)
 
+    def test_pptx_speaker_notes_are_extracted_and_appended(self):
+        import zipfile
+
+        ns_p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+        ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        ns_r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        ns_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "notes.pptx"
+            with zipfile.ZipFile(source, "w") as zf:
+                zf.writestr(
+                    "ppt/presentation.xml",
+                    f'<p:presentation xmlns:p="{ns_p}" xmlns:r="{ns_r}">'
+                    '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                    "</p:presentation>",
+                )
+                zf.writestr(
+                    "ppt/_rels/presentation.xml.rels",
+                    f'<Relationships xmlns="{ns_rel}">'
+                    f'<Relationship Id="rId1" Type="{ns_r}/slide" Target="slides/slide1.xml"/>'
+                    "</Relationships>",
+                )
+                zf.writestr("ppt/slides/slide1.xml", f'<p:sld xmlns:p="{ns_p}"/>')
+                zf.writestr(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    f'<Relationships xmlns="{ns_rel}">'
+                    f'<Relationship Id="rId2" Type="{ns_r}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>'
+                    "</Relationships>",
+                )
+                zf.writestr(
+                    "ppt/notesSlides/notesSlide1.xml",
+                    f'<p:notes xmlns:p="{ns_p}" xmlns:a="{ns_a}"><p:cSld><p:spTree>'
+                    '<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+                    "<p:txBody><a:p><a:r><a:t>Teacher note</a:t></a:r></a:p>"
+                    "<a:p><a:r><a:t>Second line</a:t></a:r></a:p></p:txBody></p:sp>"
+                    '<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr>'
+                    "<p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp>"
+                    "</p:spTree></p:cSld></p:notes>",
+                )
+            notes = docling_worker.extract_pptx_speaker_notes(source)
+            self.assertEqual(notes, {1: "Teacher note\nSecond line"})
+            pages = [{"page": 1, "blocks": [{"text": "Slide body"}]}]
+            docling_worker.append_pptx_speaker_notes(pages, notes)
+            self.assertEqual(pages[0]["blocks"][-1]["text"], "Teacher note\nSecond line")
+            self.assertEqual(
+                pages[0]["blocks"][-1]["source_ref"], "speaker-notes:slide-1"
+            )
+
+    def test_docx_textboxes_smartart_and_chart_data_are_recovered(self):
+        import zipfile
+
+        w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "worksheet.docx"
+            with zipfile.ZipFile(source, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    f'<w:document xmlns:w="{w}"><w:body>'
+                    "<w:p><w:r><w:t>Read the timeline.</w:t></w:r></w:p>"
+                    "<w:p><w:r><w:t>Fill in: </w:t></w:r><w:r><w:pict><w:txbxContent>"
+                    "<w:p><w:r><w:t>Berlin Wall 1989</w:t></w:r></w:p>"
+                    "</w:txbxContent></w:pict></w:r></w:p>"
+                    "</w:body></w:document>",
+                )
+                zf.writestr(
+                    "word/diagrams/data1.xml",
+                    f'<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="{a}">'
+                    "<a:p><a:r><a:t>Timeline step 1</a:t></a:r></a:p>"
+                    "<a:p><a:r><a:t>Timeline step 2</a:t></a:r></a:p>"
+                    "</dgm:dataModel>",
+                )
+                zf.writestr(
+                    "word/charts/chart1.xml",
+                    f'<c:chartSpace xmlns:c="{c}" xmlns:a="{a}"><c:chart>'
+                    "<c:title><c:tx><a:rich><a:p><a:r><a:t>Survey scores</a:t></a:r></a:p></a:rich></c:tx></c:title>"
+                    "<c:ser><c:tx><c:v>Class A</c:v></c:tx>"
+                    "<c:cat><c:strRef><c:strCache>"
+                    '<c:pt idx="0"><c:v>Before</c:v></c:pt><c:pt idx="1"><c:v>After</c:v></c:pt>'
+                    "</c:strCache></c:strRef></c:cat>"
+                    "<c:val><c:numRef><c:numCache>"
+                    '<c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt>'
+                    "</c:numCache></c:numRef></c:val></c:ser>"
+                    "</c:chart></c:chartSpace>",
+                )
+            items = docling_worker.extract_docx_supplemental_blocks(source)
+            by_ref = {item["source_ref"]: item["text"] for item in items}
+            self.assertEqual(by_ref["docx-textbox:1"], "Berlin Wall 1989")
+            self.assertEqual(
+                by_ref["docx-smartart:data1.xml"],
+                "Timeline step 1\nTimeline step 2",
+            )
+            self.assertIn("Survey scores", by_ref["docx-chart:chart1.xml"])
+            self.assertIn("Class A: Before=3; After=5", by_ref["docx-chart:chart1.xml"])
+            pages = [
+                {"page": 1, "blocks": [{"text": "Cover"}]},
+                {"page": 2, "blocks": [{"text": "Read the timeline."}]},
+            ]
+            docling_worker.append_docx_supplemental_blocks(pages, items)
+            self.assertTrue(
+                any(b["text"] == "Berlin Wall 1989" for b in pages[1]["blocks"])
+            )
+            self.assertTrue(
+                any(b["text"].startswith("Chart: Survey scores") for b in pages[0]["blocks"])
+            )
+
     def test_presentation_keeps_empty_slides_and_real_slide_numbers(self):
         document = SimpleNamespace(pages={2:SimpleNamespace(size=SimpleNamespace(width=960,height=540)),3:SimpleNamespace(size=SimpleNamespace(width=960,height=540))},iterate_items=lambda:iter([]))
         pages = docling_worker.normalize_material(document,"pptx")

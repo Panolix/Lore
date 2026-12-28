@@ -178,7 +178,8 @@ fn rescan_impl(
         })?;
         store.sync_media_fts(book_id, &descriptions)?;
 
-        let (chunks, correction_report) = chunks_from_files(&book_dir, &slug)?;
+        let (chunks, correction_report) =
+            chunks_from_files_with_context(&book_dir, &slug, &file.title, &file.material_type)?;
         report.corrections.applied += correction_report.applied;
         report
             .corrections
@@ -188,7 +189,9 @@ fn rescan_impl(
             .corrections
             .unknown_blocks
             .extend(correction_report.unknown_blocks);
-        store.replace_chunks(book_id, &chunks)?;
+        let roles =
+            crate::structure::chunk_roles(&book_dir, &chunks, &file.title, &file.material_type);
+        store.replace_chunks_with_roles(book_id, &chunks, Some(&roles))?;
         // The file is the master copy; keep it in sync with the cache.
         if write_masters
             && (!chunks.is_empty()
@@ -216,6 +219,15 @@ fn rescan_impl(
         }
         // Restore stage badges written by Windows/another machine (never fatal if corrupt).
         let _ = crate::vault::restore_stage_manifest(store, book_id, &book_dir);
+
+        // Keep health.json in step with a re-chunked/rescanned book instead of
+        // leaving counts and issues from the previous extraction behind.
+        if write_masters
+            && final_book.status == BookStatus::Ready
+            && let Ok(health) = crate::health::check_book(vault, store, &slug)
+        {
+            let _ = crate::health::write_health(vault, &health);
+        }
 
         report.books += 1;
         report.chunks += final_book.chunk_count;
@@ -253,6 +265,18 @@ pub fn chunks_from_files(
     book_dir: &Path,
     slug: &str,
 ) -> Result<(Vec<crate::chunk::Chunk>, ApplyReport)> {
+    let (title, material_type) = crate::bookfile::read_book_file(book_dir)?
+        .map(|book| (book.title, book.material_type))
+        .unwrap_or_default();
+    chunks_from_files_with_context(book_dir, slug, &title, &material_type)
+}
+
+pub fn chunks_from_files_with_context(
+    book_dir: &Path,
+    slug: &str,
+    book_title: &str,
+    material_type: &str,
+) -> Result<(Vec<crate::chunk::Chunk>, ApplyReport)> {
     let blocks_path = book_dir.join("blocks.jsonl");
     let chunks_path = book_dir.join("chunks.jsonl");
     let (mut chunks, report) = if blocks_path.is_file() {
@@ -277,8 +301,10 @@ pub fn chunks_from_files(
                             effective_by_block.get(id).is_some_and(|correction| {
                                 correction.op == crate::corrections::CorrectionOp::EditText
                                     && correction.text.is_some()
-                                    && crate::corrections::text_hash(&block.text)
-                                        == correction.text_hash
+                                    && crate::corrections::text_matches_hash(
+                                        &block.text,
+                                        &correction.text_hash,
+                                    )
                             })
                         })
                     });
@@ -287,7 +313,11 @@ pub fn chunks_from_files(
         }
         let had_rescue = crate::rescue::apply_rescued_pages(book_dir, &mut pages);
         let report = apply_corrections(&mut pages, &corrections);
-        let mut options = ChunkOptions::default();
+        crate::textfix::normalize_pages(&mut pages);
+        let mut options = ChunkOptions {
+            material_type: material_type.trim().to_string(),
+            ..ChunkOptions::default()
+        };
         if had_rescue {
             // Chapter-opener rescues can be a single short title; keep it.
             options.min_chars = 16;
@@ -321,6 +351,8 @@ pub fn chunks_from_files(
         crate::structure::apply(&structure, &mut chunks);
     }
     fill_missing_chapters_forward(&mut chunks);
+    let roles = crate::structure::chunk_roles(book_dir, &chunks, book_title, material_type);
+    crate::structure::normalize_chunk_roles(&mut chunks, &roles);
     if freshly_chunked {
         // Final linking uses the effective chapter structure and only then
         // scopes bare labels, so outline/manual overrides cannot redirect a

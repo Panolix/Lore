@@ -27,6 +27,12 @@ impl Store {
         }
     }
 
+    /// SQL expression for a chunk's canonical role. Read-only access to an
+    /// older cache without the role column behaves as all-main until migrated.
+    pub(super) fn chunk_role_column(&self) -> &'static str {
+        if self.chunk_roles { "c.role" } else { "'main'" }
+    }
+
     pub fn replace_figures(&self, book_id: i64, figures: &[FigureRow]) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM figures WHERE book_id = ?1", params![book_id])?;

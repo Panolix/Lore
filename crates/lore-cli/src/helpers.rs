@@ -15,6 +15,34 @@ pub(crate) fn start_router() -> Result<Router, Box<dyn std::error::Error>> {
     Ok(Router::start(&binary, &models_dir, &preset, 2)?)
 }
 
+pub(crate) fn select_rescue_model(
+    config: &VaultConfig,
+    models_dir: &std::path::Path,
+) -> Result<&'static lore_core::ModelSpec, String> {
+    if let Some(spec) = models::by_id(&config.ocr_model)
+        && spec.installed(models_dir)
+        && spec.mmproj_path(models_dir).is_some()
+    {
+        return Ok(spec);
+    }
+    let helper = models::by_id(&config.helper_model).ok_or_else(|| {
+        format!(
+            "selected helper model '{}' is not in the catalog. Run: lore models list",
+            config.helper_model
+        )
+    })?;
+    if !helper.installed(models_dir) {
+        return Err(format!(
+            "neither OCR model '{}' nor helper model '{}' is downloaded. Run: lore models pull {} (OCR) or lore models pull {} (fallback)",
+            config.ocr_model, helper.id, config.ocr_model, helper.id
+        ));
+    }
+    if helper.mmproj_path(models_dir).is_none() {
+        return Err(format!("{} has no vision projector", helper.id));
+    }
+    Ok(helper)
+}
+
 pub(crate) fn server_options(
     spec: &lore_core::ModelSpec,
     mode: Mode,
@@ -163,6 +191,7 @@ pub(crate) fn apply_rerank(
     let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
     let scores = server.rerank(query, &documents)?;
     lore_core::rerank::reorder_with_query(query, hits, &scores);
+    lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
     hits.truncate(limit);
     Ok(())
 }

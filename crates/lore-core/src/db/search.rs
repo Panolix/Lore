@@ -352,6 +352,7 @@ impl Store {
         filters: &SearchFilters,
     ) -> Result<Vec<(SearchHit, Vec<f32>)>> {
         let sql = EMBEDDINGS_QUERY
+            .replace("{role}", self.chunk_role_column())
             .replace("{source_file}", self.source_column())
             .replace("{fresh}", self.embedding_fresh_condition());
         let mut stmt = self.conn.prepare(&sql)?;
@@ -364,7 +365,7 @@ impl Store {
                 filters.book_ids_json()?
             ],
             |row| {
-                let blob: Vec<u8> = row.get(12)?;
+                let blob: Vec<u8> = row.get(13)?;
                 Ok((semantic_hit_from_row(row)?, blob_to_vector(&blob)))
             },
         )?;
@@ -454,7 +455,9 @@ impl Store {
             .map(|candidate| candidate.chunk_id.as_str())
             .collect();
         let ids_json = serde_json::to_string(&ids)?;
-        let fetch_sql = SEMANTIC_HITS_BY_IDS_QUERY.replace("{source_file}", self.source_column());
+        let fetch_sql = SEMANTIC_HITS_BY_IDS_QUERY
+            .replace("{role}", self.chunk_role_column())
+            .replace("{source_file}", self.source_column());
         let mut fetch_stmt = self.conn.prepare(&fetch_sql)?;
         let fetched = fetch_stmt.query_map(params![ids_json], semantic_hit_from_row)?;
         let mut hits_by_id = HashMap::with_capacity(ordered.len());
@@ -511,7 +514,7 @@ impl Store {
         // Keep a wide candidate pool (at least 40) so strong title/section
         // hits ranked 16-40 by dense similarity or BM25 still enter RRF.
         let candidates = hybrid_candidate_count(limit);
-        let mut keyword = self.search(query, filters, candidates)?;
+        let mut keyword = self.search_with_mode(query, filters, candidates, false)?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
             keyword.truncate(limit);
@@ -527,6 +530,7 @@ impl Store {
             semantic,
             limit,
             MIN_HYBRID_DENSE_SIMILARITY,
+            filters.include_non_content,
         )
     }
 
@@ -545,7 +549,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let candidates = hybrid_candidate_count(limit);
-        let mut keyword = self.search(query, filters, candidates)?;
+        let mut keyword = self.search_with_mode(query, filters, candidates, false)?;
         let keyword_empty = keyword.is_empty();
         let Some(query_vector) = query_vector else {
             keyword.truncate(limit);
@@ -553,7 +557,15 @@ impl Store {
         };
 
         let semantic = self.search_semantic(model, filters, query_vector, candidates)?;
-        fuse_hybrid_results(query, keyword, keyword_empty, semantic, limit, dense_floor)
+        fuse_hybrid_results(
+            query,
+            keyword,
+            keyword_empty,
+            semantic,
+            limit,
+            dense_floor,
+            filters.include_non_content,
+        )
     }
 
     pub fn chunk(&self, chunk_id: &str) -> Result<Option<Chunk>> {
@@ -722,6 +734,20 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        self.search_with_mode(query, filters, limit, true)
+    }
+
+    /// Shared keyword path. Direct keyword search expands natural-language
+    /// questions with an OR pool; hybrid's keyword branch keeps strict
+    /// complete-term retrieval so broad OR noise cannot displace dense
+    /// candidates in reciprocal-rank fusion.
+    fn search_with_mode(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+        expand_natural_or: bool,
+    ) -> Result<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -731,12 +757,21 @@ impl Store {
             // Keep a wider exact-match pool so a title-matching section opener
             // is not cut off by BM25 before the title prior is applied.
             let pool_limit = limit.saturating_mul(10).max(limit + 120);
-            let mut hits = self.search_fts(query, filters, limit, pool_limit)?;
+            let mut hits = self.search_fts(query, filters, limit, pool_limit, expand_natural_or)?;
+            if !filters.include_non_content && !crate::ranking::is_reference_query(query) {
+                hits.retain(|hit| !hit.role.is_non_content());
+            }
             crate::ranking::apply_keyword_title_prior(query, &mut hits);
             hits.truncate(limit);
             Ok(hits)
         } else {
-            self.search_like(query, filters, limit)
+            let mut hits =
+                self.search_like(query, filters, limit.saturating_mul(4).max(limit + 40))?;
+            if !filters.include_non_content && !crate::ranking::is_reference_query(query) {
+                hits.retain(|hit| !hit.role.is_non_content());
+            }
+            hits.truncate(limit);
+            Ok(hits)
         }
     }
 
@@ -748,13 +783,16 @@ impl Store {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
+        let role_col = self.chunk_role_column();
+        let source_col = self.source_column();
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    substr(c.text, 1, 220) AS snip,
                     0.0 AS score,
-                    {} AS source_file
+                    {role_col} AS role,
+                    {source_col} AS source_file
             FROM chunks c
             JOIN books b ON b.id = c.book_id
             WHERE (?1 IS NULL OR c.book_id = ?1)
@@ -763,7 +801,6 @@ impl Store {
             ORDER BY b.title COLLATE NOCASE, c.book_id, c.id
             LIMIT ?3
             "#,
-            self.source_column(),
         ))?;
 
         let rows = stmt.query_map(
@@ -873,6 +910,7 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
         pool_limit: usize,
+        expand_natural_or: bool,
     ) -> Result<Vec<SearchHit>> {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
@@ -895,6 +933,15 @@ impl Store {
             && let Some(orthographic) = orthographic_fts_query(&terms, " AND ")
         {
             self.append_fts_hits(&mut hits, "chunks_fts", &orthographic, filters, limit)?;
+        }
+        // Complete-match alternatives for ALL-CAPS acronyms (DDR -> Deutsche
+        // Demokratische Republik) and long closed compounds (Mauerbau ->
+        // Mauer + Bau). These are tried before any-term relaxation so a
+        // genuine full match still outranks partial noise.
+        if hits.len() < limit
+            && let Some(expanded) = alias_expanded_fts_query(&terms)
+        {
+            self.append_fts_hits(&mut hits, "chunks_fts", &expanded, filters, limit)?;
         }
         // If nothing contains every term (even after spelling expansion),
         // relax to OR so partial recall never turns into an empty result page.
@@ -945,6 +992,17 @@ impl Store {
                 }
             }
         }
+        // Natural-language questions often carry extra modifiers or ask with
+        // verbs that do not occur in the source ("Wie kam es zum Bau der
+        // Berliner Mauer?"). In direct keyword search, pool an OR pass so
+        // title/rare-term candidates can compete instead of being hidden by
+        // one missing modifier. Short keyword queries and hybrid's keyword
+        // branch stay strict.
+        if expand_natural_or && is_natural_language_query(query) && terms.len() > 1 {
+            let any_terms = fts_terms_query(&terms, " OR ");
+            let or_cap = hits.len().saturating_add(64);
+            self.append_fts_hits(&mut hits, "chunks_fts", &any_terms, filters, or_cap)?;
+        }
         Ok(hits)
     }
 
@@ -977,13 +1035,16 @@ impl Store {
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        let role_col = self.chunk_role_column();
+        let source_col = self.source_column();
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    snippet({table}, 5, '«', '»', ' … ', 22) AS snip,
                     bm25({table}, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0, 2.0, 2.0) AS score,
-                    {} AS source_file
+                    {role_col} AS role,
+                    {source_col} AS source_file
             FROM {table}
             JOIN chunks c ON c.chunk_id = {table}.chunk_id
             JOIN books b ON b.id = c.book_id
@@ -994,7 +1055,6 @@ impl Store {
             ORDER BY score
             LIMIT ?4
             "#,
-            self.source_column(),
         ))?;
 
         let rows = stmt.query_map(
@@ -1021,13 +1081,16 @@ impl Store {
             return Ok(Vec::new());
         }
         let pattern = format!("%{}%", query.to_lowercase());
+        let role_col = self.chunk_role_column();
+        let source_col = self.source_column();
         let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
                    c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
                    substr(c.text, 1, 220) AS snip,
                     0.0 AS score,
-                    {} AS source_file
+                    {role_col} AS role,
+                    {source_col} AS source_file
             FROM chunks c
             JOIN books b ON b.id = c.book_id
             WHERE lower(c.text) LIKE ?1
@@ -1036,7 +1099,6 @@ impl Store {
               AND (?5 IS NULL OR c.book_id IN (SELECT value FROM json_each(?5)))
             LIMIT ?4
             "#,
-            self.source_column(),
         ))?;
 
         let rows = stmt.query_map(

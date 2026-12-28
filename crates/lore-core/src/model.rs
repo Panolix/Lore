@@ -185,6 +185,7 @@ pub const MATERIAL_TYPE_SUGGESTIONS: &[&str] = &[
     "textbook",
     "workbook",
     "worksheet",
+    "answer-key",
     "handout",
     "exam",
     "lesson plan",
@@ -459,6 +460,21 @@ pub fn infer_material_type(text: &str) -> Option<String> {
         (
             "lesson plan",
             &["lesson plan", "unterrichtsplan", "stundenplan"],
+        ),
+        (
+            "answer-key",
+            &[
+                "answer key",
+                "answer-key",
+                "answerkey",
+                "solutions",
+                "loesungsblatt",
+                "lösungsblatt",
+                "musterlösung",
+                "musterloesung",
+                "loesungen",
+                "lösungen",
+            ],
         ),
         (
             "worksheet",
@@ -763,6 +779,14 @@ mod tests {
         assert_eq!(
             infer_material_type("Mathematik Arbeitsheft 6").as_deref(),
             Some("workbook")
+        );
+        assert_eq!(
+            infer_material_type("Passive Voice - Answer Key").as_deref(),
+            Some("answer-key")
+        );
+        assert_eq!(
+            infer_material_type("Loesungsblatt_Mathe_7").as_deref(),
+            Some("answer-key")
         );
         assert_eq!(
             infer_material_type("Entdecken und Verstehen").as_deref(),

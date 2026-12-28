@@ -81,9 +81,14 @@ field without starting OCR. SQLite caches it, and rescan/bundles preserve it.
 
 `health.json` records OCR pages, low-confidence pages, printed page coverage,
 exercise number gaps, tiny or oversized units, units that end mid-sentence,
-uncaptioned figures and duplicate ids. It is written after ingest and by
-`lore health`, and the app has a Health screen for it. A low printed-page
-coverage is reported as incomplete detection, not as a book defect.
+uncaptioned figures and duplicate ids. It also reports `layout_fragmented` and
+`reading_order` pages (long blocks read back above a vertically overlapping
+block in the same column), both of which surface as rescue candidates. Pages
+flagged `reading_order` are geometrically reordered by `read_blocks` at chunk
+time (clean pages keep their block order); `lore rescue --dry-run` lists
+candidate pages and reasons without loading a vision model. It is written after
+ingest and by `lore health`, and the app has a Health screen for it. A low
+printed-page coverage is reported as incomplete detection, not as a book defect.
 
 ## Data model
 
@@ -117,6 +122,29 @@ Units also retain contributing `block_ids`. This provenance does not alter the
 content-addressed text ID. Writable caches add the JSON column; older read-only
 caches return empty block IDs. `MEDIA.md` defines source-media associations for
 all knowledge passage kinds, including positional context when exact links are absent.
+
+The SQLite cache additionally stores a canonical `role` per unit (`main`,
+`front_matter`, `contents`, `vocabulary`, `solutions`, `appendix`, `skills`).
+It is derived during rescan/ingest from `structure.json`, PDF outline bookmarks
+and table-of-contents pages; it is not required in the master `chunks.jsonl`.
+Ordinary agent search omits `front_matter` and `contents` units (for example
+loan forms, imprint and tables of contents) unless the query explicitly asks
+for reference material (`Inhaltsverzeichnis`, `impressum`, `front matter`, ...).
+Every search hit carries its `role`, so consumers can tell main content from
+reference appendices. The role column is rebuilt by `lore rescan`.
+
+Extraction gluing that fuses a German/English function word to the next
+capitalized word (`DerKoreakrieg`, `DieFDJ`) is repaired by a conservative
+function-word splitter in chunk text and page readers; URLs, file paths and
+camel-case brands such as `InDesign`/`YouTube` are left untouched. Chunking
+also uses the material's declared type: passages from an `answer-key`
+material become `solution` units, and worksheets/workbooks recognise task cues,
+fill-in blanks, task bullet lists and numbered declarative items (`1. The
+workers close the zoo.`) as `exercise` units. Numbered items split into separate
+units with page-scoped labels for both worksheets and answer keys, giving
+matching labels across separately imported files. For textbooks, a numbered task heading that extraction mislabeled as a heading, numbered titles
+with `a)/b)` subtasks, and task prompts at the top of a page are handled without
+letting the task text replace the section heading.
 
 ## Pipeline
 
@@ -171,7 +199,10 @@ Legacy numeric `page`/`pages` fields are compatibility positions. Consumer
 `source_location` distinguishes PDF pages, Word document-order sections, actual
 PowerPoint slides and images. Word printed pages are never fabricated.
 Native Office/image Docling JSON preserves tables/media/provenance for richer
-consumer access. `media.rs` reads bounded source metadata, discovers graphic-only
+consumer access. PowerPoint speaker notes (`ppt/notesSlides/*`, mapped through
+slide relationships) are appended to their slide as text blocks with
+`speaker-notes:slide-N` source refs and indexed with that slide. `media.rs`
+reads bounded source metadata, discovers graphic-only
 assets, associates units by block/caption/position evidence and serves original
 PNG/JPEG bytes or extracted tables. Image reads use CPU header validation and
 hashing; model inference remains in the extraction/inference pipelines.
@@ -194,13 +225,21 @@ descriptors available but actual image retrieval returns an explicit error.
   heading region repeats the query get a stronger opener signal, and
   continuation chunks sharing a section get less than the section opener;
   keyword search keeps a wider exact-match pool so title openers are not cut off
-  before rescoring. Page roles refine the prior: table-of-contents pages,
-  back-matter credit pages, and vocabulary/reference chunks (including
-  `Text: <title>` glossary pages and vocabulary tables whose role is propagated
-  to same-section continuation tables) are demoted for ordinary content
-  queries, but stay untouched for explicit reference-intent queries
-  (`vocabulary`, `Worterverzeichnis`/`Woerterverzeichnis`, `contents`,
-  `solutions`, `credits`, ...), and vocabulary tables are only demoted when a
+  before rescoring. Title overlap also handles question framing (`Welche Rolle
+  spielte Bismarck?` -> `Bismarck im Rückblick`), light German/English
+  inflection (`gegründet` / `Gründung`), and German compounds (`Mauerbau`
+  against `Der Bau der Mauer`). A full multi-word title match earns an extra
+  opener bonus, while a single broad entity term is boosted only in keyword-only
+  search so it cannot crowd out the best semantic passage in hybrid/rerank.
+- Direct keyword search on natural-language questions pools a partial-term OR
+  pass so one extra modifier (`Berliner` in `Bau der Berliner Mauer`) cannot
+  hide a strong title match; short keyword queries stay strict all-term. Hybrid
+  fusion keeps its keyword branch strict and relies on dense candidates instead.
+- Page roles refine the prior: table-of-contents pages, front matter, back-matter
+  credit pages, and vocabulary/reference chunks are demoted or omitted for
+  ordinary content queries, but remain available for explicit reference-intent
+  queries (`vocabulary`, `Worterverzeichnis`/`Woerterverzeichnis`, `contents`,
+  `solutions`, `credits`, ...). Vocabulary tables are only demoted when a
   main-text title candidate exists. Among chunks sharing an identical section
   heading, the earlier occurrence is preferred so a main-text section outranks
   a later solutions copy.
@@ -214,6 +253,33 @@ descriptors available but actual image retrieval returns an explicit error.
   candidates rather than the entire vector index. RRF is unchanged; dense/fused
   ties use chunk ID, and keyword fallbacks also honor the requested limit.
   Full-vector export remains available, and CPU scanning is still linear.
+- CLI and MCP search parse fielded tokens (`kind:`, `role:`, `page:/seite:`)
+  and merge `kind:` with structured filters. Filter-only queries (`kind:exercise`)
+  browse matching units; page/role filters are applied before reranking and
+  truncation, with a wider candidate pool.
+- Search JSON includes `spreads`: adjacent hits from the same book and section
+  are grouped by page range (with `best_chunk_id`, printed page range when
+  known, and contributing chunk ids) so consumers can assemble spread- or
+  section-sized evidence bundles without another retrieval round.
+- After reranking, hits below `rerank::MIN_RERANK_SCORE` (0.05) are dropped.
+  Out-of-domain questions score near zero on the local reranker, while relevant
+  passages score far above the floor; the threshold only applies when the
+  reranker actually scored the candidates.
+- Materials with the same normalized base title, subject and overlapping
+  grades are linked metadata-only when one is an `answer-key`: `related_materials`
+  appears on outline/search payloads and `get_exercise` adds
+  `related_answer_key` with solution unit ids and matching units. This is a
+  companion link, not a same-book solution proof; ambiguous titles simply do not
+  pair.
+- Numbered imperative lists inside explicitly guidance-oriented sections
+  (`Text layout`, `Text formatting`, checklists/check-function boxes) stay
+  explanations instead of being split into exercise units.
+- Before relaxing to any-term OR, FTS tries complete-match alternatives for
+  ALL-CAPS acronyms (`DDR` ↔ `Deutsche Demokratische Republik`, `USA` ↔
+  `United States`, etc.) and long closed compounds (`Mauerbau` ↔ `Mauer` +
+  `Bau`). Alternatives are plain FTS expressions, never generated text; they
+  fill the candidate pool and still pass through the normal title/reference
+  priors and reranker. Lowercase ordinary words are not acronym-expanded.
 - `crates/lore-app/src/search_worker.rs` owns one persistent router for interactive
   embedding/reranking. All search SQL and inference run there; each request opens
   SQLite read-only and snapshots query, filters, modes, vault DB and model IDs.

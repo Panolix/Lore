@@ -336,6 +336,7 @@ fn execute_search(
     let mut filters = SearchFilters {
         book_id: request.input.book_id,
         kind: request.input.kind.clone(),
+        include_non_content: false,
         book_ids: request
             .input
             .curriculum

@@ -20,14 +20,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import struct
 import subprocess
 import sys
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 try:
     from .textclean import join_soft_hyphenation
@@ -1402,6 +1405,362 @@ def save_material_media(document, pages: list[dict], args) -> tuple[list[dict], 
     return figures, rendered
 
 
+_PPTX_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_PPTX_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_PPTX_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_PPTX_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _pptx_part_rels(zf: zipfile.ZipFile, part: str) -> list[tuple[str, str, str]]:
+    directory, filename = posixpath.split(part)
+    rels_path = posixpath.join(directory, "_rels", filename + ".rels")
+    if rels_path not in zf.namelist():
+        return []
+    root = ET.fromstring(zf.read(rels_path))
+    return [
+        (
+            rel.attrib.get("Id", ""),
+            rel.attrib.get("Type", ""),
+            rel.attrib.get("Target", ""),
+        )
+        for rel in root.findall(f"{_PPTX_REL}Relationship")
+    ]
+
+
+def _pptx_resolve(part: str, target: str) -> str:
+    return posixpath.normpath(posixpath.join(posixpath.dirname(part), target))
+
+
+def _pptx_notes_text(notes_xml: bytes) -> str:
+    root = ET.fromstring(notes_xml)
+    shapes: list[str] = []
+    for shape in root.findall(f".//{_PPTX_P}sp"):
+        ph = shape.find(f"./{_PPTX_P}nvSpPr/{_PPTX_P}nvPr/{_PPTX_P}ph")
+        placeholder_type = ph.attrib.get("type", "") if ph is not None else ""
+        if placeholder_type in {"sldNum", "hdr", "ftr", "dt", "sldImg"}:
+            continue
+        paragraphs: list[str] = []
+        for paragraph in shape.findall(f"./{_PPTX_P}txBody/{_PPTX_A}p"):
+            pieces: list[str] = []
+            for node in paragraph.iter():
+                if node.tag == f"{_PPTX_A}t" and node.text:
+                    pieces.append(node.text)
+                elif node.tag == f"{_PPTX_A}br":
+                    pieces.append("\n")
+            line = "".join(pieces).strip()
+            if line:
+                paragraphs.append(line)
+        if paragraphs:
+            shapes.append("\n".join(paragraphs))
+    return "\n\n".join(shapes).strip()
+
+
+def extract_pptx_speaker_notes(source: Path) -> dict[int, str]:
+    """Return `{slide_number: speaker_notes_text}` from a PPTX package.
+
+    Uses only standard-library zip/XML parsing so it works wherever Docling
+    handles a presentation, independent of whether the converter exported
+    notes. Empty or footer-only notes are omitted.
+    """
+    try:
+        with zipfile.ZipFile(source) as zf:
+            names = set(zf.namelist())
+            slides: list[str] = []
+            presentation = "ppt/presentation.xml"
+            if presentation in names:
+                rels = {
+                    rel_id: target
+                    for rel_id, rel_type, target in _pptx_part_rels(zf, presentation)
+                    if rel_type.endswith("/slide")
+                }
+                root = ET.fromstring(zf.read(presentation))
+                for slide_id in root.findall(
+                    f"./{_PPTX_P}sldIdLst/{_PPTX_P}sldId"
+                ):
+                    target = rels.get(slide_id.attrib.get(f"{_PPTX_R}id", ""))
+                    if target:
+                        slides.append(_pptx_resolve(presentation, target))
+            if not slides:
+                slides = sorted(
+                    (
+                        name
+                        for name in names
+                        if name.startswith("ppt/slides/slide")
+                        and name.endswith(".xml")
+                    ),
+                    key=lambda name: int(
+                        "".join(ch for ch in posixpath.basename(name) if ch.isdigit())
+                        or "0"
+                    ),
+                )
+            notes: dict[int, str] = {}
+            for slide_index, slide_path in enumerate(slides, start=1):
+                if slide_path not in names:
+                    continue
+                note_path = None
+                for _rel_id, rel_type, target in _pptx_part_rels(zf, slide_path):
+                    if rel_type.endswith("/notesSlide"):
+                        candidate = _pptx_resolve(slide_path, target)
+                        if candidate in names:
+                            note_path = candidate
+                            break
+                if note_path is None:
+                    continue
+                text = _pptx_notes_text(zf.read(note_path))
+                if text:
+                    notes[slide_index] = text
+            return notes
+    except (OSError, zipfile.BadZipFile, ET.ParseError, ValueError):
+        return {}
+
+
+def append_pptx_speaker_notes(
+    pages: list[dict], notes_by_slide: dict[int, str]
+) -> None:
+    """Attach extracted speaker notes to their paginated slide blocks."""
+    for slide_number, notes in notes_by_slide.items():
+        for page in pages:
+            if int(page.get("page", 0)) == slide_number:
+                page["blocks"].append(
+                    {
+                        "text": notes,
+                        "bbox": [0.0, 0.0, 0.0, 0.0],
+                        "label": "speaker_notes",
+                        "heading": False,
+                        "level": 0,
+                        "table": False,
+                        "source_ref": f"speaker-notes:slide-{slide_number}",
+                        "source_provenance": [
+                            {"slide": slide_number, "speaker_notes": True}
+                        ],
+                    }
+                )
+                break
+
+
+_DOCX_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_CHART_C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+
+
+def _docx_plain_text(element: ET.Element, skip_text_boxes: bool = True) -> str:
+    parts: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        if skip_text_boxes and node.tag == f"{_DOCX_W}txbxContent":
+            return
+        if node.tag in {f"{_DOCX_W}t", f"{_PPTX_A}t"} and node.text:
+            parts.append(node.text)
+        for child in node:
+            walk(child)
+
+    walk(element)
+    return "".join(parts).strip()
+
+
+def _docx_textbox_texts(paragraph: ET.Element) -> list[str]:
+    texts: list[str] = []
+    for box in paragraph.iter(f"{_DOCX_W}txbxContent"):
+        paragraphs: list[str] = []
+        for para in box.iter(f"{_DOCX_W}p"):
+            line = _docx_plain_text(para, skip_text_boxes=False)
+            if line:
+                paragraphs.append(line)
+        text = "\n".join(paragraphs).strip()
+        if text and (not texts or texts[-1] != text):
+            texts.append(text)
+    return texts
+
+
+def _chart_cache_values(container: ET.Element | None) -> list[str]:
+    if container is None:
+        return []
+    points: list[tuple[int, str]] = []
+    for point in container.iter(f"{_CHART_C}pt"):
+        value = point.find(f"{_CHART_C}v")
+        if value is not None and value.text:
+            try:
+                index = int(point.attrib.get("idx", len(points)))
+            except ValueError:
+                index = len(points)
+            points.append((index, value.text.strip()))
+    points.sort(key=lambda pair: pair[0])
+    return [value for _, value in points]
+
+
+def _docx_chart_text(chart_xml: bytes) -> str:
+    root = ET.fromstring(chart_xml)
+    lines: list[str] = []
+    title_node = root.find(f".//{_CHART_C}title")
+    if title_node is not None:
+        title = " ".join(
+            node.text.strip()
+            for node in title_node.iter()
+            if node.tag in {f"{_PPTX_A}t", f"{_CHART_C}v"} and node.text and node.text.strip()
+        )
+        if title:
+            lines.append(f"Chart: {title}")
+    for series in root.iter(f"{_CHART_C}ser"):
+        title_node = series.find(f".//{_CHART_C}tx")
+        series_title = ""
+        if title_node is not None:
+            for node in title_node.iter():
+                if node.tag == f"{_CHART_C}v" and node.text:
+                    series_title = node.text.strip()
+                    break
+                if node.tag == f"{_PPTX_A}t" and node.text:
+                    series_title += node.text
+        categories = _chart_cache_values(series.find(f"{_CHART_C}cat"))
+        values = _chart_cache_values(series.find(f"{_CHART_C}val"))
+        pairs: list[str] = []
+        count = max(len(categories), len(values))
+        for index in range(count):
+            category = categories[index] if index < len(categories) else f"#{index + 1}"
+            value = values[index] if index < len(values) else ""
+            pairs.append(f"{category}={value}" if value else category)
+        if pairs:
+            prefix = f"{series_title}: " if series_title else ""
+            lines.append(prefix + "; ".join(pairs))
+    return "\n".join(lines).strip()
+
+
+def extract_docx_supplemental_blocks(source: Path) -> list[dict]:
+    """Recover OOXML content Docling may skip: text boxes, SmartArt, charts.
+
+    Returns ordered `{text, source_ref, label, anchor}` items. Duplicate text
+    boxes from Word's AlternateContent choice/fallback are de-duplicated.
+    """
+    items: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(text: str, source_ref: str, label: str, anchor: str) -> None:
+        text = text.strip()
+        key = (text, source_ref)
+        if text and key not in seen:
+            seen.add(key)
+            items.append(
+                {
+                    "text": text,
+                    "source_ref": source_ref,
+                    "label": label,
+                    "anchor": anchor,
+                }
+            )
+
+    try:
+        with zipfile.ZipFile(source) as zf:
+            names = set(zf.namelist())
+            document = "word/document.xml"
+            if document in names:
+                root = ET.fromstring(zf.read(document))
+                body = root.find(f"{_DOCX_W}body")
+                anchor = ""
+                box_index = 0
+                if body is not None:
+                    for paragraph in body.iter(f"{_DOCX_W}p"):
+                        outside = _docx_plain_text(paragraph)
+                        boxes = _docx_textbox_texts(paragraph)
+                        if boxes:
+                            for text in boxes:
+                                box_index += 1
+                                add(
+                                    text,
+                                    f"docx-textbox:{box_index}",
+                                    "textbox",
+                                    anchor or outside,
+                                )
+                        if outside:
+                            anchor = outside
+            for name in sorted(names):
+                if (
+                    not name.startswith("word/diagrams/")
+                    or not name.startswith(("word/diagrams/data",))
+                    or not name.endswith(".xml")
+                ):
+                    continue
+                root = ET.fromstring(zf.read(name))
+                paragraphs: list[str] = []
+                for para in root.iter(f"{_PPTX_A}p"):
+                    line = _docx_plain_text(para, skip_text_boxes=False)
+                    if line:
+                        paragraphs.append(line)
+                if paragraphs:
+                    add(
+                        "\n".join(paragraphs),
+                        f"docx-smartart:{posixpath.basename(name)}",
+                        "smartart",
+                        "",
+                    )
+            for name in sorted(names):
+                if not name.startswith("word/charts/chart") or not name.endswith(".xml"):
+                    continue
+                text = _docx_chart_text(zf.read(name))
+                if text:
+                    add(
+                        text,
+                        f"docx-chart:{posixpath.basename(name)}",
+                        "chart",
+                        "",
+                    )
+    except (OSError, zipfile.BadZipFile, ET.ParseError, ValueError):
+        return []
+    return items
+
+
+def append_docx_supplemental_blocks(
+    pages: list[dict], items: list[dict]
+) -> None:
+    """Attach recovered DOCX blocks to the page containing their anchor text."""
+    if not pages or not items:
+        return
+
+    def norm(text: str) -> str:
+        return " ".join(text.lower().split())
+
+    existing_text = norm(
+        "\n".join(
+            str(block.get("text") or "")
+            for page in pages
+            for block in page.get("blocks", [])
+        )
+    )
+    for item in items:
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        normalized_text = norm(text)
+        if normalized_text and normalized_text in existing_text:
+            continue
+        target = pages[0]
+        anchor = norm(str(item.get("anchor") or ""))
+        if anchor:
+            for page in pages:
+                if any(
+                    anchor in norm(str(block.get("text") or ""))
+                    or norm(str(block.get("text") or "")) in anchor
+                    for block in page.get("blocks", [])
+                    if str(block.get("text") or "").strip()
+                ):
+                    target = page
+                    break
+        target.setdefault("blocks", []).append(
+            {
+                "text": text,
+                "bbox": [0.0, 0.0, 0.0, 0.0],
+                "label": str(item.get("label") or "supplemental"),
+                "heading": False,
+                "level": 0,
+                "table": False,
+                "source_ref": str(item.get("source_ref") or "docx-supplemental"),
+                "source_provenance": [
+                    {
+                        "source": str(item.get("label") or "supplemental"),
+                        "anchor": str(item.get("anchor") or ""),
+                    }
+                ],
+            }
+        )
+
+
 def convert_material(args, converter=None) -> dict:
     suffix = args.pdf.suffix.lower()
     source_format = {".docx": "docx", ".pptx": "pptx"}.get(suffix, "image")
@@ -1437,6 +1796,12 @@ def convert_material(args, converter=None) -> dict:
             "The file content does not match its declared source format; use the correct file extension"
         )
     pages = normalize_material(result.document, source_format)
+    if source_format == "pptx":
+        append_pptx_speaker_notes(pages, extract_pptx_speaker_notes(args.pdf))
+    elif source_format == "docx":
+        append_docx_supplemental_blocks(
+            pages, extract_docx_supplemental_blocks(args.pdf)
+        )
     if len(pages) > args.max_pages:
         raise ValueError("material exceeds the configured position limit")
     figures, rendered = save_material_media(result.document, pages, args)

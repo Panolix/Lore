@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     exercise_label   TEXT,
     solution_unit_id TEXT,
     pipeline_version TEXT NOT NULL DEFAULT '',
-    block_ids        TEXT NOT NULL DEFAULT '[]'
+    block_ids        TEXT NOT NULL DEFAULT '[]',
+    role             TEXT NOT NULL DEFAULT 'main'
 );
 
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -273,6 +274,10 @@ pub struct SearchFilters {
     pub kind: Option<String>,
     /// None is unrestricted; Some(empty) matches no books. Applied before top-k.
     pub book_ids: Option<Vec<i64>>,
+    /// Explicit `role:front_matter` / `role:contents` search or an equivalent
+    /// caller may retrieve navigation/boilerplate units outside reference-
+    /// intent queries. Never enabled by the GUI's ordinary search path.
+    pub include_non_content: bool,
 }
 
 impl SearchFilters {
@@ -317,6 +322,11 @@ pub struct SearchHit {
     /// Dense cosine score for hybrid candidates. Keyword-only hits have None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dense_score: Option<f32>,
+    /// Canonical role of this unit (main, front_matter, contents, vocabulary,
+    /// solutions, appendix, skills). Non-content roles are omitted from
+    /// ordinary searches unless the query asks for reference material.
+    #[serde(default)]
+    pub role: crate::structure::SectionRole,
     pub source_file: String,
     pub source_location: crate::SourceLocation,
 }
@@ -377,7 +387,7 @@ impl Ord for ScoredChunk {
 const EMBEDDINGS_QUERY: &str = r#"
     SELECT e.chunk_id, e.book_id, b.slug, b.title, c.chapter, c.section,
            c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
-           {source_file} AS source_file, e.vector
+           {role} AS role, {source_file} AS source_file, e.vector
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
     JOIN books b ON b.id = e.book_id
@@ -597,7 +607,7 @@ impl VectorCache {
 const SEMANTIC_HITS_BY_IDS_QUERY: &str = r#"
     SELECT c.chunk_id, c.book_id, b.slug, b.title, c.chapter, c.section,
            c.pages, c.kind, c.printed_pages, c.exercise_label, c.text,
-           {source_file} AS source_file
+           {role} AS role, {source_file} AS source_file
     FROM chunks c
     JOIN books b ON b.id = c.book_id
     WHERE c.chunk_id IN (SELECT value FROM json_each(?1))
@@ -626,6 +636,7 @@ pub struct Store {
     book_source_file: bool,
     book_grades: bool,
     chunk_block_ids: bool,
+    chunk_roles: bool,
     figure_provenance: bool,
     figure_revisions: bool,
     embedding_input_hash: bool,
@@ -648,6 +659,7 @@ impl Store {
             book_source_file: false,
             book_grades: false,
             chunk_block_ids: false,
+            chunk_roles: false,
             figure_provenance: false,
             figure_revisions: false,
             embedding_input_hash: false,
@@ -666,6 +678,7 @@ impl Store {
             book_source_file: false,
             book_grades: false,
             chunk_block_ids: false,
+            chunk_roles: false,
             figure_provenance: false,
             figure_revisions: false,
             embedding_input_hash: false,
@@ -707,6 +720,9 @@ impl Store {
             .is_ok();
         let book_grades = conn.prepare("SELECT grades FROM books LIMIT 0").is_ok();
         let chunk_block_ids = conn.prepare("SELECT block_ids FROM chunks LIMIT 0").is_ok();
+        // Old caches have no persisted role column; read-only access falls back
+        // to `main` until the next writable open or `lore rescan` migrates it.
+        let chunk_roles = conn.prepare("SELECT role FROM chunks LIMIT 0").is_ok();
         let figure_provenance = conn
             .prepare("SELECT provenance FROM figures LIMIT 0")
             .is_ok();
@@ -748,6 +764,7 @@ impl Store {
             book_source_file,
             book_grades,
             chunk_block_ids,
+            chunk_roles,
             figure_provenance,
             figure_revisions,
             embedding_input_hash,
@@ -843,6 +860,7 @@ impl Store {
             ("solution_unit_id", "TEXT"),
             ("pipeline_version", "TEXT NOT NULL DEFAULT ''"),
             ("block_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("role", "TEXT NOT NULL DEFAULT 'main'"),
         ] {
             if !chunk_columns.iter().any(|existing| existing == column) {
                 self.conn.execute(
@@ -852,6 +870,7 @@ impl Store {
             }
         }
         self.chunk_block_ids = true;
+        self.chunk_roles = true;
         let embedding_columns: Vec<String> = {
             let mut stmt = self.conn.prepare("PRAGMA table_info(embeddings)")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -967,6 +986,25 @@ impl Store {
     // --------------------------------------------------------------- chunks
 
     pub fn replace_chunks(&self, book_id: i64, chunks: &[Chunk]) -> Result<usize> {
+        self.replace_chunks_with_roles(book_id, chunks, None)
+    }
+
+    /// Replace chunks and optionally store each unit's canonical section role.
+    pub fn replace_chunks_with_roles(
+        &self,
+        book_id: i64,
+        chunks: &[Chunk],
+        roles: Option<&[crate::structure::SectionRole]>,
+    ) -> Result<usize> {
+        if let Some(roles) = roles
+            && roles.len() != chunks.len()
+        {
+            return Err(CoreError::msg(format!(
+                "chunk role count mismatch: {} roles for {} chunks",
+                roles.len(),
+                chunks.len()
+            )));
+        }
         let tx = self.conn.unchecked_transaction()?;
 
         if self.fts {
@@ -1093,8 +1131,8 @@ impl Store {
             let mut insert_chunk = tx.prepare_cached(
                 r#"INSERT INTO chunks
                    (book_id, chunk_id, chapter, section, pages, kind, tokens, text, text_hash,
-                    printed_pages, exercise_label, solution_unit_id, pipeline_version, block_ids)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
+                    printed_pages, exercise_label, solution_unit_id, pipeline_version, block_ids, role)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"#,
             )?;
             let mut insert_fts = if self.fts && book_meta.is_some() {
                 Some(tx.prepare_cached(
@@ -1115,7 +1153,11 @@ impl Store {
                 None
             };
 
-            for chunk in chunks {
+            for (index, chunk) in chunks.iter().enumerate() {
+                let role = roles
+                    .and_then(|roles| roles.get(index))
+                    .copied()
+                    .unwrap_or_default();
                 insert_chunk.execute(params![
                     book_id,
                     chunk.chunk_id,
@@ -1131,6 +1173,7 @@ impl Store {
                     chunk.solution_unit_id,
                     chunk.pipeline_version,
                     serde_json::to_string(&chunk.block_ids)?,
+                    role.as_str(),
                 ])?;
 
                 if let Some((title, subject, tags)) = &book_meta {

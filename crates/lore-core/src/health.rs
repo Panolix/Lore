@@ -310,6 +310,36 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
+    let order_suspect: Vec<String> = {
+        let suspect_pages = crate::reading_order::suspect_pages(&book_dir);
+        labels
+            .iter()
+            .filter(|label| {
+                !label.chapter_opener
+                    && !current_rescued_pages.contains(&label.page)
+                    && suspect_pages.contains(&label.page)
+            })
+            .map(|label| label.page.to_string())
+            .collect()
+    };
+    if !order_suspect.is_empty() {
+        issues.push(HealthIssue {
+            code: "reading_order".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} page(s) had column-interleaved extraction order; chunking applies a geometric repair, and vision rescue can improve them further",
+                order_suspect.len()
+            ),
+            count: order_suspect.len(),
+            pages: order_suspect,
+            units: Vec::new(),
+            fix: Some(
+                "The text is reordered geometrically at chunk time. Run `lore rescue --book <slug>` (or Repair page with vision in Library → Pages) for a vision transcription where the layout is still garbled."
+                    .into(),
+            ),
+        });
+    }
+
     let mut printed_numbers: Vec<(String, u32)> = labels
         .iter()
         .filter_map(|label| {
@@ -424,6 +454,70 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             pages: Vec::new(),
             units: duplicate_labels,
             fix: Some("Confirm the duplicates are real, then merge or correct them.".into()),
+        });
+    }
+
+    let mut answer_key_label_mismatches: Vec<String> = Vec::new();
+    let mut answer_key_companions: Vec<String> = Vec::new();
+    for relation in crate::relations::related_materials(store, &book)? {
+        let Some(other_book) = store.find_by_slug(&relation.book_slug)? else {
+            continue;
+        };
+        let other_chunks = store.chunks(other_book.id)?;
+        let mut own_labels: Vec<String> = chunks
+            .iter()
+            .filter_map(|chunk| chunk.exercise_label.clone())
+            .collect();
+        let mut other_labels: Vec<String> = other_chunks
+            .iter()
+            .filter_map(|chunk| chunk.exercise_label.clone())
+            .collect();
+        if own_labels.is_empty() && other_labels.is_empty() {
+            continue;
+        }
+        own_labels.sort();
+        other_labels.sort();
+        own_labels.dedup();
+        other_labels.dedup();
+        let mut diff: Vec<String> = own_labels
+            .iter()
+            .filter(|label| !other_labels.contains(label))
+            .chain(
+                other_labels
+                    .iter()
+                    .filter(|label| !own_labels.contains(label)),
+            )
+            .cloned()
+            .collect();
+        diff.sort();
+        if !diff.is_empty() {
+            answer_key_companions.push(format!(
+                "{} ({} vs {} labelled units)",
+                other_book.title,
+                own_labels.len(),
+                other_labels.len()
+            ));
+            answer_key_label_mismatches.extend(diff);
+        }
+    }
+    answer_key_label_mismatches.sort();
+    answer_key_label_mismatches.dedup();
+    if !answer_key_label_mismatches.is_empty() {
+        issues.push(HealthIssue {
+            code: "answer_key_label_mismatch".to_string(),
+            severity: "low".to_string(),
+            message: format!(
+                "Exercise labels differ from related answer key(s) {}: {} unmatched label(s)",
+                answer_key_companions.join(", "),
+                answer_key_label_mismatches.len()
+            ),
+            count: answer_key_label_mismatches.len(),
+            pages: Vec::new(),
+            units: answer_key_label_mismatches,
+            fix: Some(
+                "Compare the worksheet and answer key around the listed labels; check task splitting or missing exercises."
+                    .into(),
+            ),
         });
     }
 
@@ -629,8 +723,9 @@ pub struct RescueCandidate {
 }
 
 /// Pages worth sending to a vision model together with exact reason codes
-/// (`needs_ocr`, `sparse_text`, `layout_fragmented`, `low_confidence`) so the
-/// Health UI and CLI rescue can explain why each page was flagged.
+/// (`needs_ocr`, `sparse_text`, `layout_fragmented`, `reading_order`,
+/// `low_confidence`) so the Health UI and CLI rescue can explain why each page
+/// was flagged.
 pub fn rescue_candidate_report(
     book_dir: &std::path::Path,
     threshold: f64,
@@ -671,6 +766,19 @@ pub fn rescue_candidate_report(
                 })
                 .or_insert(reasons);
         }
+    }
+    for page in crate::reading_order::suspect_pages(book_dir) {
+        if chapter_openers.contains(&page) {
+            continue;
+        }
+        by_page
+            .entry(page)
+            .and_modify(|existing| {
+                if !existing.iter().any(|reason| reason == "reading_order") {
+                    existing.push("reading_order".to_string());
+                }
+            })
+            .or_insert_with(|| vec!["reading_order".to_string()]);
     }
     // Merge optional Textbook Scanner handoff flags (glare/edge warnings) when
     // `scanner-sidecar.json` is present alongside the extracted book files.
@@ -1211,5 +1319,116 @@ mod tests {
             candidates.iter().all(|c| c.page != 0 && c.page != 2),
             "pdf_page 0 and chapter_opener page 2 must be ignored: {candidates:?}"
         );
+    }
+
+    fn chunk(id: &str, kind: &str, label: Option<&str>) -> crate::Chunk {
+        crate::Chunk {
+            chunk_id: id.into(),
+            chapter: None,
+            section: None,
+            pages: "1".into(),
+            kind: kind.into(),
+            tokens: 30,
+            text: format!("Unit {id} with enough text to avoid tiny-fragment checks."),
+            text_hash: format!("h-{id}"),
+            printed_pages: None,
+            exercise_label: label.map(str::to_string),
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn answer_key_label_mismatch_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let mut sheet = crate::Book::new(
+            "passive-voice-3-worksheet",
+            "Passive Voice 3 - Worksheet",
+            None,
+            "English",
+            Some(8),
+            "en",
+            "sha1",
+        );
+        sheet.material_type = "worksheet".into();
+        sheet.status = BookStatus::Ready;
+        let mut key = crate::Book::new(
+            "passive-voice-3-answer-key",
+            "Passive Voice 3 - Answer Key",
+            None,
+            "English",
+            Some(8),
+            "en",
+            "sha2",
+        );
+        key.material_type = "answer-key".into();
+        key.status = BookStatus::Ready;
+        let sheet_id = store.upsert_book(&sheet).unwrap();
+        let key_id = store.upsert_book(&key).unwrap();
+        for book in [&sheet, &key] {
+            let book_dir = vault.book_dir(&book.slug);
+            std::fs::create_dir_all(&book_dir).unwrap();
+            crate::write_book_file(&book_dir, book, "test").unwrap();
+        }
+        store
+            .replace_chunks(
+                sheet_id,
+                &[
+                    chunk("sheet-1", "exercise", Some("p1.1")),
+                    chunk("sheet-2", "exercise", Some("p1.2")),
+                ],
+            )
+            .unwrap();
+        store
+            .replace_chunks(key_id, &[chunk("key-1", "solution", Some("p1.1"))])
+            .unwrap();
+
+        let report = check_book(&vault, &store, &sheet.slug).unwrap();
+        let issue = report
+            .issues
+            .iter()
+            .find(|issue| issue.code == "answer_key_label_mismatch")
+            .expect("answer-key mismatch issue");
+        assert_eq!(issue.units, vec!["p1.2".to_string()]);
+    }
+
+    #[test]
+    fn rescue_candidates_flag_interleaved_column_reading_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":900,"needs_ocr":false,"ocr_confidence":95.0},
+                {"page":2,"chars":900,"needs_ocr":false,"ocr_confidence":95.0}
+            ]}"#,
+        )
+        .unwrap();
+        let long = "Dieser Absatz ist absichtlich länger als achtzig Zeichen, damit er als Fließtext gilt.";
+        let blocks = [
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,100,400,200],"reading_order":1}}"#
+            ),
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,220,400,320],"reading_order":2}}"#
+            ),
+            // Page 2 reads the lower block first, then jumps back above it in
+            // the same column while the bounding boxes still overlap.
+            format!(
+                r#"{{"page":2,"type":"paragraph","text":"{long}","bbox":[180,700,400,780],"reading_order":1}}"#
+            ),
+            format!(
+                r#"{{"page":2,"type":"paragraph","text":"{long}","bbox":[180,540,400,720],"reading_order":2}}"#
+            ),
+            r#"{"page":2,"type":"paragraph","text":"Kurz","bbox":[420,100,600,120],"reading_order":3}"#.to_string(),
+            r#"{"page":2,"type":"paragraph","text":"Kurz","bbox":[420,140,600,160],"reading_order":4}"#.to_string(),
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert_eq!(report[0].page, 2);
+        assert_eq!(report[0].reasons, vec!["reading_order"]);
     }
 }

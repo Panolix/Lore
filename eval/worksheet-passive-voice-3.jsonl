@@ -1,0 +1,9 @@
+{"query":"Rewrite active sentences in the passive voice","book":"passive-voice-3-worksheet","page_numbering":"scan","expect_pages":["1"],"note":"worksheet instruction"}
+{"query":"The workers close the zoo at 9 pm","book":"passive-voice-3-worksheet","page_numbering":"scan","expect_pages":["1"],"note":"task 1"}
+{"query":"Mona Lisa was painted by Leonardo da Vinci","book":"passive-voice-3-worksheet","page_numbering":"scan","expect_pages":["1"],"note":"task 8"}
+{"query":"Twin Towers destroyed by terrorists","book":"passive-voice-3-worksheet","page_numbering":"scan","expect_pages":["1"],"note":"task 6"}
+{"query":"zoo is closed at 9 pm answer","book":"passive-voice-3-answer-key","page_numbering":"scan","expect_pages":["1"],"note":"answer 1"}
+{"query":"Susan's mobile phone was stolen in the cafeteria","book":"passive-voice-3-answer-key","page_numbering":"scan","expect_pages":["1"],"note":"answer 4"}
+{"query":"archaeologists donated a sculpture of Caesar","book":"passive-voice-3-worksheet","page_numbering":"scan","expect_pages":["1"],"note":"task 9"}
+{"query":"Photosynthese Chloroplasten","book":"passive-voice-3-worksheet","expect_none":true,"note":"cross-subject negative"}
+{"query":"Bruchrechnung Nenner erweitern","book":"passive-voice-3-answer-key","expect_none":true,"note":"cross-subject negative"}

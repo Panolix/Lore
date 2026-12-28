@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, Result};
+use crate::reading_order::GeoBlock;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PageDoc {
@@ -128,6 +129,9 @@ pub struct ChunkOptions {
     /// Chunks with less body text than this are dropped. This only exists to
     /// discard heading-only sections; short exercise pages must survive.
     pub min_chars: usize,
+    /// Material type from the library record (`worksheet`, `answer-key`, ...).
+    /// Enables type-aware classification without changing plain-book chunking.
+    pub material_type: String,
 }
 
 impl Default for ChunkOptions {
@@ -135,6 +139,7 @@ impl Default for ChunkOptions {
         Self {
             target_chars: 2_600,
             min_chars: 20,
+            material_type: String::new(),
         }
     }
 }
@@ -169,12 +174,24 @@ struct BlockRecord {
     bold: bool,
     #[serde(default, rename = "type")]
     kind: String,
+    #[serde(default)]
+    bbox: Vec<f64>,
 }
 
 /// Read `blocks.jsonl` (one block per line, with geometry) and group by page.
+///
+/// Pages whose extraction order interleaves columns are reordered by the
+/// strictly gated geometric repair in `reading_order`; clean pages keep their
+/// original block order.
 pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
+    #[derive(Default)]
+    struct PageEntries {
+        printed_page: Option<String>,
+        ocr: bool,
+        entries: Vec<(Block, Option<GeoBlock>)>,
+    }
     let text = std::fs::read_to_string(path)?;
-    let mut pages: BTreeMap<u32, (Option<String>, bool, Vec<Block>)> = BTreeMap::new();
+    let mut pages: BTreeMap<u32, PageEntries> = BTreeMap::new();
 
     for line in text.lines() {
         let line = line.trim();
@@ -186,36 +203,91 @@ pub fn read_blocks(path: &Path) -> Result<Vec<PageDoc>> {
             .map_err(|error| CoreError::msg(format!("bad block in {}: {error}", path.display())))?;
 
         let entry = pages.entry(record.page).or_default();
-        if entry.0.is_none() {
-            entry.0 = record.printed_page.clone();
+        if entry.printed_page.is_none() {
+            entry.printed_page = record.printed_page.clone();
         }
         if record.tier == 1 {
-            entry.1 = true;
+            entry.ocr = true;
         }
-        entry.2.push(Block {
-            block_id: if record.block_id.is_empty() {
-                None
-            } else {
-                Some(record.block_id)
+        let block_text = record.text;
+        let geometry = if record.bbox.len() == 4 {
+            let (x0, y0, x1, y1) = (
+                record.bbox[0],
+                record.bbox[1],
+                record.bbox[2],
+                record.bbox[3],
+            );
+            (record.bbox.iter().all(|value| value.is_finite()) && x1 > x0 && y1 > y0).then(|| {
+                GeoBlock {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    text_chars: block_text.trim().chars().count(),
+                    is_table: record.kind == "table",
+                }
+            })
+        } else {
+            None
+        };
+        entry.entries.push((
+            Block {
+                block_id: if record.block_id.is_empty() {
+                    None
+                } else {
+                    Some(record.block_id)
+                },
+                text: block_text,
+                size: record.size,
+                bold: record.bold,
+                heading: record.heading || record.kind == "heading",
+                level: record.level,
+                is_table: record.kind == "table",
             },
-            text: record.text,
-            size: record.size,
-            bold: record.bold,
-            heading: record.heading || record.kind == "heading",
-            level: record.level,
-            is_table: record.kind == "table",
-        });
+            geometry,
+        ));
     }
 
     Ok(pages
         .into_iter()
-        .map(|(page, (printed_page, ocr, blocks))| PageDoc {
-            page,
-            printed_page,
-            ocr,
-            width: 0.0,
-            height: 0.0,
-            blocks,
+        .map(|(page, mut entry)| {
+            let entries = &mut entry.entries;
+            let blocks = if entries.len() >= 4 {
+                let geoms: Option<Vec<GeoBlock>> = entries
+                    .iter()
+                    .map(|(_, geometry)| geometry.clone())
+                    .collect();
+                if let Some(geoms) = geoms
+                    && crate::reading_order::needs_repair(&geoms)
+                {
+                    let order = crate::reading_order::geometric_order(&geoms);
+                    let mut used = vec![false; entries.len()];
+                    let mut ordered = Vec::with_capacity(entries.len());
+                    for index in order {
+                        if index < entries.len() && !used[index] {
+                            used[index] = true;
+                            ordered.push(entries[index].0.clone());
+                        }
+                    }
+                    if ordered.len() == entries.len() {
+                        ordered
+                    } else {
+                        entries.drain(..).map(|(block, _)| block).collect()
+                    }
+                } else {
+                    entries.drain(..).map(|(block, _)| block).collect()
+                }
+            } else {
+                entries.drain(..).map(|(block, _)| block).collect()
+            };
+            PageDoc {
+                page,
+                printed_page: entry.printed_page,
+                ocr: entry.ocr,
+                width: 0.0,
+                height: 0.0,
+                blocks,
+            }
         })
         .collect())
 }
@@ -361,12 +433,21 @@ struct Builder<'a> {
     keep_next_table: bool,
     pending_heading: Option<String>,
     seen_ids: HashSet<String>,
+    /// Worksheets and answer keys often number declarative sentences rather
+    /// than imperative tasks; a numbered first line still starts a new unit.
+    split_numbered: bool,
+    /// Set once the current accumulating unit has seen a numbered item. A
+    /// later level-2+ "heading" in a worksheet/answer key is often just an
+    /// answer sentence misdetected as a heading and should stay body text.
+    seen_numbered_item: bool,
 }
 
 impl<'a> Builder<'a> {
-    fn new(slug: &'a str) -> Self {
+    fn new(slug: &'a str, split_numbered: bool) -> Self {
         Self {
             slug,
+            split_numbered,
+            seen_numbered_item: false,
             chapter: None,
             section: None,
             kind: "explanation",
@@ -492,6 +573,7 @@ impl<'a> Builder<'a> {
             self.start_printed = None;
             self.end_printed = None;
             self.pending_heading = None;
+            self.seen_numbered_item = false;
             return;
         }
 
@@ -533,7 +615,10 @@ impl<'a> Builder<'a> {
             && !self.lines.iter().any(|l| starts_explicit_exercise(l))
         {
             "table"
-        } else if self.kind == "explanation" && looks_like_exercise(&text) {
+        } else if self.kind == "explanation"
+            && !is_guidance_section(self.section.as_deref())
+            && looks_like_exercise(&text)
+        {
             "exercise"
         } else if self.kind == "explanation"
             && self
@@ -575,6 +660,7 @@ impl<'a> Builder<'a> {
         self.start_printed = None;
         self.end_printed = None;
         self.pending_heading = None;
+        self.seen_numbered_item = false;
     }
 }
 
@@ -589,7 +675,9 @@ pub fn chunk_book(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<
 /// overrides establish the final chapter of every chunk.
 pub fn chunk_book_unlinked(slug: &str, pages: &[PageDoc], options: &ChunkOptions) -> Vec<Chunk> {
     let mut out = Vec::new();
-    let mut builder = Builder::new(slug);
+    let split_numbered = material_is_task_sheet(&options.material_type)
+        || material_is_answer_key(&options.material_type);
+    let mut builder = Builder::new(slug, split_numbered);
 
     for page in pages {
         // Precompute whether the next non-empty block is a table in O(n) per
@@ -646,6 +734,10 @@ pub fn chunk_book_unlinked(slug: &str, pages: &[PageDoc], options: &ChunkOptions
     }
 
     builder.flush(&mut out, options.min_chars);
+    // Classify first so numbered worksheet tasks and answer-key solutions are
+    // never merged as "tiny explanations"; only genuine explanation fragments
+    // should enter the tiny-chunk cleanup.
+    apply_material_type_classification(&mut out, &options.material_type);
     merge_tiny_chunks(slug, out, options.target_chars)
 }
 
@@ -706,7 +798,10 @@ fn push_chunk_block(
         return;
     }
 
-    if block.heading {
+    let treat_heading_as_body =
+        builder.split_numbered && builder.seen_numbered_item && block.level >= 2;
+    if block.heading && !treat_heading_as_body && !heading_looks_like_task_prompt(text, block.level)
+    {
         // Layout models sometimes label large bold chart/table titles
         // or in-page subheadings as top-level titles. Only a level-1
         // heading that opens its page gets to replace the chapter;
@@ -766,7 +861,9 @@ fn push_chunk_block(
 
     let explicit_exercise_start = !block.is_table
         && builder.body_chars >= options.min_chars
-        && starts_explicit_exercise(text);
+        && !is_guidance_section(builder.section.as_deref())
+        && (starts_explicit_exercise(text)
+            || (builder.split_numbered && starts_numbered_item(text)));
     // Keep margin glossary notes (`Militarismus*: ...`) and photo captions
     // (`... Foto, 1945.`) out of a preceding exercise chunk so task lookups
     // stay focused on the actual prompt.
@@ -784,6 +881,9 @@ fn push_chunk_block(
     }
 
     builder.push(block, page.page, page.printed_page.as_deref(), true);
+    if builder.split_numbered && starts_numbered_item(text) {
+        builder.seen_numbered_item = true;
+    }
     if block.is_table {
         builder.keep_next_table = false;
     }
@@ -1196,6 +1296,7 @@ fn numbered_heading_with_task_prompt(lines: &[&str]) -> Option<String> {
     }
     let has_prompt = lines.iter().skip(1).take(3).any(|line| {
         let stripped = line.trim_start_matches(['•', '-', '–', ' ']);
+        let has_subtask_prefix = stripped.starts_with("a)") || stripped.starts_with("a.");
         let probe = stripped
             .strip_prefix("a)")
             .or_else(|| stripped.strip_prefix("a."))
@@ -1206,9 +1307,55 @@ fn numbered_heading_with_task_prompt(lines: &[&str]) -> Option<String> {
             .take_while(|ch| ch.is_alphabetic())
             .collect::<String>()
             .to_lowercase();
-        is_task_verb(&word) || (probe.ends_with('?') && probe.len() >= 12)
+        // "a) In groups of three, ... examine the poems" starts with a
+        // preposition but is still a subtask. Requiring the a)/a. prefix keeps
+        // ordinary poem/quote lines containing verbs like "write" out.
+        let inner_task = has_subtask_prefix
+            && word_tokens_lower(probe)
+                .iter()
+                .take(16)
+                .any(|token| is_task_verb(token));
+        is_task_verb(&word)
+            || inner_task
+            || (probe.ends_with('?')
+                && probe.len() >= 12
+                && (INTERROGATIVE_TASK_STARTS.contains(&word.as_str())
+                    || QUESTION_TASK_STARTS.contains(&word.as_str())))
     });
     has_prompt.then_some(digits)
+}
+
+/// Numbered declarative item used by worksheets and answer keys, e.g.
+/// `1. The workers close the zoo at 9 pm.` Digits must be followed by `.`/`)`
+/// so bare page numbers and year mentions never trigger a split.
+fn starts_numbered_item(text: &str) -> bool {
+    let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    let digits: String = first.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 2 {
+        return false;
+    }
+    let after = &first[digits.len()..];
+    let Some(rest) = after
+        .strip_prefix('.')
+        .or_else(|| after.strip_prefix(')'))
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    if rest.chars().count() < 8 || !rest.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let first_word: String = rest
+        .chars()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    !matches!(
+        first_word.as_str(),
+        "schritt" | "step" | "phase" | "etappe" | "seite" | "page"
+    )
 }
 
 fn starts_explicit_exercise(text: &str) -> bool {
@@ -1472,6 +1619,25 @@ const INTERROGATIVE_TASK_STARTS: &[&str] = &[
     "wohin",
     "inwiefern",
     "inwieweit",
+    // English question words (named subtasks and numbered questions)
+    "how",
+    "what",
+    "why",
+    "who",
+    "which",
+    "where",
+    "when",
+    "whose",
+    "whom",
+];
+
+const QUESTION_TASK_STARTS: &[&str] = &[
+    // German auxiliaries that open a question-shaped task.
+    "ist", "sind", "war", "waren", "kann", "können", "muss", "müssen", "soll", "sollen", "will",
+    "wollen", "hat", "haben", "wird", "werden", "gibt", "gilt", "darf", "dürfen",
+    // English auxiliaries.
+    "is", "are", "was", "were", "do", "does", "did", "can", "could", "should", "would", "has",
+    "have", "had",
 ];
 
 const ADDRESS_WORDS: &[&str] = &[
@@ -1600,11 +1766,11 @@ fn numbered_imperative_label(line: &str) -> Option<String> {
     if is_task_verb(&first_word) {
         return Some(digits);
     }
-    if rest.contains('?')
-        && !has_caption_credit_after_question(rest)
-        && (INTERROGATIVE_TASK_STARTS.contains(&first_word.as_str())
-            || rest.trim_end().ends_with('?'))
-    {
+    // Question-shaped numbered items ("4 Aus wessen Perspektive ...?") are
+    // tasks. Top-level chapter titles are protected separately by
+    // `heading_looks_like_task_prompt`, and TOC entries are normalised by
+    // their canonical `contents` role after chunking.
+    if rest.contains('?') && !has_caption_credit_after_question(rest) {
         return Some(digits);
     }
     let tokens = word_tokens_lower(rest);
@@ -1887,6 +2053,8 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
             "wh-questions",
             "indirect questions",
             "yes/no questions",
+            "questions (fragen)",
+            "fragen (questions)",
         ],
     );
     let is_german_compound_task = words.iter().any(|w| {
@@ -2030,6 +2198,219 @@ fn classify(chapter: Option<&str>, section: Option<&str>) -> &'static str {
     }
 }
 
+fn heading_looks_like_task_prompt(text: &str, level: u8) -> bool {
+    // Level-1 page-opening headings are chapter/section titles even when they
+    // are phrased as questions ("8. Wahrheit oder Manipulation?").
+    if level <= 1 {
+        return false;
+    }
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    numbered_imperative_label(first).is_some() || explicit_label_from_line(first).is_some()
+}
+
+fn normalized_material_type(value: &str) -> String {
+    value.trim().to_lowercase().replace(['_', ' '], "-")
+}
+
+pub(crate) fn material_is_answer_key(value: &str) -> bool {
+    let material_type = normalized_material_type(value);
+    matches!(
+        material_type.as_str(),
+        "answer-key"
+            | "answerkey"
+            | "answer-sheet"
+            | "answers"
+            | "solutions"
+            | "solution"
+            | "loesung"
+            | "lösung"
+            | "loesungen"
+            | "lösungen"
+            | "musterloesung"
+            | "musterlösung"
+    )
+}
+
+pub(crate) fn material_is_task_sheet(value: &str) -> bool {
+    let material_type = normalized_material_type(value);
+    matches!(
+        material_type.as_str(),
+        "worksheet"
+            | "work-sheet"
+            | "arbeitsblatt"
+            | "arbeitsblätter"
+            | "arbeitsblaetter"
+            | "workbook"
+            | "arbeitsheft"
+            | "übungsblatt"
+            | "uebungsblatt"
+            | "übungsblätter"
+            | "uebungsblaetter"
+            | "practice"
+            | "exercises"
+            | "exercise-sheet"
+    )
+}
+
+fn has_fill_blanks(text: &str) -> bool {
+    text.contains("........")
+        || text.contains("________")
+        || text.contains("........")
+        || text.contains("………")
+}
+
+fn has_task_cue(text: &str) -> bool {
+    text.lines().map(str::trim).any(|line| {
+        let lower = line
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .to_lowercase();
+        matches!(
+            lower.as_str(),
+            "now you"
+                | "task"
+                | "tasks"
+                | "exercise"
+                | "exercises"
+                | "aufgabe"
+                | "aufgaben"
+                | "übung"
+                | "übungen"
+                | "uebung"
+                | "uebungen"
+                | "practice"
+        ) || lower.starts_with("now you")
+            || lower.starts_with("make passive")
+            || lower.starts_with("rewrite ")
+            || lower.starts_with("fill in")
+            || lower.starts_with("complete the sentences")
+    })
+}
+
+fn bullet_line_count(text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with(['·', '•', '-', '*'])
+                && line
+                    .trim_start_matches(['·', '•', '-', '*', ' '])
+                    .chars()
+                    .count()
+                    >= 24
+        })
+        .count()
+}
+
+fn has_standalone_exercise_heading(text: &str) -> bool {
+    text.lines().map(str::trim).any(|line| {
+        if line.is_empty() || line.chars().count() > 42 {
+            return false;
+        }
+        let lower = line
+            .trim_matches(|ch: char| !ch.is_alphanumeric() && !ch.is_whitespace())
+            .to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        if words.is_empty() || words.len() > 3 {
+            return false;
+        }
+        words.iter().any(|word| {
+            matches!(
+                *word,
+                "exercise"
+                    | "exercises"
+                    | "task"
+                    | "tasks"
+                    | "übung"
+                    | "übungen"
+                    | "uebung"
+                    | "uebungen"
+            )
+        }) && !lower.contains("exercise book")
+    })
+}
+
+/// Classify units using the material's declared type. Worksheets and answer
+/// keys rarely look like numbered textbook tasks after layout extraction, so
+/// the material type is the reliable signal that these passages are exercises
+/// or solutions rather than generic explanations/tables.
+fn apply_material_type_classification(chunks: &mut [Chunk], material_type: &str) {
+    if material_is_answer_key(material_type) {
+        for chunk in chunks.iter_mut() {
+            if matches!(chunk.kind.as_str(), "explanation" | "table" | "exercise") {
+                chunk.kind = "solution".to_string();
+                if chunk.exercise_label.is_none() {
+                    chunk.exercise_label = extract_exercise_label(&chunk.text);
+                }
+            }
+        }
+        return;
+    }
+    if material_is_task_sheet(material_type) {
+        let mut in_task_zone = false;
+        for chunk in chunks.iter_mut() {
+            let numbered_item = starts_numbered_item(&chunk.text);
+            let starts_tasks =
+                has_task_cue(&chunk.text) || has_fill_blanks(&chunk.text) || numbered_item;
+            if starts_tasks {
+                in_task_zone = true;
+            }
+            let continuation_task = in_task_zone && bullet_line_count(&chunk.text) >= 2;
+            if matches!(chunk.kind.as_str(), "explanation" | "table")
+                && (has_task_cue(&chunk.text)
+                    || has_fill_blanks(&chunk.text)
+                    || numbered_item
+                    || continuation_task)
+            {
+                chunk.kind = "exercise".to_string();
+                if chunk.exercise_label.is_none() {
+                    chunk.exercise_label = extract_exercise_label(&chunk.text);
+                }
+            }
+        }
+    }
+    // Slides and loose worksheets sometimes label a task inside the body
+    // ("Exercise", "Combined Exercise") even when extraction finds no heading
+    // that the heading classifier can use.
+    for chunk in chunks.iter_mut() {
+        if chunk.kind == "explanation" && has_standalone_exercise_heading(&chunk.text) {
+            chunk.kind = "exercise".to_string();
+            if chunk.exercise_label.is_none() {
+                chunk.exercise_label = extract_exercise_label(&chunk.text);
+            }
+        }
+    }
+}
+
+/// Method/tip boxes often contain numbered imperative sentences ("1 Use a
+/// standard font...") that are guidance, not exercises to hand to a class.
+/// Returning true suppresses exercise splitting and labelling for those
+/// sections only; regular task headings are unaffected.
+fn is_guidance_section(section: Option<&str>) -> bool {
+    let Some(section) = section else {
+        return false;
+    };
+    let lower = section.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const CONTAINS: &[&str] = &[
+        "text layout",
+        "text formatting",
+        "text formatierung",
+        "textgestaltung",
+        "checklist",
+        "check function",
+        "checkliste",
+        "how to ",
+        "how-to",
+        "schreibhinweis",
+    ];
+    CONTAINS.iter().any(|cue| lower.contains(cue))
+}
+
 /// A block starting with an explicit exercise label (`Aufgabe 1`, `Exercise 2`)
 /// or containing numbered/lettered task items is an exercise, while dated
 /// historical chronologies (`1. 1789...`, `2. 1791...`) stay explanations.
@@ -2048,6 +2429,9 @@ fn looks_like_exercise(text: &str) -> bool {
     }
     // Table-of-contents fragments (e.g. an entry that opens with "5. ...")
     // have many lines ending in a page number; they are navigation, not tasks.
+    // Require a majority of lines to look like entries so a task passage that
+    // embeds poems with printed line numbers is not mistaken for a TOC.
+    let nonempty_lines = text.lines().filter(|line| !line.trim().is_empty()).count();
     let page_ref_lines = text
         .lines()
         .map(str::trim)
@@ -2062,18 +2446,24 @@ fn looks_like_exercise(text: &str) -> bool {
                 && line.chars().any(|ch| ch.is_alphabetic())
         })
         .count();
-    if page_ref_lines >= 4 {
+    if page_ref_lines >= 4 && page_ref_lines * 2 >= nonempty_lines {
         return false;
     }
-    if text
+    let leading: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .take(5)
-        .any(|line| {
-            explicit_label_from_line(line).is_some() || numbered_imperative_label(line).is_some()
-        })
-    {
+        .take(6)
+        .collect();
+    if leading.iter().any(|line| {
+        explicit_label_from_line(line).is_some() || numbered_imperative_label(line).is_some()
+    }) {
+        return true;
+    }
+    // EFL/textbook format: "3 Identity - two perspectives" followed by
+    // "a) Read the two poems..." / "b) ..." subtasks. The numbered title is the
+    // task label even though the first line itself is not imperative.
+    if numbered_heading_with_task_prompt(&leading).is_some() {
         return true;
     }
     false

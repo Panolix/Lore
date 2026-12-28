@@ -361,6 +361,9 @@ pub(crate) enum Command {
         /// Replace an existing rescue transcription.
         #[arg(long)]
         force: bool,
+        /// List candidate pages and reasons without running a model.
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// List, approve, reject, or edit reviewed media descriptions.

@@ -25,14 +25,19 @@ results and server flags. The default picks for a 24 GB GPU profile (21 GB budge
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (recommended default) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
-| Document OCR | Reserved — PaddleOCR-VL 1.6 Q8 (not loaded by ingest) | Granite-Docling 258M Q8 (reserved) |
+| Document OCR | PaddleOCR-VL 1.6 Q8 (preferred for `lore rescue` when installed) | Configured helper vision model as rescue fallback; Granite-Docling 258M Q8 (reserved) |
 
 Qwen3-Embedding 4B is the current baseline: a full-book check reached hybrid MRR 0.94,
 which does not prove it is optimal for every 24 GB GPU or that it beats other models.
 The published reranker numbers and helper/vision notes are shortlist context, not
 reproducible validation. The original 4B reranker URL was unavailable (401); it uses a pinned DevQuasar
-quantization, not an official Qwen GGUF. The 0.6B reranker reduced measured MRR
-in testing, so it remains opt-in. Qwen3-VL 8B is the recommended local helper/vision
+quantization, not an official Qwen GGUF. On the 2026-12-29 40-question German
+eval, the 0.6B reranker with the `0.05` abstention floor leads when enabled:
+recall@5 1.00 / MRR 0.982 / 3-3 negatives, versus recall@5 1.00 / MRR 0.9595 /
+1-3 negatives for hybrid without rerank. An earlier full-book check before the
+floor had scored the reranker lower (0.90 MRR); it is enabled by default when
+installed in MCP/CLI search, and that older result should not be used to revert
+it without testing on the expanded corpus. Qwen3-VL 8B is the recommended local helper/vision
 default and fits comfortably in a 24 GB budget. The 27B is an optional quality
 candidate that would consume most of the GPU budget; compare it with the
 8B/external vision before promoting it.

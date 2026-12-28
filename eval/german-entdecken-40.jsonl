@@ -1,0 +1,40 @@
+{"query":"Wie kam es zum Bau der Berliner Mauer?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["58","59"],"note":"natural-language title paraphrase"}
+{"query":"Warum wurde die Mauer gebaut?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["58","59"]}
+{"query":"Welche Rolle spielte Bismarck?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["204","205","206","207","208","209"]}
+{"query":"Wie entstand die DDR?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["28","29"]}
+{"query":"Was war die Dolchstoßlegende?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["216","217","225","226"]}
+{"query":"Wie wurden die Vertriebenen in Sachsen integriert?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["19"]}
+{"query":"Was geschah am 17. Juni 1953?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["50","51"]}
+{"query":"Welche Aufgaben hatten die Trümmerfrauen?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["20","21"]}
+{"query":"Was ist die KSZE?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["42","43"]}
+{"query":"Wie funktionierte die Luftbrücke?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["25"]}
+{"query":"Was war die Kubakrise?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["38","39"]}
+{"query":"Was ist der Marshallplan?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["122"]}
+{"query":"Welche Jugendorganisationen gab es in der DDR?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["166","167"]}
+{"query":"Was bedeutet Containment?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["33"]}
+{"query":"Was war der Prager Frühling?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["74"]}
+{"query":"Warum wurde die NATO gegründet?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["35"]}
+{"query":"Welche Folgen hatte der Koreakrieg?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["37"]}
+{"query":"Was war die Währungsreform?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["25","26"]}
+{"query":"Wie lief die Entnazifizierung in der amerikanischen Zone?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["23"]}
+{"query":"Was ist die Europäische Wirtschaftsgemeinschaft?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["70"]}
+{"query":"Was war der Eiserne Vorhang?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["32","33"]}
+{"query":"Was passierte bei der Potsdamer Konferenz?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["10","11"]}
+{"query":"Wie kam es zur deutschen Einheit?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["86","87","88","89","90"]}
+{"query":"Was war die friedliche Revolution in der DDR?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["82","83","84","85"]}
+{"query":"Wie wurde der Euro eingeführt?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["100","101","102"]}
+{"query":"Wie funktioniert die EU?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["104","105"]}
+{"query":"Was war der New Deal?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["118","119"]}
+{"query":"Was passierte am 11. September 2001?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["126"]}
+{"query":"Welche Organe hat die UNO?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["137","138"]}
+{"query":"Was war der Warschauer Pakt?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["35"]}
+{"query":"Was war die Swing-Jugend?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["162","163"]}
+{"query":"Was ist die Stasi?","book":"entdecken-und-verstehen-9-10","page_numbering":"scan","expect_pages":["49","50","98","99"]}
+{"query":"Aufgaben zum Mauerbau","book":"entdecken-und-verstehen-9-10","kind":"exercise","page_numbering":"scan","expect_pages":["58","59"]}
+{"query":"Aufgaben zur Kubakrise","book":"entdecken-und-verstehen-9-10","kind":"exercise","page_numbering":"scan","expect_pages":["38","39"]}
+{"query":"Aufgaben zu Jugendorganisationen in der DDR","book":"entdecken-und-verstehen-9-10","kind":"exercise","page_numbering":"scan","expect_pages":["166","167"]}
+{"query":"Aufgaben zum Marshallplan","book":"entdecken-und-verstehen-9-10","kind":"exercise","page_numbering":"scan","expect_pages":["122"]}
+{"query":"Bedeutung von Provisorium","book":"entdecken-und-verstehen-9-10","kind":"vocabulary","page_numbering":"scan","expect_pages":["250"]}
+{"query":"Wie berechnet man die Fläche eines Kreises?","book":"entdecken-und-verstehen-9-10","expect_none":true}
+{"query":"Was ist die Photosynthese?","book":"entdecken-und-verstehen-9-10","expect_none":true}
+{"query":"Wer gewann die Fußball-Weltmeisterschaft 2014?","book":"entdecken-und-verstehen-9-10","expect_none":true}

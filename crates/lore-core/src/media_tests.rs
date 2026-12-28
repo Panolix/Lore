@@ -481,6 +481,7 @@ fn chunk_block_ids_follow_splits_and_do_not_change_text_identity() {
     let options = ChunkOptions {
         target_chars: 100,
         min_chars: 1,
+        ..ChunkOptions::default()
     };
     let chunks = chunk_book(&book.slug, &pages, &options);
     let mut no_ids = pages.clone();

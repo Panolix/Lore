@@ -1,0 +1,4 @@
+{"query":"Lehrerhinweis simple present Zukunftsbedeutung","book":"the-will-future-slides-notes","page_numbering":"scan","expect_pages":["1"],"note":"speaker note slide 1"}
+{"query":"Merke will-future Vermutungen Ereignisse","book":"the-will-future-slides-notes","page_numbering":"scan","expect_pages":["4"],"note":"speaker note slide 4"}
+{"query":"Lösung Exercise I will go we will see","book":"the-will-future-slides-notes","page_numbering":"scan","expect_pages":["7"],"note":"speaker note slide 7"}
+{"query":"Photosynthese Chloroplasten","book":"the-will-future-slides-notes","expect_none":true,"note":"cross-subject negative"}

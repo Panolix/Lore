@@ -254,6 +254,7 @@ impl LoreServer {
         match result {
             Ok(scores) => {
                 lore_core::rerank::reorder_with_query(query, hits, &scores);
+                lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
                 hits.truncate(limit);
                 (true, None)
             }
@@ -439,19 +440,42 @@ impl LoreServer {
                 None,
             ));
         }
+        let raw_query = args.query.clone();
+        let fields = lore_core::query_fields::parse_query_fields(&raw_query)
+            .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
+        if !fields.has_any() {
+            return Err(ErrorData::invalid_params("query must not be empty", None));
+        }
+        let query = fields.text.clone();
+        let kind = match (args.kind.clone(), fields.kind.clone()) {
+            (Some(argument_kind), Some(query_kind))
+                if !argument_kind.eq_ignore_ascii_case(&query_kind) =>
+            {
+                return Err(ErrorData::invalid_params(
+                    "conflicting kind argument and kind: query field; keep only one",
+                    None,
+                ));
+            }
+            (Some(argument_kind), _) => Some(argument_kind),
+            (None, Some(query_kind)) => Some(query_kind),
+            (None, None) => None,
+        };
 
         let hybrid = args.hybrid.unwrap_or(false);
         let want_rerank = args.rerank.unwrap_or_else(|| {
             let config = VaultConfig::load(&self.vault.config_path());
             models::by_id(&config.reranker_model)
                 .is_some_and(|spec| spec.installed(&models::default_models_dir()))
-        });
+        }) && !query.trim().is_empty();
         let limit = args.limit.unwrap_or(8).clamp(1, 50);
-        let candidates = if want_rerank {
+        let mut candidates = if want_rerank {
             limit.max(lore_core::rerank::CANDIDATES)
         } else {
             limit
         };
+        if fields.role.is_some() || fields.page.is_some() {
+            candidates = candidates.saturating_mul(6).min(300);
+        }
         let filters = {
             let store = self
                 .store
@@ -525,7 +549,10 @@ impl LoreServer {
 
             SearchFilters {
                 book_id,
-                kind: args.kind.clone(),
+                kind: kind.clone(),
+                include_non_content: fields
+                    .role
+                    .is_some_and(lore_core::structure::SectionRole::is_non_content),
                 book_ids: allowed.map(|ids| ids.into_iter().collect()),
             }
         };
@@ -533,8 +560,8 @@ impl LoreServer {
         // Validate book, curriculum and filters before starting a model. The
         // store lock is deliberately released while models start/embed/rerank
         // so concurrent read-only MCP calls are not stalled.
-        let hybrid_data = if hybrid {
-            Some(self.embed_query(&args.query)?)
+        let hybrid_data = if hybrid && !query.trim().is_empty() {
+            Some(self.embed_query(&query)?)
         } else {
             None
         };
@@ -543,26 +570,35 @@ impl LoreServer {
                 .store
                 .lock()
                 .map_err(|_| store_error("store lock poisoned"))?;
-            match hybrid_data {
-                Some((model, vector)) => {
-                    let mut cache = self
-                        .vector_cache
-                        .lock()
-                        .map_err(|_| store_error("vector cache lock poisoned"))?;
-                    store.search_hybrid_with_cache(
-                        &self.vault.db_path(),
-                        &args.query,
-                        &filters,
-                        candidates,
-                        &model,
-                        Some(&vector),
-                        &mut cache,
-                    )
+            let hits = if query.trim().is_empty() {
+                store.browse_chunks(&filters, candidates)
+            } else {
+                match hybrid_data {
+                    Some((model, vector)) => {
+                        let mut cache = self
+                            .vector_cache
+                            .lock()
+                            .map_err(|_| store_error("vector cache lock poisoned"))?;
+                        store.search_hybrid_with_cache(
+                            &self.vault.db_path(),
+                            &query,
+                            &filters,
+                            candidates,
+                            &model,
+                            Some(&vector),
+                            &mut cache,
+                        )
+                    }
+                    None => store.search(&query, &filters, candidates),
                 }
-                None => store.search(&args.query, &filters, candidates),
             }
-            .map_err(store_error)?
-        };
+            .map_err(store_error)?;
+            Ok::<_, ErrorData>(hits)
+        }?;
+        hits.retain(|hit| lore_core::query_fields::hit_matches_query_fields(hit, &fields));
+        if hits.len() > candidates {
+            hits.truncate(candidates);
+        }
 
         let mut reranked = false;
         let mut rerank_warning = None;
@@ -570,7 +606,7 @@ impl LoreServer {
             if hits.is_empty() {
                 hits.truncate(limit);
             } else {
-                let (applied, warning) = self.rerank_hits(&args.query, &mut hits, limit);
+                let (applied, warning) = self.rerank_hits(&query, &mut hits, limit);
                 reranked = applied;
                 rerank_warning = warning;
                 if !applied {
@@ -601,6 +637,7 @@ impl LoreServer {
                 "pages": hit.pages,
                 "printed_pages": hit.printed_pages,
                 "kind": hit.kind,
+                "role": hit.role,
                 "exercise_label": hit.exercise_label,
                 "score": hit.score,
                 "dense_score": hit.dense_score,
@@ -612,15 +649,22 @@ impl LoreServer {
             results.push(value);
         }
 
-        let media_hits = store
-            .search_media(&args.query, &filters, limit.min(5))
-            .map_err(store_error)?;
+        let media_hits = if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            store
+                .search_media(&query, &filters, limit.min(5))
+                .map_err(store_error)?
+        };
+        let spreads = lore_core::ranking::group_spread_hits(&hits);
 
         let mut payload = json!({
-            "query": args.query,
+            "query": raw_query,
+            "query_text": query,
             "mode": crate::mode_label(hybrid, reranked),
             "count": results.len(),
             "results": results,
+            "spreads": spreads,
             "citation_rule": lore_core::lookup::SEARCH_CITATION_RULE
         });
         if want_rerank {
@@ -631,6 +675,12 @@ impl LoreServer {
         }
         if !media_hits.is_empty() {
             payload["media_hits"] = json!(media_hits);
+        }
+        let hit_book_ids: Vec<i64> = hits.iter().map(|hit| hit.book_id).collect();
+        let related = lore_core::relations::related_materials_for_books(&store, &hit_book_ids)
+            .map_err(store_error)?;
+        if !related.is_empty() {
+            payload["related_materials"] = json!(related);
         }
 
         Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
@@ -813,9 +863,21 @@ impl LoreServer {
             );
         }
 
-        let mut payload = lore_core::page_payload(&self.vault, &book.slug, start_scan)
+        let mut payload = match lore_core::page_payload(&self.vault, &book.slug, start_scan)
             .map_err(store_error)?
-            .ok_or_else(|| ErrorData::invalid_params("source position does not exist", None))?;
+        {
+            Some(payload) => payload,
+            None => {
+                let hint =
+                    lore_core::source_position_range(&self.vault, &book.slug, book.page_count)
+                        .map(|(first, last)| format!("; valid source positions are {first}–{last}"))
+                        .unwrap_or_default();
+                return Err(ErrorData::invalid_params(
+                    format!("source position {start_scan} does not exist{hint}"),
+                    None,
+                ));
+            }
+        };
         payload["book"] = json!(book.title);
         Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
     }
@@ -1261,6 +1323,59 @@ mod tests {
         .unwrap();
         assert_eq!(search["results"][0]["source_file"], "source.docx");
         assert_eq!(search["results"][0]["source_location"]["kind"], "section");
+    }
+
+    #[test]
+    fn search_supports_fielded_query_spreads_and_roles() {
+        let (_dir, server) = fixture();
+        let payload: serde_json::Value = serde_json::from_str(
+            &server
+                .search(Parameters(
+                    serde_json::from_value(json!({
+                        "query": "classroom kind:exercise role:main page:1",
+                        "book": "allowed",
+                        "rerank": false
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["query_text"], "classroom");
+        assert_eq!(payload["count"], 1);
+        assert_eq!(payload["results"][0]["role"], "main");
+        assert_eq!(payload["spreads"][0]["best_chunk_id"], "allowed-passage");
+        assert_eq!(payload["spreads"][0]["page_range"], "1");
+
+        let browse: serde_json::Value = serde_json::from_str(
+            &server
+                .search(Parameters(
+                    serde_json::from_value(json!({
+                        "query": "kind:exercise",
+                        "book": "allowed",
+                        "rerank": false
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(browse["query_text"], "");
+        assert_eq!(browse["count"], 1);
+
+        assert!(
+            server
+                .search(Parameters(
+                    serde_json::from_value(json!({
+                        "query": "classroom kind:exercise",
+                        "kind": "solution",
+                        "book": "allowed",
+                        "rerank": false
+                    }))
+                    .unwrap(),
+                ))
+                .is_err()
+        );
     }
 
     fn fixture() -> (tempfile::TempDir, LoreServer) {

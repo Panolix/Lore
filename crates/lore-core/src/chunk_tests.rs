@@ -659,7 +659,7 @@ fn joins_soft_hyphenated_word_across_adjacent_blocks() {
 
 #[test]
 fn hyphenated_joins_count_characters_once() {
-    let mut builder = Builder::new("hist");
+    let mut builder = Builder::new("hist", false);
     builder.push(&body("Pots-"), 1, None, true);
     builder.push(&body("damer"), 1, None, true);
     builder.push(&body("EU-"), 1, None, true);
@@ -702,7 +702,7 @@ fn coordinating_word_after_trailing_hyphen_is_not_glued() {
 
 #[test]
 fn cross_block_compounds_preserve_productive_hyphens() {
-    let mut builder = Builder::new("hist");
+    let mut builder = Builder::new("hist", false);
     builder.push(&body("Ein deutsch-"), 1, None, true);
     builder.push(&body("französisch Wörterbuch"), 1, None, true);
     assert_eq!(builder.lines, vec!["Ein deutsch-französisch Wörterbuch"]);
@@ -713,7 +713,7 @@ fn cross_block_compounds_preserve_productive_hyphens() {
         ("well-", "known", "well-known"),
         ("well-", "ness", "wellness"),
     ] {
-        let mut builder = Builder::new("en");
+        let mut builder = Builder::new("en", false);
         builder.push(&body(left), 1, None, true);
         builder.push(&body(right), 1, None, true);
         assert_eq!(builder.lines, vec![expected]);
@@ -1001,5 +1001,307 @@ fn solution_links_use_the_effective_structure_not_the_pre_override_chapters() {
     assert_ne!(
         solution.solution_unit_id.as_deref(),
         Some(first.chunk_id.as_str())
+    );
+}
+
+#[test]
+fn numbered_poem_title_is_not_an_exercise_but_numbered_task_with_subtasks_is() {
+    let poem = "2 Theme for English B (by Langston Hughes)\n\nThe instructor said,\n\nGo home and write a page tonight. And let that page come out of you-Then, it will be true.\n\nI wonder if it's that simple?";
+    let leading: Vec<&str> = poem
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(6)
+        .collect();
+    assert_eq!(
+        numbered_heading_with_task_prompt(&leading),
+        None,
+        "leading={leading:?}"
+    );
+    for line in &leading {
+        assert!(explicit_label_from_line(line).is_none(), "explicit {line}");
+        assert!(numbered_imperative_label(line).is_none(), "numbered {line}");
+    }
+    assert!(!looks_like_exercise(poem));
+    let task = "3 Identity - two perspectives\n\na) Read the two poems. In pairs, describe what kind of person each narrator is.";
+    assert!(looks_like_exercise(task));
+    assert_eq!(
+        numbered_heading_with_task_prompt(&task.lines().collect::<Vec<_>>()),
+        Some("3".to_string())
+    );
+    let circle = "4 A poetry circle\n\na) In groups of three, working in one of these roles, examine the poems again. WORD EXPERT: Choose a few words.";
+    let leading: Vec<&str> = circle
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(6)
+        .collect();
+    assert_eq!(
+        numbered_heading_with_task_prompt(&leading),
+        Some("4".to_string())
+    );
+    assert!(looks_like_exercise(circle));
+}
+
+#[test]
+fn numbered_task_heading_with_a_subtask_is_classified_as_exercise() {
+    let page = PageDoc {
+        page: 16,
+        printed_page: Some("14".into()),
+        ocr: false,
+        width: 0.0,
+        height: 0.0,
+        blocks: vec![
+            heading("4 A poetry circle", 2),
+            body(
+                "a) In groups of three, working in one of these roles, examine the poems again. WORD EXPERT: Choose a few words of phrases from the poems.",
+            ),
+        ],
+    };
+    let chunks = chunk_book("eng", &[page], &ChunkOptions::default());
+    assert!(chunks.iter().any(
+        |chunk| chunk.section.as_deref() == Some("4 A poetry circle") && chunk.kind == "exercise"
+    ));
+}
+
+fn page_with(blocks: Vec<Block>) -> PageDoc {
+    PageDoc {
+        page: 1,
+        printed_page: Some("1".into()),
+        ocr: true,
+        width: 0.0,
+        height: 0.0,
+        blocks,
+    }
+}
+
+#[test]
+fn worksheet_and_answer_key_material_types_classify_units() {
+    let mut second_page = page_with(vec![
+        body("From active to passive:\n\nNOW YOU\n\nHere are the activities.\nMake passive constructions WITHOUT the by-agent, please.\n\n· The school's youngest have prepared a short theatre play with a funny ghost.\n· Class 6 students bought ice cream which they will sell in their decorated classroom."),
+        Block {
+            block_id: None,
+            text: "| · | The art course had already painted teachers. | Teachers with their typical gestures ................ already ................ |".into(),
+            size: 10.0,
+            bold: false,
+            heading: false,
+            level: 0,
+            is_table: true,
+        },
+    ]);
+    second_page.page = 2;
+    second_page.printed_page = Some("2".into());
+    let worksheet = vec![
+        page_with(vec![body(
+            "The passive voice - Mixed tenses\n\nAt the end of each school year British schools celebrate their past year.\nEXAMPLES:\n· British schools celebrate their past year.",
+        )]),
+        second_page,
+    ];
+    let options = ChunkOptions {
+        material_type: "worksheet".into(),
+        ..ChunkOptions::default()
+    };
+    let chunks = chunk_book("ws", &worksheet, &options);
+    assert_eq!(
+        chunks.first().map(|chunk| chunk.kind.as_str()),
+        Some("explanation")
+    );
+    assert_eq!(chunks.len(), 2, "{chunks:?}");
+    assert_eq!(chunks[1].kind, "exercise");
+    assert!(chunks[1].text.contains("Make passive constructions"));
+    assert!(chunks[1].text.contains("................"));
+
+    let options = ChunkOptions {
+        material_type: "answer-key".into(),
+        ..ChunkOptions::default()
+    };
+    let solutions = chunk_book("ws-key", &worksheet, &options);
+    assert!(
+        solutions.iter().all(|chunk| chunk.kind == "solution"),
+        "{solutions:?}"
+    );
+}
+
+#[test]
+fn task_prompt_heading_does_not_replace_the_section_heading() {
+    let pages = vec![PageDoc {
+        page: 19,
+        printed_page: Some("17".into()),
+        ocr: true,
+        width: 0.0,
+        height: 0.0,
+        blocks: vec![
+            heading("Die Umsiedlerpolitik in der SBZ", 2),
+            body(
+                "Aus einer Rede vor dem Sekretariat der KPD Ende 1945: Die Umsiedlung muss gelingen.",
+            ),
+            heading("3 Beschreibt, welche Probleme die Integration", 2),
+            body("3 Beschreibt, welche Probleme die Integration der Flüchtlinge bereitet haben."),
+            body("4 Erläutert, warum in der SBZ der Ausdruck Umsiedler benutzt wurde."),
+        ],
+    }];
+    let chunks = chunk_book("de", &pages, &ChunkOptions::default());
+    let exercises: Vec<_> = chunks
+        .iter()
+        .filter(|chunk| chunk.kind == "exercise")
+        .collect();
+    assert!(!exercises.is_empty(), "{chunks:?}");
+    for chunk in &exercises {
+        assert_eq!(
+            chunk.section.as_deref(),
+            Some("Die Umsiedlerpolitik in der SBZ")
+        );
+        assert!(!chunk.section.as_deref().unwrap_or("").starts_with('3'));
+    }
+}
+
+#[test]
+fn numbered_poem_lines_do_not_make_a_task_look_like_a_table_of_contents() {
+    let text = "4 A poetry circle\n\na) In groups of three, working in one of these roles, examine the poems again. WORD EXPERT: Choose a few words.\n\nLine of a poem here\nAnother line of the poem here\nA third line of verse\nA fourth line of verse\nA fifth line of verse\nA sixth line of verse with a task verb write inside it\nA seventh line of verse\nI come from waiting by the phone for him to call 5\nI let you push me past the breaking point and I fell for everything 5\nLike thunder, gonna shake your ground and I see it now 10\nDancing through the fire and through the flames 15\nEarly finisher p. 94";
+    assert!(looks_like_exercise(text));
+}
+
+#[test]
+fn numbered_tips_in_guidance_sections_are_not_exercises() {
+    let pages = vec![page_with(vec![
+        heading("Text formatting", 2),
+        body("1 Use a standard font that is easy to read, e.g. Arial, Times New Roman."),
+        body("2 Use a different style (italics, bold) for book or song titles."),
+        body("3 Use one font for the body of the text and make sure the size is legible."),
+    ])];
+    let chunks = chunk_book("eng", &pages, &ChunkOptions::default());
+    assert!(!chunks.is_empty());
+    assert!(
+        chunks.iter().all(|chunk| chunk.kind == "explanation"),
+        "{chunks:?}"
+    );
+    assert!(chunks.iter().all(|chunk| chunk.exercise_label.is_none()));
+}
+
+#[test]
+fn prepositional_question_tasks_are_exercises_but_level_one_question_titles_are_not() {
+    assert_eq!(
+        numbered_imperative_label("4 Aus wessen Perspektive erzählt der Film seine Geschichte?"),
+        Some("4".to_string())
+    );
+    let pages = vec![page_with(vec![
+        heading("8. Wahrheit oder Manipulation?", 1),
+        body("Kapiteltext über Quellen und Manipulation."),
+        heading(
+            "4 Aus wessen Perspektive erzählt der Film seine Geschichte?",
+            2,
+        ),
+        body("4 Aus wessen Perspektive erzählt der Film seine Geschichte?"),
+    ])];
+    let chunks = chunk_book("de", &pages, &ChunkOptions::default());
+    assert!(
+        chunks.iter().any(|chunk| chunk.kind == "exercise"
+            && chunk
+                .exercise_label
+                .as_deref()
+                .is_some_and(|label| label.ends_with(".4"))),
+        "{chunks:?}"
+    );
+    // The level-1 chapter title stays a heading (no task label attached).
+    assert!(
+        chunks.iter().all(|chunk| !chunk
+            .text
+            .starts_with("8. Wahrheit oder Manipulation?\n\n4 Aus")),
+        "{chunks:?}"
+    );
+}
+
+#[test]
+fn numbered_worksheet_and_answer_key_items_split_with_matching_labels() {
+    let worksheet = vec![page_with(vec![
+        heading("Passive Voice 3", 1),
+        body("Rewrite the active sentences in the passive voice."),
+        body("1. The workers close the zoo."),
+        body("2. Mike gave a textbook to the teacher."),
+    ])];
+    let chunks = chunk_book(
+        "ws",
+        &worksheet,
+        &ChunkOptions {
+            material_type: "worksheet".into(),
+            ..ChunkOptions::default()
+        },
+    );
+    let exercises: Vec<&Chunk> = chunks
+        .iter()
+        .filter(|c| c.kind == "exercise" && c.exercise_label.is_some())
+        .collect();
+    assert_eq!(exercises.len(), 2, "{chunks:?}");
+    assert_eq!(exercises[0].exercise_label.as_deref(), Some("1.1"));
+    assert_eq!(exercises[1].exercise_label.as_deref(), Some("1.2"));
+    assert!(exercises[0].text.contains("The workers close the zoo"));
+    assert!(exercises[1].text.contains("Mike gave a textbook"));
+
+    let key = vec![page_with(vec![
+        heading("Passive Voice 3 - Answer Key", 1),
+        body("1. The workers close the zoo."),
+        body("The zoo is closed."),
+        heading("The zoo is closed.", 2),
+        body("2. Mike gave a textbook to the teacher."),
+        body("A textbook was given to the teacher."),
+    ])];
+    let solutions = chunk_book(
+        "key",
+        &key,
+        &ChunkOptions {
+            material_type: "answer-key".into(),
+            ..ChunkOptions::default()
+        },
+    );
+    let solutions: Vec<&Chunk> = solutions.iter().filter(|c| c.kind == "solution").collect();
+    assert_eq!(solutions.len(), 2, "{solutions:?}");
+    assert!(solutions[0].text.contains("The zoo is closed"));
+    assert!(solutions[1].text.contains("A textbook was given"));
+    // The answer sentence misread as a level-2 heading stays inside item 1
+    // rather than becoming a separate section.
+    assert_eq!(solutions[0].section, solutions[1].section);
+}
+
+#[test]
+fn slide_grammar_topic_titles_do_not_turn_examples_into_exercises() {
+    let pages = vec![
+        page_with(vec![
+            heading("Questions (Fragen)", 1),
+            body("Stellen von Fragen auf zwei Arten:"),
+            body("1. Hilfverb + Subjekt + Infinitiv"),
+            body("Will you arrive on time?"),
+            body("Wirst du rechtzeitig ankommen?"),
+        ]),
+        page_with(vec![
+            heading("Questions (Fragen)", 1),
+            body("More Examples"),
+            body("When will you arrive in Germany?"),
+            body("Wann wirst du in Deutschland ankommen?"),
+        ]),
+        page_with(vec![
+            heading("Questions (Fragen)", 1),
+            body("Exercise"),
+            body("Will it rain tomorrow? (it/to rain)"),
+            body("Will Laura do her homework? (Laura/to do)"),
+        ]),
+        page_with(vec![
+            heading("Questions (Fragen)", 1),
+            body("Combined Exercise"),
+            body("Workbook p. 57/4"),
+        ]),
+    ];
+    let chunks = chunk_book(
+        "slides",
+        &pages,
+        &ChunkOptions {
+            material_type: "slides".into(),
+            ..ChunkOptions::default()
+        },
+    );
+    let kinds: Vec<&str> = chunks.iter().map(|chunk| chunk.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec!["explanation", "explanation", "exercise", "exercise"],
+        "{chunks:?}"
     );
 }
