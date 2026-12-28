@@ -442,6 +442,37 @@ pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     )
 }
 
+/// Fixed-width numeric input for page numbers and similar bounds.
+///
+/// `egui::DragValue` measures its button from the text it currently shows, so
+/// crossing from 9 to 10 digits widens the field and pushes every following
+/// control to the right. Reserving room for the largest value in `range`
+/// (at least two digits) keeps the field — and the rest of the row — still.
+pub fn numeric_field(
+    ui: &mut Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+) -> Response {
+    let digits = range.end().to_string().len().max(2);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(
+            "0".repeat(digits),
+            FontId::proportional(theme::FONT_BODY),
+            theme::TEXT,
+        )
+        .size()
+        .x;
+    // A few spare pixels keep the widest value inside the reserved min width so
+    // every value in range renders at exactly the same outer size.
+    let width = (text_width + 2.0 * ui.spacing().button_padding.x + 4.0).ceil();
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size = Vec2::new(width, 32.0);
+        ui.add(egui::DragValue::new(value).range(range).speed(1.0))
+    })
+    .inner
+}
+
 /// A low-emphasis action in a toolbar or row. Flat until hovered.
 pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
     paint_button(
@@ -2278,6 +2309,30 @@ mod tests {
                     .accesskit_node()
                     .is_disabled()
             );
+        }
+    }
+
+    #[test]
+    fn numeric_field_keeps_following_controls_still_across_digit_boundaries() {
+        let mut measured = Vec::new();
+        for page in [9_u32, 10, 260, 999] {
+            let mut harness = Harness::new_ui_state(
+                |ui, state: &mut (u32, egui::Rect)| {
+                    ui.horizontal(|ui| {
+                        let field = numeric_field(ui, &mut state.0, 1..=999);
+                        state.1 = field.rect;
+                        secondary_button(ui, "Next");
+                    });
+                },
+                (page, egui::Rect::NOTHING),
+            );
+            harness.run();
+            let next = harness.get_by_label("Next").rect();
+            let field = harness.state().1;
+            measured.push((field.width(), field.height(), next.min.x, next.min.y));
+        }
+        for entry in &measured[1..] {
+            assert_eq!(*entry, measured[0], "row shifted between page values");
         }
     }
 

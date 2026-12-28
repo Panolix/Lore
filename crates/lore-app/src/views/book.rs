@@ -677,6 +677,26 @@ fn text_tab(
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), scan_id, true);
     let mut scan_open = has_page_image && scan_state.is_open();
 
+    let printed_prefix = t(lang, "gedruckte Seite", "printed page");
+    // Reserve one stable slot for the printed-page note across the whole book so
+    // 9 → 10 (or a page without a printed number) never shifts the source-image
+    // chip that follows it.
+    let printed_slot_w = detail
+        .printed_pages
+        .values()
+        .map(|value| {
+            ui.painter()
+                .layout_no_wrap(
+                    format!("· {printed_prefix} {value}"),
+                    FontId::proportional(theme::FONT_CAPTION),
+                    theme::TEXT_MUTED,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        .ceil();
+
     let draw_nav = |ui: &mut Ui, detail: &mut crate::app::Detail, toggle_open: &mut bool| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
@@ -684,16 +704,9 @@ fn text_tab(
                 .size(theme::FONT_SMALL)
                 .color(theme::TEXT_MUTED),
         );
-        let mut value = detail.page as i32;
-        if ui
-            .add(
-                egui::DragValue::new(&mut value)
-                    .range(first_position as i32..=page_count as i32)
-                    .speed(1.0),
-            )
-            .changed()
-        {
-            detail.page = value as u32;
+        let mut value = detail.page;
+        if widgets::numeric_field(ui, &mut value, first_position..=page_count).changed() {
+            detail.page = value;
         }
         ui.label(
             RichText::new(format!("/ {page_count}"))
@@ -709,15 +722,20 @@ fn text_tab(
         {
             detail.page = detail.pages[index + 1].0;
         }
-        if let Some(printed) = &printed {
-            ui.label(
-                RichText::new(format!(
-                    "· {} {printed}",
-                    t(lang, "gedruckte Seite", "printed page")
-                ))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_MUTED),
-            );
+        if printed_slot_w > 0.0 {
+            let (slot, _) = ui.allocate_exact_size(Vec2::new(printed_slot_w, 32.0), Sense::hover());
+            if let Some(printed) = &printed {
+                let galley = ui.painter().layout_no_wrap(
+                    format!("· {printed_prefix} {printed}"),
+                    FontId::proportional(theme::FONT_CAPTION),
+                    theme::TEXT_MUTED,
+                );
+                ui.painter().galley(
+                    egui::pos2(slot.left(), slot.center().y - galley.size().y * 0.5),
+                    galley,
+                    theme::TEXT_MUTED,
+                );
+            }
         }
         if has_page_image {
             ui.add_space(4.0);
@@ -1230,10 +1248,10 @@ fn structure_tab(
                                 .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_SOFT),
                         );
-                        ui.add(
-                            egui::DragValue::new(&mut chapter.start_page)
-                                .range(1..=page_count.max(1))
-                                .speed(1.0),
+                        widgets::numeric_field(
+                            ui,
+                            &mut chapter.start_page,
+                            1..=page_count.max(1),
                         );
                         let title_width = (ui.available_width() - 110.0).clamp(150.0, 520.0);
                         ui.add(
@@ -2324,6 +2342,118 @@ mod extractor_tests {
             let mut harness = Harness::new_ui_state(extractor_selector, choice);
             harness.run();
             assert_eq!(*harness.state(), choice);
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_nav_tests {
+    use super::text_tab;
+    use crate::app::{Detail, DetailTab};
+    use crate::i18n::UiLanguage;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use lore_core::{Book, SourceFormat, StructureFile};
+
+    fn detail_for(book: &Book) -> Detail {
+        Detail {
+            book_id: book.id,
+            source_format: SourceFormat::Pdf,
+            tab: DetailTab::Text,
+            pages: Vec::new(),
+            page: 1,
+            printed_pages: Default::default(),
+            structure: StructureFile::default(),
+            detected_chapters: Vec::new(),
+            structure_save: false,
+            stages: Vec::new(),
+            figures: Vec::new(),
+            summaries: Vec::new(),
+            request_caption: None,
+            request_summaries: None,
+            request_rescue: None,
+            figure_editing: false,
+            figure_draft: String::new(),
+            summary_editing: None,
+            summary_draft: String::new(),
+            summary_approve: None,
+            summary_save: None,
+            summary_restore: None,
+            summary_restore_revision: None,
+            title: book.title.clone(),
+            subject: book.subject.clone(),
+            grade: "10".to_string(),
+            language: book.language.clone(),
+            material_type: String::new(),
+            tags: Vec::new(),
+            extractor: None,
+            open_figure: None,
+            editing: false,
+        }
+    }
+
+    #[test]
+    fn page_navigation_row_stays_still_across_digit_widths() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = lore_core::Vault::open(dir.path().join("vault")).unwrap();
+        let mut images = crate::images::ImageCache::default();
+        let mut book = Book::new("demo", "Demo Book", None, "Math", Some(10), "en", "abc");
+        book.source_file = "source.pdf".to_string();
+        book.page_count = 260;
+        let mut detail = detail_for(&book);
+        detail.pages = (1..=260)
+            .map(|p| (p, format!("Page {p} body text")))
+            .collect();
+        detail.printed_pages = (1..=260).map(|p| (p, (p + 12).to_string())).collect();
+        detail.page = 9;
+
+        let pages_dir = vault.book_dir(&book.slug).join("pages");
+        std::fs::create_dir_all(&pages_dir).unwrap();
+        let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));
+        for page in [9_u32, 10, 100, 260] {
+            image
+                .save(pages_dir.join(format!("page-{page:04}.png")))
+                .unwrap();
+        }
+
+        let book_ref = &book;
+        let vault_ref = &vault;
+        let images_ref = &mut images;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(820.0, 600.0))
+            .build_ui_state(
+                move |ui, state: &mut (Detail, Option<String>)| {
+                    let ctx = ui.ctx().clone();
+                    text_tab(
+                        ui,
+                        &ctx,
+                        book_ref,
+                        (vault_ref, images_ref, UiLanguage::En),
+                        &mut state.0,
+                        &mut state.1,
+                    );
+                },
+                (detail, None),
+            );
+        harness.run_steps(4);
+
+        let mut snapshots = Vec::new();
+        for page in [9_u32, 10, 100, 260] {
+            harness.state_mut().0.page = page;
+            harness.run_steps(3);
+            snapshots.push((
+                harness.get_by_label("‹ Prev").rect(),
+                harness.get_by_label("Next ›").rect(),
+                harness.get_by_label("/ 260").rect(),
+                harness.get_by_label("Source image").rect(),
+            ));
+        }
+        for (page, snapshot) in [9_u32, 10, 100, 260].iter().zip(snapshots.iter().skip(1)) {
+            let (prev, next, total, chip) = *snapshot;
+            let (first_prev, first_next, first_total, first_chip) = snapshots[0];
+            assert_eq!(prev, first_prev, "Prev moved at page {page}");
+            assert_eq!(next, first_next, "Next moved at page {page}");
+            assert_eq!(total, first_total, "/ 260 label moved at page {page}");
+            assert_eq!(chip, first_chip, "Source image chip moved at page {page}");
         }
     }
 }
