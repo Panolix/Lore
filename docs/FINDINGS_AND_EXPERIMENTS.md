@@ -1,0 +1,153 @@
+# Lore findings and experiments log
+
+Running chronological log for research and verification work. Newest entries
+are at the top. Detailed reports remain in their own docs; this file records
+what was tried, the measured outcome, and what it implies. All experiments run
+on temporary vault copies; the real vault at
+`/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
+
+## 2026-12-29 — Priority D: streaming rescue loop-abort + retry ladder
+
+**Status:** committed and pushed as `3ed7891`.
+
+### Changes
+- `crates/lore-infer/src/server.rs`:
+  - Added `ImageSampling` (temperature, top_p, repeat penalty, DRY sampler
+    fields, timeout).
+  - Added `describe_image_streaming` to `LlamaServer` and `Router`, sending
+    `stream: true` and parsing OpenAI-style SSE deltas.
+  - Online abort rules: 12–120-char tail block repeated ≥4 times, 5+
+    consecutive repeated non-separator lines, and LZ77 compression ratio
+    < 0.18 on the trailing 400 chars once output exceeds 600 chars (checked
+    every 64 new chars to bound per-delta work).
+  - `finish_reason == "length"` is rejected immediately while streaming.
+- `crates/lore-extract/src/enrich.rs`: `ModelClient::describe_image_sampling`
+  abstraction; real servers use streaming, test doubles fall back to existing
+  deterministic calls.
+- `crates/lore-extract/src/rescue.rs`:
+  - Per-page retry ladder with 90 s total budget and 3 attempts (cumulative:
+    attempt 1 capped at 45 s, attempt 2 at 30 s, attempt 3 splits the remaining
+    budget across two halves; glare-patch time counts toward the page budget):
+    1. deterministic `temperature=0.0`, max 3072 tokens;
+    2. `temperature=0.15`, `top_p=0.90`, hardened DRY (`dry_multiplier=0.8`,
+       `dry_base=1.75`, `dry_allowed_length=4`, `dry_penalty_last_n=512`,
+       `dry_sequence_breakers=["␞"]`);
+    3. two overlapping horizontal page halves (0–55% / 45–100%) at
+       `temperature=0.25`, `top_p=0.95`, max 1024 tokens per crop.
+  - Failed/looped pages remain skipped/rejected instead of aborting the book.
+  - Added chatter-prefix rejection ("Here is", "The image", "Auf dieser
+    Seite", ...) and >2% CJK/Cyrillic script drift guard for de/en books.
+
+### Verification
+- `cargo test --workspace --locked`: 347 core, 90 app (1 ignored), 52 extract
+  (3 ignored), 20 CLI, 12 infer — all pass (includes SSE local-server framing
+  test, budget cap tests, and dense-formula quality-gate test).
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean.
+- Real llama-server (`llama.cpp b13171`) check: attempt-2 payload with
+  `top_p`, `repeat_penalty`, `dry_*`, sentinel breaker and `stream:true`
+  returned HTTP 200 `text/event-stream`.
+- Real rescue on cold vault copy (`cold-smoke-english-grammar-worksheets`,
+  page 3): 1 rescued in 8.8 s with PaddleOCR-VL 1.6 (deterministic streaming
+  attempt 1).
+- Real rescue on the 90° rotated cold-smoke page (`messy-scanned-worksheets`,
+  page 6): 1 rescued in 14.6 s, 3199 chars (old Docling OCR: 2218 chars).
+  CER vs clean PDF improved 0.6835 → 0.5518 and WER 0.8581 → 0.6674, but still
+  well above target; a rescue improves content/order but did not by itself
+  solve rotated-page reading order. Total real-run RSS: 130–142 MB for lore
+  CLI (sidecar separate).
+- No retrieval/code paths were changed; 194+18 gate unchanged by construction.
+
+**Implication:** keep the streaming/retry hardening as default rescue behavior,
+but do not treat rescue as a full fix for 90° rotations — orientation-aware
+layout or crop-level OCR is still needed. Next cold-smoke follow-ups remain:
+tiny/truncated-chunk rerank guard, conservative de-hyphenation, two-stage
+cropped OCR/formula enrichment.
+
+## 2026-12-29 — Priority A: cold generalization smoke suite (`fbfd6eb`)
+
+**Artifacts:** `eval/cold-smoke-*.jsonl`,
+`docs/COLD_SMOKE_2026-12-29.md`, `docs/cold-smoke-2026-12-29/`.
+
+### Retrieval baseline (82 queries: 61 positive, 21 hard negative)
+| Mode | Recall@5 | MRR | Hard negatives rejected |
+|---|---:|---:|---:|
+| keyword | 0.9836 | 0.9699 | 4/21 |
+| keyword + rerank | 1.0000 | 0.9713 | 17/21 |
+| hybrid | 1.0000 | 0.9617 | 3/21 |
+| hybrid + rerank | 1.0000 | 0.9713 | 15/21 |
+
+- **STEM:** perfect positives in all modes; 7/7 hard negatives rejected by
+  rerank. Formula/OCR quality, not retrieval, is the STEM problem.
+- **Grammar:** rerank reaches recall@5 1.0 but leaks hard negatives
+  (`future perfect passive` 0.975, `gerund/infinitive` 0.237, `reported speech`
+  0.967, `irregular verbs` 0.310 across modes). Answer-key chunks outrank task
+  pages; `past progressive Bildung was were ing` ranked 4 after rerank behind
+  three p10 solution chunks.
+- **Scans:** 1.0 recall@5, MRR 0.975; leaks `future perfect passive` (0.930)
+  and `vollständige Induktion` (0.0525). A 46-char truncated chunk
+  `34. A commemorative coin that sells for $40 is` on messy p6 scored 0.9971
+  for an unrelated Globe query and pushed relevant chunks to rank 2.
+
+### Extraction / telemetry
+- Ingest (40 pages, `lore add --no-embed`): 50.3 s total, 1.258 s/page mean,
+  1.233 s p50, 1.744 s p95; `state.sqlite` 1.37 MB; embedding 160 chunks
+  54.0 s.
+- Messy pages vs PDF: CER grammar 0.243, physics 0.287, serlo 0.344 (clean
+  references separate; messy vs clean Lore CER 0.198/0.254/0.282).
+- 90° rotated messy p6: ordered CER 0.6835, WER 0.8581, reading-order ratio
+  0.355, exercise sequence scrambled (`31,26,29,30,33,36,27,34,37`).
+- Serlo formula loss: messy p11 CER 0.518 / p12 0.320; clean Serlo bag CER
+  0.12–0.25 on pages 1,3,4,5,6,7 — born-digital formula extraction is already
+  corrupt, not just OCR.
+- Clean physics p4 drops inline numeric values (`53.0 m`, `34.0 m`) that the
+  messy OCR recovers.
+- Grammar p1 table markdown has merged-cell row misalignment; messy p1 loses
+  table structure entirely.
+- Rescue dry-run triage: candidates were clean grammar p2/p8 and messy p2/p6;
+  recall on 8 degraded messy pages (CER vs clean Lore >15%) was 0.25, candidate
+  precision ≈0.50. Layout-only health flags miss formula/character-loss pages
+  and flag coherent born-digital worksheets.
+- Failure taxonomy counts (81 records): F8_RRK 52, F2_SEG 9, F4_FRM 9,
+  F3_OCR 4, F9_CIT 3, F5_TBL 2, F1_EXT 1, F6_FIG 1, F7_RET 0.
+
+**Implication:** retrieval is solid on unseen material except grammar
+near-miss negatives and answer-key competition; the highest-value extraction
+work is rotated-page handling, formula preservation, value/table fidelity,
+quality-aware rescue triage, and tiny-chunk hygiene.
+
+## 2026-12-29 — Rescue guard + verified opt-in 4B reranker (`b9535b8`)
+
+- `parse_completion` rejects `finish_reason == "length"`, 5+ repeated lines,
+  and 12–120-char blocks repeated 4+ times; failed rescue pages are skipped and
+  queued for fallback rather than aborting a book.
+- Downloaded verified `Voodisss/Qwen3-Reranker-4B-GGUF-llama_cpp`
+  Q4_K_M (revision `1b452c80`, SHA-256 `2a693b22…`, contains
+  `cls.output.weight`), canary 0.9902 relevant vs 2.4e-6 unrelated. Earlier
+  DevQuasar 4B quant collapsed to ~1e-21 and was rejected.
+- 4B English 61-query suite: MRR 0.9787 → 0.9894, recall@5 1.0, negatives
+  unchanged 12/14 (hard 8/10); several times slower than 0.6B, so 0.6B stays
+  default. German 4B run was too slow and stopped; cascade still open.
+
+## 2026-12-29 — B1 memory right-sizing (`822f346`)
+
+- `Qwen3-Embedding-4B` context 32768 → 4096 (~3.94 GiB FP16 KV saved);
+  reranker `cache_ram: 0` in catalog presets and standalone server.
+- Full 194+18 gate matched baseline bit-for-bit (0.0000 delta across modes).
+- Router/standalone verified with real llama-server (`--cache-ram 0`, ctx 4096).
+
+## 2026-12-29 — Priority 1 fixes (`20676fe`)
+
+- Desktop rerank floor parity (`retain_relevant(MIN_RERANK_SCORE)`), `media_fts`
+  orthography/stemming, bilingual OCR default `deu+eng`, reranker batch/ubatch +
+  startup canary, UTF-8 char guards.
+- Verified: fmt, clippy, full tests, 194+18 eval gate, standalone/router
+  llama-server checks.
+
+## Earlier work (archived in docs)
+
+- `docs/WORK_SUMMARY_2026-12-29.md` — full Dec 28–29 implementation and
+  rejected-experiment log.
+- `docs/ROADMAP_VERIFICATION_2026-12-29.md` — experiment narrative and
+  rejected trials (DBSF, query-adaptive fusion, XY-cut, thresholds).
+- `docs/SESSION_HANDOFF_2026-12-29.md` — handoff state and earlier baseline.
+- `docs/COLD_SMOKE_2026-12-29.md` — full Priority A report.
