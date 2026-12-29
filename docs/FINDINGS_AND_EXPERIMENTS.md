@@ -6,6 +6,33 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Universal schoolbook sprint Step 2: tiny-chunk hygiene + reranker heading guard
+
+**Status:** Partial / Go for the safe rule only. The implementation is committed because Core-194, Ext-18, worksheet and notes gates have zero regression, but the numeric grammar `<30`-token (`24 → ≤12`) and mid-sentence-end (`16 → ≤9`) targets are **not met** and are structurally unreachable without violating the explicit never-merge `exercise` / `solution` / `table` / `assessment` constraint (see below). No eval gold files were edited.
+
+### Changes
+- `crates/lore-core/src/chunk.rs`: raised the tiny merge threshold to `<30` tokens **only** for `explanation` / `vocabulary`, required equal `chapter` and `section` and no `exercise_label`, and excluded `exercise` / `solution` / `table` / `assessment` kinds (both sides must have the same kind). The single forward/backward pass merges either a tiny previous fragment forward or a trailing tiny fragment back into its sibling; shared `merge_chunk_into` helper rebuilds tokens, hash, page spans and printed page spans.
+- `crates/lore-core/src/rerank.rs`: tiny (`≤90` chars) `explanation` / `vocabulary` hits that start with their own section label no longer feed the duplicated section heading into the reranker document. Without this guard the tiny-merge changed one German keyword-rerank ranking (`Was war die Berliner Mauer?`, page 65 timeline fragment moved ahead of page 58), producing `ΔMRR = -0.0047` with 95% CI lower bound `-0.0140` (gate failed). With the guard the German delta is zero.
+- Tests added/updated in `chunk_tests.rs` and `rerank.rs` for forward/backward merges, same-section only, excluded kinds, chapter/label/target-size boundaries, and duplicated-heading suppression.
+
+### Gate results (temp vault copies)
+| Suite | Result | Delta verdict |
+| :--- | :--- | :--- |
+| German core (`107 pos / 13 neg`) | keyword-rerank `1.0000 / 0.9603 / 1.0000`; hybrid-rerank `1.0000 / 0.9650 / 1.0000` | `ΔRecall@5 0.0000`, `ΔMRR 0.0000`, `ΔNegAcc 0.0000`, CIs `[0, 0]`; PASS |
+| English core (`47 pos / 14 neg`) | both `1.0000 / 0.9787 / 0.8571` | all deltas `0.0000`; PASS |
+| Multi-book (`18`) | both `Recall@5 1.0000`, `MRR 0.9167` | `ΔMRR +0.0833` CI `[+0.0000, +0.1667]`; PASS |
+| Worksheet (`7 pos / 2 neg`) | both `1.0000 / 1.0000 / 1.0000` | identical; PASS (including `worksheet-passive-voice-3`) |
+| Speaker notes (`3 pos / 1 neg`) | both `1.0000 / 1.0000 / 1.0000` | identical; PASS |
+| Dev-Cold (`61 pos / 21 neg`) | keyword `0.9672 / 0.9508 / 0.8095`; hybrid `0.9672 / 0.9377 / 0.7143` | HEAD vs Step 2 on the same fresh `vault_cold_nodeskew` extraction: all deltas `0.0000` both modes; PASS. The older `lore-exp2-baseline/cold.json` was extracted before the preceding extraction commits (`vault_cold` analysis p6/p7 split); comparing Step 2 against it shows `-0.0328` Recall@5 from that stale extraction, and HEAD reproduces it identically. |
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean (at commit time).
+- `cargo test --workspace --locked`: **369 core, 90 app (+1 ignored), 53 extract (+3 ignored), 21 CLI, 13 infer** passed; 0 failed.
+
+### Why the grammar chunk-count target is unreachable under the stated rule
+- Temporary grammar vault (`65` chunks) unchanged: `<30`-token chunks **24 → 24**, `units_end_mid_sentence` **16 → 16**.
+- Of the 24 tiny chunks, **23 are `exercise`** and only 1 is `explanation` (`23` tokens); that single explanation has no same-section explanation sibling to absorb it. Of the 16 mid-sentence ends, **12 are `exercise`**, **3 are `solution`**, and only **1 is `explanation`** (44 tokens, not tiny).
+- Therefore reaching `≤12` tiny / `≤9` mid-sentence ends requires merging `exercise` / `solution` / `table` units, which the roadmap explicitly forbids. No further safe work was done on this target.
+- Adjacent counts on other temp vaults: German history `1250 → 1244` chunks (`<30`: `295 → 293`); English `68 → 68`; worksheet `19 → 19`; cold-smoke `166 → 165` (analysis `14 → 13`); speaker notes `19 → 20` because the stricter same-section rule leaves a 12-token page-1 explanation fragment separate where the old cross-section rule merged it.
+
 ## 2026-12-29 — Universal schoolbook sprint Step 1: release hygiene + RAM-weighted router eviction
 
 **Status:** Go; committed after full workspace, sidecar, eval-script, and memory gates passed. Real vault untouched.

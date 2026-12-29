@@ -1198,6 +1198,49 @@ fn is_footer_only_text(text: &str) -> bool {
     all_footer_tokens && (has_number_word || words.len() == 1)
 }
 
+fn can_merge_tiny_chunks(
+    prev: &Chunk,
+    chunk: &Chunk,
+    combined_chars: usize,
+    target_chars: usize,
+) -> bool {
+    if combined_chars > target_chars || prev.kind != chunk.kind {
+        return false;
+    }
+    // Only genuine explanation/vocabulary fragments enter tiny-chunk cleanup.
+    // Exercise, solution, table and assessment units keep their boundaries.
+    if !matches!(prev.kind.as_str(), "explanation" | "vocabulary") {
+        return false;
+    }
+    if prev.chapter != chunk.chapter || prev.section != chunk.section {
+        return false;
+    }
+    if prev.exercise_label.is_some() || chunk.exercise_label.is_some() {
+        return false;
+    }
+    // Merge a tiny previous fragment forward or a trailing tiny fragment back
+    // into the preceding sibling of the same (chapter, section, kind).
+    prev.tokens < 30 || chunk.tokens < 30
+}
+
+fn merge_chunk_into(prev: &mut Chunk, chunk: Chunk) {
+    prev.text.push_str("\n\n");
+    prev.text.push_str(&chunk.text);
+    prev.tokens = (prev.text.chars().count() / 4).max(1) as u32;
+    prev.text_hash = content_hash(&prev.text);
+    let pages = merge_spans(&prev.pages, &chunk.pages).unwrap_or_else(|| prev.pages.clone());
+    prev.pages = pages;
+    if prev.printed_pages != chunk.printed_pages {
+        prev.printed_pages = match (&prev.printed_pages, &chunk.printed_pages) {
+            (Some(a), Some(b)) => merge_spans(a, b).or_else(|| Some(a.clone())),
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(b)) => Some(b.clone()),
+            (None, None) => None,
+        };
+    }
+    prev.block_ids.extend(chunk.block_ids);
+}
+
 fn merge_tiny_chunks(slug: &str, chunks: Vec<Chunk>, target_chars: usize) -> Vec<Chunk> {
     let mut merged: Vec<Chunk> = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -1206,28 +1249,8 @@ fn merge_tiny_chunks(slug: &str, chunks: Vec<Chunk>, target_chars: usize) -> Vec
         }
         if let Some(prev) = merged.last_mut() {
             let combined_chars = prev.text.chars().count() + 2 + chunk.text.chars().count();
-            let can_merge = prev.tokens < 15
-                && prev.kind == chunk.kind
-                && matches!(prev.kind.as_str(), "explanation" | "vocabulary")
-                && prev.chapter == chunk.chapter
-                && combined_chars <= target_chars;
-            if can_merge {
-                prev.text.push_str("\n\n");
-                prev.text.push_str(&chunk.text);
-                prev.tokens = (prev.text.chars().count() / 4).max(1) as u32;
-                prev.text_hash = content_hash(&prev.text);
-                let pages =
-                    merge_spans(&prev.pages, &chunk.pages).unwrap_or_else(|| prev.pages.clone());
-                prev.pages = pages;
-                if prev.printed_pages != chunk.printed_pages {
-                    prev.printed_pages = match (&prev.printed_pages, &chunk.printed_pages) {
-                        (Some(a), Some(b)) => merge_spans(a, b).or_else(|| Some(a.clone())),
-                        (Some(a), None) => Some(a.clone()),
-                        (None, Some(b)) => Some(b.clone()),
-                        (None, None) => None,
-                    };
-                }
-                prev.block_ids.extend(chunk.block_ids);
+            if can_merge_tiny_chunks(prev, &chunk, combined_chars, target_chars) {
+                merge_chunk_into(prev, chunk);
                 continue;
             }
         }

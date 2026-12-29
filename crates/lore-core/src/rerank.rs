@@ -28,7 +28,18 @@ const MAX_DOCUMENT_CHARS: usize = 4000;
 /// then the text, capped so one long chunk cannot exceed the model's context window.
 pub fn document(hit: &SearchHit) -> String {
     let mut text = String::new();
-    let drop_section_context = is_tiny_truncated_fragment(&hit.text);
+    // Tiny explanation/vocabulary fragments often repeat their section label
+    // as their own first line (for example a sidebar timeline entry). Feeding
+    // both the section metadata and that duplicated label into the reranker
+    // inflates short fragments against full passages, so skip the redundant
+    // context when the text already starts with the section heading.
+    let duplicated_tiny_heading = hit.text.trim().chars().count() <= 90
+        && matches!(hit.kind.as_str(), "explanation" | "vocabulary")
+        && hit
+            .section
+            .as_deref()
+            .is_some_and(|section| hit.text.trim().starts_with(section.trim()));
+    let drop_section_context = is_tiny_truncated_fragment(&hit.text) || duplicated_tiny_heading;
     if !drop_section_context {
         match (hit.chapter.as_deref(), hit.section.as_deref()) {
             (Some(ch), Some(sec))
@@ -422,6 +433,38 @@ mod tests {
         assert!(!document.contains("Language of Physics"), "{document}");
         assert!(document.contains("Messy Scanned Worksheets"));
         assert!(document.contains("[exercise p6.34]\n34. A commemorative coin"));
+    }
+
+    #[test]
+    fn tiny_heading_fragments_drop_duplicated_section_context() {
+        let mut source = hit("timeline");
+        source.chapter = Some("Die Mauer - Ein Symbol der Teilung".into());
+        source.section = Some("13. August 1961".into());
+        source.kind = "explanation".into();
+        source.text = "13. August 1961\n\nDie DDR beginnt in Berlin mit dem Bau der Mauer.".into();
+        let doc = document(&source);
+        assert!(!doc.contains("Die Mauer - Ein Symbol der Teilung"), "{doc}");
+        assert!(!doc.contains("Die Mauer – Ein Symbol der Teilung"), "{doc}");
+        assert!(doc.contains("[explanation]\n13. August 1961"));
+
+        // A longer passage keeps its section context even when the heading is
+        // repeated in the first line, and non-tiny kinds are untouched.
+        let mut longer = source.clone();
+        longer.text = format!(
+            "13. August 1961\n\n{}",
+            "Die DDR beginnt in Berlin mit dem Bau der Mauer. ".repeat(4)
+        );
+        assert!(document(&longer).starts_with("Die Mauer - Ein Symbol der Teilung"));
+        let mut vocabulary = source.clone();
+        vocabulary.kind = "vocabulary".into();
+        assert!(!document(&vocabulary).contains("Die Mauer - Ein Symbol der Teilung"));
+
+        let mut exercise = source.clone();
+        exercise.kind = "exercise".into();
+        assert!(document(&exercise).starts_with("Die Mauer - Ein Symbol der Teilung"));
+        let mut table = source.clone();
+        table.kind = "table".into();
+        assert!(document(&table).starts_with("Die Mauer - Ein Symbol der Teilung"));
     }
 
     #[test]

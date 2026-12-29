@@ -559,7 +559,7 @@ fn pure_table_blocks_classify_as_table_without_heading_keyword() {
 }
 
 #[test]
-fn tiny_fragments_merge_into_the_following_passage_of_the_same_chapter() {
+fn tiny_fragments_do_not_merge_across_section_headings() {
     let pages = vec![page(
         4,
         vec![
@@ -572,14 +572,16 @@ fn tiny_fragments_merge_into_the_following_passage_of_the_same_chapter() {
         ],
     )];
     let chunks = chunk_book("math", &pages, &ChunkOptions::default());
-    assert_eq!(chunks.len(), 2);
-    assert!(chunks.iter().all(|chunk| chunk.tokens >= 15));
-    let second = &chunks[1];
-    assert!(second.text.starts_with("Schaubild"));
-    assert!(second.text.contains("Anteil in Prozent, 2015"));
-    assert!(second.text.contains("Fortsetzung des Abschnitts"));
-    assert_eq!(second.pages, "4");
-    assert_eq!(second.chapter.as_deref(), Some("Kapitel 1"));
+    assert_eq!(chunks.len(), 3, "{chunks:?}");
+    let middle = &chunks[1];
+    assert!(middle.text.starts_with("Schaubild"));
+    assert!(middle.text.contains("Anteil in Prozent, 2015"));
+    assert_eq!(middle.section.as_deref(), Some("Schaubild"));
+    let third = &chunks[2];
+    assert!(third.text.starts_with("Nächster Abschnitt"));
+    assert!(third.text.contains("Fortsetzung des Abschnitts"));
+    assert_eq!(third.pages, "4");
+    assert_eq!(third.chapter.as_deref(), Some("Kapitel 1"));
 }
 
 #[test]
@@ -1301,7 +1303,15 @@ fn slide_grammar_topic_titles_do_not_turn_examples_into_exercises() {
     let kinds: Vec<&str> = chunks.iter().map(|chunk| chunk.kind.as_str()).collect();
     assert_eq!(
         kinds,
-        vec!["explanation", "explanation", "exercise", "exercise"],
+        vec!["explanation", "exercise", "exercise"],
+        "{chunks:?}"
+    );
+    assert!(chunks[0].text.contains("More Examples"), "{chunks:?}");
+    assert!(
+        chunks
+            .iter()
+            .filter(|chunk| chunk.kind == "exercise")
+            .all(|chunk| !chunk.text.contains("More Examples")),
         "{chunks:?}"
     );
 }
@@ -1335,4 +1345,134 @@ fn utf8_heading_and_note_guards_count_characters_not_bytes() {
         numbered_heading_with_task_prompt(&[title.as_str(), "Read the text."]),
         Some("1".to_string())
     );
+}
+
+#[test]
+fn tiny_chunk_merge_boundaries_respect_chapter_kind_and_exercise_label() {
+    let make = |chapter: Option<&str>,
+                section: Option<&str>,
+                kind: &str,
+                tokens: u32,
+                exercise_label: Option<&str>| Chunk {
+        chunk_id: String::new(),
+        chapter: chapter.map(str::to_string),
+        section: section.map(str::to_string),
+        pages: "1".into(),
+        kind: kind.into(),
+        tokens,
+        text: "x".into(),
+        text_hash: String::new(),
+        printed_pages: None,
+        exercise_label: exercise_label.map(str::to_string),
+        solution_unit_id: None,
+        pipeline_version: PIPELINE_VERSION.into(),
+        block_ids: Vec::new(),
+    };
+    let long = make(Some("A"), Some("S"), "explanation", 40, None);
+    // Strictly below 30 tokens on one side merges in the same chapter/section.
+    assert!(can_merge_tiny_chunks(
+        &make(Some("A"), Some("S"), "explanation", 29, None),
+        &long,
+        100,
+        100
+    ));
+    // Exactly 30 tokens is not tiny.
+    assert!(!can_merge_tiny_chunks(
+        &make(Some("A"), Some("S"), "explanation", 30, None),
+        &long,
+        100,
+        100
+    ));
+    // Different chapters never merge even with the same section label.
+    assert!(!can_merge_tiny_chunks(
+        &make(Some("B"), Some("S"), "explanation", 10, None),
+        &long,
+        100,
+        100
+    ));
+    // An explanation carrying an exercise label is treated as a task boundary.
+    assert!(!can_merge_tiny_chunks(
+        &make(Some("A"), Some("S"), "explanation", 10, Some("1.1")),
+        &long,
+        100,
+        100
+    ));
+    // Target-size guard still blocks an oversized merge.
+    assert!(!can_merge_tiny_chunks(
+        &make(Some("A"), Some("S"), "explanation", 10, None),
+        &long,
+        100,
+        50
+    ));
+}
+
+#[test]
+fn tiny_explanation_fragments_merge_within_same_chapter_and_section() {
+    let make = |kind: &str, section: &str, text: &str| Chunk {
+        chunk_id: String::new(),
+        chapter: Some("Chapter 1".into()),
+        section: Some(section.into()),
+        pages: "1".into(),
+        kind: kind.into(),
+        tokens: (text.chars().count() / 4).max(1) as u32,
+        text: text.into(),
+        text_hash: String::new(),
+        printed_pages: Some("1".into()),
+        exercise_label: None,
+        solution_unit_id: None,
+        pipeline_version: PIPELINE_VERSION.into(),
+        block_ids: vec!["b1".into()],
+    };
+    let short = "A short note that ends here.";
+    let long = "This explanation paragraph is deliberately long enough to exceed thirty tokens, \
+        so the tiny fragment next to it has a clear sibling to merge into without crossing any \
+        section heading or exercise boundary in the textbook.";
+    assert!((short.chars().count() / 4) < 30);
+    assert!((long.chars().count() / 4) >= 30);
+    let chunks = vec![
+        // Forward merge: tiny previous explanation absorbs the following one.
+        make("explanation", "A", short),
+        make("explanation", "A", long),
+        // Trailing tiny fragment merges backward into the previous sibling.
+        make("explanation", "B", long),
+        make("explanation", "B", short),
+        // Tiny vocabulary merges within the same section.
+        make("vocabulary", "C", short),
+        make("vocabulary", "C", long),
+        // Different sections never merge across a heading.
+        make("vocabulary", "D", short),
+        make("vocabulary", "E", long),
+        // Exercise, solution, table and assessment units never merge.
+        make("exercise", "F", short),
+        make("exercise", "F", short),
+        make("solution", "F", short),
+        make("solution", "F", short),
+        make("table", "F", short),
+        make("table", "F", short),
+        make("assessment", "F", short),
+        make("assessment", "F", short),
+    ];
+    let merged = super::merge_tiny_chunks("sl", chunks, 2600);
+    assert_eq!(merged.len(), 13, "{merged:?}");
+    assert_eq!(merged[0].kind, "explanation");
+    assert_eq!(merged[0].section.as_deref(), Some("A"));
+    assert!(merged[0].text.contains(short));
+    assert!(merged[0].text.contains("deliberately long enough"));
+    assert_eq!(merged[1].section.as_deref(), Some("B"));
+    assert!(merged[1].text.starts_with("This explanation paragraph"));
+    assert!(merged[1].text.ends_with(short));
+    assert_eq!(merged[2].kind, "vocabulary");
+    assert!(merged[2].text.contains("deliberately long enough"));
+    assert_eq!(merged[3].section.as_deref(), Some("D"));
+    assert_eq!(merged[4].section.as_deref(), Some("E"));
+    assert_eq!(merged[5].kind, "exercise");
+    assert_eq!(merged[5].section.as_deref(), Some("F"));
+    assert_eq!(merged[6].kind, "exercise");
+    assert_eq!(merged[7].kind, "solution");
+    assert_eq!(merged[9].kind, "table");
+    assert_eq!(merged[11].kind, "assessment");
+    // Content-addressed ids are unique after merging.
+    let ids: std::collections::HashSet<&str> =
+        merged.iter().map(|chunk| chunk.chunk_id.as_str()).collect();
+    assert_eq!(ids.len(), merged.len());
 }
