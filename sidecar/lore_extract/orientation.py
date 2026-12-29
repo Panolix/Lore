@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 _OSD_ROTATE = re.compile(r"^\s*Rotate:\s*(\d+)\s*$", re.MULTILINE)
@@ -31,7 +32,12 @@ def enabled() -> bool:
 
 
 def parse_osd_result(stdout: str) -> tuple[int, float]:
-    """Return (clockwise rotation to apply, confidence) from tesseract OSD."""
+    """Return (clockwise correction, confidence) from tesseract OSD.
+
+    Tesseract's `Rotate:` field is the clockwise correction to apply to make
+    the page upright (verified on the sideways cold-smoke page 6: `Rotate: 90`
+    fixed the page when added to the PDF page rotation).
+    """
     rotate_match = _OSD_ROTATE.search(stdout or "")
     confidence_match = _OSD_CONFIDENCE.search(stdout or "")
     if not rotate_match or not confidence_match:
@@ -78,6 +84,7 @@ def detect_page_rotations(
     *,
     dpi: int = DEFAULT_OSD_DPI,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    log: Callable[[str], None] | None = None,
 ) -> dict[int, int]:
     """Detect clockwise rotations for low-text scanned pages in the range."""
     if not enabled() or not tesseract or tessdata is None:
@@ -86,6 +93,7 @@ def detect_page_rotations(
     if not (tessdata / "osd.traineddata").is_file():
         return {}
     rotations: dict[int, int] = {}
+    osd_failures: list[int] = []
     for page_number in range(max(1, first_page), min(last_page, doc.page_count) + 1):
         try:
             page = doc[page_number - 1]
@@ -126,11 +134,19 @@ def detect_page_rotations(
                     os.unlink(image_path)
                 except OSError:
                     pass
+            if completed.returncode != 0:
+                osd_failures.append(page_number)
+                continue
             rotate, confidence = parse_osd_result(completed.stdout)
             if rotate in {90, 180, 270} and confidence >= min_confidence:
                 rotations[page_number] = rotate
         except Exception:
+            osd_failures.append(page_number)
             continue
+    if osd_failures and log is not None:
+        listed = ", ".join(str(page) for page in osd_failures[:8])
+        suffix = "..." if len(osd_failures) > 8 else ""
+        log(f"orientation OSD failed or was unreadable on pages {listed}{suffix}")
     return rotations
 
 

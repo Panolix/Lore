@@ -28,8 +28,9 @@ on temporary vault copies; the real vault at
   or spanning layouts keep Docling's order.
 
 ### Verification
-- Sidecar tests: 143 tests pass (2 skipped without PyMuPDF on system Python);
-  bundled-Python orientation tests 8/8 pass.
+- Sidecar tests: 145 tests pass (2 skipped without PyMuPDF on system Python);
+  bundled-Python orientation tests 10/10 pass. Includes tests for OSD failure
+  logging, `pdf=None` no-op behavior, and `Rotate:` direction documentation.
 - Real `messy_scans.pdf`: preflight detected only page 6 (`Rotate: 90`,
   confidence 5.78 at 200 dpi), leaving the other 11 pages unchanged (~6.8 s
   for all 12 pages). Real `lore add` (Docling 2.159.1) rotated page 6 upright:

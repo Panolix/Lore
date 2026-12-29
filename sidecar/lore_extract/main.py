@@ -1862,26 +1862,25 @@ def _apply_orientation_preflight(
     pdf: Path | None = None,
 ) -> int:
     """Rotate sideways scanned pages before extraction and report the count."""
-    if not getattr(args, "ocr", True):
+    if not getattr(args, "ocr", True) or pdf is None:
         return 0
     rotations = orientation.detect_page_rotations(
-        doc, first_page, last_page, tesseract, tessdata
+        doc, first_page, last_page, tesseract, tessdata, log=log
     )
     if not rotations:
         return 0
     args.orientation_pdf = None
-    if pdf is not None:
-        handle, rotated_path = tempfile.mkstemp(prefix="lore-oriented-", suffix=".pdf")
-        os.close(handle)
-        if orientation.write_rotated_pdf(pdf, rotations, Path(rotated_path)):
-            args.orientation_pdf = rotated_path
-        else:
-            try:
-                os.unlink(rotated_path)
-            except OSError:
-                pass
-            log("orientation preflight could not write a rotated PDF; keeping pages unchanged")
-            return 0
+    handle, rotated_path = tempfile.mkstemp(prefix="lore-oriented-", suffix=".pdf")
+    os.close(handle)
+    if orientation.write_rotated_pdf(pdf, rotations, Path(rotated_path)):
+        args.orientation_pdf = rotated_path
+    else:
+        try:
+            os.unlink(rotated_path)
+        except OSError:
+            pass
+        log("orientation preflight could not write a rotated PDF; keeping pages unchanged")
+        return 0
     orientation.rotate_doc_pages(doc, rotations)
     args.orientation_rotations = orientation.format_rotations(rotations)
     for page_number, rotation in sorted(rotations.items()):

@@ -84,7 +84,9 @@ class OrientationTests(unittest.TestCase):
                 orientation.subprocess,
                 "run",
                 side_effect=lambda *a, **k: type(
-                    "Done", (), {"stdout": next(outputs)}
+                    "Done",
+                    (),
+                    {"returncode": 0, "stdout": next(outputs), "stderr": ""},
                 )(),
             ) as run:
                 rotations = orientation.detect_page_rotations(
@@ -139,17 +141,62 @@ class OrientationTests(unittest.TestCase):
                 "detect_page_rotations",
                 return_value={2: 90},
             ),
+            mock.patch.object(
+                main.orientation, "write_rotated_pdf", return_value=True
+            ),
             mock.patch.object(main, "emit") as emit,
             mock.patch.object(main, "log"),
         ):
             count = main._apply_orientation_preflight(
-                args, doc, 1, 3, "tesseract", Path(".")
+                args, doc, 1, 3, "tesseract", Path("."), Path("source.pdf")
             )
         self.assertEqual(count, 1)
         self.assertEqual(args.orientation_rotations, "2:90")
+        self.assertTrue(Path(args.orientation_pdf).exists())
+        Path(args.orientation_pdf).unlink()
         self.assertEqual(pages[1].rotation, 90)
         self.assertEqual(pages[0].rotation, 0)
         self.assertEqual(emit.call_count, 1)
+
+    def test_apply_preflight_without_pdf_is_a_noop(self):
+        args = SimpleNamespace(ocr=True)
+        with mock.patch.object(main.orientation, "detect_page_rotations") as detect:
+            count = main._apply_orientation_preflight(
+                args, None, 1, 3, "tesseract", Path("."), None
+            )
+        self.assertEqual(count, 0)
+        detect.assert_not_called()
+
+    def test_failed_osd_is_logged_once(self):
+        class Page:
+            def get_text(self, mode):
+                return ""
+
+            def get_images(self, full=True):
+                return [("img",)]
+
+            def get_pixmap(self, dpi, colorspace=None):
+                return type("Pix", (), {"save": lambda self, path: None})()
+
+        pages = [Page()]
+        doc = type("Doc", (), {"page_count": 1, "__getitem__": lambda self, i: pages[i]})()
+        messages = []
+        with tempfile.TemporaryDirectory() as folder:
+            tessdata = Path(folder)
+            (tessdata / "osd.traineddata").write_bytes(b"")
+            with mock.patch.object(
+                orientation.subprocess,
+                "run",
+                return_value=type(
+                    "Done", (), {"returncode": 1, "stdout": "", "stderr": "bad osd"}
+                )(),
+            ):
+                rotations = orientation.detect_page_rotations(
+                    doc, 1, 1, "tesseract", tessdata, log=messages.append
+                )
+        self.assertEqual(rotations, {})
+        self.assertEqual(len(messages), 1)
+        self.assertIn("pages 1", messages[0])
 
     def test_reorder_two_column_blocks_orders_left_then_right(self):
         blocks = [
