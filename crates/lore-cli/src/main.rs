@@ -1801,6 +1801,15 @@ async fn real_main() -> CliResult {
                         retry_pages.len(),
                         fallback_spec.label
                     );
+                    // Unload the fast OCR VLM before loading the larger
+                    // helper VLM so both vision models never co-reside on a
+                    // 16 GB machine.
+                    if let Err(error) = router.unload(&spec.id) {
+                        eprintln!(
+                            "  warning: could not unload {} before fallback: {error}",
+                            spec.id
+                        );
+                    }
                     let fallback = lore_extract::RouterHelper {
                         router: &router,
                         spec: fallback_spec,

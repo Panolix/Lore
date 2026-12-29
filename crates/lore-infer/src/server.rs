@@ -113,11 +113,128 @@ impl ServerOptions {
     }
 }
 
+/// Default active-model RAM budget for the llama-server router. The router's
+/// `--models-max 2` limit is a count, not a memory bound: PaddleOCR-VL plus
+/// Qwen3-VL 8B fit under two slots but exhausted a 16 GB Mac. We estimate each
+/// loaded model from its GGUF weights + projector file sizes and evict least
+/// recently used models until the next model fits this budget. Override with
+/// `LORE_ROUTER_MEMORY_BUDGET_MB` (0 disables the budget).
+const DEFAULT_ROUTER_MEMORY_BUDGET_MB: u64 = 6500;
+
+fn router_memory_budget_mb() -> u64 {
+    std::env::var("LORE_ROUTER_MEMORY_BUDGET_MB")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_ROUTER_MEMORY_BUDGET_MB)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RouterModelStatus {
+    id: String,
+    loaded: bool,
+    estimated_mb: u64,
+}
+
+fn router_arg_path<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let index = args.iter().position(|arg| arg == flag)?;
+    args.get(index + 1).map(String::as_str)
+}
+
+fn estimate_router_model_mb(args: &[String]) -> u64 {
+    let mut total = 0u64;
+    for flag in ["--model", "--mmproj"] {
+        if let Some(path) = router_arg_path(args, flag)
+            && let Ok(metadata) = std::fs::metadata(path)
+        {
+            total = total.saturating_add(metadata.len() / (1024 * 1024));
+        }
+    }
+    total
+}
+
+fn parse_router_model_statuses(response: &serde_json::Value) -> Vec<RouterModelStatus> {
+    let Some(items) = response["data"].as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str()?.to_string();
+            let status = item.get("status");
+            let value = status
+                .and_then(|status| status["value"].as_str())
+                .unwrap_or("unloaded");
+            let loaded = matches!(value, "loaded" | "loading");
+            let args: Vec<String> = status
+                .and_then(|status| status["args"].as_array())
+                .map(|args| {
+                    args.iter()
+                        .filter_map(|arg| arg.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(RouterModelStatus {
+                id,
+                loaded,
+                estimated_mb: estimate_router_model_mb(&args),
+            })
+        })
+        .collect()
+}
+
+fn plan_router_evictions(
+    statuses: &[RouterModelStatus],
+    lru: &[String],
+    requested: &str,
+    requested_mb: u64,
+    budget_mb: u64,
+) -> Vec<String> {
+    if budget_mb == 0 {
+        return Vec::new();
+    }
+    let Some(requested_status) = statuses.iter().find(|status| status.id == requested) else {
+        return Vec::new();
+    };
+    if requested_status.loaded {
+        return Vec::new();
+    }
+    let mut loaded: Vec<&RouterModelStatus> = statuses
+        .iter()
+        .filter(|status| status.loaded && status.id != requested)
+        .collect();
+    let mut total = loaded
+        .iter()
+        .map(|status| status.estimated_mb)
+        .fold(requested_mb, u64::saturating_add);
+    if total <= budget_mb {
+        return Vec::new();
+    }
+    // Oldest request first; models missing from the LRU list (for example a
+    // model loaded by another client of the same router) sort last.
+    loaded.sort_by_key(|status| {
+        lru.iter()
+            .position(|id| id == &status.id)
+            .unwrap_or(usize::MAX)
+    });
+    let mut evict = Vec::new();
+    for candidate in loaded {
+        if total <= budget_mb {
+            break;
+        }
+        total = total.saturating_sub(candidate.estimated_mb);
+        evict.push(candidate.id.clone());
+    }
+    evict
+}
+
 /// One router process for every model.
 ///
 /// `llama-server` started with `--models-preset` loads a model on first request
 /// and evicts the least recently used one when `--models-max` is reached, so
-/// Lore needs one URL instead of one process per model.
+/// Lore needs one URL instead of one process per model. In addition to the
+/// count limit, the router enforces a RAM-weighted active-model budget
+/// (`memory_budget_mb`) by explicitly unloading LRU models before a larger
+/// model is requested.
 pub struct Router {
     child: Child,
     base: String,
@@ -128,6 +245,12 @@ pub struct Router {
     log_path: PathBuf,
     /// Per-model reranker canary result; loaded models are verified once.
     rerank_canary: std::sync::Mutex<std::collections::HashMap<String, Result<(), String>>>,
+    memory_budget_mb: u64,
+    /// Request order used to pick the least recently used loaded model to evict.
+    active_models: std::sync::Mutex<Vec<String>>,
+    /// Serializes budget decisions and explicit unloads without holding the
+    /// LRU mutex across HTTP calls.
+    budget_gate: std::sync::Mutex<()>,
     _job: Option<JobGuard>,
 }
 
@@ -202,6 +325,9 @@ impl Router {
             preserve_log: false,
             log_path,
             rerank_canary: std::sync::Mutex::new(std::collections::HashMap::new()),
+            memory_budget_mb: router_memory_budget_mb(),
+            active_models: std::sync::Mutex::new(Vec::new()),
+            budget_gate: std::sync::Mutex::new(()),
             _job: job,
         };
         router.wait_ready(Duration::from_secs(300))?;
@@ -245,6 +371,138 @@ impl Router {
             payload,
             context,
         )
+    }
+
+    fn get_json(&self, path: &str, timeout: Duration) -> Result<serde_json::Value, InferError> {
+        let response = self
+            .agent
+            .get(format!("{}{}", self.base, path))
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(|error| InferError::Msg(format!("router status request failed: {error}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            use std::io::Read as _;
+            let code = status.as_u16();
+            let mut body = String::new();
+            let _ = response
+                .into_body()
+                .into_reader()
+                .take(1024)
+                .read_to_string(&mut body);
+            let body = body.trim();
+            return Err(InferError::Msg(if body.is_empty() {
+                format!("router status request failed: HTTP {code}")
+            } else {
+                format!("router status request failed: HTTP {code}: {body}")
+            }));
+        }
+        response
+            .into_body()
+            .read_json()
+            .map_err(|error| InferError::Msg(format!("router status response: {error}")))
+    }
+
+    fn touch_active_model(&self, model: &str) {
+        let mut lru = self
+            .active_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        lru.retain(|id| id != model);
+        lru.push(model.to_string());
+    }
+
+    fn active_model_snapshot(&self) -> Vec<String> {
+        self.active_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Unload `model`, confirm the router released it, then forget its LRU slot.
+    fn unload_confirmed(&self, model: &str) -> Result<(), InferError> {
+        match self.post_json(
+            "/models/unload",
+            Duration::from_secs(30),
+            json!({ "model": model }),
+            "model unload failed",
+        ) {
+            Ok(_) => {}
+            Err(error) if error.to_string().to_lowercase().contains("not running") => {}
+            Err(error) => return Err(error),
+        }
+        for _ in 0..100 {
+            match self.get_json("/v1/models", Duration::from_secs(5)) {
+                Ok(response) => {
+                    let statuses = parse_router_model_statuses(&response);
+                    if statuses
+                        .iter()
+                        .all(|status| status.id != model || !status.loaded)
+                    {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut lru = self
+            .active_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        lru.retain(|id| id != model);
+        Ok(())
+    }
+
+    /// Ensure the active models stay within the RAM budget before requesting
+    /// `model`. Best effort: if the status endpoint is unavailable the request
+    /// is left to llama-server rather than failing inference.
+    fn prepare_model(&self, model: &str) -> Result<(), InferError> {
+        let _gate = self
+            .budget_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lru = self.active_model_snapshot();
+        if let Ok(response) = self.get_json("/v1/models", Duration::from_secs(5)) {
+            let statuses = parse_router_model_statuses(&response);
+            if let Some(status) = statuses.iter().find(|status| status.id == model) {
+                if status.loaded {
+                    self.touch_active_model(model);
+                    return Ok(());
+                }
+                let evict = plan_router_evictions(
+                    &statuses,
+                    &lru,
+                    model,
+                    status.estimated_mb,
+                    self.memory_budget_mb,
+                );
+                for id in evict {
+                    // Confirm the unload before requesting the next model so
+                    // the old and new models never overlap in memory.
+                    if let Err(error) = self.unload_confirmed(&id) {
+                        eprintln!("lore-infer: could not evict '{id}' for '{model}': {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        self.touch_active_model(model);
+        Ok(())
+    }
+
+    /// Explicitly unload a model from the router and wait until the router
+    /// reports it unloaded. Used before loading a large fallback vision model
+    /// so the primary OCR VLM and the fallback never co-reside.
+    pub fn unload(&self, model: &str) -> Result<(), InferError> {
+        let _gate = self
+            .budget_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.unload_confirmed(model)
     }
 
     fn wait_ready(&mut self, timeout: Duration) -> Result<(), InferError> {
@@ -297,6 +555,7 @@ impl Router {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        self.prepare_model(model)?;
         let input: Vec<String> = texts
             .iter()
             .map(|text| format!("{query_prefix}{text}"))
@@ -329,6 +588,7 @@ impl Router {
         query: &str,
         documents: &[String],
     ) -> Result<Vec<f32>, InferError> {
+        self.prepare_model(model)?;
         let response = self.post_json(
             "/rerank",
             Duration::from_secs(300),
@@ -377,6 +637,7 @@ impl Router {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, InferError> {
+        self.prepare_model(model)?;
         let response = self.post_json(
             "/v1/chat/completions",
             Duration::from_secs(600),
@@ -412,6 +673,7 @@ impl Router {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, InferError> {
+        self.prepare_model(model)?;
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
@@ -447,6 +709,7 @@ impl Router {
         prompt: &str,
         sampling: &ImageSampling,
     ) -> Result<String, InferError> {
+        self.prepare_model(model)?;
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
@@ -2185,5 +2448,76 @@ mod key_tests {
         .to_string();
         assert!(error.contains("finish_reason=length"), "{error}");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn router_model_status_estimates_memory_and_plans_lru_eviction() {
+        let response = serde_json::json!({
+            "data": [
+                {
+                    "id": "paddle",
+                    "status": {
+                        "value": "loaded",
+                        "args": ["llama-server", "--model", "/missing/a.gguf", "--mmproj", "/missing/b.gguf"]
+                    }
+                },
+                {
+                    "id": "helper",
+                    "status": {
+                        "value": "unloaded",
+                        "args": ["llama-server", "--model", "/missing/c.gguf"]
+                    }
+                }
+            ]
+        });
+        let statuses = super::parse_router_model_statuses(&response);
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses[0].loaded);
+        assert!(!statuses[1].loaded);
+
+        let statuses = vec![
+            super::RouterModelStatus {
+                id: "paddle".into(),
+                loaded: true,
+                estimated_mb: 1050,
+            },
+            super::RouterModelStatus {
+                id: "embed".into(),
+                loaded: true,
+                estimated_mb: 2400,
+            },
+            super::RouterModelStatus {
+                id: "helper".into(),
+                loaded: false,
+                estimated_mb: 5700,
+            },
+        ];
+        // 2400 + 1050 + 5700 > 6500: evict the oldest model first, then the
+        // next oldest until the requested helper fits.
+        let lru = vec!["paddle".to_string(), "embed".to_string()];
+        let evict = super::plan_router_evictions(&statuses, &lru, "helper", 5700, 6500);
+        assert_eq!(evict, vec!["paddle".to_string(), "embed".to_string()]);
+
+        // If only Paddle is loaded, it is evicted for the 8B helper.
+        let only_paddle = vec![statuses[2].clone(), statuses[0].clone()];
+        let evict = super::plan_router_evictions(&only_paddle, &lru, "helper", 5700, 6500);
+        assert_eq!(evict, vec!["paddle".to_string()]);
+
+        // Small embedding + reranker fit together within the budget.
+        let small = vec![
+            super::RouterModelStatus {
+                id: "embed".into(),
+                loaded: true,
+                estimated_mb: 2400,
+            },
+            super::RouterModelStatus {
+                id: "rerank".into(),
+                loaded: false,
+                estimated_mb: 640,
+            },
+        ];
+        assert!(super::plan_router_evictions(&small, &lru, "rerank", 640, 6500).is_empty());
+        // A zero budget disables explicit eviction.
+        assert!(super::plan_router_evictions(&only_paddle, &lru, "helper", 5700, 0).is_empty());
     }
 }

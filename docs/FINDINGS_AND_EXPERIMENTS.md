@@ -6,6 +6,25 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Universal schoolbook sprint Step 1: release hygiene + RAM-weighted router eviction
+
+**Status:** Go; committed after full workspace, sidecar, eval-script, and memory gates passed. Real vault untouched.
+
+### Changes
+- `crates/lore-cli/src/mcp.rs`: `MCP_VERSION` updated `1.3.1 → 1.3.2`; `mcp::tests::mcp_version_matches_the_crate` passes again.
+- `crates/lore-infer/src/server.rs`: router now enforces a RAM-weighted active-model budget (`DEFAULT_ROUTER_MEMORY_BUDGET_MB = 6500`, override `LORE_ROUTER_MEMORY_BUDGET_MB`, `0` disables) in addition to llama-server's count-based `--models-max 2`. Before requesting an unloaded model it reads `/v1/models` status/args, estimates each loaded model from its GGUF weights + mmproj file sizes, and explicitly POSTs `/models/unload` for LRU models until the requested model fits. Added `Router::unload(model)` (waits for router to report unloaded) and unit test `router_model_status_estimates_memory_and_plans_lru_eviction`.
+- `crates/lore-cli/src/main.rs`: before retrying rejected rescue pages with the 8B failure fallback, explicitly unloads the primary OCR VLM (`router.unload(&spec.id)`) so PaddleOCR-VL and Qwen3-VL 8B never co-reside.
+
+### Verification
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean.
+- `cargo test --workspace --locked`: **365 core, 90 app (+1 ignored), 53 extract (+3 ignored), 21 CLI, 13 infer** passed; 0 failed.
+- Sidecar: `173 tests` passed, 1 skipped. Scripts: `test_eval_gate.py`, `test_mem_bench.py` pass.
+- Temp-vault memory (`scripts/mem_bench.py`, process-tree RSS):
+  - Hybrid search (`vault2` copy, embedding + reranker co-resident): **4,649.3 MB** (≤5.5 GB PASS).
+  - PaddleOCR-VL single-page rescue: **1,574.3 MB** (≤7.0 GB target PASS).
+  - Forced Qwen3-VL 8B fallback rescue (blank page so Paddle loads then rejects, then fallback runs, temp vault copy): **7,681.4 MB** peak, only the Qwen3-VL child loaded after the primary was explicitly unloaded (previously 8,622.9 MB with Paddle co-loaded); hard cap ≤9.5 GB PASS, co-residency eliminated. A second forced-fallback run with a broken Paddle GGUF (fails load immediately) peaked at 8,026.3 MB.
+- No retrieval/extraction defaults changed, so Core-194/Ext-18 are unchanged by construction; full gate still executed in later steps.
+
 ## 2026-12-29 — Experiment 4b: 3-way PaddleOCR-VL A/B, cropped-region rejection, RSS gate
 
 **Status:** Go for full-page opt-in `--formula-loss` rescue; No-Go for two-tier cropped-region patching (stop condition: it lost inline values vs full-page rescue). Default extraction/retrieval paths unchanged; real vault untouched.
