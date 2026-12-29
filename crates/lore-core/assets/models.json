@@ -17,7 +17,7 @@
       "dim": 2560,
       "server": {
         "ngl": 99,
-        "ctx": 32768,
+        "ctx": 4096,
         "kv": "f16",
         "batch": 2048,
         "ubatch": 2048,
@@ -84,6 +84,7 @@
         "kv": "f16",
         "batch": 2048,
         "ubatch": 2048,
+        "cache_ram": 0,
         "reranking": true,
         "pooling": "rank"
       },
@@ -112,6 +113,7 @@
         "kv": "f16",
         "batch": 2048,
         "ubatch": 2048,
+        "cache_ram": 0,
         "reranking": true,
         "pooling": "rank"
       },

@@ -54,6 +54,7 @@ pub(crate) fn server_options(
     options.kv = spec.server.kv.clone();
     options.batch = spec.server.batch;
     options.ubatch = spec.server.ubatch;
+    options.cache_ram = spec.server.cache_ram;
     options.pooling = spec.server.pooling.clone();
     options.parallel = spec.server.parallel;
     options.jinja = spec.server.jinja || mode == Mode::Chat;

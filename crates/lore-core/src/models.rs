@@ -102,6 +102,10 @@ pub struct ServerSettings {
     pub kv: String,
     pub batch: Option<u32>,
     pub ubatch: Option<u32>,
+    /// Maximum llama-server prompt-cache RAM in MiB; `0` disables the cache
+    /// to avoid the rerank slot-state RSS growth reported upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ram: Option<u32>,
     pub pooling: Option<String>,
     pub embedding: bool,
     pub reranking: bool,
@@ -147,6 +151,7 @@ impl Default for ServerSettings {
             kv: "f16".to_string(),
             batch: None,
             ubatch: None,
+            cache_ram: None,
             pooling: None,
             embedding: false,
             reranking: false,
@@ -554,6 +559,9 @@ pub fn render_presets(models_dir: &Path) -> String {
         }
         if let Some(ubatch) = settings.ubatch {
             out.push_str(&format!("ubatch-size = {ubatch}\n"));
+        }
+        if let Some(cache_ram) = settings.cache_ram {
+            out.push_str(&format!("cache-ram = {cache_ram}\n"));
         }
         if let Some(pooling) = &settings.pooling {
             out.push_str(&format!("pooling = {pooling}\n"));
@@ -1041,6 +1049,12 @@ mod tests {
         {
             assert_eq!(spec.server.batch, Some(2048), "{} missing batch", spec.id);
             assert_eq!(spec.server.ubatch, Some(2048), "{} missing ubatch", spec.id);
+            assert_eq!(
+                spec.server.cache_ram,
+                Some(0),
+                "{} should disable rerank prompt cache RAM",
+                spec.id
+            );
             assert!(spec.server.reranking, "{} missing reranking", spec.id);
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1061,5 +1075,28 @@ mod tests {
         assert!(section.contains("pooling = rank\n"), "{section}");
         assert!(section.contains("batch-size = 2048\n"), "{section}");
         assert!(section.contains("ubatch-size = 2048\n"), "{section}");
+        assert!(section.contains("cache-ram = 0\n"), "{section}");
+    }
+
+    #[test]
+    fn embedding_profile_uses_right_sized_context() {
+        let embedding = by_id("qwen3-embedding-4b-q4").unwrap();
+        assert_eq!(embedding.server.ctx, 4096);
+        assert_eq!(embedding.server.kv, "f16");
+        assert_eq!(embedding.server.batch, Some(2048));
+        assert_eq!(embedding.server.ubatch, Some(2048));
+        assert_eq!(embedding.server.pooling.as_deref(), Some("last"));
+        assert!(embedding.server.embedding);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(embedding.path(dir.path()), b"weights").unwrap();
+        let ini = render_presets(dir.path());
+        let section = ini
+            .split("[qwen3-embedding-4b-q4]")
+            .nth(1)
+            .expect("embedding section");
+        let section = section.split("\n[").next().unwrap_or(section);
+        assert!(section.contains("ctx-size = 4096\n"), "{section}");
+        assert!(section.contains("pooling = last\n"), "{section}");
     }
 }

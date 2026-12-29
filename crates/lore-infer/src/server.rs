@@ -43,6 +43,7 @@ pub struct ServerOptions {
     pub kv: String,
     pub batch: Option<u32>,
     pub ubatch: Option<u32>,
+    pub cache_ram: Option<u32>,
     pub pooling: Option<String>,
     pub parallel: Option<u32>,
     pub jinja: bool,
@@ -64,6 +65,7 @@ impl ServerOptions {
             kv: "f16".to_string(),
             batch: None,
             ubatch: None,
+            cache_ram: None,
             pooling: None,
             parallel: None,
             jinja: mode == Mode::Chat,
@@ -497,6 +499,9 @@ impl LlamaServer {
         }
         if let Some(ubatch) = options.ubatch {
             command.arg("-ub").arg(ubatch.to_string());
+        }
+        if let Some(cache_ram) = options.cache_ram {
+            command.arg("--cache-ram").arg(cache_ram.to_string());
         }
         if let Some(parallel) = options.parallel {
             command.arg("-np").arg(parallel.to_string());

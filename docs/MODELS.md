@@ -50,9 +50,12 @@ negatives for hybrid without rerank. An earlier full-book check before the
 floor had scored the reranker lower (0.90 MRR); it is enabled by default when
 installed in CLI, MCP and desktop search, and that older result should not be
 used to revert it without testing on the expanded corpus. Reranker presets use
-`batch-size`/`ubatch-size` 2048, and every initialized reranker must pass a
-two-document startup canary (matching pair > 0.1 and above the unrelated pair)
-so incompatible GGUFs that return collapsed scores are refused. Qwen3-VL 8B is the recommended local helper/vision
+`batch-size`/`ubatch-size` 2048 and `cache-ram = 0`, and every initialized
+reranker must pass a two-document startup canary (matching pair > 0.1 and
+above the unrelated pair) so incompatible GGUFs that return collapsed scores
+are refused. Qwen3-Embedding-4B uses `ctx = 4096` (chunks target ~2,600
+characters, well inside the window); this keeps the embedding KV cache small
+enough for an opt-in 4B reranker on 16 GB machines. Qwen3-VL 8B is the recommended local helper/vision
 default and fits comfortably in a 24 GB budget. The 27B is an optional quality
 candidate that would consume most of the GPU budget; compare it with the
 8B/external vision before promoting it.
