@@ -84,6 +84,13 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     let signatures = lore_core::rescue_page_signatures(&dir);
     let glare_bboxes = lore_core::read_scanner_glare_bboxes(&dir);
     let existing_ocr = read_existing_page_texts(&dir);
+    let (hyphenation_vocab, hyphenated_tokens) = lore_core::textfix::collect_hyphenation_vocabulary(
+        &existing_ocr
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let mut outcome = RescueOutcome {
         candidates: candidates.len(),
         ..Default::default()
@@ -168,6 +175,11 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 }
             }
         }
+        text = lore_core::textfix::dehyphenate_linebreaks(
+            &text,
+            &hyphenation_vocab,
+            &hyphenated_tokens,
+        );
         if !rescue_text_ok(&text) {
             if std::env::var("LORE_RESCUE_DEBUG").is_ok() {
                 eprintln!("page {page} raw rescue output: {text:?}");
@@ -830,6 +842,62 @@ mod tests {
         .unwrap();
         assert_eq!(explicit.candidates, 1);
         assert_eq!(explicit.written, 1);
+    }
+
+    #[test]
+    fn rescue_joins_line_wrapped_words_using_clean_book_vocabulary() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "dehyphen",
+            "Geschichte 9",
+            None,
+            "Geschichte",
+            Some(9),
+            "de",
+            "sha-dehyphen",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        let book = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/page-0002.png"), b"png").unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":2,"ocr_confidence":20.0,"chars":10}]}"#,
+        )
+        .unwrap();
+        let clean_block = serde_json::json!({
+            "block_id": "b1",
+            "page": 1,
+            "type": "text",
+            "text": "Die Entwicklung und die Wiedervereinigung praegten die Regierung. Der Ost-West-Konflikt blieb bestehen. Die sugar-free Diaet war neu."
+        });
+        std::fs::write(book_dir.join("blocks.jsonl"), format!("{clean_block}\n")).unwrap();
+        let fake = Fake {
+            text: "Die Entwick-\nlung und die Wieder-\nvereinigung praegten die Regierung. Der Ost-West-\nKonflikt blieb bestehen. Die sugar-\nfree Diaet war neu."
+                .into(),
+        };
+        let mut progress = |_: usize, _: usize, _: &str| {};
+        let outcome = rescue_book(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vlm",
+            50.0,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(outcome.written, 1);
+        let records = read_rescues(&book_dir).unwrap();
+        let text = &records[0].text;
+        assert!(text.contains("Entwicklung"), "{text}");
+        assert!(text.contains("Wiedervereinigung"), "{text}");
+        assert!(text.contains("Ost-West-Konflikt"), "{text}");
+        assert!(text.contains("sugar-free"), "{text}");
     }
 
     #[test]

@@ -6,6 +6,51 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Cold-smoke follow-up: truncated-fragment rerank guard + rescue de-hyphenation
+
+**Status:** implemented and verified (core 194+18 gate exact, cold smoke improved).
+
+### Changes
+- `crates/lore-core/src/rerank.rs`: `document()` drops chapter/section context
+  for tiny numbered fragments that end mid-clause (<=90 chars, starts with
+  `N.`/`N)`, ends with a function word). Page-wide chapter metadata can be
+  wrong on scans and previously let a 46-char fragment
+  `34. A commemorative coin that sells for $40 is` score 0.997 for an
+  unrelated Globe query. Book title, kind and exercise label stay in the
+  passage. Complete short tasks and non-numbered short items keep context.
+- `crates/lore-core/src/textfix.rs`: conservative rescue line-wrap
+  de-hyphenation. Soft hyphens are removed; hyphenated wraps join when the
+  joined word is in the clean book vocabulary (or an absent stem with a
+  lowercase right part and non-common prefix), while uppercase/numeric/
+  coordination/known mid-line compounds keep their hyphen.
+- `crates/lore-extract/src/rescue.rs`: builds the vocabulary from the book's
+  existing clean OCR blocks and applies de-hyphenation before the rescue
+  quality gate.
+
+### Verification
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked
+  -- -D warnings`: clean.
+- `cargo test --workspace --locked`: 351 core, 90 app (1 ignored), 53 extract
+  (3 ignored), 20 CLI, 12 infer — all pass.
+- Core 194 + extended 18 gate (rerank modes; non-rerank code paths unchanged):
+  - German 107 pos / 13 neg: keyword-rerank 1.0000 recall / 0.9603 MRR /
+    1.0000 neg; hybrid-rerank 1.0000 / 0.9650 / 1.0000 (exact baseline).
+  - English 47 pos / 14 neg: both rerank modes 1.0000 / 0.9787 / 0.8571
+    (hard negatives 8/10; exact baseline).
+  - Multi-book 18: both 1.0000 / 0.8333 (exact baseline).
+  - Worksheet 7/2 and speaker notes 3/1: both 1.0000 / 1.0000 / 1.0000.
+- Cold smoke 82 (61 pos / 21 neg):
+  - keyword-rerank MRR 0.9713 -> 0.9795, recall@5 1.0000, negatives 17/21
+    unchanged; scans MRR 0.975 -> 1.0000.
+  - hybrid-rerank MRR 0.9713 -> 0.9795, recall@5 1.0000, negatives 15/21
+    unchanged.
+  - The Globe query now returns the p4 Globe chunk at rank 1 (score 0.9964)
+    instead of the truncated p6 coin fragment.
+
+**Implication:** the truncated-fragment false positive is fixed without any
+core-suite regression; de-hyphenation is conservative and only changes rescued
+pages at write time.
+
 ## 2026-12-29 — Priority D: streaming rescue loop-abort + retry ladder
 
 **Status:** committed and pushed as `3ed7891`.

@@ -28,22 +28,27 @@ const MAX_DOCUMENT_CHARS: usize = 4000;
 /// then the text, capped so one long chunk cannot exceed the model's context window.
 pub fn document(hit: &SearchHit) -> String {
     let mut text = String::new();
-    match (hit.chapter.as_deref(), hit.section.as_deref()) {
-        (Some(ch), Some(sec)) if !ch.trim().is_empty() && !sec.trim().is_empty() && ch != sec => {
-            text.push_str(ch.trim());
-            text.push_str(" — ");
-            text.push_str(sec.trim());
-            text.push('\n');
+    let drop_section_context = is_tiny_truncated_fragment(&hit.text);
+    if !drop_section_context {
+        match (hit.chapter.as_deref(), hit.section.as_deref()) {
+            (Some(ch), Some(sec))
+                if !ch.trim().is_empty() && !sec.trim().is_empty() && ch != sec =>
+            {
+                text.push_str(ch.trim());
+                text.push_str(" — ");
+                text.push_str(sec.trim());
+                text.push('\n');
+            }
+            (_, Some(sec)) if !sec.trim().is_empty() => {
+                text.push_str(sec.trim());
+                text.push('\n');
+            }
+            (Some(ch), _) if !ch.trim().is_empty() => {
+                text.push_str(ch.trim());
+                text.push('\n');
+            }
+            _ => {}
         }
-        (_, Some(sec)) if !sec.trim().is_empty() => {
-            text.push_str(sec.trim());
-            text.push('\n');
-        }
-        (Some(ch), _) if !ch.trim().is_empty() => {
-            text.push_str(ch.trim());
-            text.push('\n');
-        }
-        _ => {}
     }
     if !hit.book_title.trim().is_empty() {
         text.push_str(hit.book_title.trim());
@@ -85,6 +90,57 @@ pub fn document(hit: &SearchHit) -> String {
         text = prefix[..cut].iter().collect();
     }
     text
+}
+
+/// True for a very short numbered exercise item that stops mid-clause, such
+/// as a truncated segmentation fragment. Chapter/section labels are scanned
+/// page-wide and can be wrong for such a fragment; letting them dominate the
+/// reranker passage produced a 0.997 false positive on a 46-char fragment.
+fn is_tiny_truncated_fragment(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.chars().count() > 90 {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let digit_count = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digit_count == 0 || digit_count > 3 {
+        return false;
+    }
+    let rest = &trimmed[digit_count..];
+    if !(rest.starts_with(". ") || rest.starts_with(") ")) {
+        return false;
+    }
+    let last = trimmed.chars().last().unwrap_or_default();
+    if matches!(
+        last,
+        '.' | '?' | '!' | ':' | ';' | '…' | ')' | ']' | '}' | '»' | '“'
+    ) {
+        return false;
+    }
+    if !last.is_alphanumeric() {
+        return true;
+    }
+    let last_word: String = trimmed
+        .chars()
+        .rev()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>()
+        .to_lowercase();
+    const TRAILING_FUNCTION_WORDS: &[&str] = &[
+        "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "for", "from", "has",
+        "have", "in", "is", "it", "of", "on", "or", "that", "the", "their", "this", "to", "was",
+        "were", "which", "with", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer",
+        "eines", "einem", "einen", "und", "oder", "aber", "als", "wie", "mit", "von", "zu", "zum",
+        "zur", "auf", "aus", "bei", "für", "im", "am", "an", "ist", "sind", "wird", "werden",
+        "sich",
+    ];
+    TRAILING_FUNCTION_WORDS.contains(&last_word.as_str())
 }
 
 /// Stable reorder of `hits` by `scores[index]`, highest first. Each hit keeps
@@ -274,6 +330,42 @@ mod tests {
         let mut hits = vec![strong, weak];
         reorder_with_query("The tulip garden", &mut hits, &[0.9, 0.2]);
         assert_eq!(ids(&hits), ["strong", "weak"]);
+    }
+
+    #[test]
+    fn tiny_truncated_fragments_drop_misleading_section_context() {
+        let mut source = hit("fragment");
+        source.chapter = Some("The World's A Stage".into());
+        source.section = Some("Problems - 1.3 The Language of Physics".into());
+        source.book_title = "Messy Scanned Worksheets".into();
+        source.kind = "exercise".into();
+        source.exercise_label = Some("p6.34".into());
+        source.text = "34. A commemorative coin that sells for $40 is".into();
+        let document = document(&source);
+        assert!(!document.contains("World's A Stage"), "{document}");
+        assert!(!document.contains("Language of Physics"), "{document}");
+        assert!(document.contains("Messy Scanned Worksheets"));
+        assert!(document.contains("[exercise p6.34]\n34. A commemorative coin"));
+    }
+
+    #[test]
+    fn complete_or_short_tasks_keep_section_context() {
+        for text in [
+            "4. Ken is working very slowly today. He isn't usually that slow",
+            "3 Beschreibt, welche Probleme die Integration",
+            "34. A commemorative coin that sells for $40 is worth about $12.",
+            "5. Calculate the height. To determine the height of the bills, use the following equation",
+        ] {
+            let mut source = hit("task");
+            source.chapter = Some("The World's A Stage".into());
+            source.section = Some("Problems".into());
+            source.text = text.into();
+            let document = document(&source);
+            assert!(
+                document.starts_with("The World's A Stage — Problems\n"),
+                "{text}: {document}"
+            );
+        }
     }
 
     #[test]
