@@ -33,9 +33,12 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 try:
-    from .textclean import join_soft_hyphenation
+    from .textclean import format_formula_text, join_soft_hyphenation
 except ImportError:  # pragma: no cover - direct script execution
-    from textclean import join_soft_hyphenation  # type: ignore[no-redef]
+    from textclean import (  # type: ignore[no-redef]
+        format_formula_text,
+        join_soft_hyphenation,
+    )
 
 # Labels that carry no useful body text for search or reading.
 SKIP_LABELS = {
@@ -377,6 +380,8 @@ def text_of(item, document) -> str:
         marker = str(getattr(item, "marker", "") or "").strip()
         if marker and not text.startswith(marker):
             text = f"{marker} {text}".strip()
+    if label == "formula":
+        return format_formula_text(_dehyphenate(text))
     return _dehyphenate(text)
 
 
@@ -639,6 +644,18 @@ def build_converter(args):
         "on",
     }:
         pipeline.do_formula_enrichment = True
+        try:
+            from docling.datamodel.pipeline_options import CodeFormulaVlmOptions
+
+            # Roadmap guard: tighter crop margin and repetition stopping avoid
+            # adjacent equation numbers/loop generations on formula pages.
+            pipeline.code_formula_options = CodeFormulaVlmOptions.from_preset(
+                "codeformulav2",
+                expansion_factor=0.08,
+                stop_on_repetition=True,
+            )
+        except Exception:
+            pass
     if os.environ.get("LORE_DOCLING_CODE_ENRICHMENT", "").strip().lower() in {
         "1",
         "true",

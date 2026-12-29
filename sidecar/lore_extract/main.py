@@ -2617,6 +2617,12 @@ def _is_ocr_noise_block(text: str) -> bool:
     stripped = text.strip()
     if not stripped or len(stripped) >= 120 or "$" in stripped or "\\frac" in stripped:
         return False
+    # Enriched display formulas use compact subscripts/degrees/integrals and
+    # operators; never confuse that math punctuation with photo-texture soup.
+    if re.search(r"[=^_θ°√∑∫±≤≥×÷]", stripped) and any(
+        ch.isalnum() for ch in stripped
+    ):
+        return False
     if re.search(r"([A-Za-z])\1{4,}", stripped):
         return True
     tokens = stripped.split()

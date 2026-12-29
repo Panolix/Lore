@@ -36,7 +36,7 @@ from lore_extract.main import (
     table_blocks,
     table_looks_like_misread_prose,
 )
-from lore_extract.textclean import join_soft_hyphenation
+from lore_extract.textclean import format_formula_text, join_soft_hyphenation
 
 
 class TableLayoutTests(unittest.TestCase):
@@ -979,6 +979,16 @@ class ExtractorSelectionTests(unittest.TestCase):
         self.assertFalse(_is_ocr_noise_block("Use LaTeX and BibTeX for citations."))
         self.assertFalse(
             _is_ocr_noise_block("Calculate $x + y = 2$ for $\\frac{1}{2}$.")
+        )
+        self.assertFalse(
+            _is_ocr_noise_block(
+                "A_y = A sin θ_A = (53.0 m)(sin 20.0^°); = (53.0 m)(0.342) = 18.1 m"
+            )
+        )
+        self.assertFalse(
+            _is_ocr_noise_block(
+                "R_x = A_x + B_x = 49.8 m + 15.4 m = 65.2 m"
+            )
         )
         self.assertEqual(
             docling_worker._dehyphenate("Abschluss des Pots-\ndamer Abkommens."),
@@ -2595,6 +2605,26 @@ class DoclingDaemonTests(unittest.TestCase):
             daemon._maybe_release_idle_converter()
             self.assertIsNotNone(daemon.converter)
             daemon._end()
+
+
+class FormulaTextTests(unittest.TestCase):
+    def test_codeformula_token_spacing_is_compacted_for_search(self):
+        raw = (
+            "\\begin{array} { r l r } { A _ { x } } & { = } & "
+            "{ A \\cos \\theta _ { A } = ( 5 3 . 0 \\ m ) ( \\cos 2 0 . 0 ^ { \\circ } ) } "
+            "\\\\ & { = } & { ( 5 3 . 0 \\ m ) ( 0 . 9 4 0 ) = 4 9 . 8 \\ m } \\end{array}"
+        )
+        text = format_formula_text(raw)
+        self.assertIn("A_x", text)
+        self.assertIn("cos θ_A", text)
+        self.assertIn("(53.0 m)", text)
+        self.assertIn("49.8 m", text)
+        self.assertNotIn("\\begin", text)
+
+    def test_plain_math_and_empty_formulas_are_preserved(self):
+        self.assertEqual(format_formula_text(""), "")
+        self.assertEqual(format_formula_text("x = (b ± √(b² - 4ac))"), "x = (b ± √(b² - 4ac))")
+        self.assertEqual(format_formula_text("R_y = A_y + B_y = 18.1 \\m{m}"), "R_y = A_y + B_y = 18.1 m")
 
 
 if __name__ == "__main__":

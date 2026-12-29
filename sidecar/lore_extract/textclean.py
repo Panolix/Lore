@@ -438,6 +438,99 @@ _LIGATURES = str.maketrans(
 )
 
 
+_FORMULA_SYMBOLS = {
+    "alpha": "α",
+    "beta": "β",
+    "gamma": "γ",
+    "delta": "δ",
+    "Delta": "Δ",
+    "epsilon": "ε",
+    "theta": "θ",
+    "lambda": "λ",
+    "mu": "μ",
+    "nu": "ν",
+    "pi": "π",
+    "rho": "ρ",
+    "sigma": "σ",
+    "tau": "τ",
+    "phi": "φ",
+    "omega": "ω",
+    "Omega": "Ω",
+    "times": "×",
+    "cdot": "·",
+    "div": "÷",
+    "pm": "±",
+    "mp": "∓",
+    "le": "≤",
+    "leq": "≤",
+    "ge": "≥",
+    "geq": "≥",
+    "neq": "≠",
+    "ne": "≠",
+    "approx": "≈",
+    "equiv": "≡",
+    "infty": "∞",
+    "sum": "Σ",
+    "prod": "Π",
+    "int": "∫",
+    "sqrt": "√",
+    "partial": "∂",
+    "nabla": "∇",
+    "in": "∈",
+    "notin": "∉",
+    "subset": "⊂",
+    "cup": "∪",
+    "cap": "∩",
+    "forall": "∀",
+    "exists": "∃",
+    "to": "→",
+    "rightarrow": "→",
+    "leftarrow": "←",
+    "Rightarrow": "⇒",
+    "circ": "°",
+    "degree": "°",
+}
+
+
+def format_formula_text(text: str) -> str:
+    """Clean CodeFormulaV2 LaTeX into compact, searchable formula text.
+
+    The CodeFormulaV2 tokenizer emits character-separated digits and operators
+    ("( 5 3 . 0 \\ m )"). Keep readable math symbols and compact numeric
+    tokens so indexed values like 53.0 and 18.1 are searchable as words.
+    """
+    text = re.sub(r"\s+", " ", str(text or "").strip())
+    if not text:
+        return ""
+    text = re.sub(r"\\begin\{array\}\s*(?:\{[^{}]*\})?\s*", "", text)
+    text = re.sub(r"\\end\{array\}", "", text)
+    text = text.replace("\\\\", "; ")
+    text = re.sub(r"\s*([_^{}()\[\]])\s*", r"\1", text)
+    text = re.sub(r"\\m\{m\}", "m", text)
+    for command in ("mathrm", "mathbf", "mathit", "text", "mbox", "operatorname"):
+        text = re.sub(r"\\" + command + r"\s*\{([^{}]*)\}", r"\1", text)
+        text = re.sub(r"\\" + command + r"\s+([A-Za-z])", r"\1", text)
+
+    def replace_command(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name == "m":
+            return "m"
+        if name in {"left", "right", "displaystyle", "limits"}:
+            return ""
+        return _FORMULA_SYMBOLS.get(name, name)
+
+    text = re.sub(r"\\([A-Za-z]+)", replace_command, text)
+    text = re.sub(r"\\[,;:! ]\s*", " ", text)
+    text = text.replace("&", " ")
+    for _ in range(3):
+        text = re.sub(r"(?<=[0-9.,%])\s+(?=[0-9.,%])", "", text)
+    text = re.sub(r"([_^])\{([^{}]+)\}", r"\1\2", text)
+    text = text.replace("{", "").replace("}", "")
+    text = re.sub(r"\s*([=+])\s*", r" \1 ", text)
+    text = re.sub(r"\s+([.;,])", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def join_soft_hyphenation(text: str) -> str:
     """Repair line-break hyphen artifacts without touching real compounds.
 

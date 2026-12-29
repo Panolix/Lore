@@ -6,6 +6,48 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Priority C: opt-in CodeFormulaV2 formula enrichment hardening
+
+**Status:** implemented and verified; opt-in only because CPU cost is high.
+
+### Experiment
+- Ran Docling 2.159.1 `CodeFormulaV2` on clean OpenStax Physics page 4
+  (6 display formula items; default extraction leaves them empty).
+- Cold single-page conversion took **133.2 s** including first model download;
+  warm conversion through the sidecar took **118.9 s** on Apple M1 CPU.
+- It recovered the missing display formulas, including the previously lost
+  `53.0 m`, `34.0 m`, `49.8 m`, `15.4 m`, `18.1 m`, `30.3 m`, `65.2 m`,
+  `48.4 m` values and trigonometric equations. Raw output was token-spaced
+  (`( 5 3 . 0 \ m )`), which would not match search tokens directly.
+
+### Changes
+- `sidecar/lore_extract/docling_worker.py`: when
+  `LORE_DOCLING_FORMULA_ENRICHMENT=1` is set, use
+  `CodeFormulaVlmOptions.from_preset("codeformulav2", expansion_factor=0.08,
+  stop_on_repetition=True)` to tighten the crop margin and stop repetition
+  loops. Default remains off.
+- `sidecar/lore_extract/textclean.py`: `format_formula_text` compacts
+  token-spaced LaTeX into searchable math text, e.g.
+  `A_x = A cos θ_A = (53.0 m)(cos 20.0^°); = ... = 49.8 m`.
+- `docling_worker.text_of` applies the formatter to `formula` items.
+- `main._is_ocr_noise_block`: preserves formula blocks containing sub/superscript,
+  degree, or math symbols; before this fix an end-to-end run lost three of the
+  six enriched formula blocks to the photo-noise symbol-soup filter.
+
+### Verification
+- Sidecar tests: 147 pass (2 skipped); new tests cover formula token
+  compaction, plain formula preservation, and noise-filter retention of
+  subscripted formulas.
+- All six formatted formulas from the Physics page now pass the noise filter;
+  the earlier end-to-end run confirmed the formatter path and exposed the
+  filter issue that is now covered by regression tests.
+
+**Implication:** CodeFormulaV2 recovers high-value STEM display formulas and
+values, but ~2 minutes per page on CPU is too expensive to enable by default.
+Keep it opt-in until page-scoped preflight/model scoping or a faster local
+formula recognizer is selected; inline formulas embedded in prose remain a
+known gap.
+
 ## 2026-12-29 — Orientation preflight for 90° scanned pages
 
 **Status:** implemented and verified.
