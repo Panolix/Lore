@@ -6,6 +6,32 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Formula rescue experiment: PaddleOCR-VL vs CodeFormulaV2 (experiment only)
+
+**Status:** experiment on a temporary vault copy; no product code changed.
+
+### Result
+- Ran existing streaming `lore rescue --book college-physics-sample --page 4
+  --force` (PaddleOCR-VL 1.6, 3-attempt ladder) on the clean OpenStax Physics
+  page 4 whose default Docling text drops formulas.
+- Rescue: **12.7 s**, 1,945 chars. Default clean blocks on that page: 926 chars.
+- Paddle output recovered all 10 checked key values (`53.0`, `34.0`, `49.8`,
+  `15.4`, `18.1`, `30.3`, `65.2`, `48.4`, `20.0`, `63.0`) and inline prose
+  equations (`... walks 53.0 m in a direction 20.0° north of east ...`).
+- Default Docling clean blocks contained **none** of the 8 display values;
+  opt-in CodeFormulaV2 recovered display formulas but took 118.9 s warm and
+  still left inline prose formulas missing.
+- Caveats: Paddle rescue duplicated the running header (`5.2 • Vector Addition
+  and Subtraction: Analytical Methods 167` twice) and split figure labels into
+  loose lines; it is raw text needing cleanup/coverage comparison before being
+  promoted as an automatic replacement.
+
+**Implication:** PaddleOCR-VL page rescue is ~9× faster than CPU CodeFormulaV2
+on this formula page and recovers inline formulas/values too. The next useful
+step is formula-loss detection/triage for clean STEM pages (or an opt-in
+page-scoped rescue) using this existing fast rescue path rather than enabling
+slow CodeFormula by default.
+
 ## 2026-12-29 — Priority C: opt-in CodeFormulaV2 formula enrichment hardening
 
 **Status:** implemented and verified; opt-in only because CPU cost is high.
