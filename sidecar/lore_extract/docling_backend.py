@@ -24,9 +24,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 try:
-    from . import docling_daemon
+    from . import docling_daemon, orientation
 except ImportError:  # pragma: no cover - direct script execution
     import docling_daemon  # type: ignore[no-redef]
+    import orientation  # type: ignore[no-redef]
 
 WORKER = "lore_extract.docling_worker"
 
@@ -198,13 +199,25 @@ def collect(
         )
     with tempfile.TemporaryDirectory(prefix="lore-docling-") as folder:
         payload_path = Path(folder) / "blocks.json"
+        source_pdf = pdf
+        orientation_pdf = getattr(args, "orientation_pdf", None)
+        if orientation_pdf and Path(orientation_pdf).is_file():
+            source_pdf = Path(orientation_pdf)
+            rotation_spec = getattr(args, "orientation_rotations", "") or ""
+            if log is not None:
+                log(
+                    "passing rotated PDF to Docling for "
+                    + orientation.format_rotations(
+                        orientation.parse_rotations(rotation_spec)
+                    )
+                )
         interp = interpreter()
         command = [
             interp,
             "-m",
             WORKER,
             "--source",
-            str(pdf),
+            str(source_pdf),
             "--device",
             getattr(args, "device", "auto"),
             "--table-mode",
@@ -265,7 +278,7 @@ def collect(
                     interpreter=interp,
                     env=base_env,
                     args=args,
-                    pdf=pdf,
+                    pdf=source_pdf,
                     out_path=payload_path,
                     first_page=first_page,
                     last_page=last_page,

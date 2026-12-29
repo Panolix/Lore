@@ -28,10 +28,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 try:
-    from . import docling_backend
+    from . import docling_backend, orientation
     from .textclean import collapse_repeated_table_cells, join_soft_hyphenation
 except ImportError:  # pragma: no cover - direct script execution
     import docling_backend  # type: ignore[no-redef]
+    import orientation  # type: ignore[no-redef]
     from textclean import collapse_repeated_table_cells, join_soft_hyphenation  # type: ignore[no-redef]
 
 
@@ -1842,7 +1843,59 @@ def cmd_extract(args: argparse.Namespace) -> int:
         return 5
     finally:
         stop_heartbeat(heartbeat)
+        oriented_pdf = getattr(args, "orientation_pdf", None)
+        if oriented_pdf:
+            try:
+                Path(oriented_pdf).unlink(missing_ok=True)
+            except OSError:
+                pass
         doc.close()
+
+
+def _apply_orientation_preflight(
+    args,
+    doc,
+    first_page: int,
+    last_page: int,
+    tesseract: str | None,
+    tessdata: Path | None,
+    pdf: Path | None = None,
+) -> int:
+    """Rotate sideways scanned pages before extraction and report the count."""
+    if not getattr(args, "ocr", True):
+        return 0
+    rotations = orientation.detect_page_rotations(
+        doc, first_page, last_page, tesseract, tessdata
+    )
+    if not rotations:
+        return 0
+    args.orientation_pdf = None
+    if pdf is not None:
+        handle, rotated_path = tempfile.mkstemp(prefix="lore-oriented-", suffix=".pdf")
+        os.close(handle)
+        if orientation.write_rotated_pdf(pdf, rotations, Path(rotated_path)):
+            args.orientation_pdf = rotated_path
+        else:
+            try:
+                os.unlink(rotated_path)
+            except OSError:
+                pass
+            log("orientation preflight could not write a rotated PDF; keeping pages unchanged")
+            return 0
+    orientation.rotate_doc_pages(doc, rotations)
+    args.orientation_rotations = orientation.format_rotations(rotations)
+    for page_number, rotation in sorted(rotations.items()):
+        emit(
+            event="warn",
+            page=page_number,
+            code="page_orientation_rotated",
+            message=f"rotated scanned page {page_number} by {rotation} degrees after orientation detection",
+        )
+    log(
+        "orientation preflight rotated scanned pages: "
+        + ", ".join(f"{page}:{rotation}°" for page, rotation in sorted(rotations.items()))
+    )
+    return len(rotations)
 
 
 def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
@@ -1924,6 +1977,11 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             page=None,
             code="ocr_unavailable",
             message="Tesseract is not installed; scanned pages keep their page images only",
+        )
+
+    if args.ocr:
+        _apply_orientation_preflight(
+            args, doc, first_page, last_page, tesseract, ocr_tessdata, pdf
         )
 
     render_pages: list[tuple[int, int]] = []
@@ -2058,7 +2116,14 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         emit(event="progress", page=index - first_page + 1, total=pages_total)
 
     if args.page_images:
-        rendered = _render_page_images(doc, pdf, page_dir, render_pages)
+        rendered = _render_page_images(
+            doc,
+            Path(args.orientation_pdf)
+            if getattr(args, "orientation_pdf", None)
+            else pdf,
+            page_dir,
+            render_pages,
+        )
 
     result = _finalize(
         ExtractRun(
@@ -2867,6 +2932,25 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             or has_hidden_or_noisy_ocr
         )
     )
+    args.orientation_rotations = ""
+    scanned_tesseract = tesseract or find_tesseract()
+    scanned_tessdata = tessdata
+    if scanned_tessdata is None and scanned_tesseract is not None:
+        scanned_tessdata, _available = pick_tessdata(
+            scanned_tesseract, requested_ocr_language
+        )
+    _apply_orientation_preflight(
+        args,
+        doc,
+        first_page,
+        last_page,
+        scanned_tesseract,
+        scanned_tessdata,
+        pdf,
+    )
+    rotated_pages = set(
+        orientation.parse_rotations(getattr(args, "orientation_rotations", "") or "")
+    )
     emit(event="start", pages=pages_total, backend="docling", tool=tool)
     log(
         f"docling extracting pages {first_page}-{last_page} ({pages_total}) from {pdf.name}"
@@ -3081,6 +3165,10 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 if block.get("heading"):
                     block["text"] = _dedupe_repeated_heading(block["text"])
         blocks = _fix_column_y_order(blocks, float(page.rect.width))
+        if index in rotated_pages:
+            blocks = orientation.reorder_two_column_blocks(
+                blocks, float(page.rect.width)
+            )
 
         # Preserve validated Docling headings (`section_header` / `title`), while
         # letting explicit curriculum patterns (`Unit X`, `Grammar file`, `3.1 ...`)
@@ -3160,7 +3248,12 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             render_pages.append((index, recommended_render_dpi(page, args.dpi)))
 
     if args.page_images:
-        rendered = _render_page_images(doc, pdf, page_dir, render_pages)
+        render_pdf = (
+            Path(args.orientation_pdf)
+            if getattr(args, "orientation_pdf", None)
+            else pdf
+        )
+        rendered = _render_page_images(doc, render_pdf, page_dir, render_pages)
 
     if fallback_pages:
         emit(
@@ -3176,8 +3269,13 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     figures_override = None
     pictures = _drop_page_background_pictures(payload.get("pictures"), pages)
     if args.figures and pictures:
+        render_pdf = (
+            Path(args.orientation_pdf)
+            if getattr(args, "orientation_pdf", None)
+            else pdf
+        )
         rendered_figures = _render_docling_pdf_pictures(
-            doc, pictures, out / "figures", args, pdf
+            doc, pictures, out / "figures", args, render_pdf
         )
         if rendered_figures:
             figures_override = rendered_figures

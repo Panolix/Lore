@@ -6,6 +6,58 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Orientation preflight for 90° scanned pages
+
+**Status:** implemented and verified.
+
+### Changes
+- `sidecar/lore_extract/orientation.py` (new): detects sideways scanned PDF
+  pages with Tesseract OSD (`-l osd --psm 0`) on 200 dpi grayscale PyMuPDF
+  renders. Only low-text image pages (<40 native chars) are probed; rotations
+  are accepted only for 90/180/270 with confidence >=3.0. The preflight can be
+  disabled with `LORE_DISABLE_ORIENTATION_PREFLIGHT=1`.
+- `sidecar/lore_extract/main.py`: runs preflight before both the Docling and
+  PyMuPDF extractors, rotates the in-memory `doc`, writes one temporary rotated
+  PDF used by both Docling and the multiprocessing page/figure renderers, emits
+  `page_orientation_rotated` warnings, and removes the temp file on exit.
+- `sidecar/lore_extract/docling_backend.py`: passes the rotated PDF to the
+  Docling worker/daemon; original source metadata remains unchanged.
+- `orientation.py::reorder_two_column_blocks`: on rotated pages only, when
+  blocks form two clean non-overlapping x clusters with a gutter and no block
+  spans it, orders the left column top-down then the right column. Ambiguous
+  or spanning layouts keep Docling's order.
+
+### Verification
+- Sidecar tests: 143 tests pass (2 skipped without PyMuPDF on system Python);
+  bundled-Python orientation tests 8/8 pass.
+- Real `messy_scans.pdf`: preflight detected only page 6 (`Rotate: 90`,
+  confidence 5.78 at 200 dpi), leaving the other 11 pages unchanged (~6.8 s
+  for all 12 pages). Real `lore add` (Docling 2.159.1) rotated page 6 upright:
+  12 pages, 15,069 chars, 47 chunks, 3 figures; 47 vectors in 15.1 s.
+- Page 6 vs clean OpenStax PDF page 2:
+  | Variant | Blocks | Chars | Ordered CER | Order ratio (LCS) |
+  |---|---:|---:|---:|---:|
+  | baseline Docling scan | 60 | 2,218 | 0.6835 | 0.3548 |
+  | orientation only | 30 | 2,392 | 0.5887 | 0.5854 |
+  | + two-column reorder | 30 | 2,392 | **0.5277** | **0.6364** |
+  - Final CER bag-of-chars is 0.0808. Reading order is now the left column
+    top-to-bottom (continuation `d.`, section heading, `29, 1–4, 30, Problems,
+    34, a–d, 35`) followed by the right column (`31, 32, 33, a–d, 36, a–d,
+    37`).
+  - The coin exercise is now a complete 80-token chunk in the correct section
+    instead of the 11-token fragment `34. A commemorative coin that sells for
+    $40 is`.
+- Re-ingested `messy-scans` temp vault on cold-smoke scan queries (20 pos /
+  7 hard neg): keyword recall@5 1.0000 MRR 0.9750 neg 2/7; keyword-rerank
+  1.0000 / 1.0000 / 5/7; hybrid 1.0000 / 0.9750 / 2/7; hybrid-rerank
+  1.0000 / 1.0000 / 5/7. This matches the post-fragment-guard baseline
+  exactly (no retrieval regression; rerank scans MRR stays 1.0000).
+
+**Implication:** PDF orientation preflight + rotated-page column reorder
+substantially improves the worst cold-smoke page (ordered CER 0.6835 → 0.5277,
+order ratio 0.3548 → 0.6364). Tilted ±3.5° pages and difficult non-rotated
+multi-column layouts remain outside this scope.
+
 ## 2026-12-29 — Cold-smoke follow-up: truncated-fragment rerank guard + rescue de-hyphenation
 
 **Status:** implemented and verified (core 194+18 gate exact, cold smoke improved).
