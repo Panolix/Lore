@@ -533,12 +533,201 @@ pub fn should_accept_rescue(existing_ocr: &str, candidate: &str) -> bool {
     }
 }
 
+fn normalized_edge_line(line: &str) -> String {
+    line.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Remove duplicated top/bottom running headers/footers shared with the
+/// baseline (or repeated as both edges of the candidate) before measuring
+/// rescue length or numeric gain.
+fn strip_running_headers_footers(existing: &str, candidate: &str) -> (String, String) {
+    fn edges(text: &str) -> Vec<String> {
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let mut out = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index < 2 || index + 2 >= lines.len() {
+                let normalized = normalized_edge_line(line);
+                if !normalized.is_empty() && normalized.chars().count() <= 160 {
+                    out.push(normalized);
+                }
+            }
+        }
+        out
+    }
+    let base_edges: std::collections::HashSet<String> = edges(existing).into_iter().collect();
+    let cand_edges: std::collections::HashSet<String> = edges(candidate).into_iter().collect();
+    let mut strip: std::collections::HashSet<String> =
+        base_edges.intersection(&cand_edges).cloned().collect();
+    let cand_lines: Vec<&str> = candidate
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if cand_lines.len() >= 4 {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for line in cand_lines
+            .iter()
+            .take(2)
+            .chain(cand_lines.iter().skip(cand_lines.len().saturating_sub(2)))
+        {
+            let normalized = normalized_edge_line(line);
+            if !normalized.is_empty() && normalized.chars().count() <= 160 {
+                *counts.entry(normalized).or_default() += 1;
+            }
+        }
+        for (line, count) in counts {
+            if count >= 2 {
+                strip.insert(line);
+            }
+        }
+    }
+    let clean = |text: &str| -> String {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !strip.contains(&normalized_edge_line(line)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (clean(existing), clean(candidate))
+}
+
+fn numeric_math_tokens(text: &str) -> std::collections::HashSet<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = std::collections::HashSet::new();
+    let math_chars = "=+×÷±≤≥√∑∫∂∇∞≈≠<>^_°αβγδεζηθλμνξπρστυφχψωΔΣΠΩ";
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch.is_ascii_digit() {
+            let start = index;
+            while index < chars.len()
+                && (chars[index].is_ascii_digit()
+                    || ((chars[index] == '.' || chars[index] == ',')
+                        && index + 1 < chars.len()
+                        && chars[index + 1].is_ascii_digit()))
+            {
+                index += 1;
+            }
+            tokens.insert(chars[start..index].iter().collect::<String>());
+            continue;
+        }
+        if ch == '\\' {
+            let start = index;
+            index += 1;
+            while index < chars.len() && chars[index].is_ascii_alphabetic() {
+                index += 1;
+            }
+            if index > start + 1 {
+                tokens.insert(
+                    chars[start..index]
+                        .iter()
+                        .collect::<String>()
+                        .to_lowercase(),
+                );
+            }
+            continue;
+        }
+        if math_chars.contains(ch) {
+            tokens.insert(ch.to_string());
+        }
+        index += 1;
+    }
+    tokens
+}
+
+fn repeated_line_ratio(text: &str) -> f32 {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return 0.0;
+    }
+    let unique: std::collections::HashSet<&str> = lines.iter().copied().collect();
+    (lines.len() - unique.len()) as f32 / lines.len() as f32
+}
+
+fn repeated_six_gram_ratio(text: &str) -> f32 {
+    let tokens: Vec<String> = content_tokens(text);
+    if tokens.len() < 6 {
+        return 0.0;
+    }
+    let total = tokens.len() - 5;
+    let mut unique = std::collections::HashSet::new();
+    for window in tokens.windows(6) {
+        unique.insert(window.to_vec());
+    }
+    (total - unique.len()) as f32 / total as f32
+}
+
+fn formula_loss_rescue_acceptable(
+    existing_ocr: &str,
+    candidate: &str,
+    empty_formula_items: usize,
+) -> bool {
+    let (base_clean, cand_clean) = strip_running_headers_footers(existing_ocr, candidate);
+    let base_trimmed = base_clean.trim();
+    let cand_trimmed = cand_clean.trim();
+    if cand_trimmed.is_empty() {
+        return false;
+    }
+    if rescue_text_quality_score(cand_trimmed) < 0.55 {
+        return false;
+    }
+    if repeated_line_ratio(cand_trimmed) > 0.15 || repeated_six_gram_ratio(cand_trimmed) > 0.15 {
+        return false;
+    }
+    let (token_coverage, kind_coverage) = baseline_coverage(base_trimmed, cand_trimmed);
+    if token_coverage < 0.85 || kind_coverage < 0.80 {
+        return false;
+    }
+    let base_chars = base_trimmed.chars().count();
+    let cand_chars = cand_trimmed.chars().count();
+    if base_chars >= 200
+        && empty_formula_items < 3
+        && cand_chars.saturating_mul(2) > base_chars.saturating_mul(5)
+    {
+        return false;
+    }
+    let base_tokens = numeric_math_tokens(base_trimmed);
+    let cand_tokens = numeric_math_tokens(cand_trimmed);
+    let new_tokens = cand_tokens.difference(&base_tokens).count();
+    if new_tokens < 3 {
+        return false;
+    }
+    let baseline_multi_digit: Vec<&String> = base_tokens
+        .iter()
+        .filter(|token| token.chars().filter(|ch| ch.is_ascii_digit()).count() >= 2)
+        .collect();
+    if !baseline_multi_digit.is_empty() {
+        let kept = baseline_multi_digit
+            .iter()
+            .filter(|token| cand_tokens.contains(**token))
+            .count();
+        if (kept as f32 / baseline_multi_digit.len() as f32) < 0.90 {
+            return false;
+        }
+    }
+    true
+}
+
 /// Accept a rescue for a flagged page when the regular score comparison is
 /// inconclusive but the transcription demonstrably fixes page layout without
 /// dropping baseline content. Very short baseline fragments are judged by
 /// readable growth instead, because their ratio-based score is artificially
 /// high (a 7-character heading scores 0.76 while conveying almost nothing).
 pub fn should_accept_page_rescue(existing_ocr: &str, candidate: &str, reasons: &[String]) -> bool {
+    if reasons.iter().any(|reason| reason == "formula_loss") {
+        return formula_loss_rescue_acceptable(existing_ocr, candidate, 0);
+    }
     if should_accept_rescue(existing_ocr, candidate) {
         return true;
     }
@@ -810,5 +999,67 @@ mod tests {
         ));
         assert!(!should_accept_page_rescue("Tyrann?", "!!!", &[]));
         assert!(!should_accept_page_rescue("Tyrann?", "", &[]));
+    }
+
+    #[test]
+    fn formula_loss_rescue_accepts_formula_rich_candidate_without_score_increase() {
+        let baseline = "Add the vector to the vector shown in Figure 5.25, using the steps above. The x-axis is along the east-west direction, and the y-axis is along the north-south directions. A person first walks in a direction north of east, represented by vector The person then walks in a direction north of east, represented by vector The components of and along the x- and y-axes represent walking due east and due north to get to the same ending point. We will solve for these components and then add them in the x-direction and y-direction to find the resultant.";
+        let formulas = r#"\( A_x = A \cos \theta_A = (53.0 \, m)(\cos 20.0^\circ) = (53.0 \, m)(0.940) = 49.8 \, m \) \( B_x = B \cos \theta_B = (34.0 \, m)(\cos 63.0^\circ) = (34.0 \, m)(0.454) = 15.4 \, m \) \( A_y = A \sin \theta_A = (53.0 \, m)(\sin 20.0^\circ) = (53.0 \, m)(0.342) = 18.1 \, m \) \( B_y = B \sin \theta_B = (34.0 \, m)(\sin 63.0^\circ) = (34.0 \, m)(0.891) = 30.3 \, m \) \( R_x = A_x + B_x = 49.8 \, m + 15.4 \, m = 65.2 \, m \) \( R_y = A_y + B_y = 18.1 \, m + 30.3 \, m = 65.2 \, m + 48.4 \, m \)"#;
+        let candidate = format!("{baseline} {formulas}");
+        assert!(rescue_text_quality_score(baseline) >= 0.80);
+        assert!(!should_accept_rescue(baseline, &candidate));
+        let reasons = vec!["formula_loss".to_string()];
+        assert!(should_accept_page_rescue(baseline, &candidate, &reasons));
+        assert!(!should_accept_page_rescue(baseline, &candidate, &[]));
+        let truncated = r"Add the vector to the vector shown in Figure 5.25, using the steps above. \( A_x = 49.8 \, m \)";
+        assert!(!should_accept_page_rescue(baseline, truncated, &reasons));
+        assert!(!should_accept_page_rescue(baseline, formulas, &reasons));
+    }
+
+    #[test]
+    fn formula_loss_rejects_header_duplication_loops_and_number_drift() {
+        let baseline = "Add the vector to the vector shown in Figure 5.25, using the steps above. The x-axis is along the east-west direction and the y-axis is along the north-south direction. The baseline keeps the numbers 53.0, 34.0, 49.8 and 15.4 intact for comparison.";
+        let candidate = "Add the vector to the vector shown in Figure 5.25, using the steps above. The x-axis is along the east-west direction and the y-axis is along the north-south direction. The baseline keeps the numbers 53.0, 34.0, 49.8 and 15.4 intact for comparison. \\( A_x = 53.0 \\cos 20.0 = 49.8 \\) \\( B_x = 34.0 \\cos 63.0 = 15.4 \\) \\( R = 65.2 \\)";
+        let reasons = vec!["formula_loss".to_string()];
+        assert!(should_accept_page_rescue(baseline, candidate, &reasons));
+
+        // Repeating a header line as both top and bottom edges must not be
+        // counted as new numeric/length gain.
+        let header = "Kapitel 13 Grenzwertsätze und Folgen 2026";
+        let repeated_header = format!("{header}\n{baseline} 49.8 15.4 65.2\n{header}");
+        assert!(!should_accept_page_rescue(
+            baseline,
+            &repeated_header,
+            &reasons
+        ));
+
+        // Missing a baseline multi-digit number (49.8) blocks silent digit drift.
+        let drifted = candidate.replace("49.8", "48.8");
+        assert!(!should_accept_page_rescue(baseline, &drifted, &reasons));
+
+        // >15% repeated lines or 6-grams are rejected.
+        let looped = format!(
+            "{baseline} Die Formel gilt immer wieder. Die Formel gilt immer wieder. Die Formel gilt immer wieder. Die Formel gilt immer wieder. Die Formel gilt immer wieder."
+        );
+        assert!(!should_accept_page_rescue(baseline, &looped, &reasons));
+    }
+
+    #[test]
+    fn formula_loss_rejects_overlong_candidate_unless_short_or_many_empty_formulas() {
+        let baseline = "A clean prose page with stable numbers 12.5 and 34.0 explains the context for the values in the table. The accompanying sentences describe the experiment, the measurement setup, and the conditions under which the table was recorded so the baseline page is long enough for the cap.";
+        let filler = (0..180)
+            .map(|index| format!("filler{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let huge = format!("{baseline} {filler} 12.5 34.0 56.7 78.9 90.1");
+        let reasons = vec!["formula_loss".to_string()];
+        assert!(!should_accept_page_rescue(baseline, &huge, &reasons));
+        assert!(formula_loss_rescue_acceptable(baseline, &huge, 3));
+        // Short baselines are exempt from the 2.5x cap.
+        let short = "Value 53.0 m and 49.8 m";
+        let short_candidate = format!(
+            "{short}\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu = + × 34.0 20.0"
+        );
+        assert!(formula_loss_rescue_acceptable(short, &short_candidate, 0));
     }
 }

@@ -83,6 +83,8 @@ struct PageLabel {
     #[serde(default)]
     layout_fragmented: bool,
     #[serde(default)]
+    formula_loss: bool,
+    #[serde(default)]
     width: f64,
     #[serde(default)]
     height: f64,
@@ -309,6 +311,33 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             units: Vec::new(),
             fix: Some(
                 "Run `lore rescue` (e.g. with a vision OCR model such as paddleocr-vl-1.6-q8) to recover clean reading order on those pages."
+                    .into(),
+            ),
+        });
+    }
+
+    let formula_loss: Vec<String> = labels
+        .iter()
+        .filter(|label| {
+            !label.chapter_opener
+                && !current_rescued_pages.contains(&label.page)
+                && label.formula_loss
+        })
+        .map(|label| label.page.to_string())
+        .collect();
+    if !formula_loss.is_empty() {
+        issues.push(HealthIssue {
+            code: "formula_loss".to_string(),
+            severity: "medium".to_string(),
+            message: format!(
+                "{} page(s) contain math formulas that extraction likely dropped or garbled",
+                formula_loss.len()
+            ),
+            count: formula_loss.len(),
+            pages: formula_loss,
+            units: Vec::new(),
+            fix: Some(
+                "Run `lore rescue --book <slug> --formula-loss` (or Repair page with vision in Library → Pages) to recover the missing formulas and values."
                     .into(),
             ),
         });
@@ -1106,6 +1135,18 @@ pub fn rescue_candidate_report(
     book_dir: &std::path::Path,
     threshold: f64,
 ) -> Result<Vec<RescueCandidate>> {
+    rescue_candidate_report_with_options(book_dir, threshold, false)
+}
+
+/// Like [`rescue_candidate_report`], optionally including pages whose formulas
+/// were likely lost during extraction (`formula_loss`). This is opt-in so the
+/// default rescue candidate set stays unchanged unless formula rescue is asked
+/// for explicitly.
+pub fn rescue_candidate_report_with_options(
+    book_dir: &std::path::Path,
+    threshold: f64,
+    include_formula_loss: bool,
+) -> Result<Vec<RescueCandidate>> {
     let mut by_page: std::collections::BTreeMap<u32, Vec<String>> =
         std::collections::BTreeMap::new();
     let mut chapter_openers = HashSet::new();
@@ -1133,6 +1174,9 @@ pub fn rescue_candidate_report(
         }
         if label.layout_fragmented && !explained_fragmented.contains(&label.page) {
             reasons.push("layout_fragmented".to_string());
+        }
+        if include_formula_loss && label.formula_loss {
+            reasons.push("formula_loss".to_string());
         }
         if label
             .ocr_confidence
@@ -2079,5 +2123,25 @@ mod tests {
             report[0].reasons,
             vec!["layout_fragmented", "reading_order"]
         );
+    }
+
+    #[test]
+    fn rescue_candidate_report_formula_loss_is_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":900,"needs_ocr":false,"ocr":false,"ocr_confidence":95.0,"formula_loss":true},
+                {"page":2,"chars":900,"needs_ocr":false,"ocr":false,"ocr_confidence":95.0,"formula_loss":false}
+            ]}"#,
+        )
+        .unwrap();
+        let default_report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert!(default_report.is_empty(), "{default_report:?}");
+
+        let report = rescue_candidate_report_with_options(dir.path(), 50.0, true).unwrap();
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].page, 1);
+        assert_eq!(report[0].reasons, vec!["formula_loss"]);
     }
 }

@@ -28,10 +28,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 try:
-    from . import docling_backend, orientation
+    from . import docling_backend, formula_preflight, orientation
     from .textclean import collapse_repeated_table_cells, join_soft_hyphenation
 except ImportError:  # pragma: no cover - direct script execution
     import docling_backend  # type: ignore[no-redef]
+    import formula_preflight  # type: ignore[no-redef]
     import orientation  # type: ignore[no-redef]
     from textclean import collapse_repeated_table_cells, join_soft_hyphenation  # type: ignore[no-redef]
 
@@ -3284,6 +3285,13 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "ocr_confidence_mean": raw_page.get("ocr_confidence_mean"),
                 "ocr_confidence_p10": raw_page.get("ocr_confidence_p10"),
                 "ocr_low_conf_char_ratio": raw_page.get("ocr_low_conf_char_ratio"),
+                "docling_formula_items": raw_page.get("docling_formula_items", 0),
+                "docling_empty_formula_items": raw_page.get(
+                    "docling_empty_formula_items", 0
+                ),
+                "docling_short_formula_items": raw_page.get(
+                    "docling_short_formula_items", 0
+                ),
                 "has_text_layer": bool(text_layer),
                 "layout_fragmented": layout_fragmented,
                 "blocks": blocks,
@@ -4272,6 +4280,21 @@ def _finalize(run: ExtractRun) -> int:
                 if outline_enabled:
                     break
 
+    formula_figures: dict[int, list[tuple[float, float, float, float]]] = {}
+    for record in run.figures_override or []:
+        if not isinstance(record, dict):
+            continue
+        try:
+            figure_page = int(record.get("page") or 0)
+            bbox = record.get("bbox") or []
+            if figure_page <= 0 or len(bbox) != 4:
+                continue
+            box = tuple(float(value) for value in bbox)
+        except (TypeError, ValueError):
+            continue
+        if box[2] > box[0] and box[3] > box[1]:
+            formula_figures.setdefault(figure_page, []).append(box)
+
     for page in pages:
         index = page["page"]
         ocr = bool(page.get("ocr"))
@@ -4419,6 +4442,40 @@ def _finalize(run: ExtractRun) -> int:
                 )
             )
 
+        formula_loss = False
+        if (
+            run.source_format == "pdf"
+            and doc is not None
+            and 1 <= index <= int(getattr(doc, "page_count", 0) or 0)
+        ):
+            extracted_text = "\n".join(
+                str(block.get("text") or "") for block in kept
+            )
+            try:
+                formula_loss = bool(
+                    formula_preflight.page_formula_signals(
+                        doc[index - 1],
+                        extracted_text,
+                        figure_bboxes=formula_figures.get(index),
+                        empty_formula_items=int(
+                            page.get("docling_empty_formula_items") or 0
+                        ),
+                        short_formula_items=int(
+                            page.get("docling_short_formula_items") or 0
+                        ),
+                        ocr_confidence=(
+                            page.get("ocr_confidence")
+                            if page.get("ocr_confidence") is not None
+                            else page.get("ocr_confidence_mean")
+                        ),
+                        ocr_confidence_p10=page.get("ocr_confidence_p10"),
+                        ocr_low_conf_char_ratio=page.get("ocr_low_conf_char_ratio"),
+                        is_ocr_page=ocr,
+                    ).formula_loss
+                )
+            except Exception:
+                formula_loss = False
+
         page_labels.append(
             {
                 "page": index,
@@ -4435,6 +4492,7 @@ def _finalize(run: ExtractRun) -> int:
                 "ocr_low_conf_char_ratio": page.get("ocr_low_conf_char_ratio"),
                 "has_text_layer": bool(page.get("has_text_layer", not ocr)),
                 "layout_fragmented": bool(page.get("layout_fragmented", False)),
+                "formula_loss": formula_loss,
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),

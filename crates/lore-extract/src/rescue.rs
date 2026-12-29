@@ -51,7 +51,7 @@ pub fn rescue_book<C: ModelClient + ?Sized>(
 pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     client: &C,
     vault: &Vault,
-    _store: &Store,
+    store: &Store,
     book: &Book,
     model: &str,
     threshold: f64,
@@ -59,9 +59,31 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     pages: Option<&[u32]>,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<RescueOutcome> {
+    rescue_book_pages_with_options(
+        client, vault, store, book, model, threshold, force, pages, false, progress,
+    )
+}
+
+/// Like [`rescue_book_pages`], optionally including born-digital `formula_loss`
+/// pages as candidates. This remains opt-in until formula rescue passes its
+/// triage/quality gates.
+#[allow(clippy::too_many_arguments)]
+pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
+    client: &C,
+    vault: &Vault,
+    _store: &Store,
+    book: &Book,
+    model: &str,
+    threshold: f64,
+    force: bool,
+    pages: Option<&[u32]>,
+    include_formula_loss: bool,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<RescueOutcome> {
     let _guard = vault.lock_material_write(&book.slug)?;
     let dir = vault.book_dir(&book.slug);
-    let report = lore_core::rescue_candidate_report(&dir, threshold)?;
+    let report =
+        lore_core::rescue_candidate_report_with_options(&dir, threshold, include_formula_loss)?;
     let reasons_by_page: std::collections::HashMap<u32, Vec<String>> = report
         .iter()
         .map(|candidate| (candidate.page, candidate.reasons.clone()))

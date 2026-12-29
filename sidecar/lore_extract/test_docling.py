@@ -14,7 +14,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lore_extract import docling_backend, docling_daemon, docling_worker
+from lore_extract import (
+    docling_backend,
+    docling_daemon,
+    docling_worker,
+    formula_preflight,
+)
 from lore_extract.main import (
     _apply_outline_headings,
     _build_outline_map,
@@ -2640,6 +2645,294 @@ class FormulaTextTests(unittest.TestCase):
         self.assertEqual(format_formula_text(""), "")
         self.assertEqual(format_formula_text("x = (b ± √(b² - 4ac))"), "x = (b ± √(b² - 4ac))")
         self.assertEqual(format_formula_text("R_y = A_y + B_y = 18.1 \\m{m}"), "R_y = A_y + B_y = 18.1 m")
+
+
+class FormulaPreflightTests(unittest.TestCase):
+    @staticmethod
+    def _glyph_row(y: float, x0: float = 80.0, count: int = 4, **overrides) -> list[dict]:
+        items = []
+        for index in range(count):
+            drawing = {
+                "rect": (x0 + index * 8.0, y, x0 + index * 8.0 + 5.0, y + 7.0),
+                "items": [("l", (0, 0), (1, 1))] * 3,
+                "type": "f",
+                "width": 0.5,
+            }
+            drawing.update(overrides)
+            items.append(drawing)
+        return items
+
+    def test_math_font_low_numeric_retention_flags_loss(self):
+        raw = (
+            "Kapitel 13 Grenzwertsätze lim n→∞ 5 = 5 und 53,0 m plus 34,0 m "
+            "mit ∈ und ⇒ Symbolen."
+        )
+        extracted = "Kapitel 13 Grenzwertsatze limn 5 und 53 m plus m mit Symbolen."
+        signals = formula_preflight.analyze_formula_loss(
+            raw, extracted, font_names=["ABCDEF+CMMI9"], drawings=[]
+        )
+        self.assertTrue(signals.source_math)
+        self.assertTrue(signals.math_font)
+        self.assertTrue(signals.formula_loss)
+        self.assertLess(signals.numeric_retention, 0.75)
+
+    def test_math_font_clean_extraction_not_flagged(self):
+        raw = "lim n→∞ 5 = 5 mit ∈ und ⇒ Symbolen auf Seite 53,0 m."
+        extracted = raw
+        signals = formula_preflight.analyze_formula_loss(
+            raw, extracted, font_names=["ABCDEF+CMMI9"], drawings=[]
+        )
+        self.assertTrue(signals.source_math)
+        self.assertFalse(signals.formula_loss)
+
+    def test_lexical_coverage_alone_does_not_flag(self):
+        raw = (
+            "lim n→∞ 5 + 5 = 10 and a long prose explanation that is omitted "
+            "from the extracted text layer on this page while every formula "
+            "value remains intact and visible to the reader."
+        )
+        extracted = "lim n→∞ 5 + 5 = 10"
+        signals = formula_preflight.analyze_formula_loss(
+            raw, extracted, font_names=["ABCDEF+CMMI9"], drawings=[]
+        )
+        self.assertTrue(signals.source_math)
+        self.assertLess(signals.lexical_coverage, 0.85)
+        self.assertEqual(signals.numeric_retention, 1.0)
+        self.assertFalse(signals.formula_loss)
+
+    def test_empty_formula_item_alone_does_not_flag_without_math_source(self):
+        signals = formula_preflight.analyze_formula_loss(
+            "Clean history prose on page 42.",
+            "Clean history prose on page 42.",
+            font_names=["TimesNewRomanPSMT"],
+            empty_formula_items=1,
+        )
+        self.assertFalse(signals.source_math)
+        self.assertFalse(signals.formula_loss)
+        signals = formula_preflight.analyze_formula_loss(
+            "lim x→∞ 5 = 5 auf Seite 42.",
+            "lim x→∞ 5 = 5 auf Seite 42.",
+            font_names=["ABCDEF+CMMI9"],
+            empty_formula_items=1,
+        )
+        self.assertTrue(signals.formula_loss)
+
+    def test_vector_formula_outlines_flagged_when_no_math_extracted(self):
+        raw = "Add the vector to the vector shown in Figure 5.25 using the steps above. " * 3
+        extracted = (
+            "Add the vector to the vector shown in Figure 5.25 using the steps above. "
+            "The components of and along the axes represent walking due east and due "
+            "north to get to the same ending point and then add them in the x and y "
+            "directions to find the resultant for this worked example. " * 2
+        )
+        drawings = []
+        for row in range(6):
+            drawings.extend(self._glyph_row(120.0 + row * 18.0))
+        signals = formula_preflight.analyze_formula_loss(
+            raw,
+            extracted,
+            font_names=["IBMPlexSans-Regular"],
+            drawings=drawings,
+            font_height=10.0,
+            empty_formula_items=1,
+        )
+        self.assertGreaterEqual(signals.vector_glyph_runs, 6)
+        self.assertTrue(signals.formula_loss)
+
+    def test_vector_paths_inside_figures_and_bad_geometry_are_ignored(self):
+        drawings = []
+        for row in range(6):
+            drawings.extend(self._glyph_row(120.0 + row * 18.0))
+        inside_figure = formula_preflight.vector_glyph_clusters(
+            drawings, font_height=10.0, figure_bboxes=[(60.0, 100.0, 400.0, 260.0)]
+        )
+        self.assertEqual(inside_figure, (0, 0))
+        tiny = self._glyph_row(120.0, rect=(80.0, 120.0, 82.0, 122.0))
+        huge = self._glyph_row(120.0, rect=(80.0, 120.0, 100.0, 170.0))
+        thick = self._glyph_row(120.0, width=6.0)
+        self.assertEqual(formula_preflight.vector_glyph_clusters(tiny, font_height=10.0), (0, 0))
+        self.assertEqual(formula_preflight.vector_glyph_clusters(huge, font_height=10.0), (0, 0))
+        self.assertEqual(formula_preflight.vector_glyph_clusters(thick, font_height=10.0), (0, 0))
+        valid = formula_preflight.vector_glyph_clusters(drawings, font_height=10.0)
+        self.assertGreaterEqual(valid[0], 6)
+
+    def test_vector_formula_outlines_with_latex_not_flagged(self):
+        raw = "Worked example with vector formulas and many prose words explaining it. " * 4
+        extracted = (
+            "Worked example with vector formulas and many prose words explaining it. "
+            r"We compute \(A_x = A\cos\theta_A\) and \(B_x = B\cos\theta_B\) and "
+            r"\(A_y = A\sin\theta_A\) and \(B_y = B\sin\theta_B\) and "
+            r"\(R_x = A_x + B_x\) and \(R_y = A_y + B_y\) in the solution steps. " * 2
+        )
+        drawings = []
+        for row in range(6):
+            drawings.extend(self._glyph_row(120.0 + row * 18.0))
+        signals = formula_preflight.analyze_formula_loss(
+            raw,
+            extracted,
+            font_names=["IBMPlexSans-Regular"],
+            drawings=drawings,
+            font_height=10.0,
+        )
+        self.assertTrue(signals.source_math)
+        self.assertFalse(signals.formula_loss)
+
+    def test_worksheet_borders_and_underscores_not_math_source(self):
+        raw = "Fill in the blanks: She ___ (go) to school. He _ _ _ every day. " * 5
+        extracted = raw
+        drawings = [
+            {
+                "rect": (48.0, 112.6 + index * 12.0, 48.5, 113.1 + index * 12.0),
+                "items": [("re", (0, 0, 1, 1), 1)],
+                "type": "f",
+            }
+            for index in range(80)
+        ]
+        signals = formula_preflight.analyze_formula_loss(
+            raw, extracted, font_names=["TimesNewRomanPSMT"], drawings=drawings
+        )
+        self.assertFalse(signals.source_math)
+        self.assertFalse(signals.formula_loss)
+
+    def test_cluster_ignores_table_lines_and_single_dots(self):
+        drawings = [
+            {
+                "rect": (70.9, 100.0 + index * 18.0, 71.4, 111.5 + index * 18.0),
+                "items": [("re", (0, 0, 1, 1), 1)],
+                "type": "f",
+            }
+            for index in range(12)
+        ]
+        self.assertEqual(formula_preflight.vector_glyph_clusters(drawings), (0, 0))
+
+    def test_non_math_punctuation_is_not_counted_as_math_symbols(self):
+        raw = "§ 4 – 5 — 6 im Kapitel; alleinstehend ° und 20°."
+        counts = formula_preflight._math_symbol_counts(raw)
+        self.assertEqual(sum(counts.values()), 1)
+        self.assertEqual(counts.get("°"), 1)
+
+    def test_scanned_stem_ocr_branch_flags_empty_formula_items(self):
+        text = "So können wir zeigen, dass die Folge konvergiert und den Grenzwert 4 besitzt."
+        signals = formula_preflight.analyze_formula_loss(
+            "",
+            text,
+            font_names=[],
+            drawings=[],
+            empty_formula_items=5,
+            is_ocr_page=True,
+            ocr_confidence=0.9646,
+        )
+        self.assertTrue(signals.scanned_stem_branch)
+        self.assertTrue(signals.formula_loss)
+        # Clean scanned prose without formula items stays unflagged.
+        signals = formula_preflight.analyze_formula_loss(
+            "",
+            "Name the past progressive forms and complete the exercise sentences carefully.",
+            font_names=[],
+            drawings=[],
+            empty_formula_items=0,
+            is_ocr_page=True,
+            ocr_confidence=0.98,
+        )
+        self.assertFalse(signals.scanned_stem_branch)
+        self.assertFalse(signals.formula_loss)
+
+    def test_scanned_stem_ocr_branch_uses_equation_cues_and_low_confidence(self):
+        text = (
+            "Die Gleichung x = 5 ist gegeben und y = x + 2 folgt daraus. "
+            "Weitere Prosa beschreibt den Rechenweg ausführlich auf dieser Seite."
+        )
+        signals = formula_preflight.analyze_formula_loss(
+            "",
+            text,
+            font_names=[],
+            drawings=[],
+            is_ocr_page=True,
+            ocr_confidence_p10=0.55,
+            ocr_low_conf_char_ratio=0.12,
+        )
+        self.assertTrue(signals.scanned_stem_branch)
+        self.assertTrue(signals.formula_loss)
+
+    def test_page_signals_skip_vector_scan_when_math_font_found(self):
+        class FakePage:
+            rect = SimpleNamespace(width=612.0, height=792.0)
+
+            def get_text(self, kind):
+                return "lim n→∞ 5 = 5 mit ∈ und ⇒ Symbolen auf 53,0 m."
+
+            def get_fonts(self):
+                return [(1, 0, "ttf", "ABCDEF+CMMI9")]
+
+            def get_cdrawings(self):
+                raise AssertionError("vector scan should be skipped for math fonts")
+
+            def get_image_info(self):
+                return []
+
+        signals = formula_preflight.page_formula_signals(
+            FakePage(), "limn 5 und Symbolen auf m."
+        )
+        self.assertTrue(signals.source_math)
+        self.assertTrue(signals.formula_loss)
+
+    def test_page_signals_fall_back_cleanly_when_pdf_methods_fail(self):
+        class BrokenPage:
+            rect = SimpleNamespace(width=612.0, height=792.0)
+
+            def get_text(self, kind):
+                raise RuntimeError("bad text layer")
+
+            def get_fonts(self):
+                raise RuntimeError("bad fonts")
+
+            def get_cdrawings(self):
+                raise RuntimeError("bad drawings")
+
+            def get_image_info(self):
+                raise RuntimeError("bad images")
+
+        signals = formula_preflight.page_formula_signals(BrokenPage(), "clean prose")
+        self.assertFalse(signals.source_math)
+        self.assertFalse(signals.formula_loss)
+
+    def test_malformed_drawings_are_ignored(self):
+        drawings = [
+            {},
+            {"rect": None, "items": [], "type": "f"},
+            {"rect": (0, 0, 1), "items": [], "type": "f"},
+            {"rect": ("a", 0, 1, 1), "items": [], "type": "f"},
+            {"rect": (10, 10, 15, 17), "items": [], "type": "f"},
+        ]
+        self.assertEqual(formula_preflight.vector_glyph_clusters(drawings), (0, 0))
+
+    def test_normalize_counts_empty_and_short_docling_formula_items(self):
+        class Bbox:
+            def to_top_left_origin(self, _h):
+                return SimpleNamespace(l=10.0, t=20.0, r=100.0, b=40.0)
+
+        def item(label, text):
+            return SimpleNamespace(
+                label=label,
+                text=text,
+                self_ref="#/x",
+                prov=[SimpleNamespace(page_no=1, bbox=Bbox())],
+            )
+
+        items = [
+            (item("text", "Clean page prose about limits."), 0),
+            (item("formula", ""), 0),
+            (item("formula", "x=1"), 0),
+            (item("formula", "a very long formula"), 0),
+        ]
+        document = SimpleNamespace(
+            pages={1: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0))},
+            iterate_items=lambda: iter(items),
+        )
+        pages = docling_worker.normalize(document)
+        self.assertEqual(pages[0]["docling_formula_items"], 3)
+        self.assertEqual(pages[0]["docling_empty_formula_items"], 1)
+        self.assertEqual(pages[0]["docling_short_formula_items"], 1)
 
 
 class OcrConfidenceStatsTests(unittest.TestCase):

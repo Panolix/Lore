@@ -6,6 +6,35 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Experiment 4a: Formula-loss triage hardening and opt-in formula rescue
+
+**Status:** implemented and gated on triage FP audit; 3-way PaddleOCR-VL cropped-region bake-off remains a separate follow-up.
+
+### Changes
+- Added `sidecar/lore_extract/formula_preflight.py` with tightened two-sided signals:
+  - vector outline clusters exclude figure/raster bboxes, require font-relative glyph heights (`0.35×–2.2×` median font height), width/stroke-width limits, at least four horizontally baseline-aligned glyphs, and thin strokes;
+  - bare `lexical_coverage < 0.85` no longer triggers; loss requires empty/short Docling formula items, numeric retention `<0.75`, or math-symbol retention `<0.60` outside figures;
+  - non-math punctuation `–`, `—`, `§` and standalone `°` are excluded from math-symbol counts (degree marks only count when attached to a digit);
+  - added scanned-STEM OCR branch using empty/short Docling formula items or `>=2` equation cues with low OCR confidence / garbled-symbol ratio.
+- `docling_worker.py` now records per-page `docling_formula_items`, `docling_empty_formula_items`, and `docling_short_formula_items` (including empty formula items previously skipped before normalization); `main.py` passes these plus OCR confidence fields, figure bboxes, and `is_ocr_page` into formula preflight and writes `formula_loss` into `meta.json`.
+- `health.rs` reports `formula_loss` issues and adds opt-in `rescue_candidate_report_with_options(..., include_formula_loss)`; CLI/`lore-extract` expose `lore rescue --formula-loss` plumbing while keeping the default candidate set unchanged.
+- Hardened `should_accept_page_rescue` formula branch:
+  - strips duplicated top/bottom running headers/footers before length/numeric scoring;
+  - requires `+>=3` distinct new numeric/math tokens and `>=90%` preservation of baseline multi-digit numbers;
+  - caps rescued length at `<=2.5×` baseline unless baseline `<200` chars or `>=3` empty formulas;
+  - rejects candidates with `>15%` repeated lines or repeated 6-grams and drops the old non-decreasing length requirement (clean shorter rescues accepted).
+
+### Gate results
+- **260-page German history FP audit (temp/read-only source + temp vault blocks): 0/260 flagged (0.0% FP; gate ≤3%).** No page even crossed `source_math`.
+- **14 clean grammar worksheet pages: 0/14 flagged (0.0% FP).**
+- Actual Docling extraction smoke tests:
+  - OpenStax Physics sample page 4: `formula_loss=true` (born-digital vector formula loss detected).
+  - Messy scanned STEM pages 9–12: `formula_loss=true` on all four pages (empty Docling formula items + scanned branch); page 9/10/11/12 OCR confidence fields populated.
+  - Clean grammar/worksheet pages remained unflagged.
+- Unit/workspace checks: sidecar suite **168 passed, 1 skipped**; `cargo test --workspace --locked`: **361 core, 90 app (+1 ignored), 53 extract (+3 ignored), 21 CLI, 12 infer**; clippy/fmt clean.
+- Not done in this commit: 3-way PaddleOCR-VL two-tier cropped-region vs full-page A/B on Physics p4 + Serlo + scanned STEM (requires the vision model runner and crop-orchestration experiment); formula rescue remains opt-in (`--formula-loss`) and no default OCR path changed.
+- Real vault `/Users/pano/ownCloud/Vaults/LoreVault` was read only for the source PDF audit; it was not modified.
+
 ## 2026-12-29 — Experiment 2: Answer-key / solution ranking separation
 
 **Status:** Go; committed after Core-194, Ext-18, Dev-Cold grammar, and worksheet gates passed.

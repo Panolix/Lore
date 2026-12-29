@@ -133,6 +133,27 @@ fn rescue_dry_run_parses_without_model_flags() {
 }
 
 #[test]
+fn rescue_dry_run_accepts_formula_loss_flag() {
+    let cli = Cli::try_parse_from([
+        "lore",
+        "rescue",
+        "--book",
+        "synthetic",
+        "--dry-run",
+        "--formula-loss",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Rescue {
+            formula_loss: true,
+            dry_run: true,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn search_accepts_subject_grade_and_material_type_filters() {
     let cli = Cli::try_parse_from([
         "lore",

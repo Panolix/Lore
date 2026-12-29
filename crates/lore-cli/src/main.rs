@@ -1702,6 +1702,7 @@ async fn real_main() -> CliResult {
             threshold,
             force,
             dry_run,
+            formula_loss,
         } => {
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
@@ -1724,8 +1725,11 @@ async fn real_main() -> CliResult {
             }
             if dry_run {
                 for book in &books {
-                    let report =
-                        lore_core::rescue_candidate_report(&vault.book_dir(&book.slug), threshold)?;
+                    let report = lore_core::rescue_candidate_report_with_options(
+                        &vault.book_dir(&book.slug),
+                        threshold,
+                        formula_loss,
+                    )?;
                     let report: Vec<_> = report
                         .into_iter()
                         .filter(|candidate| page.is_none_or(|only| candidate.page == only))
@@ -1770,7 +1774,7 @@ async fn real_main() -> CliResult {
             let only_page = page.map(|page| vec![page]);
             for book in books {
                 let started = std::time::Instant::now();
-                let mut outcome = lore_extract::rescue_book_pages(
+                let mut outcome = lore_extract::rescue_book_pages_with_options(
                     &helper,
                     &vault,
                     &store,
@@ -1779,6 +1783,7 @@ async fn real_main() -> CliResult {
                     threshold,
                     force,
                     only_page.as_deref(),
+                    formula_loss,
                     &mut |done, total, message| {
                         eprintln!("  {message} ({}/{total})", done + 1);
                     },
@@ -1797,7 +1802,7 @@ async fn real_main() -> CliResult {
                         router: &router,
                         spec: fallback_spec,
                     };
-                    let retry = lore_extract::rescue_book_pages(
+                    let retry = lore_extract::rescue_book_pages_with_options(
                         &fallback,
                         &vault,
                         &store,
@@ -1806,6 +1811,7 @@ async fn real_main() -> CliResult {
                         threshold,
                         force,
                         Some(&retry_pages),
+                        formula_loss,
                         &mut |done, total, message| {
                             eprintln!("  {message} ({}/{total})", done + 1);
                         },

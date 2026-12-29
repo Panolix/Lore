@@ -83,7 +83,8 @@ pub use export::{
 pub use fsutil::{write_atomic, write_json_atomic, write_text_atomic};
 pub use health::{
     BookHealth, HealthIssue, HealthMetrics, RescueCandidate, check_all, check_book,
-    low_confidence_page_numbers, rescue_candidate_pages, rescue_candidate_report, write_health,
+    low_confidence_page_numbers, rescue_candidate_pages, rescue_candidate_report,
+    rescue_candidate_report_with_options, write_health,
 };
 pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,

@@ -813,6 +813,7 @@ def normalize(document) -> list[dict]:
     top-left origin PyMuPDF reports, so the y axis is flipped per page.
     """
     pages: dict[int, dict] = {}
+    formula_stats: dict[int, list[int]] = {}
 
     for item, _level in _iter_document_items(document):
         label = label_of(item)
@@ -822,6 +823,19 @@ def normalize(document) -> list[dict]:
         prov = getattr(item, "prov", None) or []
         if not prov:
             continue
+        if label == "formula":
+            try:
+                formula_page = int(prov[0].page_no)
+            except (TypeError, ValueError):
+                formula_page = 0
+            if formula_page > 0:
+                raw_formula = str(getattr(item, "text", "") or "").strip()
+                stats = formula_stats.setdefault(formula_page, [0, 0, 0])
+                stats[0] += 1
+                if not raw_formula:
+                    stats[1] += 1
+                elif len(raw_formula) <= 8:
+                    stats[2] += 1
         text = text_of(item, document)
         if not text:
             continue
@@ -955,6 +969,11 @@ def normalize(document) -> list[dict]:
             }
         )
 
+    for page in pages.values():
+        total, empty, short = formula_stats.get(int(page["page"]), (0, 0, 0))
+        page["docling_formula_items"] = total
+        page["docling_empty_formula_items"] = empty
+        page["docling_short_formula_items"] = short
     return [pages[key] for key in sorted(pages)]
 
 
