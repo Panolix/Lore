@@ -313,7 +313,7 @@ impl Backend for ModelBackend {
             .router(request)?
             .rerank(&spec.id, &request.input.query, &documents)
             .map_err(|e| e.to_string())?;
-        lore_core::rerank::reorder_with_query(&request.input.query, hits, &scores);
+        apply_rerank_scores(&request.input.query, hits, &scores);
         Ok(())
     }
 
@@ -325,6 +325,14 @@ impl Backend for ModelBackend {
         self.router = None;
         self.vectors.clear();
     }
+}
+
+/// Apply reranker scores with the same abstention floor as CLI, MCP and eval.
+/// The old desktop path omitted the floor, so out-of-domain questions could
+/// show low-confidence hits that the other surfaces correctly suppressed.
+fn apply_rerank_scores(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
+    lore_core::rerank::reorder_with_query(query, hits, scores);
+    lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
 }
 
 fn execute_search(
@@ -597,6 +605,23 @@ mod tests {
         assert_eq!(output.hits.len(), 4);
         assert_eq!(output.warnings.len(), 1);
         assert!(backend.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn desktop_rerank_applies_the_same_abstention_floor_as_cli_and_mcp() {
+        let (_dir, request, _) = fixture(false);
+        let mut hits = execute_search(&request, &mut FakeBackend::new(false), &|| true)
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 4);
+        apply_rerank_scores("zzz", &mut hits, &[0.9, 0.01, 0.02, 0.5]);
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.score >= lore_core::rerank::MIN_RERANK_SCORE as f64)
+        );
+        assert!((hits[0].score - 0.9).abs() < 1e-5);
+        assert!((hits[1].score - 0.5).abs() < 1e-5);
     }
 
     #[test]

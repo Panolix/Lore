@@ -436,10 +436,7 @@ pub fn ingest(
         device: request.docling_device.clone(),
         table_mode: request.docling_table_mode.clone(),
         docling_ocr: request.docling_ocr.clone(),
-        ocr_language: request
-            .ocr_language
-            .clone()
-            .unwrap_or_else(|| default_ocr_language(&language)),
+        ocr_language: effective_ocr_language(request.ocr_language.as_deref()),
     };
 
     // Extraction writes into a private staging folder; the live book folder
@@ -1578,14 +1575,22 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
-/// Tesseract-style language hint for the sidecar. English/German books use the
-/// matching pack; auto/other material keeps the bilingual default.
-fn default_ocr_language(language: &str) -> String {
-    match language.trim().to_lowercase().as_str() {
-        "de" | "ger" | "deu" => "deu".to_string(),
-        "en" | "eng" => "eng".to_string(),
-        _ => "deu+eng".to_string(),
+/// Tesseract-style language hint for the sidecar. Default to the bilingual
+/// pack even for English- or German-labelled books: publisher language metadata
+/// (or `detect_language` on an English textbook published in Germany) must not
+/// switch OCR to a monolingual pack and mangle umlauts or ß on vocabulary and
+/// grammar pages. Only an explicit non-auto override narrows it.
+fn effective_ocr_language(requested: Option<&str>) -> String {
+    match requested.map(str::trim) {
+        Some(value) if !value.is_empty() && !value.eq_ignore_ascii_case("auto") => {
+            value.to_string()
+        }
+        _ => default_ocr_language().to_string(),
     }
+}
+
+fn default_ocr_language() -> &'static str {
+    "deu+eng"
 }
 
 /// Cheap language guess from the extracted text: German function words plus
@@ -1892,11 +1897,15 @@ mod tests {
     }
 
     #[test]
-    fn ocr_language_follows_material_language() {
-        assert_eq!(default_ocr_language("de"), "deu");
-        assert_eq!(default_ocr_language("en"), "eng");
-        assert_eq!(default_ocr_language("auto"), "deu+eng");
-        assert_eq!(default_ocr_language("fr"), "deu+eng");
+    fn ocr_language_defaults_to_bilingual_until_explicit_override() {
+        assert_eq!(default_ocr_language(), "deu+eng");
+        assert_eq!(effective_ocr_language(None), "deu+eng");
+        assert_eq!(effective_ocr_language(Some("")), "deu+eng");
+        assert_eq!(effective_ocr_language(Some("auto")), "deu+eng");
+        assert_eq!(effective_ocr_language(Some("AUTO")), "deu+eng");
+        assert_eq!(effective_ocr_language(Some("deu+eng")), "deu+eng");
+        assert_eq!(effective_ocr_language(Some("deu")), "deu");
+        assert_eq!(effective_ocr_language(Some("eng")), "eng");
     }
 
     #[test]

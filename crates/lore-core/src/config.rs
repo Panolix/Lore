@@ -172,9 +172,9 @@ pub struct VaultConfig {
     /// resolved device is CUDA and PyTorch is available.
     #[serde(default = "default_docling_ocr")]
     pub docling_ocr: String,
-    /// OCR language pack preference: `auto` follows the material language,
-    /// while `deu+eng` keeps both German umlauts and English text on bilingual
-    /// textbooks.
+    /// OCR language pack preference: `auto` keeps the bilingual `deu+eng`
+    /// default regardless of the book's language metadata, while `deu`, `eng`
+    /// or `deu+eng` are explicit overrides.
     #[serde(default = "default_ocr_language")]
     pub ocr_language: String,
     /// The assistant proposes edits; it never applies them without approval.

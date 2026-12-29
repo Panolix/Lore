@@ -261,10 +261,14 @@ descriptors available but actual image retrieval returns an explicit error.
   are grouped by page range (with `best_chunk_id`, printed page range when
   known, and contributing chunk ids) so consumers can assemble spread- or
   section-sized evidence bundles without another retrieval round.
-- After reranking, hits below `rerank::MIN_RERANK_SCORE` (0.05) are dropped.
-  Out-of-domain questions score near zero on the local reranker, while relevant
-  passages score far above the floor; the threshold only applies when the
-  reranker actually scored the candidates.
+- After reranking, hits below `rerank::MIN_RERANK_SCORE` (0.05) are dropped on
+  every surface (CLI, MCP, eval and desktop search). Out-of-domain questions
+  score near zero on the local reranker, while relevant passages score far
+  above the floor; the threshold only applies when the reranker actually scored
+  the candidates. Every initialized reranker is checked with a two-document
+  startup canary in `lore-infer`; collapsed or inverted scores (for example
+  ~1e-21 from a GGUF missing `cls.output.weight`) refuse the model instead of
+  silently dropping all hits.
 - Materials with the same normalized base title, subject and overlapping
   grades are linked metadata-only when one is an `answer-key`: `related_materials`
   appears on outline/search payloads and `get_exercise` adds

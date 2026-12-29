@@ -817,8 +817,9 @@ impl Store {
     }
 
     /// Search figure captions and approved media descriptions via `media_fts`.
-    /// Requires all query terms first, relaxing to OR only when no caption
-    /// matches every term.
+    /// Requires all query terms first, then tries German orthographic variants
+    /// (`ß` ↔ `ss`, `ae/oe/ue` ↔ umlauts), relaxes to OR only when no caption
+    /// matches every term, and finally falls back to inflection stems.
     pub fn search_media(
         &self,
         query: &str,
@@ -833,12 +834,43 @@ impl Store {
             return Ok(Vec::new());
         }
         let all_terms = fts_terms_query(&terms, " AND ");
-        let hits = self.query_media_fts(&all_terms, &terms, filters, limit)?;
-        if !hits.is_empty() || terms.len() <= 1 {
-            return Ok(hits);
+        let mut hits = self.query_media_fts(&all_terms, &terms, filters, limit)?;
+        if hits.len() < limit
+            && let Some(orthographic) = orthographic_fts_query(&terms, " AND ")
+        {
+            self.append_media_hits(&mut hits, &orthographic, &terms, filters, limit)?;
         }
-        let any_terms = fts_terms_query(&terms, " OR ");
-        self.query_media_fts(&any_terms, &terms, filters, limit)
+        if hits.is_empty() && terms.len() > 1 {
+            let any_terms = fts_terms_query(&terms, " OR ");
+            hits = self.query_media_fts(&any_terms, &terms, filters, limit)?;
+        }
+        if hits.len() < limit
+            && let Some(stemmed) = stemmed_fts_query(&terms, " AND ")
+        {
+            self.append_media_hits(&mut hits, &stemmed, &terms, filters, limit)?;
+        }
+        Ok(hits)
+    }
+
+    fn append_media_hits(
+        &self,
+        hits: &mut Vec<MediaHit>,
+        match_query: &str,
+        terms: &[String],
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<()> {
+        let seen: std::collections::HashSet<String> =
+            hits.iter().map(|hit| hit.media_id.clone()).collect();
+        for hit in self.query_media_fts(match_query, terms, filters, limit)? {
+            if !seen.contains(&hit.media_id) {
+                hits.push(hit);
+                if hits.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn query_media_fts(
@@ -1149,9 +1181,43 @@ impl Store {
     }
 }
 
+/// Case- and orthography-insensitive form for match-source classification:
+/// folds `ä/ö/ü/ß` and their ASCII keyboard spellings `ae/oe/ue/ss` together.
+fn fold_orthography(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    let lower = text.to_lowercase();
+    let mut chars = lower.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            'ä' | 'ö' | 'ü' => folded.push(match ch {
+                'ä' => 'a',
+                'ö' => 'o',
+                _ => 'u',
+            }),
+            'ß' => folded.push_str("ss"),
+            'a' if chars.peek() == Some(&'e') => {
+                chars.next();
+                folded.push('a');
+            }
+            'o' if chars.peek() == Some(&'e') => {
+                chars.next();
+                folded.push('o');
+            }
+            'u' if chars.peek() == Some(&'e') => {
+                chars.next();
+                folded.push('u');
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
 fn text_matches_terms(text: &str, terms: &[String]) -> bool {
     let lower = text.to_lowercase();
-    terms
-        .iter()
-        .any(|term| !term.is_empty() && lower.contains(&term.to_lowercase()))
+    let folded = fold_orthography(text);
+    terms.iter().any(|term| {
+        !term.is_empty()
+            && (lower.contains(&term.to_lowercase()) || folded.contains(&fold_orthography(term)))
+    })
 }

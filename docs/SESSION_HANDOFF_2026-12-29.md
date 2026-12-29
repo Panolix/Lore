@@ -109,7 +109,7 @@ temporary vault copies; the real vault at
   fallback. Details in `docs/ROADMAP_VERIFICATION_2026-12-29.md` Priority 4.
 - Eval gate script `scripts/eval_gate.py` + `scripts/test_eval_gate.py`.
 
-## Uncommitted changes since `ed6caec`
+## Follow-up changes committed in `e3c9356` and `5dfb066` (after `ed6caec`)
 
 1. **Reranker document window 2000 → 4000** (`crates/lore-core/src/rerank.rs`)
    - Root cause of two `keyword+rerank` misses: worksheet task text at
@@ -125,10 +125,12 @@ temporary vault copies; the real vault at
    - Figure-proximate blocks excluded from fragmentation decision (center within
      16 pt of figure bbox or ≥60% overlap); remaining prose must not trigger
      fragmentation heuristic and contain ≤1 suspicious glued-token signal.
-   - Real German book: `layout_fragmented` pages **42 → 13**; rescue dry-run
-     candidates **48 → 19**.
-   - Remaining flagged: `15, 102, 149, 177, 197, 236, 237, 238, 239, 240, 241,
-     242, 243`. English/worksheet test books stay at zero.
+   - Real German book after visual review: `layout_fragmented` pages **42 → 10**;
+     rescue dry-run candidates **48 → 16** (clean chart/prose pages
+     102/149/177/197 cleared; boxed method pages 236–243 retained; page 46
+     newly surfaced as figure-heavy and judged visually normal, low priority).
+   - Remaining flagged: `15, 46, 236–243`. English/worksheet test books stay at
+     zero.
    - Unit test `rescue_candidates_ignore_figure_label_fragmentation_but_keep_garbled_prose`.
 4. **Figure `extracted_labels` metadata + media indexing**
    - `SourceProvenance.extracted_labels` (serde default/skip empty);
@@ -171,11 +173,13 @@ temporary vault copies; the real vault at
    - Priority 7 dense floor tested: 0.40 dropped English negatives 9/14→8/14,
      0.50 equal to 0.45. Rerank threshold unsafe (leaked negatives score up to
      0.986 while lowest positive top score is 0.206); per-model thresholds,
-     diversity decay and MRL two-stage deferred. Eval JSON now includes
-     `top_score` / `top_dense_score` diagnostics.
-   - 20 hard negatives added (`eval/README.md`): German extra-80 keyword/hybrid
-     negatives 1/10, rerank 5/10; English 61-query negatives 9/14 keyword/hybrid,
-     12/14 rerank. Remaining failures listed in roadmap verification.
+     MRL two-stage deferred; diversity decay shipped after the multi-book eval.
+     Eval JSON now includes `top_score` / `top_dense_score` diagnostics.
+   - 20 hard negatives added (`eval/README.md`): after correcting five mislabeled
+     German near-miss queries, German extra-80 rejects 10/10 after rerank
+     (2/10 keyword/hybrid); English 61-query rejects 9/14 keyword/hybrid and
+     12/14 rerank (hard subset 8/10). Remaining failures listed in roadmap
+     verification.
 7. **Docs updated**: `eval/README.md`, `docs/ROADMAP_VERIFICATION_2026-12-29.md`,
    `docs/SESSION_HANDOFF_2026-12-29.md`, `docs/MEDIA.md`, `docs/MODELS.md`,
    `docs/BENCHMARKS.md`, `crates/lore-core/assets/models.json`,

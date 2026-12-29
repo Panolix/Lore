@@ -82,6 +82,8 @@
         "ngl": 99,
         "ctx": 8192,
         "kv": "f16",
+        "batch": 2048,
+        "ubatch": 2048,
         "reranking": true,
         "pooling": "rank"
       },
@@ -108,6 +110,8 @@
         "ngl": 99,
         "ctx": 8192,
         "kv": "f16",
+        "batch": 2048,
+        "ubatch": 2048,
         "reranking": true,
         "pooling": "rank"
       },

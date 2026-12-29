@@ -1305,3 +1305,34 @@ fn slide_grammar_topic_titles_do_not_turn_examples_into_exercises() {
         "{chunks:?}"
     );
 }
+
+#[test]
+fn utf8_heading_and_note_guards_count_characters_not_bytes() {
+    // Back-matter heading: 68 chars but 78 bytes (Wörter contains ö).
+    let back_matter = format!("Glossar {}", "Wörter".repeat(10));
+    assert!(back_matter.chars().count() <= 72);
+    assert!(back_matter.len() > 72);
+    assert!(is_back_matter_chapter_heading(&back_matter));
+    let back_matter_too_long = format!("Glossar {}", "Wörter".repeat(11));
+    assert!(back_matter_too_long.chars().count() > 72);
+    assert!(!is_back_matter_chapter_heading(&back_matter_too_long));
+
+    // Glossary note: 562 chars but 605 bytes (umlauts + ß).
+    let glossary = format!("Prüfungsstoff*: {}", "Prüfungsstoff".repeat(42));
+    assert!(glossary.chars().count() <= 600);
+    assert!(glossary.len() > 600);
+    assert!(is_glossary_note(&glossary));
+    // Two multi-byte characters are 4 bytes but only 2 chars; too short.
+    assert_eq!("ää".len(), 4);
+    assert!(!is_glossary_note("Hinweis: ää"));
+
+    // Numbered heading with task prompt: title 76 chars but 82 bytes.
+    let rest = format!("{}ß", "Überlieferungen".repeat(5));
+    assert!(rest.chars().count() <= 80);
+    assert!(rest.len() > 80);
+    let title = format!("1 {rest}");
+    assert_eq!(
+        numbered_heading_with_task_prompt(&[title.as_str(), "Read the text."]),
+        Some("1".to_string())
+    );
+}

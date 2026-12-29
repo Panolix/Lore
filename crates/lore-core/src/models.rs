@@ -1032,4 +1032,34 @@ mod tests {
         assert!(ini.contains("image-min-tokens = 1120\n"));
         assert!(ini.contains("image-max-tokens = 1120\n"));
     }
+
+    #[test]
+    fn reranker_presets_use_full_batch_and_ubatch_sizes() {
+        for spec in catalog()
+            .iter()
+            .filter(|spec| spec.role == ModelRole::Reranker)
+        {
+            assert_eq!(spec.server.batch, Some(2048), "{} missing batch", spec.id);
+            assert_eq!(spec.server.ubatch, Some(2048), "{} missing ubatch", spec.id);
+            assert!(spec.server.reranking, "{} missing reranking", spec.id);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let reranker = by_id("qwen3-reranker-0.6b-q8").unwrap();
+        assert_eq!(reranker.server.batch, Some(2048));
+        assert_eq!(reranker.server.ubatch, Some(2048));
+        assert!(reranker.server.reranking);
+        assert_eq!(reranker.server.pooling.as_deref(), Some("rank"));
+        std::fs::write(reranker.path(dir.path()), b"weights").unwrap();
+
+        let ini = render_presets(dir.path());
+        let section = ini
+            .split("[qwen3-reranker-0.6b-q8]")
+            .nth(1)
+            .expect("reranker section");
+        let section = section.split("\n[").next().unwrap_or(section);
+        assert!(section.contains("rerank = true\n"), "{section}");
+        assert!(section.contains("pooling = rank\n"), "{section}");
+        assert!(section.contains("batch-size = 2048\n"), "{section}");
+        assert!(section.contains("ubatch-size = 2048\n"), "{section}");
+    }
 }

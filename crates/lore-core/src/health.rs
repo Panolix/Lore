@@ -128,7 +128,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
 
     let meta_json = read_meta_json(&book_dir)?;
     let labels = page_labels_from_meta(meta_json.as_ref())?;
-    let ocr_language_missing = ocr_language_missing_from_meta(meta_json.as_ref());
+    let ocr_language_missing = ocr_language_missing_details(meta_json.as_ref());
     let chunks = store.chunks(book.id)?;
     let figures = read_figures(&book_dir.join("figures.json"))?;
     let summaries = read_summaries(&book_dir.join("summaries.json"))?;
@@ -192,19 +192,17 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
 
     let mut issues = Vec::new();
 
-    if ocr_language_missing && ocr_pages > 0 {
+    if ocr_pages > 0
+        && let Some((requested, used)) = &ocr_language_missing
+    {
         issues.push(HealthIssue {
             code: "ocr_language_missing".to_string(),
             severity: "high".to_string(),
-            message: "OCR ran without the German language pack; umlauts and ß may be wrong"
-                .to_string(),
+            message: ocr_language_missing_message(requested, used),
             count: ocr_pages,
             pages: Vec::new(),
             units: Vec::new(),
-            fix: Some(
-                "Install the German Tesseract language pack (scripts/fetch-tessdata.ps1 on Windows, scripts/fetch-tessdata.sh on macOS/Linux), then re-add the book with --force."
-                    .to_string(),
-            ),
+            fix: Some(ocr_language_missing_fix(requested)),
         });
     }
 
@@ -1143,6 +1141,61 @@ fn ocr_language_missing_from_meta(meta: Option<&serde_json::Value>) -> bool {
         == Some(false)
 }
 
+fn meta_language_field(meta: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    meta.and_then(|value| value.get(key))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Return `(requested, used)` OCR language codes when OCR fell back because
+/// the requested Tesseract pack was unavailable. Older meta files without
+/// `ocr_language_requested` assume the bilingual default requested the missing
+/// pack and report the recorded `ocr_language` as the fallback.
+fn ocr_language_missing_details(meta: Option<&serde_json::Value>) -> Option<(String, String)> {
+    if !ocr_language_missing_from_meta(meta) {
+        return None;
+    }
+    let requested = meta_language_field(meta, "ocr_language_requested")
+        .unwrap_or_else(|| "deu+eng".to_string());
+    let used = meta_language_field(meta, "ocr_language").unwrap_or_else(|| requested.clone());
+    Some((requested, used))
+}
+
+fn ocr_language_label(code: &str) -> String {
+    match code.to_ascii_lowercase().as_str() {
+        "deu+eng" => "German + English (deu+eng)".to_string(),
+        "deu" => "German (deu)".to_string(),
+        "eng" => "English (eng)".to_string(),
+        _ => code.to_string(),
+    }
+}
+
+fn ocr_language_missing_message(requested: &str, used: &str) -> String {
+    let requested_label = ocr_language_label(requested);
+    if requested.eq_ignore_ascii_case(used) {
+        format!(
+            "OCR ran without the requested {requested_label} language pack; characters may be misrecognized"
+        )
+    } else {
+        format!(
+            "OCR ran without the requested {requested_label} language pack and fell back to '{used}'; characters may be misrecognized"
+        )
+    }
+}
+
+fn ocr_language_missing_fix(requested: &str) -> String {
+    let hint = if requested.eq_ignore_ascii_case("eng") {
+        "Install the English Tesseract language pack"
+    } else if requested.to_ascii_lowercase().contains("deu") {
+        "Install the German Tesseract language pack (scripts/fetch-tessdata.ps1 on Windows, scripts/fetch-tessdata.sh on macOS/Linux); add any other requested packs from tessdata_fast"
+    } else {
+        "Install the requested Tesseract language pack from tessdata_fast"
+    };
+    format!("{hint}, then re-add the book with --force.")
+}
+
 fn read_page_labels(book_dir: &std::path::Path) -> Result<Vec<PageLabel>> {
     page_labels_from_meta(read_meta_json(book_dir)?.as_ref())
 }
@@ -1447,6 +1500,46 @@ mod tests {
         assert!(!read_ocr_language_missing(&dir));
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ocr_language_missing_message_names_the_requested_pack() {
+        let english_only = serde_json::json!({
+            "ocr_language_requested": "eng",
+            "ocr_language": "deu",
+            "ocr_language_available": false
+        });
+        let (requested, used) = ocr_language_missing_details(Some(&english_only)).unwrap();
+        let message = ocr_language_missing_message(&requested, &used);
+        assert!(message.contains("English (eng)"), "{message}");
+        assert!(message.contains("fell back to 'deu'"), "{message}");
+        assert!(!message.contains("German language pack"), "{message}");
+        let fix = ocr_language_missing_fix(&requested);
+        assert!(fix.contains("English Tesseract language pack"), "{fix}");
+
+        let bilingual = serde_json::json!({
+            "ocr_language_requested": "deu+eng",
+            "ocr_language": "eng",
+            "ocr_language_available": false
+        });
+        let (requested, used) = ocr_language_missing_details(Some(&bilingual)).unwrap();
+        let message = ocr_language_missing_message(&requested, &used);
+        assert!(message.contains("German + English (deu+eng)"), "{message}");
+        assert!(message.contains("fell back to 'eng'"), "{message}");
+        assert!(ocr_language_missing_fix(&requested).contains("German Tesseract language pack"));
+
+        // Older meta without the requested field assumes the bilingual default
+        // and reports the recorded fallback.
+        let legacy = serde_json::json!({
+            "ocr_language": "eng",
+            "ocr_language_available": false
+        });
+        let (requested, used) = ocr_language_missing_details(Some(&legacy)).unwrap();
+        assert_eq!((requested.as_str(), used.as_str()), ("deu+eng", "eng"));
+        assert_eq!(
+            ocr_language_missing_message(&requested, &used),
+            "OCR ran without the requested German + English (deu+eng) language pack and fell back to 'eng'; characters may be misrecognized"
+        );
     }
 
     #[test]

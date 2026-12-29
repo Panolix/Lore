@@ -2176,6 +2176,61 @@ fn search_media_prefers_all_terms_before_or_fallback() {
 }
 
 #[test]
+fn search_media_folds_german_orthography_in_figure_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("state.sqlite")).unwrap();
+    let book = Book::new("b", "History", None, "Geschichte", Some(9), "de", "sha1");
+    let id = store.upsert_book(&book).unwrap();
+    let provenance = |labels: &[&str]| crate::media::SourceProvenance {
+        extracted_labels: labels.iter().map(|label| label.to_string()).collect(),
+        ..Default::default()
+    };
+    store
+        .replace_figures(
+            id,
+            &[
+                FigureRow {
+                    figure_id: "map-oder-neisse".into(),
+                    page: 4,
+                    path: "figures/f1.png".into(),
+                    provenance: provenance(&["Oder-Neiße"]),
+                    ..Default::default()
+                },
+                FigureRow {
+                    figure_id: "map-koenigsberg".into(),
+                    page: 5,
+                    path: "figures/f2.png".into(),
+                    provenance: provenance(&["Königsberg"]),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+    store.sync_media_fts(id, &[]).unwrap();
+
+    let oder = store
+        .search_media("Oder-Neisse", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(oder.len(), 1);
+    assert_eq!(oder[0].media_id, "map-oder-neisse");
+    assert_eq!(oder[0].match_source, "figure_label");
+
+    let koenigsberg = store
+        .search_media("Koenigsberg", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(koenigsberg.len(), 1);
+    assert_eq!(koenigsberg[0].media_id, "map-koenigsberg");
+    assert_eq!(koenigsberg[0].match_source, "figure_label");
+
+    // Exact umlaut spelling still matches directly.
+    let exact = store
+        .search_media("Königsberg", &SearchFilters::default(), 5)
+        .unwrap();
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].media_id, "map-koenigsberg");
+}
+
+#[test]
 fn legacy_embeddings_are_baselined_on_migration_without_dropping_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("state.sqlite");

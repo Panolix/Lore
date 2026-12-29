@@ -5,10 +5,9 @@
 repository or vault files**. Everything needed to reason about the application,
 its current quality status and the open research questions is summarized here.
 
-**Code snapshot:** branch `main` at commit `ed6caec` (*Improve extraction,
-worksheet workflows, reading order, and evaluation*) on top of v1.3.1
-(`238a865`), plus uncommitted working-tree changes described under
-“Uncommitted changes at this snapshot”.
+**Code snapshot:** branch `main` through commit `5dfb066` (*Add structured
+figure hits, multi-book diversity, and layout health fixes*) on top of
+`e3c9356`, `ed6caec` and v1.3.1 (`238a865`).
 
 ---
 
@@ -40,8 +39,10 @@ diagnostics and a 194-query regression gate are implemented and passing tests.
 The main textbook corpus reaches recall@5 1.0 / MRR 0.9865 in
 hybrid+rerank mode; PaddleOCR-VL 1.6 was benchmarked as a fast rescue OCR with
 content-coverage gating and Qwen helper fallback; the main remaining weaknesses
-are figure/media integration, OCR rescue gain on complex layouts, hard-negative
-rejection, multi-book evaluation and remaining low-priority roadmap items.
+are figure/media integration, OCR rescue gain on complex layouts, remaining
+English hard-negative rejection (German rerank negatives now reject 10/10)
+and remaining low-priority roadmap items. Multi-book evaluation and diversity
+decay are implemented and measured.
 
 ---
 
@@ -206,9 +207,12 @@ applying an edit.
   RRF-style fusion with a conservative dense floor (`MIN_HYBRID_DENSE_SIMILARITY
   = 0.45`), optional reranking.
 - **Reranker**: Qwen3-Reranker 0.6B Q8 cross-encoder; default on when installed
-  in CLI/MCP. Candidates up to 30, passage document capped at **4000
-  characters** (raised from 2000), title-prior weight 0.08, abstention floor
-  **0.05**. Missing/failed/non-finite scores sink, deterministic fallback.
+  in CLI, MCP and desktop search. Candidates up to 30, passage document capped
+  at **4000 characters** (raised from 2000), title-prior weight 0.08,
+  abstention floor **0.05**. Missing/failed/non-finite scores sink,
+  deterministic fallback. The desktop path now applies the same abstention
+  floor as CLI/MCP/eval, and `lore-infer` verifies every reranker with a
+  two-document startup canary (rejecting collapsed `~1e-21` scores).
 - **Fielded filters** in query text: `kind:exercise`, `role:main`, `page:58`,
   `page:58-59` / `seite:...`; filter-only queries browse units. Structured
   filters exist for book, subject, grade, material type, curriculum node, kind,
@@ -297,29 +301,36 @@ German base 40 (37 pos / 3 neg):
 - The 3 negatives are out-of-domain/near-miss queries; keyword/hybrid without
   rerank retrieves 1 of 3 as non-empty, rerank rejects all 3.
 
-German history extra 70 (all positive):
-
-| Mode | Recall@5 | MRR |
-|---|---:|---:|
-| keyword | 1.0000 | 0.9088 |
-| keyword + rerank | 1.0000 | 0.9536 |
-| hybrid | 0.9857 | 0.9595 |
-| hybrid + rerank | 1.0000 | 0.9536 |
-
-English materials 51 (47 pos / 4 neg):
+German history extra 80 (70 positive / 10 hard negatives):
 
 | Mode | Recall@5 | MRR | Negatives |
 |---|---:|---:|---:|
-| keyword | 1.0000 | 0.9379 | 4/4 |
-| keyword + rerank | 1.0000 | 0.9787 | 4/4 |
-| hybrid | 1.0000 | 0.9787 | 4/4 |
-| hybrid + rerank | 1.0000 | 0.9787 | 4/4 |
+| keyword | 1.0000 | 0.9088 | 2/10 |
+| keyword + rerank | 1.0000 | 0.9536 | 10/10 |
+| hybrid | 0.9857 | 0.9595 | 2/10 |
+| hybrid + rerank | 1.0000 | 0.9536 | 10/10 |
+
+Five German hard negatives were corrected after finding the book timeline
+appendix actually covered those topics; the replacement near-miss topics are
+genuinely absent and now reject 10/10 after rerank.
+
+English materials 61 (47 pos / 14 neg, including 10 hard negatives):
+
+| Mode | Recall@5 | MRR | Negatives |
+|---|---:|---:|---:|
+| keyword | 1.0000 | 0.9379 | 9/14 |
+| keyword + rerank | 1.0000 | 0.9787 | 12/14 (hard subset 8/10) |
+| hybrid | 1.0000 | 0.9787 | 9/14 |
+| hybrid + rerank | 1.0000 | 0.9787 | 12/14 (hard subset 8/10) |
 
 - Worksheet 9: recall@5 1.0 / MRR 1.0 / negatives 2/2 in all four modes.
 - Speaker-notes 4 (keyword): recall@5 1.0 / MRR 1.0 / negative 1/1.
+- Extended multi-book competition (18 unscoped queries): keyword 0.9444/0.8250;
+  hybrid 0.9444/0.8333; keyword+rerank and hybrid+rerank 1.0000/0.8333
+  (rerank MRR 0.8194 before diversity decay).
 - Earlier 79-query A/B vs v1.3.1: keyword 26 top-3 lists changed mostly
   intended; hybrid+rerank 21 changed; only 4 became empty (2 out-of-domain +
-  Schurjahr/Huckepack front-matter queries); no content-positive query lost a
+  Schuljahr/Huckepack front-matter queries); no content-positive query lost a
   relevant top result.
 
 ### 5.2 Extraction, teaching workflows and quality checks
@@ -367,8 +378,11 @@ English materials 51 (47 pos / 4 neg):
   0.9820→0.9865; English keyword+rerank 0.9362→0.9787); negatives unchanged.
 - **`layout_fragmented` de-noising**: figure-proximate blocks excluded from
   fragmentation assessment; remaining prose must pass glued-token check.
-  Real German flagged pages after visual review **42 → 10**; rescue dry-run candidates **48 → 16** (clean chart/prose pages 102/149/177/197 cleared; boxed method pages 236–243 retained);
-  remaining pages 15, 102, 149, 177, 197, 236–243. English/worksheet 0.
+  Real German flagged pages after visual review **42 → 10**; rescue dry-run
+  candidates **48 → 16** (clean chart/prose pages 102/149/177/197 cleared;
+  boxed method pages 236–243 retained; page 46 newly surfaced as figure-heavy
+  but visually normal, low priority). Remaining pages: **15, 46, 236–243**.
+  English/worksheet 0.
 - **Figure labels**: 2,835 short non-table blocks inside figure boxes on 149
   pages; 188 German figures now carry deterministic `extracted_labels`
   provenance (short ≤60 chars, captions/tables excluded) and `media_fts`
@@ -398,7 +412,7 @@ cd sidecar && python3 -m unittest lore_extract.test_materials
 python3 -m unittest scripts/test_eval_gate.py
 ```
 
-- 334 core tests, 89 app (1 ignored), 47 extract (3 ignored), 20 CLI,
+- 342 core tests, 89 app (1 ignored), 47 extract (3 ignored), 20 CLI,
   7 other workspace; sidecar material tests 10/10; eval-gate tests pass.
 
 ---
@@ -436,8 +450,9 @@ python3 -m unittest scripts/test_eval_gate.py
    0.9459 → 0.9448 (other base metrics unchanged). Not shipped; labels are
    attached/media-indexed only. Needs main-search label fusion before retry.
 3. **Naive `layout_fragmented` figure filter** — cleared 34/42 pages including
-   genuinely garbled pages 102/108/223; replaced by stricter
-   figure+glued-token gate (13 pages remain).
+   genuinely garbled pages 102/108/223; replaced by the stricter
+   figure+glued-token gate (10 pages remain: 15, 46, 236–243, after visual
+   review cleared 102/149/177/197).
 4. **dHash recurring-icon suppression** — 522 real German figures had no
    duplicate clusters at Hamming ≤4 (nearest distance 5/6 between distinct
    figures; no repeated publisher icon evidence in current corpus). Not
@@ -452,11 +467,14 @@ python3 -m unittest scripts/test_eval_gate.py
    FTS5 `chunk_id UNINDEXED` + weighted bm25; conditional trigram fallback;
    `get_page` page range via `end_page`; unit `prev_chunk_id`/`next_chunk_id`.
 8. **Deferred pending corpus/model validation**: per-model dense/rerank
-   thresholds in `models.json`; low-k RRF / DBSF / query-adaptive fusion;
-   cross-material diversity decay; embedding context including
-   `material_type`/`kind` (would invalidate all vectors); LLM contextual
-   headers; reviewed media in ordinary chunk search; OCR quote restoration;
-   composite page triage; printed-page offset voter.
+   thresholds in `models.json`; low-k RRF / DBSF / query-adaptive fusion
+   (tested and reverted); embedding context including `material_type`/`kind`
+   (would invalidate all vectors); LLM contextual headers; reviewed media in
+   ordinary chunk search; OCR quote restoration; composite page triage;
+   printed-page offset voter. Cross-material diversity decay is **not**
+   deferred: it is implemented (`1.0/0.92/0.85/0.80` after reranking) and
+   measured on the 18-query unscoped competition suite (rerank MRR
+   0.8194 → 0.8333, core suites unchanged).
 
 ---
 
@@ -467,21 +485,28 @@ python3 -m unittest scripts/test_eval_gate.py
   prose chunks (2,835 short blocks on 149 German pages). Stripping hurts recall
   unless label terms are surfaced in main search or figure/media hits are
   scored/fused in a controlled way.
-- **Remaining 13 `layout_fragmented` pages** (15, 102, 149, 177, 197, 236–243)
-  need visual review: some are genuinely garbled historical posters/cartoons
-  (15, 102, 177), while 149 and 236–243 are method pages with line-fragment
-  blocks. Health warning semantics vs rescue quality needs a decision.
+- **Remaining 10 `layout_fragmented` pages** (15, 46, 236–243) after visual
+  review: clean chart/prose spreads 102/149/177/197 were cleared; page 15 is a
+  genuinely garbled poster/cartoon spread, page 46 is figure-heavy (captions/
+  heading only outside figures) but visually normal and low priority, and
+  236–243 are boxed method pages whose extracted chunks genuinely interleave
+  columns. Health warning semantics vs rescue quality still needs a decision
+  for the genuine cases.
 - **OCR/rescue model economics**: Qwen3-VL rescue costs ~24–103 s/page and
   produces structured Markdown; PaddleOCR-VL 1.6 was benchmarked at 7–18 s/page
   but omitted margin/caption blocks on pages 15/40 and kept hyphenated line
   breaks. Rescue now uses deterministic sampling, content-coverage gating,
   Markdown cleanup and CLI retry with Qwen when the fast OCR is rejected;
   Granite-Docling V2 swap not done.
-- **Figure/media workstream not started**: recurring icon suppression (needs
+- **Figure/media workstream partly advanced**: structured `media_hits` now
+  separate raw `caption`, `extracted_labels` and `match_source`
+  (`figure_label` / `figure_caption` / `media_description`), with 188 figures
+  labelled on the German book and `Königsberg` label queries returning the
+  owning figure. Still open: recurring icon suppression (needs
   real icon corpus), vector/overlay bbox crops from page previews, structured
   media descriptions (`figure_type`, `verbatim_text`, `entities`, `summary`),
-  approved figure descriptions in main search, PDF chart tables
-  (`enrich_chart_extraction`).
+  approved figure descriptions fused into main passage search, and PDF chart
+  tables (`enrich_chart_extraction`).
 - **Figures**: extracted figure labels/bboxes may be empty or figure-laden pages
   may have 0 figures (e.g. pages 15/239/240/243); figure bbox quality depends on
   extractor. Some objects are vector/overlay and need page-preview crops.
@@ -528,7 +553,9 @@ Research how to remove figure label noise from prose without recall loss:
   and visual prose quality checked.
 
 ### B. Remaining layout/OCR quality triage
-- Visually inspect 13 remaining flagged pages and decide rescue vs clean.
+- Decide rescue vs clean for the 10 pages still flagged after visual review
+  (15, 46, 236–243); clean chart/prose pages 102/149/177/197 were already
+  cleared.
 - Consider a composite page risk score (OCR confidence, sparse text, glued
   tokens, layout geometry, reading-order, figure labels) for Review worst-first;
   avoid overfitting to this book.

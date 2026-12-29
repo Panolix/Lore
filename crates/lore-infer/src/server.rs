@@ -91,6 +91,8 @@ pub struct Router {
     key_file: Option<ApiKeyFile>,
     preserve_log: bool,
     log_path: PathBuf,
+    /// Per-model reranker canary result; loaded models are verified once.
+    rerank_canary: std::sync::Mutex<std::collections::HashMap<String, Result<(), String>>>,
     _job: Option<JobGuard>,
 }
 
@@ -164,6 +166,7 @@ impl Router {
             key_file: Some(key_file),
             preserve_log: false,
             log_path,
+            rerank_canary: std::sync::Mutex::new(std::collections::HashMap::new()),
             _job: job,
         };
         router.wait_ready(Duration::from_secs(300))?;
@@ -281,6 +284,16 @@ impl Router {
         if documents.is_empty() {
             return Ok(Vec::new());
         }
+        self.ensure_reranker_verified(model)?;
+        self.rerank_request(model, query, documents)
+    }
+
+    fn rerank_request(
+        &self,
+        model: &str,
+        query: &str,
+        documents: &[String],
+    ) -> Result<Vec<f32>, InferError> {
         let response = self.post_json(
             "/rerank",
             Duration::from_secs(300),
@@ -288,6 +301,38 @@ impl Router {
             "rerank request failed",
         )?;
         parse_rerank(&response, documents.len())
+    }
+
+    fn ensure_reranker_verified(&self, model: &str) -> Result<(), InferError> {
+        let state = self
+            .rerank_canary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(result) = state.get(model) {
+            return result.clone().map_err(InferError::Msg);
+        }
+        drop(state);
+
+        let documents: Vec<String> = RERANK_CANARY_DOCUMENTS
+            .iter()
+            .map(|document| (*document).to_string())
+            .collect();
+        let result = self
+            .rerank_request(model, RERANK_CANARY_QUERY, &documents)
+            .and_then(|scores| validate_reranker_canary(&scores).map_err(InferError::Msg));
+        if let Err(error) = &result {
+            eprintln!("lore-infer: refusing reranker '{model}': {error}");
+        }
+        let cached = match &result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+        let mut state = self
+            .rerank_canary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.insert(model.to_string(), cached);
+        result
     }
 
     pub fn chat(
@@ -534,8 +579,31 @@ impl LlamaServer {
         };
 
         server.wait_ready(timeout)?;
+        if options.mode == Mode::Rerank {
+            server.verify_reranker()?;
+        }
         server.key_file = None;
         Ok(server)
+    }
+
+    /// Reject a reranker whose scores are collapsed or inverted. Third-party
+    /// GGUFs without `cls.output.weight` can answer HTTP 200 while returning
+    /// ~1e-21 for both matching and unrelated documents; that must fail at
+    /// startup instead of silently dropping every search hit.
+    fn verify_reranker(&self) -> Result<(), InferError> {
+        let documents: Vec<String> = RERANK_CANARY_DOCUMENTS
+            .iter()
+            .map(|document| (*document).to_string())
+            .collect();
+        let scores = self.rerank(RERANK_CANARY_QUERY, &documents)?;
+        validate_reranker_canary(&scores).map_err(|error| {
+            let message = format!(
+                "reranker canary failed: {error} (log: {})",
+                self.log_path.display()
+            );
+            eprintln!("lore-infer: {message}");
+            InferError::Msg(message)
+        })
     }
 
     fn post_json(
@@ -1118,6 +1186,37 @@ fn post_json(
         .map_err(|error| InferError::Msg(format!("{context}: {error}")))
 }
 
+const RERANK_CANARY_QUERY: &str = "Plants make food from sunlight";
+const RERANK_CANARY_DOCUMENTS: [&str; 2] = [
+    "Plants use sunlight, water and carbon dioxide to make food through photosynthesis.",
+    "The treaty was signed in Paris after the war ended.",
+];
+const RERANK_CANARY_MIN_POSITIVE: f32 = 0.1;
+
+/// A working cross-encoder scores the trivially matching pair above 0.1 and
+/// clearly above the unrelated pair. Collapsed ~1e-21 scores or an inverted
+/// ordering mean the GGUF is incompatible (for example missing
+/// `cls.output.weight`) and the model must be refused.
+fn validate_reranker_canary(scores: &[f32]) -> Result<(), String> {
+    let [positive, negative] = scores else {
+        return Err(format!("expected 2 canary scores, got {}", scores.len()));
+    };
+    if !positive.is_finite() || !negative.is_finite() {
+        return Err(format!(
+            "non-finite canary scores (matching {positive}, unrelated {negative}); \
+             this model may be missing cls.output.weight or incompatible with llama.cpp"
+        ));
+    }
+    if *positive <= RERANK_CANARY_MIN_POSITIVE || positive <= negative {
+        return Err(format!(
+            "matching pair scored {positive:.6}, unrelated pair scored {negative:.6}; \
+             require matching > {RERANK_CANARY_MIN_POSITIVE} and matching > unrelated \
+             (this model may be missing cls.output.weight or incompatible with llama.cpp)"
+        ));
+    }
+    Ok(())
+}
+
 fn parse_rerank(response: &serde_json::Value, expected: usize) -> Result<Vec<f32>, InferError> {
     let results = response["results"]
         .as_array()
@@ -1485,5 +1584,26 @@ mod key_tests {
             "data": [{ "index": 2, "embedding": [1.0, 2.0] }]
         });
         assert!(super::parse_embeddings(&out_of_range, 1).is_err());
+    }
+
+    #[test]
+    fn reranker_canary_accepts_clear_match_and_rejects_collapsed_or_inverted_scores() {
+        assert!(super::validate_reranker_canary(&[0.92, 0.01]).is_ok());
+        assert!(super::validate_reranker_canary(&[0.1001, 0.0]).is_ok());
+
+        // Collapsed third-party GGUF (both ~1e-21) is refused.
+        let collapsed = super::validate_reranker_canary(&[1e-21, 1e-21]).unwrap_err();
+        assert!(collapsed.contains("matching pair scored"), "{collapsed}");
+        // Threshold boundary: 0.1 itself is not enough.
+        assert!(super::validate_reranker_canary(&[0.1, 0.0]).is_err());
+        assert!(super::validate_reranker_canary(&[0.05, 0.0]).is_err());
+        // Inverted ordering is refused even above the numeric floor.
+        let inverted = super::validate_reranker_canary(&[0.4, 0.4]).unwrap_err();
+        assert!(inverted.contains("unrelated pair scored"), "{inverted}");
+        assert!(super::validate_reranker_canary(&[0.3, 0.8]).is_err());
+        // Missing/non-finite scores fail safely.
+        assert!(super::validate_reranker_canary(&[0.9]).is_err());
+        assert!(super::validate_reranker_canary(&[f32::INFINITY, 0.0]).is_err());
+        assert!(super::validate_reranker_canary(&[f32::NAN, 0.0]).is_err());
     }
 }

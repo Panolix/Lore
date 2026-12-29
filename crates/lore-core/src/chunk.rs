@@ -754,7 +754,7 @@ fn is_back_matter_chapter_heading(text: &str) -> bool {
         .trim()
         .trim_start_matches(|ch: char| !ch.is_alphanumeric())
         .to_lowercase();
-    if lower.is_empty() || lower.len() > 72 {
+    if lower.is_empty() || lower.chars().count() > 72 {
         return false;
     }
     const PREFIXES: &[&str] = &[
@@ -893,7 +893,7 @@ fn push_chunk_block(
 /// `Speziallager: ...` (short label ending in `:` followed by a definition).
 fn is_glossary_note(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 600 {
+    if trimmed.is_empty() || trimmed.chars().count() > 600 {
         return false;
     }
     let Some((label, body)) = trimmed.split_once(':') else {
@@ -918,7 +918,7 @@ fn is_glossary_note(text: &str) -> bool {
     if body.is_empty() {
         return words <= 3 && starts_upper;
     }
-    body.len() >= 4 && words <= 4 && label.chars().next().is_some_and(char::is_alphabetic)
+    body.chars().count() >= 4 && words <= 4 && label.chars().next().is_some_and(char::is_alphabetic)
 }
 
 /// Detect a standalone photo/illustration caption (`... Foto, 1946.` or `... Foto.`).
@@ -1291,7 +1291,7 @@ fn numbered_heading_with_task_prompt(lines: &[&str]) -> Option<String> {
     } else {
         return None;
     };
-    if rest.is_empty() || rest.len() > 80 {
+    if rest.is_empty() || rest.chars().count() > 80 {
         return None;
     }
     let has_prompt = lines.iter().skip(1).take(3).any(|line| {

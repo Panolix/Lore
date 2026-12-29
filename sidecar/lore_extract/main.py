@@ -970,6 +970,7 @@ class ExtractRun:
     ocr_device: str = "auto"
     ocr_runtime: str | None = None
     ocr_language: str = "deu+eng"
+    ocr_language_requested: str | None = None
     ocr_language_available: bool = True
     ocr_tessdata: Path | None = None
     source_format: str = "pdf"
@@ -1892,6 +1893,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     ocr_available = tesseract is not None
     ocr_warned = False
     ocr_tessdata: Path | None = None
+    requested_ocr_language = args.ocr_language
     ocr_language = args.ocr_language
     ocr_language_available = True
 
@@ -1903,7 +1905,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             log(
                 f"OCR language '{args.ocr_language}' is not installed "
                 f"(available: {', '.join(sorted(available)) or 'none'}); "
-                f"using '{ocr_language}'. Run scripts/fetch-tessdata.ps1 on Windows or scripts/fetch-tessdata.sh on macOS/Linux to add German."
+                f"using '{ocr_language}'. Install the missing Tesseract language pack before the next extraction."
             )
             emit(
                 event="warn",
@@ -1911,7 +1913,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 code="ocr_language_missing",
                 message=(
                     f"OCR language '{args.ocr_language}' is not installed; "
-                    f"using '{ocr_language}'. German umlauts and ß will be unreliable."
+                    f"using '{ocr_language}'. Characters from the requested language may be misrecognized."
                 ),
             )
 
@@ -2082,6 +2084,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             ocr_device="cpu",
             ocr_runtime="tesseract" if ocr_pages else None,
             ocr_language=ocr_language,
+            ocr_language_requested=requested_ocr_language,
             ocr_language_available=ocr_language_available,
             ocr_tessdata=ocr_tessdata,
         )
@@ -2835,7 +2838,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 code="ocr_language_missing",
                 message=(
                     f"OCR language '{requested_ocr_language}' is not installed; "
-                    f"using '{ocr_language}'. German umlauts and ß will be unreliable."
+                    f"using '{ocr_language}'. Characters from the requested language may be misrecognized."
                 ),
             )
         # Keep the worker in sync with the fallback that was actually picked.
@@ -3210,6 +3213,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             ocr_device=payload.get("ocr_device", args.device),
             ocr_runtime=payload.get("ocr_runtime"),
             ocr_language=ocr_language,
+            ocr_language_requested=requested_ocr_language,
             ocr_language_available=ocr_language == requested_ocr_language,
             ocr_tessdata=tessdata,
             figures_override=figures_override,
@@ -3221,6 +3225,7 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
     """Use native Docling Office/image backends, never a renamed/fake PDF."""
     out.mkdir(parents=True, exist_ok=True)
     args.material_out = out
+    requested_ocr_language = args.ocr_language
     if args.ocr_engine == "tesseract":
         tesseract = find_tesseract()
         if tesseract is None:
@@ -3230,7 +3235,6 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
             )
             return 3
         args.tesseract = tesseract
-        requested_ocr_language = args.ocr_language
         tessdata, available = pick_tessdata(tesseract, requested_ocr_language)
         picked_language = pick_ocr_language(requested_ocr_language, available)
         if picked_language != requested_ocr_language:
@@ -3245,7 +3249,7 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
                 code="ocr_language_missing",
                 message=(
                     f"OCR language '{requested_ocr_language}' is not installed; "
-                    f"using '{picked_language}'. German umlauts and ß will be unreliable."
+                    f"using '{picked_language}'. Characters from the requested language may be misrecognized."
                 ),
             )
         args.ocr_language = picked_language
@@ -3343,6 +3347,12 @@ def _extract_material(args, source: Path, out: Path, started: float) -> int:
             ocr_engine=payload.get("ocr_engine", args.ocr_engine),
             ocr_device=payload.get("ocr_device", args.device),
             ocr_runtime=payload.get("ocr_runtime"),
+            ocr_language=args.ocr_language,
+            ocr_language_requested=requested_ocr_language,
+            ocr_language_available=not (
+                args.ocr_engine == "tesseract"
+                and args.ocr_language != requested_ocr_language
+            ),
             source_format=payload["source_format"],
             location_kind=payload["location_kind"],
             figures_override=payload["figures"],
@@ -4376,6 +4386,7 @@ def _finalize(run: ExtractRun) -> int:
         "page_images": run.rendered,
         "ocr_dpi": args.ocr_dpi,
         "ocr_language": run.ocr_language,
+        "ocr_language_requested": run.ocr_language_requested or run.ocr_language,
         "ocr_language_available": run.ocr_language_available,
         "ocr_tessdata": str(run.ocr_tessdata) if run.ocr_tessdata else None,
         "page_offset": page_offset,
