@@ -6,6 +6,42 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Experiment 4b: 3-way PaddleOCR-VL A/B, cropped-region rejection, RSS gate
+
+**Status:** Go for full-page opt-in `--formula-loss` rescue; No-Go for two-tier cropped-region patching (stop condition: it lost inline values vs full-page rescue). Default extraction/retrieval paths unchanged; real vault untouched.
+
+### Changes
+- `crates/lore-infer/src/server.rs`: image chat payload now sends `"stop": ["<|end_of_sentence|>"]` so llama-server stops on both the model EOS token and PaddleOCR-VL's literal end marker; payload unit test updated.
+- `crates/lore-extract/src/rescue.rs`: `clean_rescue` strips stray `<|end_of_sentence|>` markers; unit test added.
+- `crates/lore-extract/src/runner.rs` + CLI rescue + app page rescue: added `Sidecar::shutdown_docling_daemon()` and call it before starting the VLM server, so a warm Docling daemon (measured 2.4–2.9 GB RSS) does not co-reside with Paddle/Qwen3-VL during rescue. Verified: daemon gone after rescue starts; rescue with warm daemon present peaked at 1,581.5 MB.
+
+### A/B setup (temp vault copies; `--formula-loss` opt-in)
+- Target pages (11): OpenStax Physics p4 (born-digital), Serlo clean p1/p3/p4/p5/p6/p7 (born-digital), messy scanned STEM p9–p12 (scanned Serlo-derived).
+- Paths: **default Docling** (from fresh temp vault `vault_cold_nodeskew`), **full-page PaddleOCR-VL rescue** (`lore rescue --formula-loss`: physics p4 from normal run; Serlo + messy forced on temp vault to persist all target pages), **two-tier cropped-region patch** (45 empty/short formula bbox crops with `Formula Recognition:` + `format_formula_text`; 2 inline-vector paragraph crops with `OCR:`; experiment harness kept outside the repo).
+- Metrics: Physics p4 uses the 10 curated numeric/unit probes (`53.0, 34.0, 49.8, 15.4, 18.1, 30.3, 65.2, 48.4, 20.0, 63.0`); other pages use numeric-token retention against clean PDF text layers. Reading order is word-LCS ratio. Duplicate running headers count repeated edge (first/last two) lines.
+
+| Page | Numeric baseline | Numeric full | Numeric cropped | Order baseline | Order full | Order cropped |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| physics-p4 | 0.400 | 1.000 | 1.000 | 0.936 | 0.919 | 0.930 |
+| serlo-p1 | 0.875 | 1.000 | 0.875 | 0.644 | 0.746 | 0.702 |
+| serlo-p3 | 0.857 | 1.000 | 0.857 | 0.524 | 0.550 | 0.550 |
+| serlo-p4 | 0.667 | 1.000 | 0.667 | 0.533 | 0.500 | 0.554 |
+| serlo-p5 | 0.333 | 1.000 | 0.333 | 0.518 | 0.471 | 0.518 |
+| serlo-p6 | 0.833 | 1.000 | 0.833 | 0.481 | 0.523 | 0.551 |
+| serlo-p7 | 0.833 | 0.833 | 0.833 | 0.519 | 0.491 | 0.525 |
+| messy-p9 | 0.125 | 1.000 | 0.750 | 0.603 | 0.746 | 0.718 |
+| messy-p10 | 0.857 | 1.000 | 0.857 | 0.768 | 0.687 | 0.777 |
+| messy-p11 | 0.143 | 1.000 | 0.714 | 0.260 | 0.476 | 0.446 |
+| messy-p12 | 0.667 | 1.000 | 0.667 | 0.386 | 0.484 | 0.505 |
+
+### Gate results
+- **Numeric/unit probe retention:** Full-page rescue born-digital mean **0.976** (min 0.833; physics p4 1.000) **≥ 0.95 PASS**; scanned mean **1.000 ≥ 0.85 PASS**. Cropped patching born-digital mean **0.771**, scanned **0.747** → fails both gates and recovers fewer inline values than full-page rescue. Stop condition triggered: keep full-page opt-in rescue with persisted header-dedupe; do **not** add crop-orchestration complexity to the product.
+- **Duplicated running headers in persisted output:** **0** across all 11 full-page and cropped page texts; `<|end_of_sentence|>` literal **0** in persisted rescue JSON.
+- **Reading-order ratio:** aggregate mean baseline `0.561 → 0.599` full-page / `0.616` cropped; aggregate gate ≥ baseline met. Per-page regressions exist in full-page rescue on 5/11 pages (physics p4 `0.936→0.919`, serlo p4/p5/p7, messy p10) and 1/11 for cropped (physics p4).
+- **Wall time:** full-page forced Paddle rescue `80.3 s / 7 = 11.5 s/page` (Serlo), `88.1 s / 8 = 11.0 s/page` (messy); single-page physics p4 rescue `11.4–12.7 s`; **median ≤ 15 s/page PASS**. One normal book-wide physics run took 302.7 s for 6 candidates (4 rescued, 2 skipped) because 3 rejected pages triggered Qwen3-VL 8B fallback retries with timeouts; this is the opt-in fallback behavior, not the Paddle per-page median. Cropped patching median per-page query total **8.209 s** (max 11.841 s; 47 crops, median 0.91 s/crop) — within ≤10 s target, but rejected on numeric loss.
+- **Process-tree peak RSS (`mem_bench.py`):** add Physics **2,941.1 MB**; embed **3,150.1 MB**; rescue full Physics normal **8,622.9 MB** (Qwen3-VL 8B fallback + Paddle co-loaded) and Serlo/messy forced **1,833.3 / 1,958.7 MB** — all **≤ 9.5 GB PASS**; rescue with warm daemon after shutdown wiring **1,581.5 MB** (daemon terminated); search default rerank **1,690.1 MB**, search hybrid **4,712.2 MB** — **≤ 5.5 GB PASS**.
+- No default extraction or retrieval paths changed; Core-194/Ext-18/worksheet/notes/multi-book gates remain identical to the preceding commit-1 run.
+
 ## 2026-12-29 — External-review surgical fixes + Exp3 verification pass
 
 **Status:** correctness fixes landed and retrieval/eval gates pass. Exp3 triage recall and deskew gates did **not** pass on fresh measurement; small-angle deskew was moved to opt-in (`LORE_ENABLE_DESKEW=1`) so default extraction keeps the higher-quality non-deskewed output. Exp2 (`1666c6b`) was kept per external-review ruling (no revert).

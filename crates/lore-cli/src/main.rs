@@ -1757,6 +1757,9 @@ async fn real_main() -> CliResult {
             let models_dir = models::default_models_dir();
             let spec = select_rescue_model(&config, &models_dir)
                 .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+            // Stop the warm Docling extraction daemon before loading the
+            // vision rescue model so both do not stay resident together.
+            lore_extract::Sidecar::discover().shutdown_docling_daemon();
             let router = start_router()?;
             let helper = lore_extract::RouterHelper {
                 router: &router,

@@ -192,6 +192,35 @@ impl Sidecar {
         self.available
     }
 
+    /// Best-effort shutdown of a warm Docling extraction daemon before a VLM
+    /// rescue job loads another model into memory on a 16 GB machine.
+    pub fn shutdown_docling_daemon(&self) {
+        if !self.available {
+            return;
+        }
+        let script = r#"
+import glob, json, os, socket, tempfile
+for path in glob.glob(os.path.join(tempfile.gettempdir(), "lore-docling-daemon-*.json")):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            info = json.load(handle)
+        with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=1.0) as conn:
+            request = {"action": "shutdown", "token": info.get("token", "")}
+            conn.sendall((json.dumps(request) + "\n").encode("utf-8"))
+            conn.recv(256)
+    except Exception:
+        pass
+"#;
+        let _ = self
+            .command()
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     pub fn probe(&self) -> Result<Probe, SidecarError> {
         if !self.available {
             return Err(SidecarError::PythonNotFound);

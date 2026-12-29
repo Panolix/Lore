@@ -1289,7 +1289,10 @@ fn image_chat_payload(
         "stream": true,
         "max_tokens": sampling.max_tokens,
         "temperature": sampling.temperature,
-        "chat_template_kwargs": { "enable_thinking": false }
+        "chat_template_kwargs": { "enable_thinking": false },
+        // PaddleOCR-VL GGUF emits this literal end-of-sentence marker in
+        // addition to the model EOS token; stop on both.
+        "stop": ["<|end_of_sentence|>"]
     });
     if let Some(model) = model {
         payload["model"] = json!(model);
@@ -2121,6 +2124,7 @@ mod key_tests {
         assert!((payload["dry_multiplier"].as_f64().unwrap() - 0.8).abs() < 1e-6);
         assert_eq!(payload["dry_sequence_breakers"][0], "␞");
         assert_eq!(payload["model"], "vision");
+        assert_eq!(payload["stop"], serde_json::json!(["<|end_of_sentence|>"]));
     }
 
     #[test]

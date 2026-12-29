@@ -856,6 +856,7 @@ impl LoreApp {
                     return Err("helper model left the catalog".to_string());
                 };
                 let options = server_options(helper, lore_infer::Mode::Chat, &models_dir);
+                lore_extract::Sidecar::discover().shutdown_docling_daemon();
                 let server =
                     lore_infer::LlamaServer::start_with_options(&binary, &helper_path, &options)
                         .map_err(|error| error.to_string())?;

@@ -520,6 +520,7 @@ fn rescue_prompt(book: &Book, page: u32) -> String {
 }
 
 fn clean_rescue(text: &str) -> String {
+    let text = text.replace("<|end_of_sentence|>", "");
     let text = text.trim();
     let text = if let Some(rest) = text.strip_prefix("```") {
         match rest.split_once('\n') {
@@ -805,6 +806,7 @@ mod tests {
 
     #[test]
     fn clean_rescue_strips_fence_and_language_tag() {
+        assert_eq!(clean_rescue("Text body<|end_of_sentence|>\n"), "Text body");
         assert_eq!(
             clean_rescue("```text\nDie Mauer\n1949 gegründet.\n```"),
             "Die Mauer\n1949 gegründet."
