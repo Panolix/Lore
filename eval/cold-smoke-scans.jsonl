@@ -1,0 +1,27 @@
+{"query": "Passiv Bildung to be und past participle", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["1"], "note": "degraded formation table"}
+{"query": "persönliches Passiv indirektes Objekt", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["1"], "note": "personal passive"}
+{"query": "Rewrite sentences passive museum animals necklace", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["2"], "note": "worksheet task"}
+{"query": "neighbor's house is being painted", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["2"], "note": "worksheet task"}
+{"query": "Der Dieb wird gerade von der Polizei verhaftet", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["3"], "note": "translation task"}
+{"query": "The World's A Stage Shakespeare's Globe gap text", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["4"], "note": "gap text"}
+{"query": "Tower of London built 1066 Romans founded town", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["4"], "note": "gap text detail"}
+{"query": "bank stacks 100 bills trillion dollars football field", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["5"], "note": "Figure 1.25 approximation"}
+{"query": "volume stack of 100 bills 6 in 3 in 0.5 in", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["5"], "note": "worked example step 1"}
+{"query": "marathon runner 42.188 km uncertainty", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["6"], "note": "uncertainty problem"}
+{"query": "slope line through Point 1 (1, 0.1) Point 2 (7, 26.8)", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["6"], "note": "problem 31"}
+{"query": "speed limit 80 km/h miles per hour", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["6"], "note": "problem 36"}
+{"query": "rock still above edge of cliff positive velocity", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["7"], "note": "worked example discussion"}
+{"query": "accelerating subway train vectors A and B components", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["8"], "note": "worked example"}
+{"query": "Grenzwertsätze Konvergenz der Folgen Beweis", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["9"], "note": "degraded limits page"}
+{"query": "Häufungspunkte (-1)^n n", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["10"], "note": "degraded accumulation example"}
+{"query": "lim sup lim inf Limes superior inferior", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["10"], "note": "limsup/liminf relation"}
+{"query": "Restglieder Nullfolge", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["11"], "note": "remainder sequence"}
+{"query": "Faktorregel für Reihen Beweis", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["12"], "note": "series factor rule proof"}
+{"query": "Faktorregel Satz r reelle Zahl", "book": "messy-scanned-worksheets", "page_numbering": "scan", "expect_pages": ["12"], "note": "series factor rule statement"}
+{"query": "future perfect passive worksheet", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: tense absent"}
+{"query": "past progressive crossword puzzle", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: format absent"}
+{"query": "Doppler effect sound frequency", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Ohm's law voltage current resistance", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: law absent"}
+{"query": "Kepler's third law orbital period", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: law absent"}
+{"query": "vollständige Induktion Beweis", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: method absent"}
+{"query": "Satz von Bayes bedingte Wahrscheinlichkeit", "book": "messy-scanned-worksheets", "expect_none": true, "note": "hard negative: topic absent"}

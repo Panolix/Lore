@@ -1,0 +1,27 @@
+{"query": "bank stack hundred 100 bills trillion dollars football field", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["1"], "note": "Figure 1.25 approximation"}
+{"query": "marathon runner percent uncertainty 42.188 km", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["2"], "note": "Problem 1.3"}
+{"query": "rock thrown from cliff positive velocity upward", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["3"], "note": "worked example discussion"}
+{"query": "accelerating subway train vector addition Figure 5.25", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["4"], "note": "worked example"}
+{"query": "Summary of Kinematic Equations constant acceleration", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["5"], "note": "Table 5.1"}
+{"query": "projectile motion separate horizontal and vertical components", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["5"], "note": "problem-solving steps"}
+{"query": "river boat crossing resultant velocity direction", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["6"], "note": "Problem 25"}
+{"query": "skier 55 kg 30 degrees coefficient kinetic friction", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["7"], "note": "Problem 32"}
+{"query": "Kepler's second law equal area equal time", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["7"], "note": "Kepler's laws"}
+{"query": "Kepler's first law moon 200,000 km 300,000 km ellipse", "book": "college-physics-sample", "page_numbering": "scan", "expect_pages": ["7"], "note": "worked example"}
+{"query": "Grenzwertsätze Kapitel 13 Beweis", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["1"], "note": "limits chapter"}
+{"query": "Häufungspunkte der divergenten Folge (-1)^n n", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["2"], "note": "accumulation points example"}
+{"query": "Limes superior und Limes inferior einer Folge", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["2"], "note": "limsup/liminf relation"}
+{"query": "Folge der Restglieder konvergiert gegen 0", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["3"], "note": "remainder sequence theorem"}
+{"query": "Faktorregel für Reihen r mal Summe ak", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["4"], "note": "series factor rule"}
+{"query": "Kriterium für absolute Konvergenz positive und negative Teile", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["5"], "note": "absolute convergence"}
+{"query": "Majorantenkriterium absolute Konvergenz", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["5"], "note": "comparison test in proof"}
+{"query": "Trivialkriterium über Teleskopsumme Nullfolge", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["6"], "note": "telescoping proof"}
+{"query": "Ableitung der Quadratfunktion x^2 ist 2x", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["6"], "note": "derivative example"}
+{"query": "Betragsfunktion nicht differenzierbar im Nullpunkt", "book": "analysis-eins-sample", "page_numbering": "scan", "expect_pages": ["6"], "note": "non-differentiable example"}
+{"query": "Ohm's law voltage current resistance circuit", "book": "college-physics-sample", "expect_none": true, "note": "hard negative: law absent"}
+{"query": "Newton's third law action reaction rocket propulsion", "book": "college-physics-sample", "expect_none": true, "note": "hard negative: law absent"}
+{"query": "ideal gas law PV=nRT thermodynamics", "book": "college-physics-sample", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Doppler effect sound frequency observer", "book": "college-physics-sample", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Satz von Bayes bedingte Wahrscheinlichkeit", "book": "analysis-eins-sample", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "partielle Integration Integration by parts", "book": "analysis-eins-sample", "expect_none": true, "note": "hard negative: method absent"}
+{"query": "vollständige Induktion Beweis", "book": "analysis-eins-sample", "expect_none": true, "note": "hard negative: method absent"}

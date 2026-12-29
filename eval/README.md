@@ -107,3 +107,31 @@ rejected.
 Worksheet pair (7 pos / 2 neg): recall@5 1.0 and MRR 1.0 in all four modes.
 Speaker-notes set (3 pos / 1 neg): recall@5 1.0, MRR 1.0, negative 1/1
 (keyword mode).
+
+### Cold generalization smoke suite (Priority A, 2026-12-29)
+
+Three additional JSONL files cover openly licensed unseen-publisher material.
+Unlike the suites above, they are not tied to a private vault; rebuild the
+fixtures with `scripts/build_cold_smoke_fixtures.py` and ingest them with the
+titles listed in [docs/COLD_SMOKE_2026-12-29.md](../docs/COLD_SMOKE_2026-12-29.md).
+
+| File | Archetype | Pos / Neg | Books |
+|---|---|---:|---|
+| `cold-smoke-grammar.jsonl` | German-published English grammar worksheets | 21 / 7 | `cold-smoke-english-grammar-worksheets` |
+| `cold-smoke-stem.jsonl` | OpenStax Physics + Serlo Analysis Eins | 20 / 7 | `college-physics-sample`, `analysis-eins-sample` |
+| `cold-smoke-scans.jsonl` | Degraded/rotated scans of those sources | 20 / 7 | `messy-scanned-worksheets` |
+
+Total: 82 queries (61 positive, 21 hard negative). Baseline at commit
+`b9535b8`:
+
+| Mode | Recall@5 | Recall@10 | MRR | Negatives |
+|---|---:|---:|---:|---:|
+| keyword | 0.9836 | 1.0000 | 0.9699 | 4/21 |
+| keyword + rerank | 1.0000 | 1.0000 | 0.9713 | 17/21 |
+| hybrid | 1.0000 | 1.0000 | 0.9617 | 3/21 |
+| hybrid + rerank | 1.0000 | 1.0000 | 0.9713 | 15/21 |
+
+The study also records ingest telemetry, health/rescue triage, CER/WER,
+reading-order and formula probes, and tagged failures in
+`docs/cold-smoke-2026-12-29/`. Extraction metrics are reproducible with
+`scripts/cold_smoke_extraction_metrics.py`.

@@ -1,0 +1,1427 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-29",
+  "baseline_commit": "b9535b8",
+  "lore_version": "1.3.1",
+  "environment": {
+    "platform": "macOS arm64 (Apple M1 Pro, 16 GB)",
+    "docling": "2.159.1",
+    "pymupdf": "2.2",
+    "embedding_model": "qwen3-embedding-4b-q4",
+    "reranker_model": "qwen3-reranker-0.6b-q8",
+    "ocr": "Tesseract deu+eng (Docling), DPI 140 / OCR DPI 300"
+  },
+  "suite": {
+    "eval_files": [
+      {
+        "file": "cold-smoke-grammar.jsonl",
+        "archetype": "grammar",
+        "books": "cold-smoke-english-grammar-worksheets",
+        "sha256": "5e9ec37ad05b6ea78d0b84f48641943836077f45eb4561104f83ed217fca5267",
+        "positives": 21,
+        "negatives": 7,
+        "total": 28
+      },
+      {
+        "file": "cold-smoke-stem.jsonl",
+        "archetype": "stem",
+        "books": "college-physics-sample + analysis-eins-sample",
+        "sha256": "905ce13235496c4c75b724ba3fc693ea3b6e8f736c808e94ca20f2cedf3e64ff",
+        "positives": 20,
+        "negatives": 7,
+        "total": 27
+      },
+      {
+        "file": "cold-smoke-scans.jsonl",
+        "archetype": "scans",
+        "books": "messy-scanned-worksheets",
+        "sha256": "aca07b2961e817026ed74e6b322d91d6cb2e3367edc7592024aef0b48d445b79",
+        "positives": 20,
+        "negatives": 7,
+        "total": 27
+      }
+    ],
+    "totals": {
+      "queries": 82,
+      "positives": 61,
+      "negatives": 21
+    },
+    "fixtures": [
+      {
+        "archetype": "grammar",
+        "book_title": "Cold Smoke English Grammar Worksheets",
+        "book_slug": "cold-smoke-english-grammar-worksheets",
+        "pages": 14,
+        "sources": [
+          "englischtipps.com Das Passiv in allen Zeiten",
+          "Simple past and past progressive",
+          "Adjectives and adverbs Worksheet 1"
+        ],
+        "license": "CC BY-SA 4.0"
+      },
+      {
+        "archetype": "stem",
+        "book_title": "College Physics Sample",
+        "book_slug": "college-physics-sample",
+        "pages": 7,
+        "sources": [
+          "OpenStax Physics (TEA) pages 45,59,123,179,184,210,252"
+        ],
+        "license": "CC BY 4.0"
+      },
+      {
+        "archetype": "stem",
+        "book_title": "Analysis Eins Sample",
+        "book_slug": "analysis-eins-sample",
+        "pages": 7,
+        "sources": [
+          "Serlo Analysis Eins pages 96,140,159,163,183,191,286"
+        ],
+        "license": "CC BY-SA 4.0"
+      },
+      {
+        "archetype": "scans",
+        "book_title": "Messy Scanned Worksheets",
+        "book_slug": "messy-scanned-worksheets",
+        "pages": 12,
+        "sources": [
+          "deterministic PIL degradation of clean pages 1-4 of each source: grayscale contrast 0.82, Gaussian noise sigma 7, radial vignette, Gaussian blur 0.35, JPEG q80, rotations 1.8,-2.0,1.0,-1.4,0.7,90,-1.2,1.6,-2.4,1.2,-0.8,2.1 deg"
+        ],
+        "license": "derived from CC BY-SA 4.0 / CC BY 4.0"
+      }
+    ]
+  },
+  "ingest_telemetry": {
+    "per_book": {
+      "grammar_worksheets": {
+        "pages": 14,
+        "wall_seconds": 16.77,
+        "seconds_per_page": 1.198,
+        "lore_max_rss_bytes": 97681408,
+        "lore_max_rss_mb": 93.2
+      },
+      "openstax_physics_sample": {
+        "pages": 7,
+        "wall_seconds": 12.21,
+        "seconds_per_page": 1.744,
+        "lore_max_rss_bytes": 76742656,
+        "lore_max_rss_mb": 73.2
+      },
+      "serlo_analysis_sample": {
+        "pages": 7,
+        "wall_seconds": 6.11,
+        "seconds_per_page": 0.873,
+        "lore_max_rss_bytes": 157794304,
+        "lore_max_rss_mb": 150.5
+      },
+      "messy_scans": {
+        "pages": 12,
+        "wall_seconds": 15.21,
+        "seconds_per_page": 1.268,
+        "lore_max_rss_bytes": 103120896,
+        "lore_max_rss_mb": 98.3
+      }
+    },
+    "total": {
+      "pages": 40,
+      "wall_seconds": 50.3,
+      "mean_seconds_per_page": 1.258,
+      "p50_seconds_per_page": 1.233,
+      "p95_seconds_per_page": 1.744,
+      "state_sqlite_bytes": 1368064
+    },
+    "notes": [
+      "Measured with /usr/bin/time -l on lore add --no-embed; wall clock includes Python/Docling startup per command.",
+      "maximum resident set size is the lore CLI process; the Docling sidecar runs separately and is not included.",
+      "Embedding 160 chunks with Qwen3-Embedding 4B took 54.0 s (lore max RSS 130 MB; llama-server RSS separate)."
+    ]
+  },
+  "health": {
+    "analysis-eins-sample": {
+      "metrics": {
+        "pages": 7,
+        "ocr_pages": 0,
+        "low_confidence_pages": 0,
+        "printed_pages_found": 2,
+        "landscape_pages": 0,
+        "chunks": 12,
+        "tiny_chunks": 0,
+        "oversized_chunks": 0,
+        "figures": 0,
+        "figures_without_caption": 0,
+        "summaries": 0,
+        "exercise_labels": 0,
+        "solution_links": 0
+      },
+      "issues": [
+        {
+          "code": "printed_pages_incomplete",
+          "severity": "low",
+          "count": 5,
+          "pages": [],
+          "units": [],
+          "message": "printed page numbers were found on 29% of pages; citations fall back to scan pages"
+        },
+        {
+          "code": "units_end_mid_sentence",
+          "severity": "low",
+          "count": 2,
+          "pages": [],
+          "units": [
+            "analysis-eins-sample-a40f7dd83549",
+            "analysis-eins-sample-7be2be820945"
+          ],
+          "message": "2 unit(s) end mid-sentence"
+        }
+      ]
+    },
+    "cold-smoke-english-grammar-worksheets": {
+      "metrics": {
+        "pages": 14,
+        "ocr_pages": 0,
+        "low_confidence_pages": 0,
+        "printed_pages_found": 9,
+        "landscape_pages": 0,
+        "chunks": 65,
+        "tiny_chunks": 0,
+        "oversized_chunks": 0,
+        "figures": 2,
+        "figures_without_caption": 1,
+        "summaries": 0,
+        "exercise_labels": 43,
+        "solution_links": 0
+      },
+      "issues": [
+        {
+          "code": "layout_fragmented",
+          "severity": "medium",
+          "count": 2,
+          "pages": [
+            "2",
+            "8"
+          ],
+          "units": [],
+          "message": "2 page(s) show fragmented or overlapping layout blocks (e.g. tilted cards)"
+        },
+        {
+          "code": "printed_pages_incomplete",
+          "severity": "low",
+          "count": 5,
+          "pages": [],
+          "units": [],
+          "message": "printed page numbers were found on 64% of pages; citations fall back to scan pages"
+        },
+        {
+          "code": "duplicate_exercise_labels",
+          "severity": "low",
+          "count": 14,
+          "pages": [],
+          "units": [
+            "5.3",
+            "6.2",
+            "1.3",
+            "7.3",
+            "9.4",
+            "9.6",
+            "9.2",
+            "9.3",
+            "p5.1",
+            "3.3",
+            "9.5",
+            "1.2",
+            "p5.2",
+            "6.1"
+          ],
+          "message": "14 exercise label(s) appear more than once; solution links take the first"
+        },
+        {
+          "code": "units_end_mid_sentence",
+          "severity": "low",
+          "count": 16,
+          "pages": [],
+          "units": [
+            "cold-smoke-english-grammar-worksheets-5bb5405ecda4",
+            "cold-smoke-english-grammar-worksheets-73fd5760dce1",
+            "cold-smoke-english-grammar-worksheets-d0bebcd4fddc",
+            "cold-smoke-english-grammar-worksheets-e78f675abf21",
+            "cold-smoke-english-grammar-worksheets-c271f58574d5",
+            "cold-smoke-english-grammar-worksheets-7260326ac08b",
+            "cold-smoke-english-grammar-worksheets-109678457d80",
+            "cold-smoke-english-grammar-worksheets-d73b696c8f99",
+            "cold-smoke-english-grammar-worksheets-994002d748ee",
+            "cold-smoke-english-grammar-worksheets-29a8be0e98a3",
+            "cold-smoke-english-grammar-worksheets-beb823002633",
+            "cold-smoke-english-grammar-worksheets-faa8edd626dd",
+            "cold-smoke-english-grammar-worksheets-83c3146a5037",
+            "cold-smoke-english-grammar-worksheets-52404af8dde3",
+            "cold-smoke-english-grammar-worksheets-56552bddfa4a",
+            "cold-smoke-english-grammar-worksheets-b5fb0dbdf12c"
+          ],
+          "message": "16 unit(s) end mid-sentence"
+        }
+      ]
+    },
+    "college-physics-sample": {
+      "metrics": {
+        "pages": 7,
+        "ocr_pages": 0,
+        "low_confidence_pages": 0,
+        "printed_pages_found": 2,
+        "landscape_pages": 0,
+        "chunks": 40,
+        "tiny_chunks": 0,
+        "oversized_chunks": 0,
+        "figures": 2,
+        "figures_without_caption": 0,
+        "summaries": 0,
+        "exercise_labels": 22,
+        "solution_links": 2
+      },
+      "issues": [
+        {
+          "code": "printed_pages_incomplete",
+          "severity": "low",
+          "count": 5,
+          "pages": [],
+          "units": [],
+          "message": "printed page numbers were found on 29% of pages; citations fall back to scan pages"
+        },
+        {
+          "code": "exercise_gaps",
+          "severity": "medium",
+          "count": 4,
+          "pages": [
+            "p5.2",
+            "1.33",
+            "33.2",
+            "33.4"
+          ],
+          "units": [],
+          "message": "4 exercise number gap(s) were found"
+        },
+        {
+          "code": "duplicate_exercise_labels",
+          "severity": "low",
+          "count": 2,
+          "pages": [],
+          "units": [
+            "1.4",
+            "1.2"
+          ],
+          "message": "2 exercise label(s) appear more than once; solution links take the first"
+        },
+        {
+          "code": "units_end_mid_sentence",
+          "severity": "low",
+          "count": 9,
+          "pages": [],
+          "units": [
+            "college-physics-sample-6ba951292da3",
+            "college-physics-sample-713db0ea61e5",
+            "college-physics-sample-15bf97be9143",
+            "college-physics-sample-1abf40b654e4",
+            "college-physics-sample-711dbdef58f9",
+            "college-physics-sample-acbaed991237",
+            "college-physics-sample-f709e3f668b5",
+            "college-physics-sample-88c8048785e8",
+            "college-physics-sample-1e4080ffe3dc"
+          ],
+          "message": "9 unit(s) end mid-sentence"
+        }
+      ]
+    },
+    "messy-scanned-worksheets": {
+      "metrics": {
+        "pages": 12,
+        "ocr_pages": 12,
+        "low_confidence_pages": 0,
+        "printed_pages_found": 0,
+        "landscape_pages": 0,
+        "chunks": 43,
+        "tiny_chunks": 1,
+        "oversized_chunks": 0,
+        "figures": 3,
+        "figures_without_caption": 1,
+        "summaries": 0,
+        "exercise_labels": 11,
+        "solution_links": 4
+      },
+      "issues": [
+        {
+          "code": "layout_fragmented",
+          "severity": "medium",
+          "count": 2,
+          "pages": [
+            "2",
+            "6"
+          ],
+          "units": [],
+          "message": "2 page(s) show fragmented or overlapping layout blocks (e.g. tilted cards)"
+        },
+        {
+          "code": "printed_pages_incomplete",
+          "severity": "low",
+          "count": 12,
+          "pages": [],
+          "units": [],
+          "message": "printed page numbers were found on 0% of pages; citations fall back to scan pages"
+        },
+        {
+          "code": "exercise_gaps",
+          "severity": "medium",
+          "count": 2,
+          "pages": [
+            "p6.32",
+            "p6.33"
+          ],
+          "units": [],
+          "message": "2 exercise number gap(s) were found"
+        },
+        {
+          "code": "duplicate_exercise_labels",
+          "severity": "low",
+          "count": 4,
+          "pages": [],
+          "units": [
+            "p4.1",
+            "p4.2",
+            "p3.3",
+            "p2.1"
+          ],
+          "message": "4 exercise label(s) appear more than once; solution links take the first"
+        },
+        {
+          "code": "tiny_units",
+          "severity": "low",
+          "count": 1,
+          "pages": [],
+          "units": [
+            "messy-scanned-worksheets-e2f5631d0802"
+          ],
+          "message": "1 unit(s) are shorter than 15 tokens"
+        }
+      ]
+    }
+  },
+  "rescue_dry_run": {
+    "candidates": {
+      "analysis-eins-sample": [],
+      "cold-smoke-english-grammar-worksheets": [
+        "2",
+        "8"
+      ],
+      "college-physics-sample": [],
+      "messy-scanned-worksheets": [
+        "2",
+        "6"
+      ]
+    },
+    "messy_pages_with_cer_vs_clean_lore_over_15pct": [
+      "1",
+      "2",
+      "4",
+      "6",
+      "8",
+      "9",
+      "11",
+      "12"
+    ],
+    "messy_triage_recall": 0.25,
+    "candidate_precision_if_clean_grammar_pages_are_false_positives": 0.5,
+    "notes": "rescue --dry-run flagged only layout_fragmented; all messy pages had OCR text (no low-confidence candidates). Clean grammar p2/p8 were flagged as fragmented."
+  },
+  "extraction_metrics": {
+    "summary": {
+      "messy_cer_vs_pdf": {
+        "grammar": 0.2429,
+        "physics": 0.2874,
+        "serlo": 0.3439
+      },
+      "messy_cer_bag_vs_pdf": {
+        "grammar": 0.1425,
+        "physics": 0.1035,
+        "serlo": 0.3298
+      },
+      "messy_wer_vs_pdf": {
+        "grammar": 0.2362,
+        "physics": 0.3712,
+        "serlo": 0.5151
+      },
+      "messy_cer_vs_clean_lore": {
+        "grammar": 0.1984,
+        "physics": 0.254,
+        "serlo": 0.2824
+      },
+      "messy_wer_vs_clean_lore": {
+        "grammar": 0.1917,
+        "physics": 0.3423,
+        "serlo": 0.3979
+      },
+      "rotated_page_6": {
+        "source": "physics:2",
+        "messy_chars": 2218,
+        "pdf_chars": 2413,
+        "cer_vs_pdf": 0.6835,
+        "cer_bag_vs_pdf": 0.1155,
+        "wer_vs_pdf": 0.8581,
+        "cer_vs_clean_lore": 0.739,
+        "wer_vs_clean_lore": 0.9177,
+        "order_ratio_vs_pdf": 0.3548,
+        "order_ratio_vs_clean_lore": 0.3584,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "clean_serlo_pages_with_formula_corruption": [
+        {
+          "page": "1",
+          "cer_bag_vs_pdf": 0.1241,
+          "wer_vs_pdf": 0.3746
+        },
+        {
+          "page": "3",
+          "cer_bag_vs_pdf": 0.2495,
+          "wer_vs_pdf": 0.5195
+        },
+        {
+          "page": "4",
+          "cer_bag_vs_pdf": 0.2532,
+          "wer_vs_pdf": 0.5109
+        },
+        {
+          "page": "5",
+          "cer_bag_vs_pdf": 0.1534,
+          "wer_vs_pdf": 0.489
+        },
+        {
+          "page": "6",
+          "cer_bag_vs_pdf": 0.1887,
+          "wer_vs_pdf": 0.6019
+        },
+        {
+          "page": "7",
+          "cer_bag_vs_pdf": 0.2035,
+          "wer_vs_pdf": 0.5625
+        }
+      ],
+      "probes_missing_in_messy": {
+        "serlo_limit_theorems": [
+          "Faktorregel",
+          "Summenregel",
+          "Quotientenregel"
+        ]
+      },
+      "probes_missing_in_clean": {
+        "physics_vector_components": [
+          "53.0 m",
+          "34.0 m"
+        ]
+      },
+      "reading_order": {
+        "messy_page_6_number_sequence": [
+          "31.",
+          "26.",
+          "29.",
+          "30.",
+          "33.",
+          "36.",
+          "27.",
+          "34.",
+          "37."
+        ],
+        "expected_is_ascending": false,
+        "clean_page_2_order_ratio": 0.6763,
+        "messy_page_6_order_ratio": 0.3548
+      },
+      "page_audit": {
+        "cold-smoke-english-grammar-worksheets": {
+          "pages": 14,
+          "min": 1,
+          "max": 14,
+          "missing": [],
+          "chunks": 65,
+          "figures": 2
+        },
+        "college-physics-sample": {
+          "pages": 7,
+          "min": 1,
+          "max": 7,
+          "missing": [],
+          "chunks": 40,
+          "figures": 2
+        },
+        "analysis-eins-sample": {
+          "pages": 7,
+          "min": 1,
+          "max": 7,
+          "missing": [],
+          "chunks": 12,
+          "figures": 0
+        },
+        "messy-scanned-worksheets": {
+          "pages": 12,
+          "min": 1,
+          "max": 12,
+          "missing": [],
+          "chunks": 43,
+          "figures": 3
+        }
+      },
+      "chunk_hygiene": {
+        "cold-smoke-english-grammar-worksheets": {
+          "chunks": 65,
+          "ends_without_terminal_punct": 13,
+          "tiny_under_30_tokens": 24,
+          "avg_tokens": 102.2
+        },
+        "college-physics-sample": {
+          "chunks": 40,
+          "ends_without_terminal_punct": 11,
+          "tiny_under_30_tokens": 8,
+          "avg_tokens": 76.9
+        },
+        "analysis-eins-sample": {
+          "chunks": 12,
+          "ends_without_terminal_punct": 2,
+          "tiny_under_30_tokens": 1,
+          "avg_tokens": 170.5
+        },
+        "messy-scanned-worksheets": {
+          "chunks": 43,
+          "ends_without_terminal_punct": 21,
+          "tiny_under_30_tokens": 8,
+          "avg_tokens": 88.2
+        }
+      }
+    },
+    "messy_pages": {
+      "1": {
+        "source": "grammar:1",
+        "messy_chars": 1302,
+        "pdf_chars": 1491,
+        "cer_vs_pdf": 0.2571,
+        "cer_bag_vs_pdf": 0.0552,
+        "wer_vs_pdf": 0.346,
+        "cer_vs_clean_lore": 0.2633,
+        "wer_vs_clean_lore": 0.4067,
+        "order_ratio_vs_pdf": 0.7975,
+        "order_ratio_vs_clean_lore": 0.6828,
+        "png_rotation_deg": {},
+        "typography_missing": {
+          "“": 1
+        }
+      },
+      "2": {
+        "source": "grammar:2",
+        "messy_chars": 1933,
+        "pdf_chars": 2426,
+        "cer_vs_pdf": 0.2883,
+        "cer_bag_vs_pdf": 0.1705,
+        "wer_vs_pdf": 0.2494,
+        "cer_vs_clean_lore": 0.2892,
+        "wer_vs_clean_lore": 0.248,
+        "order_ratio_vs_pdf": 0.8329,
+        "order_ratio_vs_clean_lore": 0.8496,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "3": {
+        "source": "grammar:3",
+        "messy_chars": 546,
+        "pdf_chars": 707,
+        "cer_vs_pdf": 0.1194,
+        "cer_bag_vs_pdf": 0.1194,
+        "wer_vs_pdf": 0.1048,
+        "cer_vs_clean_lore": 0.0,
+        "wer_vs_clean_lore": 0.0,
+        "order_ratio_vs_pdf": 0.8952,
+        "order_ratio_vs_clean_lore": 1.0,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "4": {
+        "source": "grammar:4",
+        "messy_chars": 1941,
+        "pdf_chars": 2543,
+        "cer_vs_pdf": 0.3069,
+        "cer_bag_vs_pdf": 0.2247,
+        "wer_vs_pdf": 0.2446,
+        "cer_vs_clean_lore": 0.2412,
+        "wer_vs_clean_lore": 0.112,
+        "order_ratio_vs_pdf": 0.8016,
+        "order_ratio_vs_clean_lore": 0.9104,
+        "png_rotation_deg": {},
+        "typography_missing": {
+          "“": 6
+        }
+      },
+      "5": {
+        "source": "physics:1",
+        "messy_chars": 1652,
+        "pdf_chars": 1553,
+        "cer_vs_pdf": 0.1761,
+        "cer_bag_vs_pdf": 0.0933,
+        "wer_vs_pdf": 0.2316,
+        "cer_vs_clean_lore": 0.0949,
+        "wer_vs_clean_lore": 0.1325,
+        "order_ratio_vs_pdf": 0.9474,
+        "order_ratio_vs_clean_lore": 0.9636,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "6": {
+        "source": "physics:2",
+        "messy_chars": 2218,
+        "pdf_chars": 2413,
+        "cer_vs_pdf": 0.6835,
+        "cer_bag_vs_pdf": 0.1155,
+        "wer_vs_pdf": 0.8581,
+        "cer_vs_clean_lore": 0.739,
+        "wer_vs_clean_lore": 0.9177,
+        "order_ratio_vs_pdf": 0.3548,
+        "order_ratio_vs_clean_lore": 0.3584,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "7": {
+        "source": "physics:3",
+        "messy_chars": 942,
+        "pdf_chars": 1022,
+        "cer_vs_pdf": 0.0824,
+        "cer_bag_vs_pdf": 0.0645,
+        "wer_vs_pdf": 0.0811,
+        "cer_vs_clean_lore": 0.0222,
+        "wer_vs_clean_lore": 0.0341,
+        "order_ratio_vs_pdf": 0.9243,
+        "order_ratio_vs_clean_lore": 0.9716,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "8": {
+        "source": "physics:4",
+        "messy_chars": 1061,
+        "pdf_chars": 1028,
+        "cer_vs_pdf": 0.2077,
+        "cer_bag_vs_pdf": 0.1405,
+        "wer_vs_pdf": 0.314,
+        "cer_vs_clean_lore": 0.1598,
+        "wer_vs_clean_lore": 0.2848,
+        "order_ratio_vs_pdf": 0.9302,
+        "order_ratio_vs_clean_lore": 0.9697,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "9": {
+        "source": "serlo:1",
+        "messy_chars": 1352,
+        "pdf_chars": 1845,
+        "cer_vs_pdf": 0.2688,
+        "cer_bag_vs_pdf": 0.2678,
+        "wer_vs_pdf": 0.3968,
+        "cer_vs_clean_lore": 0.2353,
+        "wer_vs_clean_lore": 0.3309,
+        "order_ratio_vs_pdf": 0.6032,
+        "order_ratio_vs_clean_lore": 0.6691,
+        "png_rotation_deg": {},
+        "typography_missing": {
+          "ä": 1,
+          "“": 1
+        }
+      },
+      "10": {
+        "source": "serlo:2",
+        "messy_chars": 1209,
+        "pdf_chars": 1269,
+        "cer_vs_pdf": 0.1112,
+        "cer_bag_vs_pdf": 0.0662,
+        "wer_vs_pdf": 0.309,
+        "cer_vs_clean_lore": 0.0558,
+        "wer_vs_clean_lore": 0.1447,
+        "order_ratio_vs_pdf": 0.7682,
+        "order_ratio_vs_clean_lore": 0.8904,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "11": {
+        "source": "serlo:3",
+        "messy_chars": 434,
+        "pdf_chars": 991,
+        "cer_vs_pdf": 0.5788,
+        "cer_bag_vs_pdf": 0.5707,
+        "wer_vs_pdf": 0.7403,
+        "cer_vs_clean_lore": 0.5182,
+        "wer_vs_clean_lore": 0.6437,
+        "order_ratio_vs_pdf": 0.2597,
+        "order_ratio_vs_clean_lore": 0.3563,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      },
+      "12": {
+        "source": "serlo:4",
+        "messy_chars": 496,
+        "pdf_chars": 852,
+        "cer_vs_pdf": 0.417,
+        "cer_bag_vs_pdf": 0.4146,
+        "wer_vs_pdf": 0.6141,
+        "cer_vs_clean_lore": 0.3203,
+        "wer_vs_clean_lore": 0.4724,
+        "order_ratio_vs_pdf": 0.3859,
+        "order_ratio_vs_clean_lore": 0.5276,
+        "png_rotation_deg": {},
+        "typography_missing": {}
+      }
+    },
+    "clean_pages": {
+      "cold-smoke-english-grammar-worksheets": {
+        "1": {
+          "pdf_chars": 1491,
+          "lore_chars": 1395,
+          "cer_vs_pdf": 0.2803,
+          "cer_bag_vs_pdf": 0.1009,
+          "wer_vs_pdf": 0.4135,
+          "order_ratio_vs_pdf": 0.8354
+        },
+        "2": {
+          "pdf_chars": 2426,
+          "lore_chars": 2244,
+          "cer_vs_pdf": 0.0341,
+          "cer_bag_vs_pdf": 0.0341,
+          "wer_vs_pdf": 0.0437,
+          "order_ratio_vs_pdf": 0.9589
+        },
+        "3": {
+          "pdf_chars": 707,
+          "lore_chars": 546,
+          "cer_vs_pdf": 0.1194,
+          "cer_bag_vs_pdf": 0.1194,
+          "wer_vs_pdf": 0.1048,
+          "order_ratio_vs_pdf": 0.8952
+        },
+        "4": {
+          "pdf_chars": 2543,
+          "lore_chars": 2396,
+          "cer_vs_pdf": 0.0968,
+          "cer_bag_vs_pdf": 0.0445,
+          "wer_vs_pdf": 0.144,
+          "order_ratio_vs_pdf": 0.8859
+        },
+        "5": {
+          "pdf_chars": 4587,
+          "lore_chars": 4433,
+          "cer_vs_pdf": 0.0226,
+          "cer_bag_vs_pdf": 0.026,
+          "wer_vs_pdf": 0.0429,
+          "order_ratio_vs_pdf": 0.9582
+        },
+        "6": {
+          "pdf_chars": 1777,
+          "lore_chars": 1774,
+          "cer_vs_pdf": 0.2277,
+          "cer_bag_vs_pdf": 0.097,
+          "wer_vs_pdf": 0.4132,
+          "order_ratio_vs_pdf": 0.8403
+        },
+        "7": {
+          "pdf_chars": 2075,
+          "lore_chars": 1988,
+          "cer_vs_pdf": 0.2262,
+          "cer_bag_vs_pdf": 0.058,
+          "wer_vs_pdf": 0.2781,
+          "order_ratio_vs_pdf": 0.8812
+        },
+        "8": {
+          "pdf_chars": 1702,
+          "lore_chars": 1013,
+          "cer_vs_pdf": 0.3582,
+          "cer_bag_vs_pdf": 0.3582,
+          "wer_vs_pdf": 0.0711,
+          "order_ratio_vs_pdf": 0.9289
+        },
+        "9": {
+          "pdf_chars": 652,
+          "lore_chars": 536,
+          "cer_vs_pdf": 0.0827,
+          "cer_bag_vs_pdf": 0.0704,
+          "wer_vs_pdf": 0.114,
+          "order_ratio_vs_pdf": 0.8947
+        },
+        "10": {
+          "pdf_chars": 2238,
+          "lore_chars": 2210,
+          "cer_vs_pdf": 0.1242,
+          "cer_bag_vs_pdf": 0.1137,
+          "wer_vs_pdf": 0.2445,
+          "order_ratio_vs_pdf": 0.9633
+        },
+        "11": {
+          "pdf_chars": 1729,
+          "lore_chars": 1625,
+          "cer_vs_pdf": 0.1521,
+          "cer_bag_vs_pdf": 0.1271,
+          "wer_vs_pdf": 0.368,
+          "order_ratio_vs_pdf": 0.8874
+        },
+        "12": {
+          "pdf_chars": 1628,
+          "lore_chars": 1513,
+          "cer_vs_pdf": 0.0781,
+          "cer_bag_vs_pdf": 0.0329,
+          "wer_vs_pdf": 0.0905,
+          "order_ratio_vs_pdf": 0.9342
+        },
+        "13": {
+          "pdf_chars": 2145,
+          "lore_chars": 2041,
+          "cer_vs_pdf": 0.0212,
+          "cer_bag_vs_pdf": 0.0236,
+          "wer_vs_pdf": 0.0478,
+          "order_ratio_vs_pdf": 0.9522
+        },
+        "14": {
+          "pdf_chars": 2818,
+          "lore_chars": 2734,
+          "cer_vs_pdf": 0.103,
+          "cer_bag_vs_pdf": 0.0902,
+          "wer_vs_pdf": 0.2136,
+          "order_ratio_vs_pdf": 0.9405
+        }
+      },
+      "college-physics-sample": {
+        "1": {
+          "pdf_chars": 1553,
+          "lore_chars": 1580,
+          "cer_vs_pdf": 0.1275,
+          "cer_bag_vs_pdf": 0.0486,
+          "wer_vs_pdf": 0.1439,
+          "order_ratio_vs_pdf": 0.9579
+        },
+        "2": {
+          "pdf_chars": 2413,
+          "lore_chars": 2165,
+          "cer_vs_pdf": 0.4517,
+          "cer_bag_vs_pdf": 0.0544,
+          "wer_vs_pdf": 0.5455,
+          "order_ratio_vs_pdf": 0.6763
+        },
+        "3": {
+          "pdf_chars": 1022,
+          "lore_chars": 945,
+          "cer_vs_pdf": 0.0616,
+          "cer_bag_vs_pdf": 0.0616,
+          "wer_vs_pdf": 0.0486,
+          "order_ratio_vs_pdf": 0.9514
+        },
+        "4": {
+          "pdf_chars": 1028,
+          "lore_chars": 926,
+          "cer_vs_pdf": 0.0713,
+          "cer_bag_vs_pdf": 0.0621,
+          "wer_vs_pdf": 0.0756,
+          "order_ratio_vs_pdf": 0.936
+        },
+        "5": {
+          "pdf_chars": 1552,
+          "lore_chars": 1475,
+          "cer_vs_pdf": 0.0824,
+          "cer_bag_vs_pdf": 0.0385,
+          "wer_vs_pdf": 0.122,
+          "order_ratio_vs_pdf": 0.9291
+        },
+        "6": {
+          "pdf_chars": 2892,
+          "lore_chars": 2600,
+          "cer_vs_pdf": 0.0715,
+          "cer_bag_vs_pdf": 0.057,
+          "wer_vs_pdf": 0.0823,
+          "order_ratio_vs_pdf": 0.9231
+        },
+        "7": {
+          "pdf_chars": 2662,
+          "lore_chars": 2632,
+          "cer_vs_pdf": 0.0873,
+          "cer_bag_vs_pdf": 0.0467,
+          "wer_vs_pdf": 0.1208,
+          "order_ratio_vs_pdf": 0.9479
+        }
+      },
+      "analysis-eins-sample": {
+        "1": {
+          "pdf_chars": 1845,
+          "lore_chars": 1751,
+          "cer_vs_pdf": 0.1209,
+          "cer_bag_vs_pdf": 0.1241,
+          "wer_vs_pdf": 0.3746,
+          "order_ratio_vs_pdf": 0.6413
+        },
+        "2": {
+          "pdf_chars": 1269,
+          "lore_chars": 1201,
+          "cer_vs_pdf": 0.0907,
+          "cer_bag_vs_pdf": 0.071,
+          "wer_vs_pdf": 0.2833,
+          "order_ratio_vs_pdf": 0.7897
+        },
+        "3": {
+          "pdf_chars": 991,
+          "lore_chars": 851,
+          "cer_vs_pdf": 0.2515,
+          "cer_bag_vs_pdf": 0.2495,
+          "wer_vs_pdf": 0.5195,
+          "order_ratio_vs_pdf": 0.5022
+        },
+        "4": {
+          "pdf_chars": 852,
+          "lore_chars": 717,
+          "cer_vs_pdf": 0.265,
+          "cer_bag_vs_pdf": 0.2532,
+          "wer_vs_pdf": 0.5109,
+          "order_ratio_vs_pdf": 0.5
+        },
+        "5": {
+          "pdf_chars": 1311,
+          "lore_chars": 1193,
+          "cer_vs_pdf": 0.1412,
+          "cer_bag_vs_pdf": 0.1534,
+          "wer_vs_pdf": 0.489,
+          "order_ratio_vs_pdf": 0.5184
+        },
+        "6": {
+          "pdf_chars": 1029,
+          "lore_chars": 991,
+          "cer_vs_pdf": 0.2471,
+          "cer_bag_vs_pdf": 0.1887,
+          "wer_vs_pdf": 0.6019,
+          "order_ratio_vs_pdf": 0.4815
+        },
+        "7": {
+          "pdf_chars": 1509,
+          "lore_chars": 1429,
+          "cer_vs_pdf": 0.2679,
+          "cer_bag_vs_pdf": 0.2035,
+          "wer_vs_pdf": 0.5625,
+          "order_ratio_vs_pdf": 0.5188
+        }
+      }
+    },
+    "probes": {
+      "passive_table_rows": {
+        "clean_page": "1",
+        "messy_page": "1",
+        "clean_present": {
+          "will-future": true,
+          "going-to-future": true,
+          "present perfect": true,
+          "past progressive": true
+        },
+        "messy_present": {
+          "will-future": true,
+          "going-to-future": true,
+          "present perfect": true,
+          "past progressive": true
+        }
+      },
+      "passive_formation_rule": {
+        "clean_page": "1",
+        "messy_page": "1",
+        "clean_present": {
+          "to be": true,
+          "past participle": true
+        },
+        "messy_present": {
+          "to be": true,
+          "past participle": true
+        }
+      },
+      "personal_passive_rule": {
+        "clean_page": "1",
+        "messy_page": "1",
+        "clean_present": {
+          "personal passive": true,
+          "given books": true
+        },
+        "messy_present": {
+          "personal passive": true,
+          "given books": true
+        }
+      },
+      "passive_exercise_rewrite": {
+        "clean_page": "2",
+        "messy_page": "2",
+        "clean_present": {
+          "Rewrite": true,
+          "personal passive": true,
+          "necklace": true
+        },
+        "messy_present": {
+          "Rewrite": true,
+          "personal passive": true,
+          "necklace": true
+        }
+      },
+      "passive_translation": {
+        "clean_page": "3",
+        "messy_page": "3",
+        "clean_present": {
+          "Der Dieb wird gerade": true,
+          "Polizei": true,
+          "verhaftet": true
+        },
+        "messy_present": {
+          "Der Dieb wird gerade": true,
+          "Polizei": true,
+          "verhaftet": true
+        }
+      },
+      "gap_text_globe": {
+        "clean_page": "4",
+        "messy_page": "4",
+        "clean_present": {
+          "Shakespeare": true,
+          "Globe": true,
+          "Lord Chamberlain": true
+        },
+        "messy_present": {
+          "Shakespeare": true,
+          "Globe": true,
+          "Lord Chamberlain": true
+        }
+      },
+      "physics_volume_formula": {
+        "clean_page": "1",
+        "messy_page": "5",
+        "clean_present": {
+          "volume of stack": true,
+          "length": true,
+          "width": true,
+          "height": true
+        },
+        "messy_present": {
+          "volume of stack": true,
+          "length": true,
+          "width": true,
+          "height": true
+        }
+      },
+      "physics_uncertainty": {
+        "clean_page": "2",
+        "messy_page": "6",
+        "clean_present": {
+          "42.188 km": true,
+          "uncertainty": true,
+          "speed limit": true
+        },
+        "messy_present": {
+          "42.188 km": true,
+          "uncertainty": true,
+          "speed limit": true
+        }
+      },
+      "physics_rock_graphs": {
+        "clean_page": "3",
+        "messy_page": "7",
+        "clean_present": {
+          "cliff": true,
+          "velocity": true,
+          "acceleration": true,
+          "0.5 s": true
+        },
+        "messy_present": {
+          "cliff": true,
+          "velocity": true,
+          "acceleration": true,
+          "0.5 s": true
+        }
+      },
+      "physics_vector_components": {
+        "clean_page": "4",
+        "messy_page": "8",
+        "clean_present": {
+          "Figure 5.25": true,
+          "53.0 m": false,
+          "34.0 m": false
+        },
+        "messy_present": {
+          "Figure 5.25": true,
+          "53.0 m": true,
+          "34.0 m": true
+        }
+      },
+      "serlo_limit_theorems": {
+        "clean_page": "1",
+        "messy_page": "9",
+        "clean_present": {
+          "Grenzwertsätze": true,
+          "Faktorregel": true,
+          "Summenregel": true,
+          "Quotientenregel": true
+        },
+        "messy_present": {
+          "Grenzwertsätze": true,
+          "Faktorregel": false,
+          "Summenregel": false,
+          "Quotientenregel": false
+        }
+      },
+      "serlo_accumulation": {
+        "clean_page": "2",
+        "messy_page": "10",
+        "clean_present": {
+          "Häufungspunkte": true,
+          "lim sup": true,
+          "lim inf": true
+        },
+        "messy_present": {
+          "Häufungspunkte": true,
+          "lim sup": true,
+          "lim inf": true
+        }
+      },
+      "serlo_remainder": {
+        "clean_page": "3",
+        "messy_page": "11",
+        "clean_present": {
+          "Restglieder": true,
+          "Nullfolge": true,
+          "lim": true
+        },
+        "messy_present": {
+          "Restglieder": true,
+          "Nullfolge": true,
+          "lim": true
+        }
+      },
+      "serlo_factor_rule": {
+        "clean_page": "4",
+        "messy_page": "12",
+        "clean_present": {
+          "Faktorregel": true,
+          "Partialsummen": true,
+          "konvergente Reihe": true
+        },
+        "messy_present": {
+          "Faktorregel": true,
+          "Partialsummen": true,
+          "konvergente Reihe": true
+        }
+      }
+    },
+    "tables": {
+      "clean_grammar_p1": [
+        {
+          "block_id": "p0001_b003",
+          "has_table_data": true,
+          "table_markdown": "| will-future         | You will help him. You are going to help   | He will be helped by you. He is going to be helped by you.   |\n|---------------------|--------------------------------------------|--------------------------------------------------------------|\n| going-to-future     | him.                                       |                                                              |\n| Modalverb           | You can help him.                          | He can be helped by you.                                     |\n| simple present      | You help him.                              | He is helped by you.                                         |\n| simple past         | You helped him.                            | He was helped by you.                                        |\n| present perfect     | You have helped him.                       | He has been helped by you.                                   |\n| past perfect        | You had helped him.                        | He had been helped by you.                                   |\n| present progressive | You are helping him.                       | He is being helped by you.                                   |\n| past progressive    | You were helping him.                      | He was being helped by you.                                  |",
+          "rows": 4
+        }
+      ],
+      "clean_grammar_p6": [
+        {
+          "block_id": "p0006_b002",
+          "has_table_data": true,
+          "table_markdown": "| I. Bildung: was / were + ing   | I. Bildung: was / were + ing   | I. Bildung: was / were + ing   | I. Bildung: was / were + ing   |\n|--------------------------------|--------------------------------|--------------------------------|--------------------------------|\n| Aussagesatz                    | Aussagesatz                    | Aussagesatz                    | Aussagesatz                    |\n| I / he / she / it              | was                            | (not)                          | helping.                       |\n| we / you / they                | were                           | (not)                          | helping.                       |\n| Frage                          | Frage                          | Frage                          | Frage                          |\n| Was                            | I / he / she / it              | (not)                          | helping?                       |\n| Were                           | we / you / they                | (not)                          | helping?                       |",
+          "rows": 4
+        }
+      ],
+      "clean_serlo_p1": [],
+      "messy_p1": []
+    },
+    "method": {
+      "cer": "Unicode NFKC, lowercased, whitespace-collapsed Levenshtein / reference chars",
+      "cer_bag": "same but characters sorted (isolates character errors from ordering)",
+      "wer": "word-level Levenshtein / reference words",
+      "order_ratio": "word-level LCS / clean reference words (reading-order proxy)",
+      "references": "clean fixture PDF text layer for both clean and messy runs; clean-Lore extraction also recorded"
+    }
+  },
+  "retrieval": {
+    "keyword": {
+      "overall": {
+        "positive_total": 61,
+        "negative_total": 21,
+        "recall_at_5": 0.9836,
+        "recall_at_10": 1.0,
+        "mrr": 0.9699,
+        "negative_correct": 4,
+        "negative_accuracy": 0.1905
+      },
+      "by_archetype": {
+        "grammar": {
+          "positive_total": 21,
+          "negative_total": 7,
+          "recall_at_5": 0.9524,
+          "recall_at_10": 1.0,
+          "mrr": 0.9365,
+          "negative_correct": 0,
+          "negative_accuracy": 0.0
+        },
+        "stem": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "negative_correct": 2,
+          "negative_accuracy": 0.2857
+        },
+        "scans": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.975,
+          "negative_correct": 2,
+          "negative_accuracy": 0.2857
+        }
+      }
+    },
+    "keyword-rerank": {
+      "overall": {
+        "positive_total": 61,
+        "negative_total": 21,
+        "recall_at_5": 1.0,
+        "recall_at_10": 1.0,
+        "mrr": 0.9713,
+        "negative_correct": 17,
+        "negative_accuracy": 0.8095
+      },
+      "by_archetype": {
+        "grammar": {
+          "positive_total": 21,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.9405,
+          "negative_correct": 5,
+          "negative_accuracy": 0.7143
+        },
+        "stem": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "negative_correct": 7,
+          "negative_accuracy": 1.0
+        },
+        "scans": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.975,
+          "negative_correct": 5,
+          "negative_accuracy": 0.7143
+        }
+      }
+    },
+    "hybrid": {
+      "overall": {
+        "positive_total": 61,
+        "negative_total": 21,
+        "recall_at_5": 1.0,
+        "recall_at_10": 1.0,
+        "mrr": 0.9617,
+        "negative_correct": 3,
+        "negative_accuracy": 0.1429
+      },
+      "by_archetype": {
+        "grammar": {
+          "positive_total": 21,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.9127,
+          "negative_correct": 0,
+          "negative_accuracy": 0.0
+        },
+        "stem": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "negative_correct": 1,
+          "negative_accuracy": 0.1429
+        },
+        "scans": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.975,
+          "negative_correct": 2,
+          "negative_accuracy": 0.2857
+        }
+      }
+    },
+    "hybrid-rerank": {
+      "overall": {
+        "positive_total": 61,
+        "negative_total": 21,
+        "recall_at_5": 1.0,
+        "recall_at_10": 1.0,
+        "mrr": 0.9713,
+        "negative_correct": 15,
+        "negative_accuracy": 0.7143
+      },
+      "by_archetype": {
+        "grammar": {
+          "positive_total": 21,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.9405,
+          "negative_correct": 3,
+          "negative_accuracy": 0.4286
+        },
+        "stem": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "negative_correct": 7,
+          "negative_accuracy": 1.0
+        },
+        "scans": {
+          "positive_total": 20,
+          "negative_total": 7,
+          "recall_at_5": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.975,
+          "negative_correct": 5,
+          "negative_accuracy": 0.7143
+        }
+      }
+    }
+  },
+  "failures": {
+    "counts_by_code": {
+      "F2_SEG": 9,
+      "F8_RRK": 52,
+      "F5_TBL": 2,
+      "F9_CIT": 3,
+      "F1_EXT": 1,
+      "F4_FRM": 9,
+      "F3_OCR": 4,
+      "F6_FIG": 1
+    },
+    "counts_by_type": {
+      "retrieval_miss": 1,
+      "ranking_issue": 12,
+      "hard_negative_leak": 45,
+      "extraction_defect": 23
+    },
+    "counts_by_archetype": {
+      "grammar": 32,
+      "stem": 20,
+      "scans": 28,
+      "all": 1
+    }
+  },
+  "limitations": [
+    "CDM/TRM/TEDS/FATA are not computed with the upstream reference tools; order_ratio is a word-LCS reading-order proxy and formula probes are token-presence checks. Manual review of 12 messy pages backs the qualitative findings.",
+    "Messy degradation uses deterministic PIL noise/rotation rather than Augraphy because Augraphy is not installed in the bundled runtime.",
+    "Shipped 194+18 core eval gate was not re-run because no product code changed in this study.",
+    "Fixture PDFs are not committed; scripts/build_cold_smoke_fixtures.py rebuilds them from the pinned public URLs."
+  ]
+}
