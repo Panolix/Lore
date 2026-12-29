@@ -7,8 +7,16 @@
 use lore_core::{
     Book, RescuePage, Result, Store, Vault, read_rescues, upsert_rescue, write_rescues,
 };
+use lore_infer::ImageSampling;
+use std::time::{Duration, Instant};
 
 use crate::enrich::ModelClient;
+
+const RESCUE_BUDGET: Duration = Duration::from_secs(90);
+const RESCUE_ATTEMPT1_TIMEOUT: Duration = Duration::from_secs(45);
+const RESCUE_ATTEMPT2_TIMEOUT: Duration = Duration::from_secs(30);
+const RESCUE_MAX_TOKENS: u32 = 3072;
+const RESCUE_CROP_MAX_TOKENS: u32 = 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct RescueOutcome {
@@ -126,6 +134,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
         // and baseline OCR exists, try targeted patch rescue first so clean
         // paragraphs outside the glare spot are never altered.
         let mut text = String::new();
+        let page_started = Instant::now();
         if let Some(&bbox) = glare_bboxes.get(page)
             && let Some(baseline) = existing_ocr.get(page)
             && !baseline.trim().is_empty()
@@ -135,27 +144,29 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             text = patch_text;
         }
         if text.is_empty() {
-            let raw_text = match client.describe_image_deterministic(
-                &bytes,
-                "image/png",
-                &rescue_prompt_for(model, book, *page),
-                2048,
-            ) {
-                Ok(raw) => raw,
+            let prompt = rescue_prompt_for(model, book, *page);
+            let budget = RESCUE_BUDGET.saturating_sub(page_started.elapsed());
+            if budget.is_zero() {
+                progress(
+                    index,
+                    candidates.len(),
+                    &format!("page {page}: rescue budget exhausted before transcription"),
+                );
+                outcome.skipped += 1;
+                outcome.rejected.push(*page);
+                continue;
+            }
+            match transcribe_page(client, &bytes, &prompt, budget) {
+                Ok(clean) => text = clean,
                 Err(error) => {
                     // A truncated or looping page must not abort the whole
                     // rescue run; mark this page for a later retry/manual review.
-                    progress(
-                        index,
-                        candidates.len(),
-                        &format!("page {page}: rescue failed: {error}"),
-                    );
+                    progress(index, candidates.len(), &format!("page {page}: {error}"));
                     outcome.skipped += 1;
                     outcome.rejected.push(*page);
                     continue;
                 }
-            };
-            text = clean_rescue(&raw_text);
+            }
         }
         if !rescue_text_ok(&text) {
             if std::env::var("LORE_RESCUE_DEBUG").is_ok() {
@@ -165,6 +176,16 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 index,
                 candidates.len(),
                 &format!("page {page}: skipped by quality gate"),
+            );
+            outcome.skipped += 1;
+            outcome.rejected.push(*page);
+            continue;
+        }
+        if expects_latin_script(&book.language) && has_script_drift(&text) {
+            progress(
+                index,
+                candidates.len(),
+                &format!("page {page}: skipped by hallucination guard (script drift)"),
             );
             outcome.skipped += 1;
             outcome.rejected.push(*page);
@@ -218,7 +239,8 @@ pub fn rescue_region_crop<C: ModelClient + ?Sized>(
     } else {
         "Transcribe only the clearly visible text in reading order. Plain text only.".to_string()
     };
-    let raw = client.describe_image_deterministic(crop_png, "image/png", &prompt, 768)?;
+    let sampling = ImageSampling::deterministic(768, Duration::from_secs(60));
+    let raw = client.describe_image_sampling(crop_png, "image/png", &prompt, &sampling)?;
     let cleaned = clean_rescue(&raw);
     if !rescue_text_ok_with_limits(&cleaned, 3, 1) {
         return Ok(None);
@@ -227,6 +249,150 @@ pub fn rescue_region_crop<C: ModelClient + ?Sized>(
         return Ok(None);
     }
     Ok(Some(cleaned))
+}
+
+/// Hardened DRY settings used after a loop abort or truncation. The sentinel
+/// sequence breaker replaces DRY's default newline/punctuation breakers because
+/// VLM loops often consist of exactly those characters.
+fn hardened_sampling(
+    temperature: f32,
+    top_p: f32,
+    max_tokens: u32,
+    timeout: Duration,
+) -> ImageSampling {
+    ImageSampling {
+        max_tokens,
+        temperature,
+        top_p: Some(top_p),
+        repeat_penalty: Some(1.0),
+        dry_multiplier: Some(0.8),
+        dry_base: Some(1.75),
+        dry_allowed_length: Some(4),
+        dry_penalty_last_n: Some(512),
+        dry_sequence_breakers: vec!["␞".to_string()],
+        timeout,
+    }
+}
+
+fn transcribe_page<C: ModelClient + ?Sized>(
+    client: &C,
+    image: &[u8],
+    prompt: &str,
+    budget: Duration,
+) -> std::result::Result<String, String> {
+    let started = Instant::now();
+    let mut failures = Vec::new();
+    let remaining = || budget.saturating_sub(started.elapsed());
+
+    // Attempt 1: deterministic full page.
+    if !remaining().is_zero() {
+        let timeout = remaining().min(RESCUE_ATTEMPT1_TIMEOUT);
+        let sampling = ImageSampling::deterministic(RESCUE_MAX_TOKENS, timeout);
+        match client.describe_image_sampling(image, "image/png", prompt, &sampling) {
+            Ok(raw) => {
+                let cleaned = clean_rescue(&raw);
+                if rescue_text_ok(&cleaned) {
+                    return Ok(cleaned);
+                }
+                failures.push("attempt 1 rejected by quality gate".to_string());
+            }
+            Err(error) => failures.push(format!("attempt 1: {error}")),
+        }
+    } else {
+        failures.push("attempt 1: budget exhausted".to_string());
+    }
+
+    // Attempt 2: minimal entropy + hardened DRY on the full page.
+    if !remaining().is_zero() {
+        let timeout = remaining().min(RESCUE_ATTEMPT2_TIMEOUT);
+        let sampling = hardened_sampling(0.15, 0.90, RESCUE_MAX_TOKENS, timeout);
+        match client.describe_image_sampling(image, "image/png", prompt, &sampling) {
+            Ok(raw) => {
+                let cleaned = clean_rescue(&raw);
+                if rescue_text_ok(&cleaned) {
+                    return Ok(cleaned);
+                }
+                failures.push("attempt 2 rejected by quality gate".to_string());
+            }
+            Err(error) => failures.push(format!("attempt 2: {error}")),
+        }
+    } else {
+        failures.push("attempt 2: budget exhausted".to_string());
+    }
+
+    // Attempt 3: split the page into two overlapping horizontal halves.
+    let mut halves = Vec::new();
+    let upper = lore_core::crop_png_norm(image, [0.0, 0.0, 1.0, 0.55], 0.0);
+    let lower = lore_core::crop_png_norm(image, [0.0, 0.45, 1.0, 1.0], 0.0);
+    match (upper, lower) {
+        (Some(upper), Some(lower)) => {
+            let per_half = remaining() / 2;
+            for (label, crop) in [("upper", upper), ("lower", lower)] {
+                if per_half.is_zero() || remaining().is_zero() {
+                    failures.push(format!("attempt 3 {label} half: budget exhausted"));
+                    halves.clear();
+                    break;
+                }
+                let timeout = remaining().min(per_half);
+                let sampling = hardened_sampling(0.25, 0.95, RESCUE_CROP_MAX_TOKENS, timeout);
+                match client.describe_image_sampling(&crop, "image/png", prompt, &sampling) {
+                    Ok(raw) => {
+                        let cleaned = clean_rescue(&raw);
+                        if rescue_text_ok_with_limits(&cleaned, 3, 1) {
+                            halves.push(cleaned);
+                        } else {
+                            failures
+                                .push(format!("attempt 3 {label} half rejected by quality gate"));
+                            halves.clear();
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        failures.push(format!("attempt 3 {label} half: {error}"));
+                        halves.clear();
+                        break;
+                    }
+                }
+            }
+            if halves.len() == 2 {
+                let combined = halves.join("\n\n");
+                if rescue_text_ok(&combined) {
+                    return Ok(combined);
+                }
+                failures.push("attempt 3 combined halves rejected by quality gate".to_string());
+            }
+        }
+        _ => failures.push("attempt 3: could not split page into halves".to_string()),
+    }
+
+    Err(format!(
+        "rescue failed after retry ladder: {}",
+        failures.join("; ")
+    ))
+}
+
+fn expects_latin_script(language: &str) -> bool {
+    let language = language.to_lowercase();
+    language.starts_with("de") || language.starts_with("en")
+}
+
+fn has_script_drift(text: &str) -> bool {
+    let total = text.chars().filter(|ch| !ch.is_whitespace()).count();
+    if total == 0 {
+        return false;
+    }
+    let drift = text
+        .chars()
+        .filter(|ch| {
+            matches!(
+                *ch as u32,
+                0x0400..=0x04FF | 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+            )
+        })
+        .count();
+    // >2% of non-whitespace characters in unexpected scripts is a hallucination
+    // or wrong-language decode for a German/English book.
+    drift > 0 && drift * 50 > total
 }
 
 fn read_existing_page_texts(book_dir: &std::path::Path) -> std::collections::HashMap<u32, String> {
@@ -332,6 +498,21 @@ fn rescue_text_ok_with_limits(text: &str, min_chars: usize, min_words: usize) ->
     {
         return false;
     }
+    let trimmed = lower.trim_start();
+    if [
+        "here is",
+        "here's",
+        "the image",
+        "this image",
+        "auf dieser seite",
+        "das bild zeigt",
+        "ich kann",
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return false;
+    }
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.len() < min_words {
         return false;
@@ -345,7 +526,12 @@ fn rescue_text_ok_with_limits(text: &str, min_chars: usize, min_words: usize) ->
         return false;
     }
     let alnum = text.chars().filter(|ch| ch.is_alphanumeric()).count();
-    if (alnum as f32) / (chars as f32) < 0.35 {
+    let math = text
+        .chars()
+        .filter(|ch| "=+×÷<>^_()[]{}∑∫√±≤≥∞→∂∆".contains(*ch))
+        .count();
+    let min_alnum_ratio = if math * 20 >= chars { 0.20 } else { 0.35 };
+    if (alnum as f32) / (chars as f32) < min_alnum_ratio {
         return false;
     }
     let mut previous = "";
@@ -386,6 +572,137 @@ mod tests {
         fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
             Ok(String::new())
         }
+    }
+
+    struct RetryFake {
+        calls: std::cell::RefCell<Vec<ImageSampling>>,
+        responses:
+            std::cell::RefCell<std::collections::VecDeque<std::result::Result<String, String>>>,
+    }
+
+    impl ModelClient for RetryFake {
+        fn describe_image(
+            &self,
+            _image: &[u8],
+            _mime: &str,
+            _prompt: &str,
+            _max_tokens: u32,
+        ) -> Result<String> {
+            Ok(String::new())
+        }
+
+        fn chat(&self, _prompt: &str, _max_tokens: u32) -> Result<String> {
+            Ok(String::new())
+        }
+
+        fn describe_image_sampling(
+            &self,
+            _image: &[u8],
+            _mime: &str,
+            _prompt: &str,
+            sampling: &ImageSampling,
+        ) -> Result<String> {
+            self.calls.borrow_mut().push(sampling.clone());
+            self.responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| Err("no scripted response".into()))
+                .map_err(lore_core::CoreError::msg)
+        }
+    }
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xfc,
+        0x18, 0xed, 0xa3, 0x00, 0x00, 0x00, 0x37, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0xed, 0xd1,
+        0xc1, 0x0d, 0x00, 0x30, 0x08, 0xc3, 0xc0, 0x94, 0xfd, 0x77, 0x4e, 0x47, 0x30, 0x1f, 0x7e,
+        0xbe, 0x01, 0x82, 0x64, 0x5e, 0xdb, 0x5c, 0x9a, 0xd3, 0xf5, 0x78, 0x60, 0xc1, 0x1f, 0x20,
+        0x13, 0x21, 0x13, 0x21, 0x13, 0x21, 0x13, 0x21, 0x13, 0x21, 0x13, 0x21, 0x13, 0x21, 0x13,
+        0x85, 0x7c, 0xc7, 0xf1, 0x03, 0x3d, 0x38, 0xc3, 0x3a, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn rescue_retries_with_hardened_dry_after_loop_abort() {
+        let fake = RetryFake {
+            calls: Default::default(),
+            responses: std::cell::RefCell::new(std::collections::VecDeque::from([
+                Err("streaming loop aborted: repeated tail".to_string()),
+                Ok("Die Potsdamer Konferenz\n1945 trafen sich Truman, Churchill und Stalin in Potsdam.".to_string()),
+            ])),
+        };
+        let text = transcribe_page(&fake, b"not-a-png", "prompt", Duration::from_secs(90))
+            .expect("second attempt should succeed");
+        assert!(text.contains("Potsdamer"));
+        let calls = fake.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].temperature, 0.0);
+        assert_eq!(calls[0].timeout, RESCUE_ATTEMPT1_TIMEOUT);
+        assert_eq!(calls[1].temperature, 0.15);
+        assert_eq!(calls[1].timeout, RESCUE_ATTEMPT2_TIMEOUT);
+        assert_eq!(calls[1].top_p, Some(0.90));
+        assert_eq!(calls[1].dry_multiplier, Some(0.8));
+        assert_eq!(calls[1].dry_base, Some(1.75));
+        assert_eq!(calls[1].dry_allowed_length, Some(4));
+        assert_eq!(calls[1].dry_penalty_last_n, Some(512));
+        assert_eq!(calls[1].dry_sequence_breakers, vec!["␞".to_string()]);
+    }
+
+    #[test]
+    fn rescue_splits_page_after_two_truncations() {
+        let fake = RetryFake {
+            calls: Default::default(),
+            responses: std::cell::RefCell::new(std::collections::VecDeque::from([
+                Err(
+                    "model response was truncated at max_tokens (finish_reason=length)".to_string(),
+                ),
+                Err(
+                    "model response was truncated at max_tokens (finish_reason=length)".to_string(),
+                ),
+                Ok("Oberer Abschnitt mit einer vollständigen Teilseite.".to_string()),
+                Ok("Unterer Abschnitt mit einer zweiten Teilseite.".to_string()),
+            ])),
+        };
+        let text = transcribe_page(&fake, TINY_PNG, "prompt", Duration::from_secs(90))
+            .expect("third split attempt should succeed");
+        assert!(text.contains("Oberer Abschnitt"));
+        assert!(text.contains("Unterer Abschnitt"));
+        let calls = fake.calls.borrow();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[2].temperature, 0.25);
+        assert_eq!(calls[2].top_p, Some(0.95));
+        assert_eq!(calls[2].max_tokens, RESCUE_CROP_MAX_TOKENS);
+    }
+
+    #[test]
+    fn hallucination_guard_rejects_chatter_and_script_drift() {
+        assert!(expects_latin_script("de"));
+        assert!(expects_latin_script("en-US"));
+        assert!(!expects_latin_script("uk"));
+        assert!(has_script_drift("Это совершенно другой текст"));
+        assert!(!has_script_drift("Die Mauer 1961"));
+        assert!(!rescue_text_ok(
+            "Here is the transcription of the page: Die Mauer 1961."
+        ));
+    }
+
+    #[test]
+    fn budget_exhaustion_skips_all_attempts() {
+        let fake = RetryFake {
+            calls: Default::default(),
+            responses: Default::default(),
+        };
+        let error = transcribe_page(&fake, TINY_PNG, "prompt", Duration::ZERO).unwrap_err();
+        assert!(error.contains("budget exhausted"), "{error}");
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn quality_gate_keeps_dense_formula_pages() {
+        assert!(rescue_text_ok(
+            "x = (b ± √(b² - 4ac)) / 2a\n∑∞k=1 ak = limn→∞ (Sn) = S"
+        ));
+        assert!(!rescue_text_ok("||| >>> === --- *** ||| >>> === ---"));
     }
 
     #[test]

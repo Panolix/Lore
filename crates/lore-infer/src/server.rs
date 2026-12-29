@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -31,6 +31,39 @@ pub enum Mode {
     /// Cross-encoder reranking: scores a query against many passages.
     Rerank,
     Chat,
+}
+
+/// Sampling parameters for a streaming image transcription request.
+#[derive(Debug, Clone)]
+pub struct ImageSampling {
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub dry_multiplier: Option<f32>,
+    pub dry_base: Option<f32>,
+    pub dry_allowed_length: Option<u32>,
+    pub dry_penalty_last_n: Option<u32>,
+    pub dry_sequence_breakers: Vec<String>,
+    pub timeout: Duration,
+}
+
+impl ImageSampling {
+    /// Greedy OCR defaults: temperature 0, repeat_penalty 1, no DRY sampler.
+    pub fn deterministic(max_tokens: u32, timeout: Duration) -> Self {
+        Self {
+            max_tokens,
+            temperature: 0.0,
+            top_p: None,
+            repeat_penalty: Some(1.0),
+            dry_multiplier: Some(0.0),
+            dry_base: None,
+            dry_allowed_length: None,
+            dry_penalty_last_n: None,
+            dry_sequence_breakers: Vec::new(),
+            timeout,
+        }
+    }
 }
 
 /// Per-model llama-server flags. The catalog supplies these; the defaults keep
@@ -401,6 +434,31 @@ impl Router {
             "caption request failed",
         )?;
         parse_completion(&response)
+    }
+
+    /// Streaming image transcription with online loop detection and abort.
+    /// The connection is dropped as soon as a repetition or low-compression
+    /// tail is detected, so a degenerate VLM never fills the page budget.
+    pub fn describe_image_streaming(
+        &self,
+        model: &str,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        sampling: &ImageSampling,
+    ) -> Result<String, InferError> {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(image);
+        let url = format!("data:{mime};base64,{encoded}");
+        let payload = image_chat_payload(Some(model), &url, prompt, sampling);
+        stream_chat_completion(
+            &self.agent,
+            &format!("{}/v1/chat/completions", self.base),
+            &self.api_key,
+            payload,
+            sampling.timeout,
+            "caption request failed",
+        )
     }
 }
 
@@ -809,6 +867,29 @@ impl LlamaServer {
         parse_completion(&response)
     }
 
+    /// Streaming OCR variant used by the rescue retry ladder (see
+    /// `ImageSampling`). Online loop triggers abort the HTTP stream early.
+    pub fn describe_image_streaming(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        sampling: &ImageSampling,
+    ) -> Result<String, InferError> {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(image);
+        let url = format!("data:{mime};base64,{encoded}");
+        let payload = image_chat_payload(None, &url, prompt, sampling);
+        stream_chat_completion(
+            &self.agent,
+            &format!("{}/v1/chat/completions", self.base),
+            &self.api_key,
+            payload,
+            sampling.timeout,
+            "caption request failed",
+        )
+    }
+
     pub fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
         self.chat_with_temperature(prompt, max_tokens, 0.2)
     }
@@ -1189,6 +1270,256 @@ fn post_json(
         .into_body()
         .read_json()
         .map_err(|error| InferError::Msg(format!("{context}: {error}")))
+}
+
+fn image_chat_payload(
+    model: Option<&str>,
+    url: &str,
+    prompt: &str,
+    sampling: &ImageSampling,
+) -> serde_json::Value {
+    let mut payload = json!({
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": prompt },
+                { "type": "image_url", "image_url": { "url": url } }
+            ]
+        }],
+        "stream": true,
+        "max_tokens": sampling.max_tokens,
+        "temperature": sampling.temperature,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+    if let Some(model) = model {
+        payload["model"] = json!(model);
+    }
+    if let Some(top_p) = sampling.top_p {
+        payload["top_p"] = json!(top_p);
+    }
+    if let Some(repeat_penalty) = sampling.repeat_penalty {
+        payload["repeat_penalty"] = json!(repeat_penalty);
+    }
+    if let Some(dry_multiplier) = sampling.dry_multiplier {
+        payload["dry_multiplier"] = json!(dry_multiplier);
+    }
+    if let Some(dry_base) = sampling.dry_base {
+        payload["dry_base"] = json!(dry_base);
+    }
+    if let Some(dry_allowed_length) = sampling.dry_allowed_length {
+        payload["dry_allowed_length"] = json!(dry_allowed_length);
+    }
+    if let Some(dry_penalty_last_n) = sampling.dry_penalty_last_n {
+        payload["dry_penalty_last_n"] = json!(dry_penalty_last_n);
+    }
+    if !sampling.dry_sequence_breakers.is_empty() {
+        payload["dry_sequence_breakers"] = json!(sampling.dry_sequence_breakers);
+    }
+    payload
+}
+
+fn stream_chat_completion(
+    agent: &ureq::Agent,
+    url: &str,
+    api_key: &str,
+    payload: serde_json::Value,
+    timeout: Duration,
+    context: &str,
+) -> Result<String, InferError> {
+    let response = agent
+        .post(url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .send_json(payload)
+        .map_err(|error| InferError::Msg(format!("{context}: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        use std::io::Read as _;
+        let code = status.as_u16();
+        let mut body = String::new();
+        let _ = response
+            .into_body()
+            .into_reader()
+            .take(1024)
+            .read_to_string(&mut body);
+        let body = body.trim();
+        return if body.is_empty() {
+            Err(InferError::Msg(format!("{context}: HTTP {code}")))
+        } else {
+            Err(InferError::Msg(format!("{context}: HTTP {code}: {body}")))
+        };
+    }
+
+    let reader = std::io::BufReader::new(response.into_body().into_reader());
+    let mut content = String::new();
+    let mut chars: Vec<char> = Vec::new();
+    let mut finish_reason: Option<String> = None;
+    let mut next_compression_check = 600usize;
+    for line in reader.lines() {
+        let line = line.map_err(|error| InferError::Msg(format!("{context}: {error}")))?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let value: serde_json::Value = serde_json::from_str(data)
+            .map_err(|error| InferError::Msg(format!("{context}: {error}")))?;
+        if let Some(error) = value.get("error") {
+            let message = error["message"].as_str().unwrap_or("stream error");
+            return Err(InferError::Msg(format!("{context}: {message}")));
+        }
+        let Some(choice) = value.get("choices").and_then(|choices| choices.get(0)) else {
+            continue;
+        };
+        if let Some(delta) = choice
+            .get("delta")
+            .and_then(|delta| delta.get("content"))
+            .and_then(|content| content.as_str())
+            && !delta.is_empty()
+        {
+            content.push_str(delta);
+            chars.extend(delta.chars());
+            let check_compression = chars.len() > 600 && chars.len() >= next_compression_check;
+            if check_compression {
+                next_compression_check = chars.len().saturating_add(64);
+            }
+            if let Some(reason) = streaming_loop_reason_inner(&chars, &content, check_compression) {
+                return Err(InferError::Msg(format!("streaming loop aborted: {reason}")));
+            }
+        }
+        if let Some(reason) = choice.get("finish_reason").and_then(|value| value.as_str()) {
+            if reason == "length" {
+                return Err(InferError::Msg(
+                    "model response was truncated at max_tokens (finish_reason=length)".into(),
+                ));
+            }
+            finish_reason = Some(reason.to_string());
+        }
+    }
+    let text = content.trim().to_string();
+    if text.is_empty() {
+        return Err(InferError::Msg("model returned an empty completion".into()));
+    }
+    if let Some(reason) = streaming_loop_reason(&chars, &text) {
+        return Err(InferError::Msg(format!("streaming loop aborted: {reason}")));
+    }
+    if let Some(reason) = detect_generation_loop(&text) {
+        return Err(InferError::Msg(format!(
+            "model response rejected: {reason} (finish_reason={})",
+            finish_reason.as_deref().unwrap_or("none")
+        )));
+    }
+    Ok(text)
+}
+
+/// Online loop detector for SSE deltas. It checks the growing tail for a
+/// 12–120 character block repeated 4+ times, 5+ repeated non-separator lines,
+/// and (after 600 chars) a degenerate LZ77 ratio on the trailing 400 chars.
+fn streaming_loop_reason(chars: &[char], content: &str) -> Option<String> {
+    streaming_loop_reason_inner(chars, content, true)
+}
+
+fn streaming_loop_reason_inner(
+    chars: &[char],
+    content: &str,
+    check_compression: bool,
+) -> Option<String> {
+    let len = chars.len();
+    if len >= 48 {
+        let max_period = 120.min(len / 4);
+        for period in 12..=max_period {
+            let unit = &chars[len - period..];
+            if unit.iter().filter(|ch| ch.is_alphanumeric()).count() < 4 {
+                continue;
+            }
+            let mut repeated = 1usize;
+            let mut end = len - period;
+            while end >= period && &chars[end - period..end] == unit {
+                repeated += 1;
+                end -= period;
+                if repeated >= 4 {
+                    return Some(format!(
+                        "a {period}-character tail block repeated {repeated} times"
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut previous: Option<&str> = None;
+    let mut repeats = 0usize;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_markdown_separator(trimmed) {
+            continue;
+        }
+        if previous == Some(trimmed) {
+            repeats += 1;
+        } else {
+            previous = Some(trimmed);
+            repeats = 1;
+        }
+        if repeats >= 5 {
+            return Some(format!(
+                "repeated line {:?} occurred {repeats} times",
+                trimmed.chars().take(60).collect::<String>()
+            ));
+        }
+    }
+
+    if check_compression && len > 600 {
+        let tail: String = chars[len - 400..].iter().collect();
+        let ratio = trailing_lz77_ratio(&tail);
+        if ratio < 0.18 {
+            return Some(format!(
+                "trailing 400-char LZ77 ratio {ratio:.3} fell below 0.18"
+            ));
+        }
+    }
+    None
+}
+
+fn trailing_lz77_ratio(text: &str) -> f32 {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return 1.0;
+    }
+    let mut encoded = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let mut best = 0usize;
+        if index + 3 <= bytes.len() {
+            for start in 0..index {
+                let mut length = 0usize;
+                while length < 258
+                    && index + length < bytes.len()
+                    && start + length < index
+                    && bytes[start + length] == bytes[index + length]
+                {
+                    length += 1;
+                }
+                if length > best {
+                    best = length;
+                }
+            }
+        }
+        if best >= 3 {
+            encoded += 3;
+            index += best;
+        } else {
+            encoded += 1;
+            index += 1;
+        }
+    }
+    encoded as f32 / bytes.len() as f32
 }
 
 const RERANK_CANARY_QUERY: &str = "Plants make food from sunlight";
@@ -1717,5 +2048,138 @@ mod key_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn streaming_guard_aborts_tail_periods_lines_and_low_compression() {
+        let block = "Die Klasse arbeitet. ";
+        let periodic = block.repeat(5);
+        let chars: Vec<char> = periodic.chars().collect();
+        let reason = super::streaming_loop_reason(&chars, &periodic).unwrap();
+        assert!(reason.contains("tail block repeated"), "{reason}");
+
+        let lines = "Die Schüler lesen den Text und vergleichen anschließend die Ergebnisse \
+            mit ihren Partnerinnen und Partnern im Klassenzimmer.\n"
+            .repeat(5);
+        let chars: Vec<char> = lines.chars().collect();
+        let reason = super::streaming_loop_reason(&chars, &lines).unwrap();
+        assert!(reason.contains("repeated line"), "{reason}");
+
+        // Normal prose over 600 chars must not trigger the compression or
+        // periodicity triggers.
+        let normal = "Die Teilnehmerinnen und Teilnehmer diskutierten am Dienstag \
+            ausführlich über die Ursachen und Folgen der politischen Veränderungen. \
+            Anschließend verglichen sie die Quellen und notierten offene Fragen. \
+            Der Ausschuss vertagte die Abstimmung auf den kommenden Donnerstag, \
+            weil noch mehrere Gutachten fehlten und die Fraktionen unterschiedliche \
+            Fristen für die Stellungnahme beantragt hatten. Ein Sprecher erklärte, \
+            dass die Verwaltung bis dahin die Kosten für die Sanierung der Turnhalle \
+            neu berechnen und den Entwurf für den Haushalt vorlegen werde. \
+            Die Bürgerinnen und Bürger können ihre Anmerkungen schriftlich einreichen \
+            oder in der nächsten Sitzung des Rates persönlich vortragen. ";
+        assert!(normal.chars().count() > 600);
+        let chars: Vec<char> = normal.chars().collect();
+        assert!(
+            super::streaming_loop_reason(&chars, normal).is_none(),
+            "normal prose was flagged"
+        );
+
+        // A degenerate repeated tail past 600 chars is caught even when it is
+        // made of short blocks below the periodic checker's alphanumeric bar.
+        let long = format!(
+            "{}\n{}",
+            "Ein längerer Absatz mit normalem Inhalt. ".repeat(14),
+            "aaaaaaaaaa".repeat(40)
+        );
+        let chars: Vec<char> = long.chars().collect();
+        assert!(super::streaming_loop_reason(&chars, &long).is_some());
+    }
+
+    #[test]
+    fn image_payload_carries_hardened_dry_and_top_p_fields() {
+        let sampling = super::ImageSampling {
+            max_tokens: 1024,
+            temperature: 0.15,
+            top_p: Some(0.9),
+            repeat_penalty: Some(1.0),
+            dry_multiplier: Some(0.8),
+            dry_base: Some(1.75),
+            dry_allowed_length: Some(4),
+            dry_penalty_last_n: Some(512),
+            dry_sequence_breakers: vec!["␞".into()],
+            timeout: std::time::Duration::from_secs(30),
+        };
+        let payload = super::image_chat_payload(
+            Some("vision"),
+            "data:image/png;base64,AA==",
+            "OCR:",
+            &sampling,
+        );
+        assert_eq!(payload["stream"], true);
+        assert!((payload["temperature"].as_f64().unwrap() - 0.15).abs() < 1e-6);
+        assert!((payload["top_p"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+        assert!((payload["dry_multiplier"].as_f64().unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(payload["dry_sequence_breakers"][0], "␞");
+        assert_eq!(payload["model"], "vision");
+    }
+
+    #[test]
+    fn stream_chat_completion_parses_sse_and_rejects_length_finish() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        fn serve_once(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                stream.write_all(response.as_bytes()).unwrap();
+            });
+            (format!("http://{address}/v1/chat/completions"), handle)
+        }
+
+        let ok_body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n\
+            data: {\"choices\":[{\"delta\":{\"content\":\"world.\"},\"finish_reason\":\"stop\"}]}\n\n\
+            data: [DONE]\n\n";
+        let (url, handle) = serve_once(ok_body);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let text = super::stream_chat_completion(
+            &agent,
+            &url,
+            "test-key",
+            serde_json::json!({"stream": true}),
+            Duration::from_secs(5),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(text, "Hello world.");
+        handle.join().unwrap();
+
+        let length_body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n\
+            data: [DONE]\n\n";
+        let (url, handle) = serve_once(length_body);
+        let error = super::stream_chat_completion(
+            &agent,
+            &url,
+            "test-key",
+            serde_json::json!({"stream": true}),
+            Duration::from_secs(5),
+            "test",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("finish_reason=length"), "{error}");
+        handle.join().unwrap();
     }
 }

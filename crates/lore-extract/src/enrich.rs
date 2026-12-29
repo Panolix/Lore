@@ -7,7 +7,7 @@ use lore_core::{
     read_media_descriptions, section_sources, upsert_media_description, write_figures,
     write_media_descriptions, write_stage_manifest, write_summaries,
 };
-use lore_infer::{LlamaServer, Router};
+use lore_infer::{ImageSampling, LlamaServer, Router};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The two model calls enrichment needs, shared by a single-model server and
@@ -32,6 +32,19 @@ pub trait ModelClient {
         self.describe_image(image, mime, prompt, max_tokens)
     }
     fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String>;
+
+    /// Streaming image transcription with explicit sampling settings. The
+    /// default keeps test doubles and simple clients on the non-streaming path;
+    /// real llama-server clients override it with SSE loop-abortion.
+    fn describe_image_sampling(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        sampling: &ImageSampling,
+    ) -> Result<String> {
+        self.describe_image_deterministic(image, mime, prompt, sampling.max_tokens)
+    }
 }
 
 impl ModelClient for LlamaServer {
@@ -59,6 +72,17 @@ impl ModelClient for LlamaServer {
 
     fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String> {
         LlamaServer::chat(self, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn describe_image_sampling(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        sampling: &ImageSampling,
+    ) -> Result<String> {
+        LlamaServer::describe_image_streaming(self, image, mime, prompt, sampling)
             .map_err(|error| CoreError::msg(error.to_string()))
     }
 }
@@ -97,6 +121,18 @@ impl ModelClient for RouterHelper<'_> {
     fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String> {
         self.router
             .chat(&self.spec.id, prompt, max_tokens, 0.2)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn describe_image_sampling(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        sampling: &ImageSampling,
+    ) -> Result<String> {
+        self.router
+            .describe_image_streaming(&self.spec.id, image, mime, prompt, sampling)
             .map_err(|error| CoreError::msg(error.to_string()))
     }
 }
