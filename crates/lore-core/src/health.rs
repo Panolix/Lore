@@ -81,6 +81,8 @@ struct PageLabel {
     #[serde(default)]
     ocr_confidence: Option<f64>,
     #[serde(default)]
+    ocr_low_conf_char_ratio: Option<f64>,
+    #[serde(default)]
     layout_fragmented: bool,
     #[serde(default)]
     formula_loss: bool,
@@ -793,6 +795,389 @@ fn layout_rect(block: &LayoutBlock) -> Option<[f64; 4]> {
     (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
 }
 
+// Calibrated OCR-only triage thresholds. They deliberately run only on pages
+// that went through OCR without a native text layer, so born-digital
+// humanities and worksheet books are unaffected.
+const OCR_LOW_CONF_CHAR_RATIO_THRESHOLD: f64 = 0.005;
+const OCR_GARBAGE_TOKEN_MIN_LEN: usize = 4;
+const OCR_GARBAGE_MIN_TOKENS: usize = 20;
+const OCR_GARBAGE_MIN_BAD_TOKENS: usize = 2;
+const OCR_GARBAGE_RATIO_THRESHOLD: f64 = 0.05;
+const OCR_INK_DARK_THRESHOLD: u8 = 120;
+const OCR_INK_MIN_TEXT_COVERAGE: f64 = 0.16;
+const OCR_INK_OUTSIDE_RATIO_THRESHOLD: f64 = 0.10;
+const OCR_OVERLAP_PAIR_FRACTION: f64 = 0.25;
+const OCR_OVERLAP_MIN_PAIRS: usize = 3;
+const OCR_OVERLAP_MIN_COVERAGE: f64 = 0.35;
+const OCR_OVERLAP_MAX_COVERAGE: f64 = 1.0;
+const OCR_OVERLAP_MAX_BLOCKS: usize = 20;
+const OCR_OVERLAP_MIN_CHARS: u64 = 1500;
+const OCR_OVERLAP_MAX_CHARS: u64 = 2500;
+
+fn figure_boxes_by_page(figures: &[crate::FigureRow]) -> HashMap<u32, Vec<[f64; 4]>> {
+    let mut boxes: HashMap<u32, Vec<[f64; 4]>> = HashMap::new();
+    for figure in figures {
+        let Some(bbox) = figure.provenance.bbox.as_ref() else {
+            continue;
+        };
+        if bbox.len() != 4 || bbox.iter().any(|value| !value.is_finite()) {
+            continue;
+        }
+        let rect = [bbox[0], bbox[1], bbox[2], bbox[3]];
+        if rect[2] > rect[0] && rect[3] > rect[1] {
+            boxes.entry(figure.page).or_default().push(rect);
+        }
+    }
+    boxes
+}
+
+struct OcrInkJob {
+    page: u32,
+    width: f64,
+    height: f64,
+    text_rects: Vec<[f64; 4]>,
+    figure_rects: Vec<[f64; 4]>,
+}
+
+fn ocr_page_only_signals(
+    book_dir: &Path,
+    labels: &[PageLabel],
+    figures: &[crate::FigureRow],
+) -> HashMap<u32, Vec<String>> {
+    let blocks_by_page = layout_blocks_by_page(book_dir);
+    let figure_boxes = figure_boxes_by_page(figures);
+    let mut signals = HashMap::new();
+    let mut ink_jobs = Vec::new();
+    for label in labels {
+        // `has_text_layer == false` marks OCR-only pages; legacy metadata that
+        // predates the field is treated as OCR-only when `ocr` is set.
+        if label.chapter_opener || !label.ocr || label.has_text_layer == Some(true) {
+            continue;
+        }
+        let mut reasons = Vec::new();
+        if label
+            .ocr_low_conf_char_ratio
+            .is_some_and(|ratio| ratio >= OCR_LOW_CONF_CHAR_RATIO_THRESHOLD)
+        {
+            reasons.push("ocr_low_confidence_chars".to_string());
+        }
+        let blocks = blocks_by_page
+            .get(&label.page)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let text = blocks
+            .iter()
+            .map(|block| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (bad_tokens, total_tokens) = ocr_garbage_token_counts(&text);
+        if total_tokens >= OCR_GARBAGE_MIN_TOKENS
+            && bad_tokens >= OCR_GARBAGE_MIN_BAD_TOKENS
+            && (bad_tokens as f64 / total_tokens as f64) >= OCR_GARBAGE_RATIO_THRESHOLD
+        {
+            reasons.push("ocr_garbage".to_string());
+        }
+
+        if label.width > 0.0
+            && label.height > 0.0
+            && label.width.is_finite()
+            && label.height.is_finite()
+        {
+            let page_area = label.width * label.height;
+            let rects: Vec<[f64; 4]> = blocks.iter().filter_map(layout_rect).collect();
+            let text_coverage = rects.iter().map(rect_area).sum::<f64>() / page_area;
+            if blocks.len() <= OCR_OVERLAP_MAX_BLOCKS
+                && text_coverage > OCR_OVERLAP_MIN_COVERAGE
+                && text_coverage <= OCR_OVERLAP_MAX_COVERAGE
+                && label.chars > OCR_OVERLAP_MIN_CHARS
+                && label.chars < OCR_OVERLAP_MAX_CHARS
+                && overlapping_block_pairs(&rects) >= OCR_OVERLAP_MIN_PAIRS
+            {
+                reasons.push("overlapping_blocks".to_string());
+            }
+            if text_coverage >= OCR_INK_MIN_TEXT_COVERAGE {
+                let figure_rects = figure_boxes.get(&label.page).cloned().unwrap_or_default();
+                ink_jobs.push(OcrInkJob {
+                    page: label.page,
+                    width: label.width,
+                    height: label.height,
+                    text_rects: rects,
+                    figure_rects,
+                });
+            }
+        }
+        if !reasons.is_empty() {
+            signals.insert(label.page, reasons);
+        }
+    }
+
+    let mut ink_flags = vec![false; ink_jobs.len()];
+    let threads = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(ink_jobs.len())
+        .min(8);
+    if threads > 1 {
+        let chunk_size = ink_jobs.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (chunk_index, chunk) in ink_jobs.chunks(chunk_size).enumerate() {
+                handles.push(scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, job)| {
+                            let flagged = ocr_unrecognized_ink_ratio(book_dir, job)
+                                .is_some_and(|ratio| ratio > OCR_INK_OUTSIDE_RATIO_THRESHOLD);
+                            (chunk_index * chunk_size + offset, flagged)
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            for handle in handles {
+                let entries = handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("OCR ink decode worker panicked"));
+                for (index, flagged) in entries {
+                    ink_flags[index] = flagged;
+                }
+            }
+        });
+    } else {
+        for (index, job) in ink_jobs.iter().enumerate() {
+            ink_flags[index] = ocr_unrecognized_ink_ratio(book_dir, job)
+                .is_some_and(|ratio| ratio > OCR_INK_OUTSIDE_RATIO_THRESHOLD);
+        }
+    }
+    for (job, flagged) in ink_jobs.iter().zip(ink_flags) {
+        if flagged {
+            signals
+                .entry(job.page)
+                .or_default()
+                .push("unrecognized_ink".to_string());
+        }
+    }
+    signals
+}
+
+fn rect_area(rect: &[f64; 4]) -> f64 {
+    (rect[2] - rect[0]) * (rect[3] - rect[1])
+}
+
+fn overlapping_block_pairs(rects: &[[f64; 4]]) -> usize {
+    let mut pairs = 0;
+    for (index, first) in rects.iter().enumerate() {
+        for second in &rects[index + 1..] {
+            let width = (first[2].min(second[2]) - first[0].max(second[0])).max(0.0);
+            let height = (first[3].min(second[3]) - first[1].max(second[1])).max(0.0);
+            if width <= 0.0 || height <= 0.0 {
+                continue;
+            }
+            let smaller = rect_area(first).min(rect_area(second));
+            if smaller > 0.0 && (width * height) / smaller > OCR_OVERLAP_PAIR_FRACTION {
+                pairs += 1;
+            }
+        }
+    }
+    pairs
+}
+
+fn ocr_unrecognized_ink_ratio(book_dir: &Path, job: &OcrInkJob) -> Option<f64> {
+    let text_coverage =
+        job.text_rects.iter().map(rect_area).sum::<f64>() / (job.width * job.height);
+    if text_coverage < OCR_INK_MIN_TEXT_COVERAGE {
+        return None;
+    }
+    let path = book_dir
+        .join("pages")
+        .join(format!("page-{:04}.png", job.page));
+    let image = image::open(path).ok()?.into_rgb8();
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let scale_x = width as f64 / job.width;
+    let scale_y = height as f64 / job.height;
+    let mut covered = vec![false; (width as usize) * (height as usize)];
+    for rect in job.text_rects.iter().chain(job.figure_rects.iter()) {
+        let x0 = ((rect[0] * scale_x).floor() as i64).clamp(0, width as i64) as usize;
+        let x1 = ((rect[2] * scale_x).ceil() as i64).clamp(0, width as i64) as usize;
+        let y0 = ((rect[1] * scale_y).floor() as i64).clamp(0, height as i64) as usize;
+        let y1 = ((rect[3] * scale_y).ceil() as i64).clamp(0, height as i64) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        for y in y0..y1 {
+            let row = y * width as usize;
+            for x in x0..x1 {
+                covered[row + x] = true;
+            }
+        }
+    }
+    let dark_threshold = u32::from(OCR_INK_DARK_THRESHOLD) * 1000;
+    let (pixels, _) = image.as_raw().as_chunks::<3>();
+    let outside_dark = pixels
+        .iter()
+        .enumerate()
+        .filter(|(index, rgb)| {
+            !covered[*index]
+                && (299 * u32::from(rgb[0]) + 587 * u32::from(rgb[1]) + 114 * u32::from(rgb[2]))
+                    < dark_threshold
+        })
+        .count();
+    let outside_fraction = outside_dark as f64 / (width as f64 * height as f64);
+    Some(outside_fraction / text_coverage)
+}
+
+fn trim_ocr_edge_punctuation(token: &str) -> &str {
+    token.trim_matches(|c: char| {
+        matches!(
+            c,
+            '.' | ','
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '"'
+                | '„'
+                | '“'
+                | '”'
+                | '\''
+                | '’'
+                | '–'
+                | '—'
+                | '…'
+                | '«'
+                | '»'
+        )
+    })
+}
+
+fn ocr_garbage_token_counts(text: &str) -> (usize, usize) {
+    let mut bad = 0;
+    let mut total = 0;
+    for raw in text.split_whitespace() {
+        let token = trim_ocr_edge_punctuation(raw);
+        if token.chars().count() < OCR_GARBAGE_TOKEN_MIN_LEN {
+            continue;
+        }
+        total += 1;
+        if is_ocr_garbage_token(token) {
+            bad += 1;
+        }
+    }
+    (bad, total)
+}
+
+fn is_ocr_garbage_token(token: &str) -> bool {
+    let lower = token.to_lowercase();
+    const URL_MARKERS: &[&str] = &[
+        "://", "www.", "@", "/", "\\", ".com", ".org", ".net", ".de", ".edu", ".gov", ".io",
+        ".pdf", ".html",
+    ];
+    if URL_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return false;
+    }
+    if token
+        .chars()
+        .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'))
+    {
+        return false;
+    }
+    if token
+        .chars()
+        .all(|c| c.is_numeric() || matches!(c, '.' | ',' | ':' | '/' | '–' | '—' | '-'))
+    {
+        return false;
+    }
+    let chars: Vec<char> = token.chars().collect();
+    let mut mixed_alphanumeric = false;
+    let mut uppercase_code = false;
+    for window in chars.windows(3) {
+        if window[0].is_alphabetic() && window[1].is_numeric() && window[2].is_alphabetic() {
+            if window[0].is_uppercase() && window[2].is_uppercase() {
+                uppercase_code = true;
+            } else {
+                mixed_alphanumeric = true;
+            }
+        }
+    }
+    if mixed_alphanumeric && !uppercase_code {
+        return true;
+    }
+    if chars.windows(3).any(|window| {
+        window[0].is_alphabetic() && matches!(window[1], '.' | ',') && window[2].is_alphabetic()
+    }) {
+        return true;
+    }
+    let mut run = String::new();
+    for ch in chars.iter().copied().chain(std::iter::once(' ')) {
+        if is_ocr_consonant(ch) {
+            run.push(ch);
+        } else {
+            if run.chars().count() >= 5 && longest_normalized_consonant_run(&run) >= 5 {
+                return true;
+            }
+            run.clear();
+        }
+    }
+    false
+}
+
+fn is_ocr_consonant(ch: char) -> bool {
+    ch == 'ß'
+        || (ch.is_ascii_alphabetic()
+            && !matches!(ch.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+}
+
+const OCR_CONSONANT_CLUSTERS: &[&str] = &[
+    "sch", "chr", "schr", "schw", "ch", "ck", "ph", "th", "qu", "st", "sp", "pf", "tz", "dt", "tr",
+    "br", "pr", "dr", "kr", "fr", "gr", "pl", "bl", "kl", "gl", "fl", "zw", "tw", "chs", "ng",
+    "nk", "nd", "nt", "lt", "rt", "ft", "kt", "pt", "xt", "lz", "rz", "nz", "mz", "bs", "gs", "ds",
+    "fs", "ks", "ls", "ms", "ns", "ps", "rs", "ts", "ws", "nst", "lst", "rst", "mst", "bst", "gst",
+    "dst", "fst", "ngst", "nkt", "mpt", "rbt", "rft", "rkt", "rpt", "lbt", "lft", "lkt", "lpt",
+    "lmt", "lnt", "rnt", "rmt", "sk", "str", "spr", "skr", "pfl", "schl", "schm", "schn", "scht",
+    "schz",
+];
+
+fn longest_normalized_consonant_run(run: &str) -> usize {
+    let lower = run.to_lowercase();
+    let mut normalized = String::new();
+    let mut offset = 0;
+    while offset < lower.len() {
+        let rest = &lower[offset..];
+        let matched = OCR_CONSONANT_CLUSTERS
+            .iter()
+            .filter(|cluster| rest.starts_with(**cluster))
+            .max_by_key(|cluster| cluster.len());
+        if let Some(cluster) = matched {
+            normalized.push(cluster.chars().next().unwrap_or(' '));
+            offset += cluster.len();
+        } else {
+            let ch = rest.chars().next().unwrap_or(' ');
+            normalized.push(ch);
+            offset += ch.len_utf8();
+        }
+    }
+    let mut best = 0;
+    let mut current = 0;
+    for ch in normalized.chars() {
+        if is_ocr_consonant(ch) {
+            current += 1;
+            best = best.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    best
+}
+
 /// True when figure-interior short blocks explain a page's fragmented-layout
 /// flag. The remaining blocks must neither overlap/segment like a broken text
 /// layer nor contain multiple glued-token signals.
@@ -1160,6 +1545,7 @@ pub fn rescue_candidate_report_with_options(
     let mut explained_fragmented =
         figure_explained_fragmented_pages(book_dir, &labels, &figures, &material_type);
     explained_fragmented.extend(born_digital_fragmented_pages(book_dir, &labels));
+    let ocr_signals = ocr_page_only_signals(book_dir, &labels, &figures);
     for label in labels {
         if label.chapter_opener {
             chapter_openers.insert(label.page);
@@ -1183,6 +1569,13 @@ pub fn rescue_candidate_report_with_options(
             .is_some_and(|confidence| confidence < threshold)
         {
             reasons.push("low_confidence".to_string());
+        }
+        if let Some(extra) = ocr_signals.get(&label.page) {
+            for reason in extra {
+                if !reasons.contains(reason) {
+                    reasons.push(reason.clone());
+                }
+            }
         }
         if !reasons.is_empty() {
             by_page
@@ -2143,5 +2536,83 @@ mod tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].page, 1);
         assert_eq!(report[0].reasons, vec!["formula_loss"]);
+    }
+
+    #[test]
+    fn ocr_garbage_token_rules_keep_german_words_and_codes() {
+        for garbage in ["xl0n", "ab8c", "w.ord", "pjklmn"] {
+            assert!(is_ocr_garbage_token(garbage), "{garbage}");
+        }
+        for clean in [
+            "Deutschland",
+            "Dolchstoßlegende",
+            "B2B",
+            "https://example.com",
+            "XIV",
+            "12.5",
+        ] {
+            assert!(!is_ocr_garbage_token(clean), "{clean}");
+        }
+    }
+
+    #[test]
+    fn ocr_page_only_signals_ignore_born_digital_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        let garbage = format!("{} xl0n ab8c", vec!["clean"; 20].join(" "));
+        let clean = vec!["clean"; 25].join(" ");
+        let blocks = [
+            format!(r#"{{"page":1,"type":"paragraph","text":"{garbage}","bbox":[0,0,10,10]}}"#),
+            format!(r#"{{"page":3,"type":"paragraph","text":"{clean}","bbox":[0,0,40,40]}}"#),
+            r#"{"page":4,"type":"paragraph","text":"","bbox":[0,0,60,40]}"#.to_string(),
+            r#"{"page":4,"type":"paragraph","text":"","bbox":[0,0,60,40]}"#.to_string(),
+            r#"{"page":4,"type":"paragraph","text":"","bbox":[0,0,60,40]}"#.to_string(),
+            r#"{"page":4,"type":"paragraph","text":"","bbox":[0,0,60,40]}"#.to_string(),
+            format!(r#"{{"page":5,"type":"paragraph","text":"{garbage}","bbox":[0,0,10,10]}}"#),
+            format!(r#"{{"page":7,"type":"paragraph","text":"{clean}","bbox":[0,0,10,10]}}"#),
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":500,"ocr":true,"has_text_layer":false,"width":100,"height":100},
+                {"page":2,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.01,"width":100,"height":100},
+                {"page":3,"chars":500,"ocr":true,"has_text_layer":false,"width":100,"height":100},
+                {"page":4,"chars":1600,"ocr":true,"has_text_layer":false,"width":100,"height":100},
+                {"page":5,"chars":1600,"ocr":true,"has_text_layer":true,"ocr_low_conf_char_ratio":0.5,"width":100,"height":100},
+                {"page":6,"chars":1600,"ocr":true,"chapter_opener":true,"ocr_low_conf_char_ratio":0.5,"width":100,"height":100},
+                {"page":7,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.0,"width":100,"height":100}
+            ]}"#,
+        )
+        .unwrap();
+        let mut image = image::GrayImage::from_pixel(100, 100, image::Luma([255]));
+        for y in 50..100 {
+            for x in 0..100 {
+                image.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        image.save(pages.join("page-0003.png")).unwrap();
+        image.save(pages.join("page-0005.png")).unwrap();
+
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        let by_page: std::collections::BTreeMap<u32, Vec<String>> = report
+            .into_iter()
+            .map(|candidate| (candidate.page, candidate.reasons))
+            .collect();
+        assert_eq!(by_page.len(), 4, "{by_page:?}");
+        assert_eq!(by_page.get(&1), Some(&vec!["ocr_garbage".to_string()]));
+        assert_eq!(
+            by_page.get(&2),
+            Some(&vec!["ocr_low_confidence_chars".to_string()])
+        );
+        assert_eq!(by_page.get(&3), Some(&vec!["unrecognized_ink".to_string()]));
+        assert_eq!(
+            by_page.get(&4),
+            Some(&vec!["overlapping_blocks".to_string()])
+        );
+        assert!(!by_page.contains_key(&5));
+        assert!(!by_page.contains_key(&6));
+        assert!(!by_page.contains_key(&7));
     }
 }

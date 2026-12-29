@@ -6,6 +6,25 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Universal schoolbook sprint Step 3: OCR-page-only rescue triage signals
+
+**Status:** Go; committed after Dev-Cold recall/precision, clean-grammar FP, German history FP and timing gates passed. Real vault untouched.
+
+### Changes
+- `crates/lore-core/src/health.rs`: added optional `ocr_low_conf_char_ratio` to `PageLabel` and an `ocr_page_only_signals` pass that runs only on pages with `ocr: true` and `has_text_layer != Some(true)` (legacy metadata without `has_text_layer` is treated as OCR-only when `ocr` is true); chapter openers are skipped.
+  - `ocr_low_confidence_chars`: flagged when `ocr_low_conf_char_ratio >= 0.005`.
+  - `ocr_garbage`: flags pages where `>= 20` tokens of length `>= 4` contain at least 2 garbage tokens and garbage ratio `>= 0.05`. Garbage tokens are impossible mixed alphanumerics (letter-digit-letter, except uppercase codes like `B2B`), mid-word `.`/`,` between letters, or a 5+ consonant run that remains 5+ consonants after collapsing recognized German clusters (`sch`, `ch`, `ck`, `ph`, `th`, `qu`, `st`, `sp`, `pf`, `tz`, `dt`, `ng`, `nk`, `nd`, `nt`, `lt`, `rt`, `ft`, etc.). URLs/domains/paths, Roman numerals and pure number/date tokens are excluded.
+  - `overlapping_blocks`: OCR page with `<= 20` blocks, `1500 < chars < 2500`, text-bbox coverage `> 0.35` and `<= 1.0` of the page, and at least 3 block pairs overlapping by `> 25%` of the smaller box.
+  - `unrecognized_ink`: decodes `pages/page-XXXX.png`, counts pixels with luminance `< 120` outside the union of text-block and figure bboxes, and flags when `outside_dark_fraction / text_bbox_coverage > 0.10` for pages with text-bbox coverage `>= 0.16`. Image decoding runs in a `std::thread::scope` pool (up to 8 threads); skipped when coverage is below the threshold.
+- Tests added for garbage-token exclusions (`Deutschland`, `Dolchstoßlegende`, `B2B`, URLs, Roman numerals, decimals), and synthetic OCR/born-digital pages covering each new reason and chapter-opener/text-layer exclusion.
+
+### Gate results (temp vaults; real vault untouched)
+- Dev-Cold (`messy-scanned-worksheets`, degraded pages `1, 2, 4, 6, 8, 9, 11, 12`): candidates `2, 4, 6, 8, 11, 12` (`2` existing `layout_fragmented` + low-conf chars; `4` overlapping blocks; `6` unrecognized ink; `8/11/12` low-conf chars). **Recall `6/8 = 0.75` (≥0.75 PASS), Precision `6/6 = 1.0` (≥0.80 PASS).** Pages `1` and `9` remain missed because their OCR text looks clean under these deterministic signals.
+- Clean bed: cold `cold-smoke-english-grammar-worksheets` **0/14 FP**; `analysis-eins-sample` and `college-physics-sample` **0 candidates** (born-digital/text-layer pages excluded by the OCR-only gate).
+- German 260-page history (`entdecken-und-verstehen-9-10`): **16 candidates, identical set to the pre-Step-3 dry-run** — real garbled pages `15, 236–243` retained, existing clean FP `7/260 = 2.69%` (≤3% PASS), **zero new candidates** from Step 3 signals. The new garbage-ratio signal alone flagged no clean German page (max ratio `0.0426` on page 2, below the `0.05` threshold); it also did not add Dev-Cold recall, but remains as a conservative signal for future OCR pages.
+- Timing (release binary, `lore rescue --dry-run`): German 260 pages **1.18 s wall** vs HEAD **0.40 s** → incremental **0.78 s = 3.0 ms/page wall**; total user CPU `4.81 s` (~18.5 ms/page, under the ≤20 ms/page target); overall preflight overhead `<< 0.5 s/page` PASS. Cold 40-page dry-run: **0.02 s**.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean. `cargo test --workspace --locked`: **370 core, 90 app (+1 ignored), 53 extract (+3 ignored), 21 CLI, 13 infer** passed; 0 failed.
+
 ## 2026-12-29 — Universal schoolbook sprint Step 2: tiny-chunk hygiene + reranker heading guard
 
 **Status:** Partial / Go for the safe rule only. The implementation is committed because Core-194, Ext-18, worksheet and notes gates have zero regression, but the numeric grammar `<30`-token (`24 → ≤12`) and mid-sentence-end (`16 → ≤9`) targets are **not met** and are structurally unreachable without violating the explicit never-merge `exercise` / `solution` / `table` / `assessment` constraint (see below). No eval gold files were edited.
