@@ -1260,7 +1260,13 @@ fn parse_rerank(response: &serde_json::Value, expected: usize) -> Result<Vec<f32
 }
 
 fn parse_completion(response: &serde_json::Value) -> Result<String, InferError> {
-    let text = response["choices"][0]["message"]["content"]
+    let choice = &response["choices"][0];
+    if choice["finish_reason"].as_str() == Some("length") {
+        return Err(InferError::Msg(
+            "model response was truncated at max_tokens (finish_reason=length)".to_string(),
+        ));
+    }
+    let text = choice["message"]["content"]
         .as_str()
         .unwrap_or_default()
         .trim()
@@ -1270,7 +1276,67 @@ fn parse_completion(response: &serde_json::Value) -> Result<String, InferError> 
             "model returned an empty completion".to_string(),
         ));
     }
+    if let Some(loop_reason) = detect_generation_loop(&text) {
+        return Err(InferError::Msg(format!(
+            "model response rejected: {loop_reason}"
+        )));
+    }
     Ok(text)
+}
+
+fn is_markdown_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '|' | '-' | ':' | ' '))
+}
+
+/// Detect degenerate autoregressive repetition in a completed response. This
+/// is a post-response backstop for non-streaming calls (rescue, captions,
+/// summaries): consecutive repeated lines and periodic character blocks are
+/// rejected instead of being persisted as corrupted text.
+fn detect_generation_loop(text: &str) -> Option<String> {
+    let mut previous: Option<&str> = None;
+    let mut repeated_lines = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_markdown_separator(trimmed) {
+            continue;
+        }
+        if previous == Some(trimmed) {
+            repeated_lines += 1;
+        } else {
+            previous = Some(trimmed);
+            repeated_lines = 1;
+        }
+        if repeated_lines >= 5 {
+            return Some(format!(
+                "repeated line {:?} occurred {repeated_lines} times",
+                trimmed.chars().take(60).collect::<String>()
+            ));
+        }
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let max_period = 120.min(chars.len() / 4);
+    for period in 12..=max_period {
+        let mut run = 1usize;
+        let mut i = 0usize;
+        while i + 2 * period <= chars.len() {
+            if chars[i..i + period] == chars[i + period..i + 2 * period] {
+                run += 1;
+                if run >= 4 {
+                    return Some(format!("a {period}-character block repeated {run} times"));
+                }
+                i += period;
+            } else {
+                run = 1;
+                i += 1;
+            }
+        }
+    }
+    None
 }
 
 pub fn default_llama_server() -> Option<PathBuf> {
@@ -1610,5 +1676,46 @@ mod key_tests {
         assert!(super::validate_reranker_canary(&[0.9]).is_err());
         assert!(super::validate_reranker_canary(&[f32::INFINITY, 0.0]).is_err());
         assert!(super::validate_reranker_canary(&[f32::NAN, 0.0]).is_err());
+    }
+
+    #[test]
+    fn completion_parser_rejects_truncation_and_repetition_loops() {
+        let ok = serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": "Normal transcription.\nSecond line."}}]
+        });
+        assert_eq!(
+            super::parse_completion(&ok).unwrap(),
+            "Normal transcription.\nSecond line."
+        );
+
+        let truncated = serde_json::json!({
+            "choices": [{"finish_reason": "length", "message": {"content": "partial output"}}]
+        });
+        let error = super::parse_completion(&truncated).unwrap_err().to_string();
+        assert!(error.contains("finish_reason=length"), "{error}");
+
+        let repeated_line = "Die Schülerinnen und Schüler arbeiten in Gruppen.\n".repeat(6);
+        let looped = serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": repeated_line}}]
+        });
+        let error = super::parse_completion(&looped).unwrap_err().to_string();
+        assert!(error.contains("repeated line"), "{error}");
+
+        let repeated_block = "Guten Morgen, liebe Klasse! ".repeat(5);
+        let looped = serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": repeated_block}}]
+        });
+        let error = super::parse_completion(&looped).unwrap_err().to_string();
+        assert!(error.contains("character block repeated"), "{error}");
+
+        // Markdown table separators and ordinary prose must not be flagged.
+        let table = "| a | b |\n|---|---|\n|---|---|\n|---|---|\n|---|---|\n|---|---|\n1 | 2";
+        assert!(super::detect_generation_loop(table).is_none(), "{table}");
+        assert!(
+            super::detect_generation_loop(
+                "Ein ganz normaler Text mit Wiederholung und Absatz.\n\nZweiter Absatz."
+            )
+            .is_none()
+        );
     }
 }

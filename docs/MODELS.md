@@ -23,7 +23,7 @@ results and server flags. The default picks for a 24 GB GPU profile (21 GB budge
 | Role | Recommended | Supported fallback |
 |---|---|---|
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
-| Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
+| Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (opt-in High Precision; verified artifact) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (recommended default) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
 | Document OCR | PaddleOCR-VL 1.6 Q8 (fast rescue OCR when installed) | Qwen3-VL 8B helper as complete rescue fallback; Granite-Docling 258M Q8 (reserved) |
 
@@ -41,8 +41,13 @@ chunking while preserving headings and pipe tables.
 Qwen3-Embedding 4B is the current baseline: a full-book check reached hybrid MRR 0.94,
 which does not prove it is optimal for every 24 GB GPU or that it beats other models.
 The published reranker numbers and helper/vision notes are shortlist context, not
-reproducible validation. The original 4B reranker URL was unavailable (401); it uses a pinned DevQuasar
-quantization, not an official Qwen GGUF. On the 2026-12-29 40-question German
+reproducible validation. The catalog's opt-in 4B profile uses the verified
+Voodisss `Qwen3-Reranker-4B-Q4_K_M` artifact (contains `cls.output.weight`;
+startup canary scored matching 0.9902 vs unrelated 2.4e-6); the earlier
+DevQuasar quantization collapsed to ~1e-21 and was removed. On the 2026-12-29
+English materials suite, 4B keyword/hybrid+rerank improved MRR 0.9787 → 0.9894
+with recall@5 1.00 and negatives unchanged at 12/14 (hard 8/10), but at
+several times the latency of 0.6B, so 0.6B stays the default. On the 2026-12-29 40-question German
 eval, the 0.6B reranker with the `0.05` abstention floor and 4000-character
 document window leads when enabled: recall@5 1.00 / MRR 0.9865 / 3-3 negatives
 (keyword+rerank 1.00 / 0.9730), versus recall@5 1.00 / MRR 0.9595 / 1-3

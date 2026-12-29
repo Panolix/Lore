@@ -69,11 +69,11 @@
     {
       "id": "qwen3-reranker-4b-q4",
       "role": "reranker",
-      "label": "Qwen3-Reranker 4B",
-      "repo": "DevQuasar/Qwen.Qwen3-Reranker-4B-GGUF",
-      "file": "Qwen.Qwen3-Reranker-4B.Q4_K_M.gguf",
-      "revision": "e2d46479b17905ec69e8a9a654d715138393b013",
-      "sha256": "a100990620d27660e54ecb10c84a2f79f14a8aaf1ef70034de241f81ae90af88",
+      "label": "Qwen3-Reranker 4B (High Precision)",
+      "repo": "Voodisss/Qwen3-Reranker-4B-GGUF-llama_cpp",
+      "file": "Qwen3-Reranker-4B-Q4_K_M.gguf",
+      "revision": "1b452c803342e73ac3644551b727dfd51a09fd5b",
+      "sha256": "2a693b22cc8122353562c2d261a3894301c14c6eecce7304bc29968f8994258b",
       "source": "third-party-quantizer",
       "license": "Apache-2.0",
       "languages": ["de", "en"],
@@ -88,12 +88,12 @@
         "reranking": true,
         "pooling": "rank"
       },
-      "memory_mb": { "weights": 2400, "typical_total": 3200 },
+      "memory_mb": { "weights": 2400, "typical_total": 3700 },
       "released": "2026-06",
-      "reviewed": "2026-11",
+      "reviewed": "2026-12",
       "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "4B quality candidate; replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Local check 2026-12-29 with llama.cpp b13171: /rerank returned collapsed relevance (~1e-21) for both relevant and unrelated documents; rejected as incompatible and model file removed. 0.6B Q8 remains default."
+      "notes": "Opt-in High Precision reranker. Verified Voodisss Q4_K_M artifact (revision 1b452c80) contains cls.output.weight; startup canary with llama.cpp b13171 scored matching 0.9902 / unrelated 2.4e-6 (previous DevQuasar quant collapsed to ~1e-21 and was removed). Keeps 0.6B Q8 as the default for 16 GB machines; needs the embedding context reduction (ctx=4096) plus reranker cache-ram=0 to co-reside comfortably."
     },
     {
       "id": "qwen3-reranker-0.6b-q8",

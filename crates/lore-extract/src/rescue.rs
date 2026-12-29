@@ -5,7 +5,7 @@
 //! OCR blocks on the same page.
 
 use lore_core::{
-    Book, CoreError, RescuePage, Result, Store, Vault, read_rescues, upsert_rescue, write_rescues,
+    Book, RescuePage, Result, Store, Vault, read_rescues, upsert_rescue, write_rescues,
 };
 
 use crate::enrich::ModelClient;
@@ -135,14 +135,26 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             text = patch_text;
         }
         if text.is_empty() {
-            let raw_text = client
-                .describe_image_deterministic(
-                    &bytes,
-                    "image/png",
-                    &rescue_prompt_for(model, book, *page),
-                    2048,
-                )
-                .map_err(|error| CoreError::msg(format!("page {page}: {error}")))?;
+            let raw_text = match client.describe_image_deterministic(
+                &bytes,
+                "image/png",
+                &rescue_prompt_for(model, book, *page),
+                2048,
+            ) {
+                Ok(raw) => raw,
+                Err(error) => {
+                    // A truncated or looping page must not abort the whole
+                    // rescue run; mark this page for a later retry/manual review.
+                    progress(
+                        index,
+                        candidates.len(),
+                        &format!("page {page}: rescue failed: {error}"),
+                    );
+                    outcome.skipped += 1;
+                    outcome.rejected.push(*page);
+                    continue;
+                }
+            };
             text = clean_rescue(&raw_text);
         }
         if !rescue_text_ok(&text) {
