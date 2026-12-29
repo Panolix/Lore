@@ -11,6 +11,7 @@
 //! exists.
 
 use crate::db::SearchHit;
+use crate::query_fields::QueryIntent;
 
 /// Multiplicative boost applied to BM25 relevance in keyword search.
 pub const KEYWORD_TITLE_FACTOR: f64 = 3.0;
@@ -21,6 +22,15 @@ pub const RERANK_TITLE_WEIGHT: f64 = 0.08;
 
 const REFERENCE_PENALTY: f64 = 0.85;
 const CONTENTS_PENALTY: f64 = 1.0;
+/// Soft demotion for answer-key/solution hits when the query is not asking for
+/// a solution. Applied as a direct multiplier on keyword BM25/hybrid RRF scores
+/// and as an additive rerank prior in `rerank::reorder_with_query_intent`.
+pub const SOLUTION_KEYWORD_MULTIPLIER: f64 = 0.85;
+pub const SOLUTION_HYBRID_MULTIPLIER: f64 = 0.85;
+pub const SOLUTION_RERANK_PENALTY: f64 = 0.05;
+/// Positive tie-break for solution hits when the query explicitly asks for a
+/// solution/answer key.
+pub const SOLUTION_RERANK_TIE_BREAK: f64 = 0.05;
 const MAIN_TITLE_THRESHOLD: f64 = 0.12;
 /// Small preference for the earlier occurrence among chunks sharing the same
 /// section title (a main-text section versus a later solutions/appendix copy).
@@ -697,6 +707,32 @@ fn title_boost_with(query: &str, hit: &SearchHit, allow_single_title_term: bool)
     best
 }
 
+/// Whether a hit is an answer-key/solution chunk rather than ordinary lesson
+/// content. Chunk `kind` is authoritative; `role`/chapter classification catches
+/// solutions embedded in combined worksheet+key PDFs.
+pub fn is_solution_hit(hit: &SearchHit) -> bool {
+    hit.kind.eq_ignore_ascii_case("solution")
+        || hit.role == crate::structure::SectionRole::Solutions
+        || matches!(
+            hit.chapter
+                .as_deref()
+                .map(crate::structure::classify_chapter_role),
+            Some(crate::structure::SectionRole::Solutions)
+        )
+}
+
+/// Apply the soft solution-key multiplier after title/structural priors.
+pub fn apply_solution_penalty(hits: &mut [SearchHit], intent: QueryIntent, multiplier: f64) {
+    if intent == QueryIntent::Solution {
+        return;
+    }
+    for hit in hits {
+        if is_solution_hit(hit) && hit.score >= 0.0 {
+            hit.score *= multiplier;
+        }
+    }
+}
+
 /// Per-hit priors for a candidate list. Besides title matching this demotes
 /// contents/appendix chunks only when the query is not asking for reference
 /// material, and demotes vocabulary tables only when a main-text title
@@ -714,6 +750,19 @@ pub fn rank_priors_with(
     hits: &[SearchHit],
     allow_single_title_term: bool,
 ) -> Vec<f64> {
+    let intent = crate::query_fields::query_intent(query, None);
+    rank_priors_for_intent(query, hits, allow_single_title_term, intent)
+}
+
+/// Like [`rank_priors_with`], with an explicit query intent so callers with a
+/// `kind:solution`/`role:solutions` filter can waive any search-side solution
+/// demotion and apply the solution tie-break.
+pub fn rank_priors_for_intent(
+    query: &str,
+    hits: &[SearchHit],
+    allow_single_title_term: bool,
+    intent: QueryIntent,
+) -> Vec<f64> {
     if hits.is_empty() {
         return Vec::new();
     }
@@ -721,7 +770,7 @@ pub fn rank_priors_with(
     if query_norm.is_empty() {
         return vec![0.0; hits.len()];
     }
-    let reference = has_reference_intent(&query_norm);
+    let reference = has_reference_intent(&query_norm) || intent == QueryIntent::Solution;
     let titles: Vec<f64> = hits
         .iter()
         .map(|hit| title_boost_with(query, hit, allow_single_title_term))
@@ -824,16 +873,30 @@ pub fn rank_priors_with(
 /// Reorder keyword hits by title-boosted BM25 relevance. SearchHit scores from
 /// FTS are positive relevance magnitudes (higher is better).
 pub fn apply_keyword_title_prior(query: &str, hits: &mut [SearchHit]) {
+    let intent = crate::query_fields::query_intent(query, None);
+    apply_keyword_title_prior_for_intent(query, hits, intent);
+}
+
+/// Keyword title prior with an explicit query intent for solution separation.
+pub fn apply_keyword_title_prior_for_intent(
+    query: &str,
+    hits: &mut [SearchHit],
+    intent: QueryIntent,
+) {
     if hits.len() < 2 {
+        if hits.len() == 1 {
+            apply_solution_penalty(hits, intent, SOLUTION_KEYWORD_MULTIPLIER);
+        }
         return;
     }
-    let priors = rank_priors(query, hits);
+    let priors = rank_priors_for_intent(query, hits, true, intent);
     for (hit, prior) in hits.iter_mut().zip(priors) {
         if hit.score >= 0.0 {
             let factor = (1.0 + KEYWORD_TITLE_FACTOR * prior).max(0.05);
             hit.score *= factor;
         }
     }
+    apply_solution_penalty(hits, intent, SOLUTION_KEYWORD_MULTIPLIER);
     hits.sort_by(|left, right| {
         right
             .score
@@ -1144,6 +1207,35 @@ mod tests {
                 .map(|h| (&h.chunk_id, h.score))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn keyword_solution_penalty_waives_for_solution_intent_and_solution_role() {
+        let mut exercise = hit("exercise", "Formation", "Bildung des past progressive");
+        exercise.kind = "exercise".into();
+        exercise.score = 10.0;
+        let mut solution = hit("solution", "Lösung", "Lösung der Aufgabe");
+        solution.kind = "solution".into();
+        solution.role = crate::structure::SectionRole::Solutions;
+        solution.score = 11.0;
+        let mut hits = vec![solution.clone(), exercise.clone()];
+        apply_keyword_title_prior_for_intent(
+            "Bildung past progressive",
+            &mut hits,
+            QueryIntent::General,
+        );
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(ids, ["exercise", "solution"]);
+        assert!(hits[0].score > hits[1].score);
+
+        let mut hits = vec![solution, exercise];
+        apply_keyword_title_prior_for_intent(
+            "Lösung Bildung past progressive",
+            &mut hits,
+            QueryIntent::Solution,
+        );
+        assert_eq!(hits[0].chunk_id, "solution");
+        assert!(hits[0].score > 0.0);
     }
 
     #[test]

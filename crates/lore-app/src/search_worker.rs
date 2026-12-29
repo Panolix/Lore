@@ -313,7 +313,12 @@ impl Backend for ModelBackend {
             .router(request)?
             .rerank(&spec.id, &request.input.query, &documents)
             .map_err(|e| e.to_string())?;
-        apply_rerank_scores(&request.input.query, hits, &scores);
+        apply_rerank_scores(
+            &request.input.query,
+            request.input.kind.as_deref(),
+            hits,
+            &scores,
+        );
         Ok(())
     }
 
@@ -330,8 +335,9 @@ impl Backend for ModelBackend {
 /// Apply reranker scores with the same abstention floor as CLI, MCP and eval.
 /// The old desktop path omitted the floor, so out-of-domain questions could
 /// show low-confidence hits that the other surfaces correctly suppressed.
-fn apply_rerank_scores(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
-    lore_core::rerank::reorder_with_query(query, hits, scores);
+fn apply_rerank_scores(query: &str, kind: Option<&str>, hits: &mut Vec<SearchHit>, scores: &[f32]) {
+    let intent = lore_core::query_fields::query_intent(query, kind);
+    lore_core::rerank::reorder_with_query_intent(query, hits, scores, intent);
     lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
 }
 
@@ -614,7 +620,7 @@ mod tests {
             .unwrap()
             .hits;
         assert_eq!(hits.len(), 4);
-        apply_rerank_scores("zzz", &mut hits, &[0.9, 0.01, 0.02, 0.5]);
+        apply_rerank_scores("zzz", None, &mut hits, &[0.9, 0.01, 0.02, 0.5]);
         assert_eq!(hits.len(), 2);
         assert!(
             hits.iter()

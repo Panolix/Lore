@@ -201,6 +201,7 @@ impl LoreServer {
     fn rerank_hits(
         &self,
         query: &str,
+        intent: lore_core::query_fields::QueryIntent,
         hits: &mut Vec<lore_core::SearchHit>,
         limit: usize,
     ) -> (bool, Option<String>) {
@@ -253,7 +254,7 @@ impl LoreServer {
         };
         match result {
             Ok(scores) => {
-                lore_core::rerank::reorder_with_query(query, hits, &scores);
+                lore_core::rerank::reorder_with_query_intent(query, hits, &scores, intent);
                 lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
                 lore_core::rerank::diversify_by_book(hits);
                 hits.truncate(limit);
@@ -607,7 +608,13 @@ impl LoreServer {
             if hits.is_empty() {
                 hits.truncate(limit);
             } else {
-                let (applied, warning) = self.rerank_hits(&query, &mut hits, limit);
+                let search_intent =
+                    if fields.role == Some(lore_core::structure::SectionRole::Solutions) {
+                        lore_core::query_fields::QueryIntent::Solution
+                    } else {
+                        lore_core::query_fields::query_intent(&query, kind.as_deref())
+                    };
+                let (applied, warning) = self.rerank_hits(&query, search_intent, &mut hits, limit);
                 reranked = applied;
                 rerank_warning = warning;
                 if !applied {

@@ -348,7 +348,12 @@ async fn real_main() -> CliResult {
                 (None, Some(query_kind)) => Some(query_kind),
                 (None, None) => None,
             };
-            let search_intent = lore_core::query_fields::query_intent(&query, kind.as_deref());
+            let search_intent = if fields.role == Some(lore_core::structure::SectionRole::Solutions)
+            {
+                lore_core::query_fields::QueryIntent::Solution
+            } else {
+                lore_core::query_fields::query_intent(&query, kind.as_deref())
+            };
 
             let book_id = match &book {
                 Some(slug) => Some(
@@ -449,7 +454,7 @@ async fn real_main() -> CliResult {
                 && !hits.is_empty()
                 && let Some(server) = start_reranker(&config)
             {
-                match apply_rerank(&server, &query, &mut hits, limit) {
+                match apply_rerank(&server, &query, search_intent, &mut hits, limit) {
                     Ok(()) => reranked = true,
                     Err(error) => eprintln!("rerank failed, keeping fused order: {error}"),
                 }
@@ -1366,7 +1371,12 @@ async fn real_main() -> CliResult {
                         let scores = server
                             .rerank(query, &documents)
                             .map_err(|error| lore_core::CoreError::msg(error.to_string()))?;
-                        lore_core::rerank::reorder_with_query(query, &mut hits, &scores);
+                        lore_core::rerank::reorder_with_query_intent(
+                            query,
+                            &mut hits,
+                            &scores,
+                            lore_core::query_fields::query_intent(query, filters.kind.as_deref()),
+                        );
                         lore_core::rerank::retain_relevant(
                             &mut hits,
                             lore_core::rerank::MIN_RERANK_SCORE,

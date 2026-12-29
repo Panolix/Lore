@@ -681,7 +681,31 @@ pub(super) fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn fuse_hybrid_results(
+    query: &str,
+    keyword: Vec<SearchHit>,
+    keyword_empty: bool,
+    semantic: Vec<SearchHit>,
+    limit: usize,
+    dense_floor: f32,
+    include_non_content: bool,
+) -> Result<Vec<SearchHit>> {
+    let intent = crate::query_fields::query_intent(query, None);
+    fuse_hybrid_results_with_intent(
+        query,
+        keyword,
+        keyword_empty,
+        semantic,
+        limit,
+        dense_floor,
+        include_non_content,
+        intent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fuse_hybrid_results_with_intent(
     query: &str,
     mut keyword: Vec<SearchHit>,
     keyword_empty: bool,
@@ -689,8 +713,11 @@ pub(super) fn fuse_hybrid_results(
     limit: usize,
     dense_floor: f32,
     include_non_content: bool,
+    intent: crate::query_fields::QueryIntent,
 ) -> Result<Vec<SearchHit>> {
-    let keep_non_content = include_non_content || crate::ranking::is_reference_query(query);
+    let keep_non_content = include_non_content
+        || crate::ranking::is_reference_query(query)
+        || intent == crate::query_fields::QueryIntent::Solution;
     if semantic.is_empty() && (keep_non_content || keyword.is_empty()) {
         keyword.truncate(limit);
         return Ok(keyword);
@@ -739,12 +766,17 @@ pub(super) fn fuse_hybrid_results(
             hit
         })
         .collect();
-    let priors = crate::ranking::rank_priors_with(query, &hits, false);
+    let priors = crate::ranking::rank_priors_for_intent(query, &hits, false, intent);
     for (hit, prior) in hits.iter_mut().zip(priors) {
         if prior != 0.0 {
             hit.score += crate::ranking::HYBRID_TITLE_WEIGHT * prior;
         }
     }
+    crate::ranking::apply_solution_penalty(
+        &mut hits,
+        intent,
+        crate::ranking::SOLUTION_HYBRID_MULTIPLIER,
+    );
     hits.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)

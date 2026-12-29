@@ -225,15 +225,47 @@ pub fn diversify_by_book(hits: &mut Vec<SearchHit>) {
 /// section title (or opening heading) matches the query. Stored scores are
 /// clamped to 1.0 so probability-like reranker scores stay in range.
 pub fn reorder_with_query(query: &str, hits: &mut Vec<SearchHit>, scores: &[f32]) {
-    let priors = crate::ranking::rank_priors_with(query, hits, false);
+    let intent = crate::query_fields::query_intent(query, None);
+    reorder_with_query_intent(query, hits, scores, intent);
+}
+
+/// Rerank with explicit query intent for answer-key/solution separation.
+///
+/// For non-solution queries solution blocks get a `-0.05` score prior; a
+/// solution block that was above the relevance floor is clamped just above
+/// that floor so it is not silently discarded if it is the only candidate left.
+/// For solution-intent queries the reference penalty is waived and solution
+/// blocks get a `+0.05` tie-break.
+pub fn reorder_with_query_intent(
+    query: &str,
+    hits: &mut Vec<SearchHit>,
+    scores: &[f32],
+    intent: crate::query_fields::QueryIntent,
+) {
+    let priors = crate::ranking::rank_priors_for_intent(query, hits, false, intent);
+    let floor = f64::from(MIN_RERANK_SCORE);
     let keys: Vec<f32> = hits
         .iter()
         .enumerate()
-        .map(|(index, _hit)| match scores.get(index) {
+        .map(|(index, hit)| match scores.get(index) {
             Some(score) if score.is_finite() => {
-                *score
-                    + (crate::ranking::RERANK_TITLE_WEIGHT
-                        * priors.get(index).copied().unwrap_or(0.0)) as f32
+                let base = f64::from(*score);
+                let mut key = base
+                    + crate::ranking::RERANK_TITLE_WEIGHT
+                        * priors.get(index).copied().unwrap_or(0.0);
+                if crate::ranking::is_solution_hit(hit) {
+                    if intent == crate::query_fields::QueryIntent::Solution {
+                        key += crate::ranking::SOLUTION_RERANK_TIE_BREAK;
+                    } else {
+                        key -= crate::ranking::SOLUTION_RERANK_PENALTY;
+                        if base >= floor && key < floor {
+                            // Keep above-floor solution candidates alive while
+                            // preserving their relative order through the clamp.
+                            key = floor + (base - floor) * 0.001;
+                        }
+                    }
+                }
+                key as f32
             }
             Some(score) => *score,
             None => f32::NAN,
@@ -330,6 +362,50 @@ mod tests {
         let mut hits = vec![strong, weak];
         reorder_with_query("The tulip garden", &mut hits, &[0.9, 0.2]);
         assert_eq!(ids(&hits), ["strong", "weak"]);
+    }
+
+    #[test]
+    fn solution_hits_are_demoted_for_non_solution_queries_and_promoted_for_solution_queries() {
+        let mut exercise = hit("exercise");
+        exercise.kind = "exercise".into();
+        let mut solution = hit("solution");
+        solution.kind = "solution".into();
+        solution.role = crate::structure::SectionRole::Solutions;
+
+        let mut hits = vec![exercise.clone(), solution.clone()];
+        reorder_with_query_intent(
+            "Bildung past progressive",
+            &mut hits,
+            &[0.70, 0.72],
+            crate::query_fields::QueryIntent::General,
+        );
+        assert_eq!(ids(&hits), ["exercise", "solution"]);
+        assert!(hits[0].score > hits[1].score);
+
+        let mut hits = vec![exercise, solution];
+        reorder_with_query_intent(
+            "Lösung Bildung past progressive",
+            &mut hits,
+            &[0.99, 0.96],
+            crate::query_fields::QueryIntent::Solution,
+        );
+        assert_eq!(ids(&hits), ["solution", "exercise"]);
+        assert!((hits[0].score - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn solution_penalty_does_not_drop_above_floor_sole_candidate() {
+        let mut solution = hit("solution");
+        solution.kind = "solution".into();
+        solution.role = crate::structure::SectionRole::Solutions;
+        let mut hits = vec![solution];
+        reorder_with_query_intent(
+            "Bildung past progressive",
+            &mut hits,
+            &[0.06],
+            crate::query_fields::QueryIntent::General,
+        );
+        assert!(hits[0].score >= f64::from(MIN_RERANK_SCORE));
     }
 
     #[test]

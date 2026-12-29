@@ -523,7 +523,7 @@ impl Store {
 
         let semantic =
             cache.search_semantic(self, db_path, model, filters, query_vector, candidates)?;
-        fuse_hybrid_results(
+        fuse_hybrid_results_with_intent(
             query,
             keyword,
             keyword_empty,
@@ -531,6 +531,7 @@ impl Store {
             limit,
             MIN_HYBRID_DENSE_SIMILARITY,
             filters.include_non_content,
+            crate::query_fields::query_intent(query, filters.kind.as_deref()),
         )
     }
 
@@ -557,7 +558,7 @@ impl Store {
         };
 
         let semantic = self.search_semantic(model, filters, query_vector, candidates)?;
-        fuse_hybrid_results(
+        fuse_hybrid_results_with_intent(
             query,
             keyword,
             keyword_empty,
@@ -565,6 +566,7 @@ impl Store {
             limit,
             dense_floor,
             filters.include_non_content,
+            crate::query_fields::query_intent(query, filters.kind.as_deref()),
         )
     }
 
@@ -761,7 +763,11 @@ impl Store {
             if !filters.include_non_content && !crate::ranking::is_reference_query(query) {
                 hits.retain(|hit| !hit.role.is_non_content());
             }
-            crate::ranking::apply_keyword_title_prior(query, &mut hits);
+            crate::ranking::apply_keyword_title_prior_for_intent(
+                query,
+                &mut hits,
+                crate::query_fields::query_intent(query, filters.kind.as_deref()),
+            );
             hits.truncate(limit);
             Ok(hits)
         } else {

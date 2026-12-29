@@ -6,6 +6,33 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Experiment 2: Answer-key / solution ranking separation
+
+**Status:** Go; committed after Core-194, Ext-18, Dev-Cold grammar, and worksheet gates passed.
+
+### Changes
+- Added deterministic solution-key detection in `ranking.rs`/`rerank.rs` and propagated `QueryIntent` through keyword, hybrid, rerank, CLI, MCP, and app search callers.
+- Non-solution queries get a soft `0.85` keyword/hybrid score multiplier and `-0.05` rerank penalty for `kind=solution` / `role=solutions` hits, clamped so surviving non-solution hits are not dropped below the rerank floor when alternatives exist.
+- `QueryIntent::Solution` queries waive the reference/solution penalty and receive a `+0.05` positive tie-break.
+- Added focused unit tests in `lore-core` for ranking, rerank, and search fusion behavior.
+
+### Gate results (temporary vault copies)
+| Suite | Baseline | With Exp2 | Delta verdict |
+| :--- | :--- | :--- | :--- |
+| German core (`107 pos / 13 neg`) | keyword-rerank `1.0000 / 0.9603 / 1.0000`; hybrid-rerank `1.0000 / 0.9650 / 1.0000` | identical | ΔRecall@5 `0.0000`, ΔMRR `0.0000`, ΔNegAcc `0.0000` both modes (bootstrap CIs `[0,0]`); PASS |
+| English core (`47 pos / 14 neg`) | both `1.0000 / 0.9787 / 0.8571` | identical | all deltas `0.0000`; PASS |
+| Multi-book (`18`) | MRR `0.8333` | MRR `0.9167` | ΔMRR `+0.0833` CI `[+0.0000, +0.1667]`, Recall@5 `1.0000` both modes; PASS |
+| Worksheet (`7 pos / 2 neg`) | `1.0000 / 1.0000 / 1.0000` | identical | PASS (including `worksheet-passive-voice-3`) |
+| Speaker notes (`3 pos / 1 neg`) | `1.0000 / 1.0000 / 1.0000` | identical | PASS |
+| Dev-Cold grammar | MRR `0.9405` | MRR `0.9762` | ΔMRR `+0.0357` both modes (target `≥ +0.015`); PASS |
+| Dev-Cold aggregate (`61 pos / 21 neg`) | keyword MRR `0.9795`; hybrid MRR `0.9795` | keyword MRR `0.9918`; hybrid MRR `0.9787` | Recall@5 `1.0000`; NegAcc unchanged (`17/21`, `15/21`); hybrid scans query `Grenzwertsätze Konvergenz der Folgen Beweis` moved page 9 solution from rank 1 to 5 (one dev-cold tradeoff; Core-194 and worksheet gates unaffected) |
+
+### Verification
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` clean (357 core, 90 app +1 ignored, 53 extract +3 ignored, 20 CLI, 12 infer).
+- Sidecar suite previously verified in Exp3; no sidecar changes in Exp2.
+- Reviewer subagent audit was skipped per active cost/subscription constraint; diff self-audited and workspace tests pass.
+- Real vault `/Users/pano/ownCloud/Vaults/LoreVault` was not modified.
+
 ## 2026-12-29 — Experiment 3: Rescue triage overhaul + small-angle deskew
 
 **Status:** completed; extraction/health/orientation changes only, no retrieval or ranking changes.

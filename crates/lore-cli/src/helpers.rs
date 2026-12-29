@@ -186,12 +186,13 @@ pub(crate) fn start_reranker(config: &VaultConfig) -> Option<LlamaServer> {
 pub(crate) fn apply_rerank(
     server: &LlamaServer,
     query: &str,
+    intent: lore_core::query_fields::QueryIntent,
     hits: &mut Vec<SearchHit>,
     limit: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let documents: Vec<String> = hits.iter().map(lore_core::rerank::document).collect();
     let scores = server.rerank(query, &documents)?;
-    lore_core::rerank::reorder_with_query(query, hits, &scores);
+    lore_core::rerank::reorder_with_query_intent(query, hits, &scores, intent);
     lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
     lore_core::rerank::diversify_by_book(hits);
     hits.truncate(limit);
