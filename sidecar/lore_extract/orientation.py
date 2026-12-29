@@ -36,8 +36,10 @@ def enabled() -> bool:
 
 
 def deskew_enabled() -> bool:
-    value = os.environ.get("LORE_DISABLE_DESKEW", "").strip().lower()
-    return value not in {"1", "true", "yes", "on"}
+    """Small-angle deskew is opt-in after the Exp3 verification A/B showed
+    mixed OCR results on tilted pages (see docs/FINDINGS_AND_EXPERIMENTS.md)."""
+    value = os.environ.get("LORE_ENABLE_DESKEW", "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
 
 
 def estimate_skew_angle(

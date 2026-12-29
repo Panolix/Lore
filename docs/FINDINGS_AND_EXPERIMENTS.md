@@ -6,6 +6,35 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — External-review surgical fixes + Exp3 verification pass
+
+**Status:** correctness fixes landed and retrieval/eval gates pass. Exp3 triage recall and deskew gates did **not** pass on fresh measurement; small-angle deskew was moved to opt-in (`LORE_ENABLE_DESKEW=1`) so default extraction keeps the higher-quality non-deskewed output. Exp2 (`1666c6b`) was kept per external-review ruling (no revert).
+
+### Fixes
+- `crates/lore-core/src/rescue.rs` / `crates/lore-extract/src/rescue.rs`:
+  - added `should_accept_page_rescue_with_context` and persisted real `docling_empty_formula_items` / baseline-OCR context from `meta.json` (previously hardcoded `0`);
+  - degraded OCR baselines (`ocr` pages or `needs_ocr`/`sparse_text`/`low_confidence`) use the regular readability/improvement gate plus hallucination/loop caps instead of strict born-digital token/number preservation;
+  - `strip_running_header_footer_duplicates` is applied to rescue text before persistence and unit-tested;
+  - `formula_loss_rescue_acceptable` requires at least one new numeric token when the baseline has no numbers;
+  - `label_signature` now includes `has_text_layer`, `ocr_confidence_mean`, `ocr_confidence_p10`, `ocr_low_conf_char_ratio`, and `formula_loss`.
+- `sidecar/lore_extract/main.py` / `docling_worker.py`: Tesseract fallback pages now count as OCR (`_docling_page_ocr_used`), formula item counts are written to `page_labels`, and empty-formula-only Docling pages keep their formula stats; regression tests added.
+- `sidecar/lore_extract/formula_preflight.py`: `_EQUATION_CUE_RE` only matches math-context cues (no bare `sin`/`log` words or `word = meaning`), short formula items require a confidence signal, and inline vector-only loss is detected conservatively.
+- `crates/lore-core/src/ranking.rs`: `SectionRole::Solutions` hits no longer receive both `REFERENCE_PENALTY` in `rank_priors_for_intent` and the solution penalty; unit test added.
+- `crates/lore-core/src/chunk.rs`: Unicode char-count guard fix (`probe.chars().count()`) and duplicate fill-blank check removed.
+- `sidecar/lore_extract/orientation.py`: deskew default flipped to opt-in `LORE_ENABLE_DESKEW=1` after the verification A/B below; rotation preflight remains default on and tests updated.
+
+### Verification (fresh temp vaults; real vault untouched)
+- Fresh 40-page cold-smoke re-ingest into two temp vaults with current code: `vault_cold_nodeskew` (deskew off, final default) and `vault_cold_exp3fix` (deskew on).
+- **Rescue triage (`rescue --dry-run`) on fresh cold vault:**
+  - Deskew off (default): default mode **1 candidate** (messy p2 `layout_fragmented`); `--formula-loss` messy 8 (p2, 5, 7, 8, 9, 10, 11, 12), Serlo 7, Physics 6, clean grammar **0/14**.
+  - Deskew on: default mode **0 candidates**; `--formula-loss` messy 7 (p5, 7, 8, 9, 10, 11, 12), Serlo 7, Physics 6, clean grammar **0/14**.
+  - Legacy degraded-messy 8-page recall: **1/8 default and 5/8 formula-loss** with deskew off; **0/8 and 4/8** with deskew on. Gate `recall ≥ 0.75` **not met**; clean born-digital grammar FP `0/14` met.
+- **Tilted-scan bag CER A/B** (`messy_scans.pdf` p1/2/8/9/12; deskew off → on, same code): p1 `0.055→0.100`, p2 `0.171→0.168`, p8 `0.171→0.172`, p9 `0.268→0.254`, p12 `0.415→0.582` (mean `0.216→0.255`, 18% worse). Deskew also lost p12 prose (`konvergente Reihe` probe) and worsened p2 reading order (`0.833→0.761`); **gate ≥15% bag-CER drop not met**, so deskew is opt-in. Preflight timing measured **165.3 ms/page** (≤0.5 s/page gate met).
+- **German 260-page dry-run** (temp vault): 16 candidates, retaining real garbled pages `15, 236–243`; clean grammar FP `0/14`.
+- **Formula-preflight FP audit after tightening:** German 260-page history **0/260 (0.0%)**, clean grammar **0/14 (0.0%)**, messy scanned STEM pages 9–12 **4/4 flagged**.
+- **Retrieval eval gate after fixes** (`eval_gate.py --compare` against `lore-exp2-baseline`): German core 107/13 zero delta both modes (`1.0000 / 0.9603 / 1.0000` keyword-rerank, `1.0000 / 0.9650 / 1.0000` hybrid-rerank); English core 47/14 zero delta (`1.0000 / 0.9787 / 0.8571` both); worksheet 7/2 and notes 3/1 zero delta; multi-book 18 `Recall@5 1.0000`, `MRR 0.9167` (`ΔMRR +0.0833`, 95% CI `[+0.0000, +0.1667]`), both modes.
+- Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` clean (**365 core, 90 app +1 ignored, 53 extract +3 ignored, 21 CLI, 12 infer**); sidecar suite **173 passed, 1 skipped**.
+
 ## 2026-12-29 — Experiment 4a: Formula-loss triage hardening and opt-in formula rescue
 
 **Status:** implemented and gated on triage FP audit; 3-way PaddleOCR-VL cropped-region bake-off remains a separate follow-up.

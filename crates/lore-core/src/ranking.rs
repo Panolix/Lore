@@ -856,7 +856,9 @@ pub fn rank_priors_for_intent(
             if contents[index] {
                 prior -= CONTENTS_PENALTY;
             } else if vocabulary[index] || ref_section[index] {
-                if has_main_title {
+                // Solution hits get their own soft penalty later; do not stack
+                // the reference-section penalty on top of it.
+                if has_main_title && !is_solution_hit(hit) {
                     prior -= REFERENCE_PENALTY;
                 }
             } else if structural[index] >= MAIN_TITLE_THRESHOLD
@@ -1236,6 +1238,35 @@ mod tests {
         );
         assert_eq!(hits[0].chunk_id, "solution");
         assert!(hits[0].score > 0.0);
+    }
+
+    #[test]
+    fn solution_role_does_not_stack_reference_and_solution_penalties() {
+        let mut main = hit(
+            "main",
+            "Bildung des past progressive",
+            "Bildung des past progressive\nRegeln und Beispiele",
+        );
+        main.pages = "1".into();
+        main.kind = "explanation".into();
+        let mut solution = hit(
+            "solution",
+            "Lösungen",
+            "Bildung des past progressive\nLösung der Aufgabe",
+        );
+        solution.pages = "2".into();
+        solution.kind = "solution".into();
+        solution.role = crate::structure::SectionRole::Solutions;
+        let priors = rank_priors_for_intent(
+            "Bildung des past progressive",
+            &[main, solution],
+            true,
+            QueryIntent::General,
+        );
+        assert!(
+            priors[1] > -0.5,
+            "solution prior must not include the stacked -0.85 reference penalty: {priors:?}"
+        );
     }
 
     #[test]

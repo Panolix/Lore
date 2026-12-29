@@ -106,6 +106,7 @@ pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
     let signatures = lore_core::rescue_page_signatures(&dir);
     let glare_bboxes = lore_core::read_scanner_glare_bboxes(&dir);
     let existing_ocr = read_existing_page_texts(&dir);
+    let page_context = read_rescue_page_context(&dir);
     let (hyphenation_vocab, hyphenated_tokens) = lore_core::textfix::collect_hyphenation_vocabulary(
         &existing_ocr
             .values()
@@ -202,6 +203,7 @@ pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
             &hyphenation_vocab,
             &hyphenated_tokens,
         );
+        text = lore_core::strip_running_header_footer_duplicates(&text);
         if !rescue_text_ok(&text) {
             if std::env::var("LORE_RESCUE_DEBUG").is_ok() {
                 eprintln!("page {page} raw rescue output: {text:?}");
@@ -227,7 +229,15 @@ pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
         }
         if !force && let Some(baseline) = existing_ocr.get(page) {
             let reasons = reasons_by_page.get(page).map(Vec::as_slice).unwrap_or(&[]);
-            if !lore_core::should_accept_page_rescue(baseline, &text, reasons) {
+            let (empty_formula_items, baseline_is_ocr) =
+                page_context.get(page).copied().unwrap_or((0, false));
+            if !lore_core::should_accept_page_rescue_with_context(
+                baseline,
+                &text,
+                reasons,
+                empty_formula_items,
+                baseline_is_ocr,
+            ) {
                 progress(
                     index,
                     candidates.len(),
@@ -446,6 +456,40 @@ fn read_existing_page_texts(book_dir: &std::path::Path) -> std::collections::Has
         if !text.is_empty() {
             out.insert(page.page, text);
         }
+    }
+    out
+}
+
+fn read_rescue_page_context(
+    book_dir: &std::path::Path,
+) -> std::collections::HashMap<u32, (usize, bool)> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json")) else {
+        return out;
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(lore_core::fsutil::strip_bom(&text))
+    else {
+        return out;
+    };
+    let Some(labels) = meta
+        .get("page_labels")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return out;
+    };
+    for label in labels {
+        let Some(page) = label.get("page").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let empty = label
+            .get("docling_empty_formula_items")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize;
+        let is_ocr = label
+            .get("ocr")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        out.insert(page as u32, (empty, is_ocr));
     }
     out
 }

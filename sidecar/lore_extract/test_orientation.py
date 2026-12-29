@@ -229,16 +229,16 @@ class OrientationTests(unittest.TestCase):
         )
 
 
-    def test_deskew_can_be_disabled_by_environment(self):
+    def test_deskew_is_opt_in_by_environment(self):
         with mock.patch.dict("os.environ", {}, clear=False):
             import os
 
-            os.environ.pop("LORE_DISABLE_DESKEW", None)
-            self.assertTrue(orientation.deskew_enabled())
-            os.environ["LORE_DISABLE_DESKEW"] = "1"
+            os.environ.pop("LORE_ENABLE_DESKEW", None)
             self.assertFalse(orientation.deskew_enabled())
-            os.environ["LORE_DISABLE_DESKEW"] = "false"
+            os.environ["LORE_ENABLE_DESKEW"] = "1"
             self.assertTrue(orientation.deskew_enabled())
+            os.environ["LORE_ENABLE_DESKEW"] = "false"
+            self.assertFalse(orientation.deskew_enabled())
 
     def test_estimate_skew_angle_measures_tilted_text(self):
         try:
@@ -285,12 +285,13 @@ class OrientationTests(unittest.TestCase):
 
         pages = [Page("clean born digital text " * 4), Page(""), Page("")]
         doc = type("Doc", (), {"page_count": 3, "__getitem__": lambda self, i: pages[i]})()
-        with mock.patch.object(
-            orientation, "estimate_skew_angle", return_value=-2.5
-        ) as estimate:
-            skews = orientation.detect_page_skews(
-                doc, 1, 3, skip_pages={2}
-            )
+        with mock.patch.dict("os.environ", {"LORE_ENABLE_DESKEW": "1"}):
+            with mock.patch.object(
+                orientation, "estimate_skew_angle", return_value=-2.5
+            ) as estimate:
+                skews = orientation.detect_page_skews(
+                    doc, 1, 3, skip_pages={2}
+                )
         self.assertEqual(skews, {3: -2.5})
         self.assertEqual(estimate.call_count, 1)
 

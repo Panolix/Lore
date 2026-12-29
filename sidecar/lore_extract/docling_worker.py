@@ -969,6 +969,18 @@ def normalize(document) -> list[dict]:
             }
         )
 
+    for page_no in sorted(formula_stats):
+        if page_no in pages:
+            continue
+        size = getattr(getattr(document, "pages", {}).get(page_no), "size", None)
+        if size is None:
+            continue
+        pages[page_no] = {
+            "page": page_no,
+            "width": round(float(size.width), 1),
+            "height": round(float(size.height), 1),
+            "blocks": [],
+        }
     for page in pages.values():
         total, empty, short = formula_stats.get(int(page["page"]), (0, 0, 0))
         page["docling_formula_items"] = total

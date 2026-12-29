@@ -26,6 +26,7 @@ from lore_extract.main import (
     _chapter_opener_blocks,
     _demote_overlapping_headings,
     _detect_display_openers,
+    _docling_page_ocr_used,
     _drop_page_background_pictures,
     _margin_page_candidate,
     _merge_ocr_with_table_blocks,
@@ -2854,6 +2855,44 @@ class FormulaPreflightTests(unittest.TestCase):
         self.assertTrue(signals.scanned_stem_branch)
         self.assertTrue(signals.formula_loss)
 
+    def test_scanned_short_formula_items_require_confidence_signal(self):
+        high = formula_preflight.analyze_formula_loss(
+            "", "Clean prose page with a short extracted relation.", is_ocr_page=True,
+            ocr_confidence=0.98, short_formula_items=1,
+        )
+        self.assertFalse(high.scanned_stem_branch)
+        self.assertFalse(high.formula_loss)
+        low = formula_preflight.analyze_formula_loss(
+            "", "Clean prose page with a short extracted relation.", is_ocr_page=True,
+            ocr_confidence=0.70, short_formula_items=1,
+        )
+        self.assertTrue(low.scanned_stem_branch)
+        self.assertTrue(low.formula_loss)
+
+    def test_low_confidence_prose_with_sin_log_gloss_not_flagged(self):
+        text = "Some words appear. sin and tan are ordinary words here; keep a log book. word = meaning on this glossary page with enough prose to pass the length guard."
+        signals = formula_preflight.analyze_formula_loss(
+            "", text, is_ocr_page=True, ocr_confidence=0.9, ocr_confidence_p10=0.55,
+            ocr_low_conf_char_ratio=0.2,
+        )
+        self.assertLess(signals.equation_cues, 2)
+        self.assertFalse(signals.scanned_stem_branch)
+        self.assertFalse(signals.formula_loss)
+
+    def test_inline_vector_outlines_without_empty_formula_items_flag_loss(self):
+        raw = "Worked example with vector values and many prose words explaining it. " * 4
+        extracted = raw
+        drawings = []
+        for row in range(6):
+            drawings.extend(self._glyph_row(120.0 + row * 18.0))
+        signals = formula_preflight.analyze_formula_loss(
+            raw, extracted, font_names=["IBMPlexSans-Regular"], drawings=drawings,
+            font_height=10.0,
+        )
+        self.assertTrue(signals.source_math)
+        self.assertEqual(signals.empty_formula_items, 0)
+        self.assertTrue(signals.formula_loss)
+
     def test_page_signals_skip_vector_scan_when_math_font_found(self):
         class FakePage:
             rect = SimpleNamespace(width=612.0, height=792.0)
@@ -2933,6 +2972,55 @@ class FormulaPreflightTests(unittest.TestCase):
         self.assertEqual(pages[0]["docling_formula_items"], 3)
         self.assertEqual(pages[0]["docling_empty_formula_items"], 1)
         self.assertEqual(pages[0]["docling_short_formula_items"], 1)
+
+
+    def test_normalize_keeps_empty_formula_only_page(self):
+        class Bbox:
+            def to_top_left_origin(self, _h):
+                return SimpleNamespace(l=10.0, t=20.0, r=100.0, b=40.0)
+
+        item = SimpleNamespace(
+            label="formula",
+            text="",
+            self_ref="#/x",
+            prov=[SimpleNamespace(page_no=2, bbox=Bbox())],
+        )
+        document = SimpleNamespace(
+            pages={
+                1: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+                2: SimpleNamespace(size=SimpleNamespace(width=600.0, height=800.0)),
+            },
+            iterate_items=lambda: iter([(item, 0)]),
+        )
+        pages = docling_worker.normalize(document)
+        self.assertEqual([page["page"] for page in pages], [2])
+        self.assertEqual(pages[0]["docling_formula_items"], 1)
+        self.assertEqual(pages[0]["docling_empty_formula_items"], 1)
+
+
+class DoclingFallbackOcrFlagTests(unittest.TestCase):
+    def test_tesseract_fallback_on_text_layer_page_counts_as_ocr(self):
+        args = SimpleNamespace(ocr=True)
+        self.assertTrue(
+            _docling_page_ocr_used(
+                args, docling_forced_ocr=False, used_tesseract_fallback=True, text_layer=True
+            )
+        )
+        self.assertTrue(
+            _docling_page_ocr_used(
+                args, docling_forced_ocr=True, used_tesseract_fallback=False, text_layer=True
+            )
+        )
+        self.assertTrue(
+            _docling_page_ocr_used(
+                args, docling_forced_ocr=False, used_tesseract_fallback=False, text_layer=False
+            )
+        )
+        self.assertFalse(
+            _docling_page_ocr_used(
+                args, docling_forced_ocr=False, used_tesseract_fallback=False, text_layer=True
+            )
+        )
 
 
 class OcrConfidenceStatsTests(unittest.TestCase):

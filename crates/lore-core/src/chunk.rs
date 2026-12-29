@@ -1318,7 +1318,7 @@ fn numbered_heading_with_task_prompt(lines: &[&str]) -> Option<String> {
         is_task_verb(&word)
             || inner_task
             || (probe.ends_with('?')
-                && probe.len() >= 12
+                && probe.chars().count() >= 12
                 && (INTERROGATIVE_TASK_STARTS.contains(&word.as_str())
                     || QUESTION_TASK_STARTS.contains(&word.as_str())))
     });
@@ -2257,10 +2257,7 @@ pub(crate) fn material_is_task_sheet(value: &str) -> bool {
 }
 
 fn has_fill_blanks(text: &str) -> bool {
-    text.contains("........")
-        || text.contains("________")
-        || text.contains("........")
-        || text.contains("………")
+    text.contains("........") || text.contains("________") || text.contains("………")
 }
 
 fn has_task_cue(text: &str) -> bool {

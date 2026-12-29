@@ -36,11 +36,22 @@ fn label_signature(label: &serde_json::Value) -> String {
         .get("ocr_confidence")
         .and_then(serde_json::Value::as_f64)
         .map(|value| (value * 10.0).round() / 10.0);
+    let round_opt = |key: &str| {
+        label
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .map(|value| (value * 100.0).round() / 100.0)
+    };
     let canonical = serde_json::json!({
         "chars": label.get("chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
         "needs_ocr": label.get("needs_ocr").and_then(serde_json::Value::as_bool).unwrap_or(false),
         "ocr": label.get("ocr").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        "has_text_layer": label.get("has_text_layer").and_then(serde_json::Value::as_bool),
         "ocr_confidence": confidence,
+        "ocr_confidence_mean": round_opt("ocr_confidence_mean"),
+        "ocr_confidence_p10": round_opt("ocr_confidence_p10"),
+        "ocr_low_conf_char_ratio": round_opt("ocr_low_conf_char_ratio"),
+        "formula_loss": label.get("formula_loss").and_then(serde_json::Value::as_bool).unwrap_or(false),
     });
     crate::chunk::content_hash(&canonical.to_string())
 }
@@ -598,6 +609,47 @@ fn strip_running_headers_footers(existing: &str, candidate: &str) -> (String, St
     (clean(existing), clean(candidate))
 }
 
+/// Remove confirmed duplicated top/bottom running header/footer lines from a
+/// rescue transcription before persisting it to `rescue.json`.
+pub fn strip_running_header_footer_duplicates(candidate: &str) -> String {
+    let lines: Vec<&str> = candidate
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() < 4 {
+        return candidate.trim().to_string();
+    }
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in lines
+        .iter()
+        .take(2)
+        .chain(lines.iter().skip(lines.len().saturating_sub(2)))
+    {
+        let normalized = normalized_edge_line(line);
+        if !normalized.is_empty() && normalized.chars().count() <= 160 {
+            *counts.entry(normalized).or_default() += 1;
+        }
+    }
+    let strip: std::collections::HashSet<String> = counts
+        .into_iter()
+        .filter_map(|(line, count)| (count >= 2).then_some(line))
+        .collect();
+    if strip.is_empty() {
+        return candidate.trim().to_string();
+    }
+    let cleaned = lines
+        .into_iter()
+        .filter(|line| !strip.contains(&normalized_edge_line(line)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if cleaned.trim().is_empty() {
+        candidate.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn numeric_math_tokens(text: &str) -> std::collections::HashSet<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = std::collections::HashSet::new();
@@ -668,6 +720,16 @@ fn repeated_six_gram_ratio(text: &str) -> f32 {
     (total - unique.len()) as f32 / total as f32
 }
 
+fn formula_loss_length_ok(
+    base_chars: usize,
+    cand_chars: usize,
+    empty_formula_items: usize,
+) -> bool {
+    base_chars < 200
+        || empty_formula_items >= 3
+        || cand_chars.saturating_mul(2) <= base_chars.saturating_mul(5)
+}
+
 fn formula_loss_rescue_acceptable(
     existing_ocr: &str,
     candidate: &str,
@@ -691,10 +753,7 @@ fn formula_loss_rescue_acceptable(
     }
     let base_chars = base_trimmed.chars().count();
     let cand_chars = cand_trimmed.chars().count();
-    if base_chars >= 200
-        && empty_formula_items < 3
-        && cand_chars.saturating_mul(2) > base_chars.saturating_mul(5)
-    {
+    if !formula_loss_length_ok(base_chars, cand_chars, empty_formula_items) {
         return false;
     }
     let base_tokens = numeric_math_tokens(base_trimmed);
@@ -702,6 +761,18 @@ fn formula_loss_rescue_acceptable(
     let new_tokens = cand_tokens.difference(&base_tokens).count();
     if new_tokens < 3 {
         return false;
+    }
+    let baseline_has_numbers = base_tokens
+        .iter()
+        .any(|token| token.chars().any(|ch| ch.is_ascii_digit()));
+    if !baseline_has_numbers {
+        let new_numeric = cand_tokens
+            .difference(&base_tokens)
+            .filter(|token| token.chars().any(|ch| ch.is_ascii_digit()))
+            .count();
+        if new_numeric == 0 {
+            return false;
+        }
     }
     let baseline_multi_digit: Vec<&String> = base_tokens
         .iter()
@@ -719,14 +790,68 @@ fn formula_loss_rescue_acceptable(
     true
 }
 
+/// Scanned STEM pages have garbled OCR baselines, so strict baseline token and
+/// number preservation would reject a clean VLM rescue. Judge them by the
+/// regular readability/improvement gate plus hallucination loop caps.
+fn degraded_formula_loss_rescue_acceptable(
+    existing_ocr: &str,
+    candidate: &str,
+    empty_formula_items: usize,
+) -> bool {
+    let (base_clean, cand_clean) = strip_running_headers_footers(existing_ocr, candidate);
+    let base_trimmed = base_clean.trim();
+    let cand_trimmed = cand_clean.trim();
+    if cand_trimmed.is_empty() || rescue_text_quality_score(cand_trimmed) < 0.55 {
+        return false;
+    }
+    if repeated_line_ratio(cand_trimmed) > 0.15 || repeated_six_gram_ratio(cand_trimmed) > 0.15 {
+        return false;
+    }
+    let base_chars = base_trimmed.chars().count();
+    let cand_chars = cand_trimmed.chars().count();
+    if !formula_loss_length_ok(base_chars, cand_chars, empty_formula_items) {
+        return false;
+    }
+    should_accept_rescue(base_trimmed, cand_trimmed)
+}
+
 /// Accept a rescue for a flagged page when the regular score comparison is
 /// inconclusive but the transcription demonstrably fixes page layout without
 /// dropping baseline content. Very short baseline fragments are judged by
 /// readable growth instead, because their ratio-based score is artificially
 /// high (a 7-character heading scores 0.76 while conveying almost nothing).
 pub fn should_accept_page_rescue(existing_ocr: &str, candidate: &str, reasons: &[String]) -> bool {
+    should_accept_page_rescue_with_context(existing_ocr, candidate, reasons, 0, false)
+}
+
+/// Like [`should_accept_page_rescue`], with page-specific formula metadata.
+/// `empty_formula_items` relaxes the 2.5x length cap when a page has at least
+/// three empty Docling formula items; `baseline_is_ocr` selects the degraded-OCR
+/// branch instead of strict born-digital baseline preservation.
+pub fn should_accept_page_rescue_with_context(
+    existing_ocr: &str,
+    candidate: &str,
+    reasons: &[String],
+    empty_formula_items: usize,
+    baseline_is_ocr: bool,
+) -> bool {
     if reasons.iter().any(|reason| reason == "formula_loss") {
-        return formula_loss_rescue_acceptable(existing_ocr, candidate, 0);
+        let degraded = baseline_is_ocr
+            || reasons.iter().any(|reason| {
+                matches!(
+                    reason.as_str(),
+                    "needs_ocr"
+                        | "sparse_text"
+                        | "low_confidence"
+                        | "layout_fragmented"
+                        | "reading_order"
+                )
+            });
+        return if degraded {
+            degraded_formula_loss_rescue_acceptable(existing_ocr, candidate, empty_formula_items)
+        } else {
+            formula_loss_rescue_acceptable(existing_ocr, candidate, empty_formula_items)
+        };
     }
     if should_accept_rescue(existing_ocr, candidate) {
         return true;
@@ -1061,5 +1186,71 @@ mod tests {
             "{short}\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu = + × 34.0 20.0"
         );
         assert!(formula_loss_rescue_acceptable(short, &short_candidate, 0));
+    }
+
+    #[test]
+    fn formula_context_uses_empty_formula_count_and_degraded_ocr_branch() {
+        let baseline = "A clean prose page with stable numbers 12.5 and 34.0 explains the context for the values in the table. The accompanying sentences describe the experiment, the measurement setup, and the conditions under which the table was recorded so the baseline page is long enough for the cap.";
+        let filler = (0..180)
+            .map(|index| format!("filler{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let huge = format!("{baseline} {filler} 12.5 34.0 56.7 78.9 90.1");
+        let reasons = vec!["formula_loss".to_string()];
+        assert!(!should_accept_page_rescue_with_context(
+            baseline, &huge, &reasons, 0, false
+        ));
+        assert!(should_accept_page_rescue_with_context(
+            baseline, &huge, &reasons, 3, false
+        ));
+
+        let garbled = "Garble xqzz qwerty 53.0 m zzzz 34.0 m blargh tttt";
+        let clean = "A clean transcription of the worked example uses 53.0 m and 34.0 m and recovers the missing values 49.8 m, 15.4 m and 65.2 m with clear sentences about vector components and directions.";
+        let degraded_reasons = vec!["formula_loss".to_string(), "needs_ocr".to_string()];
+        assert!(should_accept_page_rescue_with_context(
+            garbled,
+            clean,
+            &degraded_reasons,
+            0,
+            true
+        ));
+        let strict_reasons = vec!["formula_loss".to_string()];
+        assert!(!should_accept_page_rescue_with_context(
+            garbled,
+            clean,
+            &strict_reasons,
+            0,
+            false
+        ));
+    }
+
+    #[test]
+    fn persisted_rescue_strips_duplicated_running_edges() {
+        let header = "Kapitel 13 Grenzwertsätze und Folgen 2026";
+        let candidate = format!("{header}\nBody text about limits.\nMore body text.\n{header}");
+        let cleaned = strip_running_header_footer_duplicates(&candidate);
+        assert_eq!(cleaned, "Body text about limits.\nMore body text.");
+        let clean = "Body text about limits.\nMore body text.\nFinal line.";
+        assert_eq!(strip_running_header_footer_duplicates(clean), clean);
+    }
+
+    #[test]
+    fn page_signature_tracks_new_ocr_and_formula_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |payload: &str| {
+            std::fs::write(dir.path().join("meta.json"), payload).unwrap();
+            page_signature(dir.path(), 1).unwrap()
+        };
+        let first = write(
+            r#"{"page_labels":[{"page":1,"chars":900,"ocr":true,"ocr_confidence_mean":0.96,"formula_loss":false}]}"#,
+        );
+        let second = write(
+            r#"{"page_labels":[{"page":1,"chars":900,"ocr":true,"ocr_confidence_mean":0.91,"formula_loss":false}]}"#,
+        );
+        let third = write(
+            r#"{"page_labels":[{"page":1,"chars":900,"ocr":true,"ocr_confidence_mean":0.91,"formula_loss":true}]}"#,
+        );
+        assert_ne!(first, second);
+        assert_ne!(second, third);
     }
 }

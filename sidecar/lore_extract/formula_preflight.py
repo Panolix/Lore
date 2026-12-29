@@ -48,9 +48,13 @@ _LATEX_RE = re.compile(
     r"\\\((?:.|\n)*?\\\)|\$(?:.|\n)*?\$|\\frac|\\begin|\\sum|\\int"
 )
 _EQUATION_CUE_RE = re.compile(
-    r"(?:\\\(|\\\[|\$|\\frac|\\sum|\\int|\\sqrt)"
-    r"|[=≤≥≈≠→⇒⇔∞∑∫√∂∇±×÷]"
-    r"|\b(?:sin|cos|tan|lim|log|exp)\b"
+    r"\\\((?:.|\n)*?\\\)|\\\[(?:.|\n)*?\\\]"
+    r"|\\frac|\\sqrt|\\sum|\\int|\\lim"
+    r"|\b(?:sin|cos|tan|lim|log|exp)\s*(?:\(|[0-9θxαβπ])"
+    r"|=\s*[-+()]?\s*\d"
+    r"|\d\s*[=+\-×÷^]\s*\d"
+    r"|[A-Za-zα-ωΑ-Ω]\s*=\s*(?:[A-Za-zα-ωΑ-Ω](?![A-Za-zα-ωΑ-Ω0-9])|\d)"
+    r"|[∞∑∫√∂∇]"
 )
 
 
@@ -359,7 +363,7 @@ def analyze_formula_loss(
         (is_ocr_page or not raw_text.strip())
         and (
             empty_formula_items >= 1
-            or short_formula_items >= 1
+            or (short_formula_items >= 1 and confidence_signal)
             or (
                 equation_cues >= 2
                 and confidence_signal
@@ -374,11 +378,17 @@ def analyze_formula_loss(
         or vector_signal
         or scanned_stem_branch
     )
+    inline_vector_loss = bool(
+        vector_signal
+        and latex_markers == 0
+        and math_symbols_extracted < max(4.0, in_runs * 0.05)
+    )
     loss_signal = bool(
         empty_formula_items >= 1
         or numeric_retention < 0.75
         or (math_symbols_raw > 0 and symbol_retention < 0.60)
         or scanned_stem_branch
+        or inline_vector_loss
     )
     formula_loss = bool(source_math and loss_signal)
 

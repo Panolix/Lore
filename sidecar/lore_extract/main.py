@@ -2910,6 +2910,15 @@ def _is_valid_docling_heading(text: str, is_toc: bool) -> bool:
     return True
 
 
+def _docling_page_ocr_used(
+    args, docling_forced_ocr: bool, used_tesseract_fallback: bool, text_layer: bool
+) -> bool:
+    """Whether a Docling page's final text came from OCR (incl. Tesseract fallback)."""
+    return bool(getattr(args, "ocr", True)) and (
+        docling_forced_ocr or used_tesseract_fallback or not text_layer
+    )
+
+
 def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
     """Collect pages with Docling, then reuse the normal writer.
 
@@ -3129,6 +3138,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         oversized_picture = _page_has_oversized_picture(index, page_area, raw_pictures)
         confidence = None
         ocr_dpi = None
+        used_tesseract_fallback = False
         if (
             args.ocr
             and tesseract is not None
@@ -3172,6 +3182,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 else:
                     blocks = ocr_blocks
                 fallback_pages += 1
+                used_tesseract_fallback = True
                 emit(
                     event="warn",
                     page=index,
@@ -3271,7 +3282,9 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
             printed_page = detect_printed_page(raw_blocks, height, page_number=index)
 
         text_layer = len(page.get_text("text").strip()) >= 40
-        ocr_used = bool(args.ocr) and (docling_forced_ocr or not text_layer)
+        ocr_used = _docling_page_ocr_used(
+            args, docling_forced_ocr, used_tesseract_fallback, text_layer
+        )
         if ocr_used:
             ocr_pages += 1
 
@@ -4493,6 +4506,13 @@ def _finalize(run: ExtractRun) -> int:
                 "has_text_layer": bool(page.get("has_text_layer", not ocr)),
                 "layout_fragmented": bool(page.get("layout_fragmented", False)),
                 "formula_loss": formula_loss,
+                "docling_formula_items": int(page.get("docling_formula_items") or 0),
+                "docling_empty_formula_items": int(
+                    page.get("docling_empty_formula_items") or 0
+                ),
+                "docling_short_formula_items": int(
+                    page.get("docling_short_formula_items") or 0
+                ),
                 "width": page["width"],
                 "height": page["height"],
                 "blocks": len(kept),
