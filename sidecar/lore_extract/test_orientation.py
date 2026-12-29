@@ -229,5 +229,71 @@ class OrientationTests(unittest.TestCase):
         )
 
 
+    def test_deskew_can_be_disabled_by_environment(self):
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+
+            os.environ.pop("LORE_DISABLE_DESKEW", None)
+            self.assertTrue(orientation.deskew_enabled())
+            os.environ["LORE_DISABLE_DESKEW"] = "1"
+            self.assertFalse(orientation.deskew_enabled())
+            os.environ["LORE_DISABLE_DESKEW"] = "false"
+            self.assertTrue(orientation.deskew_enabled())
+
+    def test_estimate_skew_angle_measures_tilted_text(self):
+        try:
+            import numpy as np
+            from PIL import Image, ImageDraw
+        except ImportError:
+            self.skipTest("numpy/Pillow not installed")
+        image = Image.new("L", (900, 1200), 255)
+        draw = ImageDraw.Draw(image)
+        for row in range(18):
+            y = 120 + row * 55
+            for col in range(12):
+                x = 80 + col * 60
+                draw.rectangle([x, y, x + 34, y + 22], fill=20)
+        tilted = image.rotate(3.0, resample=Image.Resampling.BICUBIC, fillcolor=255)
+        angle = orientation.estimate_skew_angle(np.asarray(tilted))
+        self.assertAlmostEqual(angle, -3.0, delta=0.75)
+        upright = orientation.estimate_skew_angle(np.asarray(image))
+        self.assertEqual(upright, 0.0)
+
+    def test_detect_page_skews_skips_born_digital_and_rotated_pages(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy not installed")
+
+        class Pix:
+            width = 8
+            height = 8
+            samples = bytes([255] * 64)
+
+        class Page:
+            def __init__(self, text):
+                self.text = text
+
+            def get_text(self, mode):
+                return self.text
+
+            def get_images(self, full=True):
+                return [("img",)]
+
+            def get_pixmap(self, dpi, colorspace=None, alpha=None):
+                return Pix()
+
+        pages = [Page("clean born digital text " * 4), Page(""), Page("")]
+        doc = type("Doc", (), {"page_count": 3, "__getitem__": lambda self, i: pages[i]})()
+        with mock.patch.object(
+            orientation, "estimate_skew_angle", return_value=-2.5
+        ) as estimate:
+            skews = orientation.detect_page_skews(
+                doc, 1, 3, skip_pages={2}
+            )
+        self.assertEqual(skews, {3: -2.5})
+        self.assertEqual(estimate.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

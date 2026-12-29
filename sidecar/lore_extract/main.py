@@ -1867,12 +1867,20 @@ def _apply_orientation_preflight(
     rotations = orientation.detect_page_rotations(
         doc, first_page, last_page, tesseract, tessdata, log=log
     )
-    if not rotations:
+    skews = orientation.detect_page_skews(
+        doc, first_page, last_page, skip_pages=set(rotations), log=log
+    )
+    if not rotations and not skews:
         return 0
     args.orientation_pdf = None
     handle, rotated_path = tempfile.mkstemp(prefix="lore-oriented-", suffix=".pdf")
     os.close(handle)
-    if orientation.write_rotated_pdf(pdf, rotations, Path(rotated_path)):
+    target = Path(rotated_path)
+    if skews:
+        written = orientation.write_oriented_pdf(pdf, rotations, skews, target)
+    else:
+        written = orientation.write_rotated_pdf(pdf, rotations, target)
+    if written:
         args.orientation_pdf = rotated_path
     else:
         try:
@@ -1882,6 +1890,8 @@ def _apply_orientation_preflight(
         log("orientation preflight could not write a rotated PDF; keeping pages unchanged")
         return 0
     orientation.rotate_doc_pages(doc, rotations)
+    if skews:
+        orientation.apply_doc_deskews(doc, skews)
     args.orientation_rotations = orientation.format_rotations(rotations)
     for page_number, rotation in sorted(rotations.items()):
         emit(
@@ -1890,11 +1900,26 @@ def _apply_orientation_preflight(
             code="page_orientation_rotated",
             message=f"rotated scanned page {page_number} by {rotation} degrees after orientation detection",
         )
-    log(
-        "orientation preflight rotated scanned pages: "
-        + ", ".join(f"{page}:{rotation}°" for page, rotation in sorted(rotations.items()))
-    )
-    return len(rotations)
+    for page_number, angle in sorted(skews.items()):
+        emit(
+            event="warn",
+            page=page_number,
+            code="page_deskewed",
+            message=f"deskewed scanned page {page_number} by {angle} degrees",
+        )
+    if rotations:
+        log(
+            "orientation preflight rotated scanned pages: "
+            + ", ".join(
+                f"{page}:{rotation}°" for page, rotation in sorted(rotations.items())
+            )
+        )
+    if skews:
+        log(
+            "orientation preflight deskewed scanned pages: "
+            + ", ".join(f"{page}:{angle}°" for page, angle in sorted(skews.items()))
+        )
+    return len(rotations) + len(skews)
 
 
 def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
@@ -2025,6 +2050,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
             emit(event="progress", page=index - first_page + 1, total=pages_total)
             continue
         blocks, sizes = page_blocks(page)
+        has_text_layer = len(page.get_text("text").strip()) >= 40
         ocr_used = False
         ocr_confidence = None
         ocr_page_dpi = None
@@ -2091,6 +2117,7 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "printed_from_pdf": printed_from_pdf,
                 "ocr_confidence": ocr_confidence,
                 "ocr_dpi": ocr_page_dpi,
+                "has_text_layer": has_text_layer,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
                 "height": round(float(page.rect.height), 1),
@@ -2556,12 +2583,22 @@ def _fix_column_y_order(blocks: list[dict], page_width: float) -> list[dict]:
     return out
 
 
-def _is_layout_fragmented(blocks: list[dict], is_toc: bool = False) -> bool:
+SHORT_BLOCK_RELAXED_MATERIALS = frozenset(
+    {"worksheet", "workbook", "answer-key", "handout"}
+)
+
+
+def _is_layout_fragmented(
+    blocks: list[dict], is_toc: bool = False, material_type: str = "book"
+) -> bool:
     """Detect pages where OCR sliced tilted cards or heavily overlapped blocks.
 
     Word confidence alone misses tilted text cards that Tesseract slices into
     dozens of vertical sub-columns (often reporting >90% confidence). Flagging
     these pages lets Vision Rescue recover clean reading order.
+
+    Worksheets and workbooks naturally have many short task boxes; relax the
+    short-block density rule there so clean pages are not sent to rescue.
     """
     if is_toc:
         return False
@@ -2575,15 +2612,18 @@ def _is_layout_fragmented(blocks: list[dict], is_toc: bool = False) -> bool:
     lengths = sorted(len(str(b.get("text") or "").strip()) for b in non_table)
     median_len = lengths[len(lengths) // 2]
     # Vertical slicing signature (e.g. tilted cards segmented into short strips).
-    if len(non_table) >= 35 and median_len < 55:
-        fragments = sum(
-            1
-            for b in non_table
-            if (str(b.get("text") or "").strip()[:1].islower())
-            or str(b.get("text") or "").strip().endswith("-")
-        )
-        if fragments >= 10:
+    fragments = sum(
+        1
+        for b in non_table
+        if (str(b.get("text") or "").strip()[:1].islower())
+        or str(b.get("text") or "").strip().endswith("-")
+    )
+    relaxed = str(material_type or "").strip().lower() in SHORT_BLOCK_RELAXED_MATERIALS
+    if relaxed:
+        if len(non_table) >= 80 and median_len < 35 and fragments >= 20:
             return True
+    elif len(non_table) >= 35 and median_len < 55 and fragments >= 10:
+        return True
     # Heavy overlapping non-table bounding boxes (>=4 pairs >35% min-area overlap).
     rects: list[tuple[float, float, float, float]] = []
     for b in non_table:
@@ -2997,6 +3037,7 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         height = float(page.rect.height)
         page_area = float(page.rect.width) * height
         raw = by_page.get(index)
+        raw_page = raw or {}
         blocks: list[dict] = []
 
         for block in (raw or {}).get("blocks", []):
@@ -3179,7 +3220,9 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
         # letting explicit curriculum patterns (`Unit X`, `Grammar file`, `3.1 ...`)
         # set canonical levels when present.
         is_toc = _is_toc_like_page(blocks)
-        layout_fragmented = _is_layout_fragmented(blocks, is_toc=is_toc)
+        layout_fragmented = _is_layout_fragmented(
+            blocks, is_toc=is_toc, material_type=getattr(args, "material_type", "book")
+        )
         for block, (ocr_heading, ocr_level) in zip(blocks, classify_ocr_blocks(blocks)):
             if ocr_heading:
                 block["heading"] = True
@@ -3238,6 +3281,10 @@ def _extract_docling(args, pdf: Path, out: Path, doc, started: float) -> int:
                 "printed_from_pdf": printed_from_pdf,
                 "ocr_confidence": confidence,
                 "ocr_dpi": ocr_dpi,
+                "ocr_confidence_mean": raw_page.get("ocr_confidence_mean"),
+                "ocr_confidence_p10": raw_page.get("ocr_confidence_p10"),
+                "ocr_low_conf_char_ratio": raw_page.get("ocr_low_conf_char_ratio"),
+                "has_text_layer": bool(text_layer),
                 "layout_fragmented": layout_fragmented,
                 "blocks": blocks,
                 "width": round(float(page.rect.width), 1),
@@ -4383,6 +4430,10 @@ def _finalize(run: ExtractRun) -> int:
                 "ocr": ocr,
                 "ocr_confidence": page.get("ocr_confidence"),
                 "ocr_dpi": page.get("ocr_dpi"),
+                "ocr_confidence_mean": page.get("ocr_confidence_mean"),
+                "ocr_confidence_p10": page.get("ocr_confidence_p10"),
+                "ocr_low_conf_char_ratio": page.get("ocr_low_conf_char_ratio"),
+                "has_text_layer": bool(page.get("has_text_layer", not ocr)),
                 "layout_fragmented": bool(page.get("layout_fragmented", False)),
                 "width": page["width"],
                 "height": page["height"],
@@ -4717,6 +4768,11 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--out", required=True)
     extract.add_argument(
         "--title", default=None, help="display title for book.md and meta.json"
+    )
+    extract.add_argument(
+        "--material-type",
+        default="book",
+        help="material type (worksheet, workbook, answer-key, handout, book) used for layout triage",
     )
     extract.add_argument("--first-page", type=int, default=None)
     extract.add_argument("--last-page", type=int, default=None)

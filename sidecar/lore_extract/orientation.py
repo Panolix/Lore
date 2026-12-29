@@ -24,11 +24,174 @@ _OSD_CONFIDENCE = re.compile(
 DEFAULT_OSD_DPI = 200
 DEFAULT_MIN_CONFIDENCE = 3.0
 MIN_NATIVE_TEXT_CHARS = 40
+DEFAULT_DESKEW_DPI = 150
+DEFAULT_DESKEW_MIN_ANGLE = 1.5
+DEFAULT_DESKEW_MAX_ANGLE = 12.0
+DEFAULT_DESKEW_MIN_RATIO = 1.25
 
 
 def enabled() -> bool:
     value = os.environ.get("LORE_DISABLE_ORIENTATION_PREFLIGHT", "").strip().lower()
     return value not in {"1", "true", "yes", "on"}
+
+
+def deskew_enabled() -> bool:
+    value = os.environ.get("LORE_DISABLE_DESKEW", "").strip().lower()
+    return value not in {"1", "true", "yes", "on"}
+
+
+def estimate_skew_angle(
+    gray,
+    *,
+    min_angle: float = DEFAULT_DESKEW_MIN_ANGLE,
+    max_angle: float = DEFAULT_DESKEW_MAX_ANGLE,
+    min_ratio: float = DEFAULT_DESKEW_MIN_RATIO,
+) -> float:
+    """Return the clockwise rotation (degrees) that deskews a scanned page.
+
+    Uses a projection-profile variance check: crisp text lines produce strong
+    peaks in the row-darkness histogram, which blur when a page is tilted.
+    The search is coarse-to-fine over +-max_angle, and only returns an angle
+    when it lies in the small-angle band and its peak variance is clearly
+    higher than the upright profile (guards tables/graphics from false deskew).
+    """
+    import numpy as np
+    from PIL import Image
+
+    arr = np.asarray(gray, dtype=np.float32)
+    if arr.ndim != 2 or min(arr.shape) < 24:
+        return 0.0
+    height, width = arr.shape
+    target_width = 520
+    if width > target_width:
+        target_height = max(1, int(round(height * target_width / width)))
+        image = Image.fromarray(arr.astype(np.uint8)).resize(
+            (target_width, target_height), Image.Resampling.BILINEAR
+        )
+    else:
+        image = Image.fromarray(arr.astype(np.uint8))
+
+    def profile_variance(angle: float) -> float:
+        rotated = image.rotate(
+            angle, resample=Image.Resampling.BILINEAR, fillcolor=255
+        )
+        pixels = np.asarray(rotated, dtype=np.float32)
+        threshold = min(180.0, float(np.percentile(pixels, 35)))
+        rows = (pixels < threshold).sum(axis=1)
+        return float(rows.var())
+
+    baseline = profile_variance(0.0)
+    if baseline <= 0.0:
+        return 0.0
+    candidates: list[tuple[float, float]] = [(baseline, 0.0)]
+    coarse_steps = int(round(max_angle))
+    for step in range(-coarse_steps, coarse_steps + 1):
+        angle = float(step)
+        if step == 0:
+            continue
+        candidates.append((profile_variance(angle), angle))
+    best_variance, best_angle = max(candidates)
+    for offset in (-0.75, -0.5, -0.25, 0.25, 0.5, 0.75):
+        angle = best_angle + offset
+        if abs(angle) > max_angle + 0.25:
+            continue
+        candidates.append((profile_variance(angle), angle))
+    best_variance, best_angle = max(candidates)
+    if abs(best_angle) < min_angle or abs(best_angle) > max_angle:
+        return 0.0
+    if best_variance / baseline < min_ratio:
+        return 0.0
+    return round(best_angle, 2)
+
+
+def detect_page_skews(
+    doc,
+    first_page: int,
+    last_page: int,
+    *,
+    dpi: int = DEFAULT_DESKEW_DPI,
+    min_angle: float = DEFAULT_DESKEW_MIN_ANGLE,
+    max_angle: float = DEFAULT_DESKEW_MAX_ANGLE,
+    min_ratio: float = DEFAULT_DESKEW_MIN_RATIO,
+    skip_pages: set[int] | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict[int, float]:
+    """Detect small-angle skew on scanned pages that still need OCR.
+
+    Returns clockwise correction angles keyed by 1-based page number. Pages
+    handled by 90/180/270 rotation preflight are skipped, as are born-digital
+    pages and pages with no embedded images.
+    """
+    if not deskew_enabled():
+        return {}
+    try:
+        import numpy as np
+    except Exception:
+        return {}
+    skipped = set(skip_pages or ())
+    skews: dict[int, float] = {}
+    failures: list[int] = []
+    for page_number in range(max(1, first_page), min(last_page, doc.page_count) + 1):
+        if page_number in skipped:
+            continue
+        try:
+            page = doc[page_number - 1]
+            if len((page.get_text("text") or "").strip()) >= MIN_NATIVE_TEXT_CHARS:
+                continue
+            if not page.get_images(full=True):
+                continue
+            pixmap = page.get_pixmap(dpi=dpi, colorspace="gray", alpha=False)
+            gray = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
+                pixmap.height, pixmap.width
+            )
+            angle = estimate_skew_angle(
+                gray,
+                min_angle=min_angle,
+                max_angle=max_angle,
+                min_ratio=min_ratio,
+            )
+            if abs(angle) >= min_angle:
+                skews[page_number] = angle
+        except Exception:
+            failures.append(page_number)
+            continue
+    if failures and log is not None:
+        listed = ", ".join(str(page) for page in failures[:8])
+        suffix = "..." if len(failures) > 8 else ""
+        log(f"deskew detection failed on pages {listed}{suffix}")
+    return skews
+
+
+def _deskew_pixmap_to_png(page, angle: float, dpi: int = 200) -> tuple[int, int, bytes]:
+    """Render a page, rotate the bitmap by `angle`, and return PNG bytes."""
+    import io
+
+    from PIL import Image
+
+    pixmap = page.get_pixmap(dpi=dpi, colorspace="rgb", alpha=False)
+    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    rotated = image.rotate(
+        angle, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=(255, 255, 255)
+    )
+    buffer = io.BytesIO()
+    rotated.save(buffer, format="PNG")
+    return pixmap.width, pixmap.height, buffer.getvalue()
+
+
+def apply_doc_deskews(doc, skews: dict[int, float]) -> None:
+    """Replace skewed pages in an open PyMuPDF document with deskewed bitmaps."""
+    if not skews:
+        return
+    for page_number, angle in sorted(skews.items()):
+        if not (1 <= page_number <= doc.page_count):
+            continue
+        page = doc[page_number - 1]
+        _w, _h, png = _deskew_pixmap_to_png(page, angle)
+        width = float(page.rect.width)
+        height = float(page.rect.height)
+        doc.delete_page(page_number - 1)
+        new_page = doc.new_page(pno=page_number - 1, width=width, height=height)
+        new_page.insert_image(new_page.rect, stream=png)
 
 
 def parse_osd_result(stdout: str) -> tuple[int, float]:
@@ -221,6 +384,50 @@ def write_rotated_pdf(source: Path, rotations: dict[int, int], target: Path) -> 
         with pymupdf.open(str(source)) as doc:
             rotate_doc_pages(doc, rotations)
             doc.save(str(target))
+        return True
+    except Exception:
+        return False
+
+
+def write_oriented_pdf(
+    source: Path,
+    rotations: dict[int, int],
+    skews: dict[int, float],
+    target: Path,
+) -> bool:
+    """Write a PDF copy with rotations and small-angle deskewed pages applied."""
+    if not rotations and not skews:
+        return False
+    if not skews:
+        return write_rotated_pdf(source, rotations, target)
+    try:
+        try:
+            import pymupdf  # type: ignore
+        except ImportError:
+            import fitz as pymupdf  # type: ignore
+        with pymupdf.open(str(source)) as doc:
+            out = pymupdf.open()
+            try:
+                for index in range(doc.page_count):
+                    page_number = index + 1
+                    if page_number in skews:
+                        _w, _h, png = _deskew_pixmap_to_png(
+                            doc[index], skews[page_number]
+                        )
+                        new_page = out.new_page(
+                            width=float(doc[index].rect.width),
+                            height=float(doc[index].rect.height),
+                        )
+                        new_page.insert_image(new_page.rect, stream=png)
+                        continue
+                    out.insert_pdf(doc, from_page=index, to_page=index)
+                    if page_number in rotations:
+                        out[-1].set_rotation(
+                            (int(out[-1].rotation) + int(rotations[page_number])) % 360
+                        )
+                out.save(str(target))
+            finally:
+                out.close()
         return True
     except Exception:
         return False

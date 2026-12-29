@@ -77,6 +77,8 @@ struct PageLabel {
     #[serde(default)]
     ocr: bool,
     #[serde(default)]
+    has_text_layer: Option<bool>,
+    #[serde(default)]
     ocr_confidence: Option<f64>,
     #[serde(default)]
     layout_fragmented: bool,
@@ -281,7 +283,9 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
-    let explained_fragmented = figure_explained_fragmented_pages(&book_dir, &labels, &figures);
+    let mut explained_fragmented =
+        figure_explained_fragmented_pages(&book_dir, &labels, &figures, &book.material_type);
+    explained_fragmented.extend(born_digital_fragmented_pages(&book_dir, &labels));
     let fragmented: Vec<String> = labels
         .iter()
         .filter(|label| {
@@ -768,6 +772,7 @@ fn figure_explained_fragmented_page(
     figure_bboxes: &[[f64; 4]],
     page_width: f64,
     page_height: f64,
+    material_type: &str,
 ) -> bool {
     if blocks.len() < 2 {
         return false;
@@ -838,7 +843,7 @@ fn figure_explained_fragmented_page(
     {
         return false;
     }
-    if non_empty >= 2 && layout_fragmented_blocks(&remaining) {
+    if non_empty >= 2 && layout_fragmented_blocks(&remaining, material_type) {
         return false;
     }
     let mut glued: HashSet<String> = HashSet::new();
@@ -884,7 +889,7 @@ fn figure_explained_fragmented_page(
     glued.len() <= 1 + remaining_chars / 1200
 }
 
-fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
+fn layout_fragmented_blocks(blocks: &[&LayoutBlock], material_type: &str) -> bool {
     let mut texts: Vec<&str> = blocks
         .iter()
         .map(|block| block.text.trim())
@@ -895,12 +900,18 @@ fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
     }
     texts.sort_unstable_by_key(|text| text.chars().count());
     let median = texts[texts.len() / 2].chars().count();
-    if texts.len() >= 35 && median < 55 {
+    let relaxed = matches!(
+        material_type.trim().to_ascii_lowercase().as_str(),
+        "worksheet" | "workbook" | "answer-key" | "handout"
+    );
+    if (relaxed && texts.len() >= 80 && median < 35)
+        || (!relaxed && texts.len() >= 35 && median < 55)
+    {
         let fragments = texts
             .iter()
             .filter(|text| text.starts_with(|ch: char| ch.is_lowercase()) || text.ends_with('-'))
             .count();
-        if fragments >= 10 {
+        if (relaxed && fragments >= 20) || (!relaxed && fragments >= 10) {
             return true;
         }
     }
@@ -934,10 +945,110 @@ fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
     false
 }
 
+fn is_private_use_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+    )
+}
+
+fn suspicious_glued_token(token: &str) -> bool {
+    if token.chars().count() < 5 || crate::textfix::normalize_fused_function_words(token) != token {
+        return false;
+    }
+    let mut previous_lower = false;
+    for ch in token.chars() {
+        if ch.is_uppercase() && previous_lower {
+            return !matches!(
+                token,
+                "UdSSR"
+                    | "KPdSU"
+                    | "McCarthy"
+                    | "McDonald"
+                    | "McKinley"
+                    | "PowerPoint"
+                    | "YouTube"
+                    | "InDesign"
+                    | "InCopy"
+                    | "InVision"
+            );
+        }
+        previous_lower = ch.is_lowercase();
+    }
+    false
+}
+
+fn label_is_born_digital(label: &PageLabel) -> bool {
+    match label.has_text_layer {
+        Some(has_text_layer) => has_text_layer && !label.ocr,
+        // Older meta.json files do not carry `has_text_layer`; a page with no
+        // OCR pass and no OCR confidence came from the PDF text layer.
+        None => !label.ocr && label.ocr_confidence.is_none(),
+    }
+}
+
+fn born_digital_encoding_healthy(blocks: &[LayoutBlock]) -> bool {
+    let mut chars = 0usize;
+    let mut glued: HashSet<String> = HashSet::new();
+    for block in blocks {
+        let text = block.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.contains("(cid:") || text.contains("(CID:") {
+            return false;
+        }
+        for ch in text.chars() {
+            if ch == '\u{FFFD}' || is_private_use_char(ch) {
+                return false;
+            }
+            chars += 1;
+        }
+        for token in text.split(|ch: char| !ch.is_alphanumeric()) {
+            if suspicious_glued_token(token) {
+                glued.insert(token.to_string());
+            }
+        }
+    }
+    if chars == 0 {
+        return false;
+    }
+    glued.len() <= 1 + chars / 1200
+}
+
+/// Clean born-digital pages with a healthy text layer and ordered columns must
+/// not be sent to vision rescue just because worksheets produce many short
+/// task blocks that trip the OCR fragmentation heuristic.
+fn born_digital_fragmented_pages(book_dir: &Path, labels: &[PageLabel]) -> HashSet<u32> {
+    let flagged: Vec<&PageLabel> = labels
+        .iter()
+        .filter(|label| label.layout_fragmented && !label.chapter_opener)
+        .collect();
+    if flagged.is_empty() {
+        return HashSet::new();
+    }
+    let suspect = crate::reading_order::suspect_pages(book_dir);
+    let blocks_by_page = layout_blocks_by_page(book_dir);
+    let mut explained = HashSet::new();
+    for label in flagged {
+        if !label_is_born_digital(label) || suspect.contains(&label.page) {
+            continue;
+        }
+        let Some(blocks) = blocks_by_page.get(&label.page) else {
+            continue;
+        };
+        if born_digital_encoding_healthy(blocks) {
+            explained.insert(label.page);
+        }
+    }
+    explained
+}
+
 fn figure_explained_fragmented_pages(
     book_dir: &Path,
     labels: &[PageLabel],
     figures: &[crate::FigureRow],
+    material_type: &str,
 ) -> HashSet<u32> {
     let flagged: Vec<u32> = labels
         .iter()
@@ -972,7 +1083,9 @@ fn figure_explained_fragmented_pages(
         };
         let boxes = figure_boxes.get(&page).map(Vec::as_slice).unwrap_or(&[]);
         let (width, height) = dimensions.get(&page).copied().unwrap_or((0.0, 0.0));
-        if !boxes.is_empty() && figure_explained_fragmented_page(blocks, boxes, width, height) {
+        if !boxes.is_empty()
+            && figure_explained_fragmented_page(blocks, boxes, width, height, material_type)
+        {
             explained.insert(page);
         }
     }
@@ -998,7 +1111,14 @@ pub fn rescue_candidate_report(
     let mut chapter_openers = HashSet::new();
     let labels = read_page_labels(book_dir)?;
     let figures = crate::read_figures(&book_dir.join("figures.json")).unwrap_or_default();
-    let explained_fragmented = figure_explained_fragmented_pages(book_dir, &labels, &figures);
+    let material_type = read_book_file(book_dir)
+        .ok()
+        .flatten()
+        .map(|book_file| book_file.material_type)
+        .unwrap_or_default();
+    let mut explained_fragmented =
+        figure_explained_fragmented_pages(book_dir, &labels, &figures, &material_type);
+    explained_fragmented.extend(born_digital_fragmented_pages(book_dir, &labels));
     for label in labels {
         if label.chapter_opener {
             chapter_openers.insert(label.page);
@@ -1870,5 +1990,94 @@ mod tests {
         std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
         let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
         assert!(report.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn rescue_candidates_skip_healthy_born_digital_worksheet_fragmentation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":1200,"needs_ocr":false,"ocr":false,"has_text_layer":true,"ocr_confidence":null,"layout_fragmented":true,"width":600,"height":800},
+                {"page":2,"chars":1200,"needs_ocr":false,"ocr":false,"has_text_layer":true,"ocr_confidence":null,"layout_fragmented":true,"width":600,"height":800}
+            ]}"#,
+        )
+        .unwrap();
+        let mut blocks: Vec<String> = Vec::new();
+        for page in [1, 2] {
+            for index in 0..40 {
+                let y = 60.0 + (index as f64) * 18.0;
+                let text = format!("task {index} fill in the missing word");
+                blocks.push(
+                    serde_json::json!({
+                        "page": page,
+                        "type": "paragraph",
+                        "text": text,
+                        "bbox": [60.0, y, 540.0, y + 14.0],
+                        "reading_order": index + 1
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert!(report.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn rescue_candidates_keep_born_digital_pages_with_broken_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":1200,"needs_ocr":false,"ocr":false,"has_text_layer":true,"ocr_confidence":null,"layout_fragmented":true,"width":600,"height":800}
+            ]}"#,
+        )
+        .unwrap();
+        let blocks = [
+            r#"{"page":1,"type":"paragraph","text":"Clean prose about the grammar exercise with replacement \ufffd garbage inside.","bbox":[60,60,540,80]}"#,
+            r#"{"page":1,"type":"paragraph","text":"Another clean sentence that should not hide the broken character.","bbox":[60,100,540,120]}"#,
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert_eq!(report[0].page, 1);
+        assert_eq!(report[0].reasons, vec!["layout_fragmented"]);
+    }
+
+    #[test]
+    fn rescue_candidates_keep_born_digital_pages_with_interleaved_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":1200,"needs_ocr":false,"ocr":false,"has_text_layer":true,"ocr_confidence":null,"layout_fragmented":true,"width":600,"height":800}
+            ]}"#,
+        )
+        .unwrap();
+        let long = "Dieser Absatz ist absichtlich länger als achtzig Zeichen, damit er als Fließtext gilt.";
+        let blocks = [
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,100,400,200],"reading_order":1}}"#
+            ),
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,220,400,320],"reading_order":2}}"#
+            ),
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,700,400,780],"reading_order":3}}"#
+            ),
+            format!(
+                r#"{{"page":1,"type":"paragraph","text":"{long}","bbox":[180,540,400,720],"reading_order":4}}"#
+            ),
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert_eq!(report[0].page, 1);
+        assert_eq!(
+            report[0].reasons,
+            vec!["layout_fragmented", "reading_order"]
+        );
     }
 }

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import posixpath
 import re
@@ -602,6 +603,11 @@ def build_converter(args):
     )
     pipeline.do_ocr = args.ocr
     pipeline.generate_page_images = bool(getattr(args, "render_pages", False))
+    # Keep per-page text cells until conversion returns so the worker can
+    # summarize OCR confidences (mean / p10 / low-confidence char ratio).
+    # Batched conversion discards each batch result after summarizing it.
+    if hasattr(pipeline, "generate_parsed_pages"):
+        pipeline.generate_parsed_pages = True
     pipeline.generate_picture_images = bool(getattr(args, "include_figures", False))
     # Docling's default stage batch size is 4 with 8 pages in flight. On an
     # accelerator, batches of 8 with 16 pages in flight produce identical
@@ -1026,6 +1032,96 @@ def _collect_pdf_pictures(document, delta: int = 0) -> list[dict]:
     return collected
 
 
+def _ocr_confidence_stats(result) -> dict[int, dict[str, float]]:
+    """Per-page OCR confidence summary from Docling's OCR text cells.
+
+    Returns `(mean, p10, low_conf_char_ratio)` keyed by Docling's local page
+    number. Values are character-weighted so spacing and short punctuation
+    cells cannot dominate the score. Born-digital pages have no OCR cells and
+    are omitted.
+    """
+    stats: dict[int, dict[str, float]] = {}
+    for page in getattr(result, "pages", None) or []:
+        try:
+            page_no = int(getattr(page, "page_no", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        parsed = getattr(page, "parsed_page", None)
+        cells = getattr(parsed, "textline_cells", None) or []
+        samples: list[tuple[float, int]] = []
+        for cell in cells:
+            if not getattr(cell, "from_ocr", False):
+                continue
+            text = str(getattr(cell, "text", "") or "").strip()
+            if not text:
+                continue
+            try:
+                confidence = float(getattr(cell, "confidence", 1.0))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(confidence):
+                continue
+            samples.append((max(0.0, min(1.0, confidence)), len(text)))
+        total_chars = sum(chars for _conf, chars in samples)
+        if page_no <= 0 or total_chars <= 0:
+            continue
+        mean = sum(conf * chars for conf, chars in samples) / total_chars
+        ordered = sorted(samples)
+        target = total_chars * 0.10
+        cumulative = 0
+        p10 = ordered[0][0]
+        for conf, chars in ordered:
+            cumulative += chars
+            if cumulative >= target:
+                p10 = conf
+                break
+        low_ratio = sum(
+            chars for conf, chars in samples if conf < 0.70
+        ) / total_chars
+        stats[page_no] = {
+            "ocr_confidence_mean": round(mean, 4),
+            "ocr_confidence_p10": round(p10, 4),
+            "ocr_low_conf_char_ratio": round(low_ratio, 4),
+        }
+    return stats
+
+
+def _attach_ocr_confidence(pages: list[dict], result) -> None:
+    stats = _ocr_confidence_stats(result)
+    if not stats:
+        return
+    for page in pages:
+        try:
+            page_no = int(page.get("page", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        entry = stats.get(page_no)
+        if entry:
+            page.update(entry)
+
+
+def _pdf_page_count(path: Path) -> int | None:
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-not-found]
+
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            return len(doc)
+        finally:
+            close = getattr(doc, "close", None)
+            if callable(close):
+                close()
+    except Exception:
+        pass
+    try:
+        import pymupdf
+
+        with pymupdf.open(str(path)) as doc:
+            return doc.page_count
+    except Exception:
+        return None
+
+
 def convert(args, converter=None) -> dict:
     if args.pdf.suffix.lower() != ".pdf":
         return convert_material(args, converter=converter)
@@ -1033,6 +1129,8 @@ def convert(args, converter=None) -> dict:
     pictures: list[dict] = []
     first = 1 if args.first_page is None else args.first_page
     last = args.last_page
+    if last is None:
+        last = _pdf_page_count(args.pdf)
     batch = max(1, args.batch_pages)
 
     # Start the keep-alive before converter construction: a cold Docling/Torch
@@ -1044,6 +1142,7 @@ def convert(args, converter=None) -> dict:
             options = {"page_range": (first, sys.maxsize)} if first > 1 else {}
             result = converter.convert(args.pdf, **options)
             converted = normalize(result.document)
+            _attach_ocr_confidence(converted, result)
             delta = _shift_relative_pages(result, converted, first)
             scope = f"docling-pages-{first}-end"
             for page in converted:
@@ -1062,6 +1161,7 @@ def convert(args, converter=None) -> dict:
                 stop = min(last, start + batch - 1)
                 result = converter.convert(args.pdf, page_range=(start, stop))
                 converted = normalize(result.document)
+                _attach_ocr_confidence(converted, result)
 
                 # Docling can report page numbers relative to the page range. Shift
                 # them back to the source PDF so citations match the scan.

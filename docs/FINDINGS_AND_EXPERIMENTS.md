@@ -6,6 +6,25 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Experiment 3: Rescue triage overhaul + small-angle deskew
+
+**Status:** completed; extraction/health/orientation changes only, no retrieval or ranking changes.
+
+### Changes
+- **RapidOCR confidence propagation:** `docling_worker.py` enables `generate_parsed_pages` per bounded batch and computes character-weighted `ocr_confidence_mean`, `ocr_confidence_p10`, and `ocr_low_conf_char_ratio` (`<0.70`) from Docling OCR text cells. `main.py` writes those fields plus `has_text_layer` into `meta.json` `page_labels` (additive, backward-compatible). `lore-extract` passes the book's `material_type` to the sidecar.
+- **Born-digital `layout_fragmented` gate (`health.rs`):** pages with a healthy text layer and no OCR pass (`has_text_layer && !ocr`, with legacy `!ocr && ocr_confidence.is_none()` fallback) are not flagged as `layout_fragmented` when they have zero encoding corruption (no `U+FFFD`, no PUA/CID markers, glued-token rate within normal bounds) and no column-interleaving `reading_order` suspect flag.
+- **Worksheet density relaxation:** short-block fragmentation thresholds relaxed for `worksheet`, `workbook`, `answer-key`, `handout` from `>=35 blocks / median <55 / >=10 fragments` to `>=80 blocks / median <35 / >=20 fragments` in both sidecar extraction and `health.rs` (overlap heuristic unchanged).
+- **Small-angle deskew (`orientation.py`):** added projection-profile variance deskew for tilted scanned pages (`1.5° <= |θ| <= 12°`), coarse-to-fine search, minimum peak-vs-upright variance ratio `1.25` to avoid false-deskewing tables/graphics, skips rotated/born-digital pages, writes an oriented PDF for Docling and replaces skewed pages in the in-memory document for native OCR/rendering. Opt-out: `LORE_DISABLE_DESKEW=1`.
+
+### Verification and measurements
+- Sidecar test suite (bundled Python): **152 passed, 1 skipped**; orientation tests **13 passed**.
+- Workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean; `cargo test --workspace --locked`: **357 core, 90 app (+1 ignored), 53 extract (+3 ignored), 20 CLI, 12 infer** passed.
+- Cold-smoke temp vault `lore rescue --dry-run`: clean grammar worksheets changed from **2 candidates (pages 2, 8, `layout_fragmented`)** to **0 candidates**; messy degraded scans still flag **2 candidates (pages 2, 6)**. Cold-suite candidate precision improved from 2/4 (0.50) to 2/2 (1.00) on this check.
+- `messy_scans.pdf` deskew detection found pages **1, 2, 8, 9, 12** at corrections **-1.75°, 2.0°, -1.5°, 2.5°, -2.25°** in ~**164 ms/page** at 150 dpi including render (within the 0.5 s/page preflight budget).
+- Sample extractions: native page 1 deskewed `-1.75°` with OCR confidence **96.4**; Docling page 1 propagated `ocr_confidence_mean=0.9874`, `ocr_confidence_p10=0.9754`, `ocr_low_conf_char_ratio=0.0`; page 2 propagated mean `0.9815`, p10 `0.9602`.
+- `vault2`, `vault4`, `vault_notes` rescue dry-runs: no clean born-digital worksheet false positives added; only expected `english-g-access` page 12 (`needs_ocr`, `sparse_text`) remains.
+- Real vault `/Users/pano/ownCloud/Vaults/LoreVault` was not modified.
+
 ## 2026-12-29 — Step 0 audit + Experiment 1 controls, memory bench, and pin audit
 
 **Status:** completed; controls added, pins audited and deferred, no retrieval/rescue behavior changed.

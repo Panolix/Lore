@@ -425,6 +425,7 @@ pub fn ingest(
 
     let options = ExtractOptions {
         title: Some(title.clone()),
+        material_type: material_type.clone(),
         dpi: request.dpi,
         ocr_dpi: request.ocr_dpi,
         ocr_confidence: request.ocr_confidence,

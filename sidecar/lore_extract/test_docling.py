@@ -1854,6 +1854,21 @@ class AccuracyRegressionTests(unittest.TestCase):
         ]
         self.assertTrue(_is_layout_fragmented(sliced))
         self.assertTrue(_is_layout_fragmented(sliced, is_toc=True) is False)
+        # Worksheets naturally contain many short task blocks; the relaxed
+        # short-block threshold avoids flagging clean born-digital pages.
+        self.assertFalse(_is_layout_fragmented(sliced, material_type="worksheet"))
+        self.assertFalse(_is_layout_fragmented(sliced, material_type="answer-key"))
+        # Truly extreme slicing is still caught on worksheets.
+        extreme = [
+            {
+                "type": "paragraph",
+                "text": "a-" if i % 2 == 0 else "b",
+                "bbox": [40.0, float(i * 8), 120.0, float(i * 8 + 6)],
+            }
+            for i in range(90)
+        ]
+        self.assertTrue(_is_layout_fragmented(extreme, material_type="worksheet"))
+        self.assertTrue(_is_layout_fragmented(extreme, material_type="book"))
 
     def test_toc_handles_standalone_number_separator_and_sequence_interpolation(self):
         from lore_extract.main import _build_chapter_openers
@@ -2625,6 +2640,55 @@ class FormulaTextTests(unittest.TestCase):
         self.assertEqual(format_formula_text(""), "")
         self.assertEqual(format_formula_text("x = (b ± √(b² - 4ac))"), "x = (b ± √(b² - 4ac))")
         self.assertEqual(format_formula_text("R_y = A_y + B_y = 18.1 \\m{m}"), "R_y = A_y + B_y = 18.1 m")
+
+
+class OcrConfidenceStatsTests(unittest.TestCase):
+    def test_docling_ocr_confidence_stats_are_character_weighted(self):
+        cells = [
+            SimpleNamespace(from_ocr=True, text="abcd", confidence=0.9),
+            SimpleNamespace(from_ocr=True, text="ef", confidence=0.5),
+            SimpleNamespace(from_ocr=False, text="ignored digital text", confidence=0.1),
+        ]
+        result = SimpleNamespace(
+            pages=[
+                SimpleNamespace(
+                    page_no=1,
+                    parsed_page=SimpleNamespace(textline_cells=cells),
+                ),
+                SimpleNamespace(
+                    page_no=2,
+                    parsed_page=SimpleNamespace(
+                        textline_cells=[
+                            SimpleNamespace(from_ocr=False, text="digital", confidence=1.0)
+                        ]
+                    ),
+                ),
+            ]
+        )
+        stats = docling_worker._ocr_confidence_stats(result)
+        self.assertIn(1, stats)
+        self.assertNotIn(2, stats)
+        self.assertAlmostEqual(stats[1]["ocr_confidence_mean"], 0.7667, places=3)
+        self.assertAlmostEqual(stats[1]["ocr_confidence_p10"], 0.5, places=3)
+        self.assertAlmostEqual(stats[1]["ocr_low_conf_char_ratio"], 0.3333, places=3)
+
+    def test_attach_ocr_confidence_adds_fields_to_matching_pages(self):
+        result = SimpleNamespace(
+            pages=[
+                SimpleNamespace(
+                    page_no=1,
+                    parsed_page=SimpleNamespace(
+                        textline_cells=[
+                            SimpleNamespace(from_ocr=True, text="hello", confidence=0.85)
+                        ]
+                    ),
+                )
+            ]
+        )
+        pages = [{"page": 1}, {"page": 2}]
+        docling_worker._attach_ocr_confidence(pages, result)
+        self.assertAlmostEqual(pages[0]["ocr_confidence_mean"], 0.85)
+        self.assertNotIn("ocr_confidence_mean", pages[1])
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ pub enum SidecarError {
 #[derive(Debug, Clone)]
 pub struct ExtractOptions {
     pub title: Option<String>,
+    pub material_type: String,
     pub dpi: u32,
     /// OCR is rendered separately; Tesseract wants 300 dpi or more.
     pub ocr_dpi: u32,
@@ -63,6 +64,7 @@ impl Default for ExtractOptions {
     fn default() -> Self {
         Self {
             title: None,
+            material_type: String::new(),
             dpi: 140,
             ocr_dpi: 300,
             ocr_confidence: true,
@@ -289,6 +291,11 @@ impl Sidecar {
 
         if let Some(title) = &opts.title {
             command.arg("--title").arg(title);
+        }
+        if !opts.material_type.trim().is_empty() {
+            command
+                .arg("--material-type")
+                .arg(opts.material_type.trim());
         }
         if let Some(first) = opts.first_page {
             command.arg("--first-page").arg(first.to_string());
