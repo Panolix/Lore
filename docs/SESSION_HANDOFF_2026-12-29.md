@@ -8,11 +8,9 @@ temporary vault copies; the real vault at
 
 - Repo: `/Users/pano/Documents/GitHub/Lore`
 - Branch: `main`
-- Last pushed commit: `e3c9356` — *Expand eval coverage, improve rescue QC, and
-  add figure label metadata* (on top of `ed6caec`).
-- There are **new uncommitted working-tree changes** on top of `e3c9356`
-  (structured media/figure hits, multi-book eval + diversity decay, German
-  hard-negative label fix, layout health refinement, docs). Run
+- Latest code commit pushed: `5dfb066` — *Add structured figure hits,
+  multi-book diversity, and layout health fixes* (on top of `e3c9356` and
+  `ed6caec`). Documentation summary updated after that commit; check
   `git status --short` before editing.
 - Temporary verification vaults (if still present):
   `/private/var/folders/c8/53fk7_3x1lz4d1rg56cknch40000gn/T/opencode/lore-audit/`
@@ -183,27 +181,8 @@ temporary vault copies; the real vault at
    `docs/BENCHMARKS.md`, `crates/lore-core/assets/models.json`,
    `docs/LORE_APP_AND_AUDIT_FOR_RESEARCH_2026-12-29.md`.
 
-Uncommitted files currently:
-```
-M crates/lore-app/src/search_worker.rs
- M crates/lore-app/src/views/search.rs
- M crates/lore-cli/src/helpers.rs
- M crates/lore-cli/src/main.rs
- M crates/lore-cli/src/mcp.rs
- M crates/lore-core/src/db.rs
- M crates/lore-core/src/db/search.rs
- M crates/lore-core/src/eval.rs
- M crates/lore-core/src/health.rs
- M crates/lore-core/src/media_tests.rs
- M crates/lore-core/src/rerank.rs
- M docs/LORE_APP_AND_AUDIT_FOR_RESEARCH_2026-12-29.md
- M docs/MEDIA.md
- M docs/ROADMAP_VERIFICATION_2026-12-29.md
- M docs/SESSION_HANDOFF_2026-12-29.md
- M eval/README.md
- M eval/german-history-extra-80.jsonl
-?? eval/multi-book-competition.jsonl
-```
+Working tree should be clean after the 29 Dec follow-up commits;
+the detailed day summary is in `docs/WORK_SUMMARY_2026-12-29.md` (§13–17).
 
 ## Current benchmarks (all measured 2026-12-29)
 

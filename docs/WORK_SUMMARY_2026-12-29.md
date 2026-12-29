@@ -1,11 +1,18 @@
 # Lore work summary — 28–29 December 2026
 
 All work below was done on temporary vault copies. The real vault at
-`/Users/pano/ownCloud/Vaults/LoreVault` was not modified. Changes remain
-uncommitted in the working tree.
+`/Users/pano/ownCloud/Vaults/LoreVault` was not modified.
 
-For the detailed audit narrative see
-[`QUALITY_AUDIT_2026-12-28.md`](QUALITY_AUDIT_2026-12-28.md).
+**Final state of 29 Dec 2026:** all changes are committed and pushed on `main`
+through `5dfb066` (`ed6caec` → `e3c9356` → `5dfb066`). Sections 1–12 are the
+earlier v1.3.1-work snapshot; sections 13–17 below record the final follow-up
+pass (reranker window, rescue benchmark and gates, figure/media branch, multi-book
+diversity, hard-negative audit, layout review and all rejected experiments).
+Final metrics are in §15.
+
+For the detailed audit narrative and experiment log see
+[`QUALITY_AUDIT_2026-12-28.md`](QUALITY_AUDIT_2026-12-28.md) and
+[`ROADMAP_VERIFICATION_2026-12-29.md`](ROADMAP_VERIFICATION_2026-12-29.md).
 
 ## 1. Material roles and search gating
 
@@ -308,3 +315,121 @@ python3 -m unittest scripts/test_eval_gate.py
 - **Broader persistent regression corpus**: eval gate script exists, but
   multi-corpus eval fixtures (more scanned worksheets, STEM pages, DOCX/PPTX
   notes cases, RTL, etc.) remain to be added to the repo.
+
+
+---
+
+# Follow-up pass on 29 Dec 2026 (final state through `5dfb066`)
+
+## 13. What changed and why
+
+### Retrieval / extraction correctness
+- **Reranker document window 2000 → 4000 chars** (`rerank.rs`)
+  - Why: two worksheet rerank misses had the matching task text past the 2000-char cutoff; the truncated task scored ~0.0005 and was dropped while the answer chunk scored ~0.97.
+  - Result: both misses fixed; worksheet pair 1.0/1.0 in all modes; German keyword+rerank MRR 0.9640→0.9730, hybrid+rerank 0.9820→0.9865; English rerank MRR 0.9362→0.9787; all negatives stayed rejected.
+- **Correction/textfix ordering fix** (`chunk.rs`, `textfix.rs`, `corrections.rs`, `lookup.rs`, `rescan.rs`)
+  - Why: `read_blocks` normalized text before correction hash matching, so raw-hash corrections stopped matching.
+  - Result: normalization now runs after corrections/rescues; correction matching accepts raw or normalized hashes. Verified on a real raw-hash correction.
+- **Boxed method pages vs clean figure pages (`health.rs`, `layout_fragmented`)**
+  - Why: naive figure-proximity filters cleared genuinely garbled pages, while the surviving gate still flagged clean chart/caption spreads and failed on a zero-height map label.
+  - Changes: ignore zero-height/zero-width map labels for proximity only; allow glued tokens proportional to remaining prose (`1 + chars/1200`); ignore overlap pairs with >4× area mismatch (large paragraph box grazing small adjacent-column task boxes); reject clearing for figure-heavy pages with almost no prose remainder.
+  - Result: visually reviewed all remaining flags. Clean spreads `102/149/177/197` cleared; boxed method pages `236–243` retained (their extracted chunks genuinely interleave columns); `layout_fragmented` pages 13→10, rescue dry-run candidates 19→16. Newly surfaced page 46 is figure-heavy (captions/heading only outside figures) — visually normal, low-priority review. English/slides/worksheet candidates remain zero.
+- **Answer-key label validation** (`health.rs`, `i18n.rs`)
+  - New low-severity `answer_key_label_mismatch`; real pair clean; removing task 9's number reports `p1.9` on both books.
+- **DOCX OOXML fallback** (`sidecar/lore_extract/docling_worker.py`, tests)
+  - Recovers `w:txbxContent` text boxes, SmartArt diagram text and chart series/category/value tables with anchor-page mapping and duplicate suppression. Real injected text box recovered; unit tests cover all three.
+
+### Retrieval features
+- **Query-adaptive Qwen3 embedding prefixes** (`query_fields.rs`, `models.rs`, CLI/MCP/app/eval)
+  - `QueryIntent` (`General`, `Exercise`, `Solution`); exercise/solution wordings in catalog, no reindex.
+  - First wording hurt English hybrid MRR 0.9787→0.9752; alternate wording keeps every baseline equal (German 40 0.9595, extra-80 0.9595, English 61 0.9787, worksheet 1.0). Kept for configurable intent support; no MRR lift measured yet.
+- **Structured figure/media branch**
+  - `MediaHit` now has separate `extracted_labels`, raw `caption` (not merged with labels) and `match_source` (`figure_label` | `figure_caption` | `media_description`).
+  - CLI text search prints figure/media hits with match source and labels; desktop Search uses the FTS highlight snippet (`«Königsberg»`) instead of clipping the start of a long caption.
+  - Short labels inside figure boxes (<=60 chars, captions/tables excluded) are stored in `figures.json` provenance (`extracted_labels`) and indexed in `media_fts`; 188 figures labelled on the German book, chunks unchanged. Real check: `Königsberg` returns page-10 figure `p0010-f01` with separated labels.
+- **Multi-book evaluation + diversity decay**
+  - `EvalQuestion` supports optional `"unscoped": true` (search whole library, keep expected book/pages as gold); added 18-query `eval/multi-book-competition.jsonl` separate from the 194-query core.
+  - `diversify_by_book` applies gentle per-material decay (`1.0 / 0.92 / 0.85 / 0.80`) after reranking; single-book results unchanged. Wired into CLI, MCP, app and eval.
+  - Result: extended-suite rerank MRR 0.8194→0.8333, recall@5 1.0; core suites unchanged.
+- **Eval diagnostics**
+  - Eval JSON now includes additive `top_score` and `top_dense_score` per result for threshold analysis.
+
+### Rescue / vision OCR
+- **PaddleOCR-VL 1.6 benchmarked** (downloaded ~1.1 GB weights+projector)
+  - 7–18 s/page vs 24–103 s for Qwen3-VL 8B (3.5–6× faster), but on real pages 15/40 it omitted the `Internettipp` margin block and photo caption and kept line-wrap hyphens; Qwen captured them with headings. Page 202 (almost blank divider) rescued by Paddle in ~7 s.
+- **Rescue quality improvements** (`lore-core/src/rescue.rs`, `lore-extract/src/{rescue,enrich}.rs`, `lore-infer/src/server.rs`, `lore-cli/src/main.rs`)
+  - Deterministic OCR sampling (`temperature=0.0`): old 0.1 sampling randomly dropped the page-40 caption and changed dates (1870/1821 → 1827).
+  - Content-coverage page gate (`should_accept_page_rescue`): layout/reading-order and sparse pages require token coverage ≥0.85 and distinct-kind coverage ≥0.80; tiny baselines such as 7-char `Tyrann?` accept readable growth instead of ratio-score blocking.
+  - Markdown-aware scoring + `clean_rescue_markdown`: ignore/remove `**`/`__`/horizontal rules while preserving headings and pipe tables; cleans existing rescue.json on rescan.
+  - CLI retries gate-rejected pages once with the configured helper vision model. Real: Paddle rejected on page 15 → Qwen fallback rescued in ~91 s total; page 202 Paddle accepted in ~7 s without fallback; Qwen rescues pages 15/40/202 without `--force`.
+  - On the Qwen-rescued copy, German 40 keyword MRR improved 0.9459→0.9640 (recall and negatives unchanged); German extra-80 unchanged.
+
+### Evaluation corpus integrity
+- **Core corpus 194 queries** (164 pos / 30 neg): German 40, German history extra 80 (70+10 hard negatives), English 61 (47+14, including 10 hard), worksheet 9, speaker notes 4.
+- **Important German hard-negative fix:** five original “near-miss negatives” were actually covered by the book’s timeline appendix (scan pp. 228–233) and a page-184 exercise paragraph: `Der Erste Weltkrieg`, `Weimarer Republik`, `Französische Revolution/Napoleon`, `Luther`, `Dreißigjähriger Krieg`. Returning them was correct, not a reranker failure. Replaced with genuinely absent topics: Peloponnesischer Krieg, Krimkrieg, Pariser Kommune, Johannes Calvin, Boxeraufstand. German extra hard negatives now reject **10/10 after rerank** (2/10 keyword/hybrid); English stays 8/10 hard (misses: `past perfect continuous passive worksheet`, `passive voice past perfect exercises`).
+
+## 14. What was tried and rejected (with reasons)
+
+| Experiment | Result | Decision / why |
+|---|---|---|
+| Reranker structural header `[Book \| Ch \| Sec \| Kind \| Role]` | German extra MRR 0.9536→0.9592, but recall@5 1.0→0.9857 (`Wer war Erich Honecker?` rank 7); English keyword rerank MRR 0.9787→0.9894 | Reverted — recall regression forbidden |
+| Strip figure labels from prose + `figure_terms` FTS column (weight 0.5) | All page chunks: German 40 hybrid 0.9414, extra-80 0.9214; first chunk/page: 0.9595 / 0.9404; weight 1.0 same; chunks 1,247→1,198 shifted RGW/Adenauer/Honecker ranks | Reverted — extra-80 MRR below 0.9595; additive labels only |
+| DBSF fusion (`μ ± 3σ`) | German extra-80 hybrid MRR 0.9595→0.9452; others equal | Reverted |
+| Query-adaptive BM25/dense weights + sharper RRF | German 40 recall@5 1.0→0.9730, MRR 0.9595→0.9318; extra-80 MRR 0.9571; English 0.9894 | Reverted — German regression |
+| Dense floor tuning (`0.40` / `0.50`) | 0.40: English negatives 9/14→8/14; 0.50 identical to 0.45 | Keep 0.45 |
+| Raising reranker threshold above 0.05 | Leaked German negatives score up to 0.986 while lowest positive top score 0.206; English leaked 0.728/0.996 vs lowest positive 0.763 | Not safe; keep 0.05 |
+| `qwen3-reranker-4b-q4` (2.3 GB third-party quant) | llama.cpp `/rerank` returned ~1e-21 relevance for both relevant/unrelated docs; eval dropped all hits | Rejected as incompatible; model file removed, 0.6B stays default |
+| PaddleOCR-VL as sole fast rescue | 3.5–6× faster but dropped margin/caption content on 2/3 pages | Kept as fast first pass behind coverage gate + Qwen helper fallback |
+| Naive broad reading-order / layout filter | Previously cleared genuinely garbled pages 102/108/223 | Replaced by strict visual-reviewed gate |
+| dHash recurring-icon suppression | No repeated-icon clusters at Hamming ≤4 in 522 figures | Deferred until a real corpus exists |
+
+Also deferred/unimplemented: first-class figure candidates fused into passage hits, structured media_description JSON, vector overlay crops, running header/footer stripping (not observed in test corpus), selective cropped-region VLM OCR, Docling-path checkpoint/resume (PyMuPDF path checkpoints already), PDF chart-to-table, DOCX visual headings, PPTX slide-title fallback/crops, composite page triage score, printed-page offset voter, OCR quote cleanup, per-model thresholds in `models.json`, MRL 512d coarse scan, Granite-Docling V2 metadata, PyMuPDF 2.3 bundle locks.
+
+## 15. Final verified metrics (29 Dec 2026)
+
+Core gate (194 queries: 164 pos / 30 neg):
+
+| Suite | Mode | Recall@5 | MRR | Negatives |
+|---|---|---:|---:|---:|
+| German 40 | keyword | 0.9730 | 0.9459 | 1/3 |
+| | keyword+rerank | 1.0000 | 0.9730 | 3/3 |
+| | hybrid | 1.0000 | 0.9595 | 1/3 |
+| | hybrid+rerank | 1.0000 | 0.9865 | 3/3 |
+| German extra-80 | keyword | 1.0000 | 0.9088 | 2/10 |
+| | keyword+rerank | 1.0000 | 0.9536 | 10/10 |
+| | hybrid | 0.9857 | 0.9595 | 2/10 |
+| | hybrid+rerank | 1.0000 | 0.9536 | 10/10 |
+| English 61 | keyword | 1.0000 | 0.9379 | 9/14 |
+| | keyword+rerank | 1.0000 | 0.9787 | 12/14 |
+| | hybrid | 1.0000 | 0.9787 | 9/14 |
+| | hybrid+rerank | 1.0000 | 0.9787 | 12/14 |
+| Worksheet 9 | all four modes | 1.0000 | 1.0000 | 2/2 |
+| Speaker notes 4 | keyword | 1.0000 | 1.0000 | 1/1 |
+
+Extended multi-book competition (18 unscoped queries): keyword 0.9444/0.8250; hybrid 0.9444/0.8333; keyword+rerank and hybrid+rerank 1.0000/0.8333 (0.8194 before diversity decay).
+
+Rescued copy sanity: Qwen-rescued pages 15/40/202 improved German 40 keyword MRR 0.9459→0.9640 with recall/negatives unchanged; German extra-80 unchanged.
+
+## 16. Verification
+
+```text
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cd sidecar && python3 -m unittest lore_extract.test_materials
+python3 -m unittest scripts/test_eval_gate.py
+```
+
+- Rust tests: **342 core**, 89 app (1 ignored), 47 extract (3 ignored), 20 CLI, 7 other.
+- Sidecar material tests: 10/10; eval-gate tests pass.
+- Real file checks: German book all 4 modes + extended multi-book; English 61 all 4 modes; worksheet 9 all modes; speaker notes; Paddle/Qwen rescue pages 15/40/202 (visual page inspection); layout contact sheets pages 102/149/177/197/236–243.
+- Commits pushed: `ed6caec` → `e3c9356` → `5dfb066` on `main`.
+
+## 17. What improved (summary)
+
+- Fewer false layout alarms: `layout_fragmented` 42→10 pages, rescue candidates 48→16, clean chart/caption pages no longer flagged while genuine boxed method pages stay flagged.
+- Safer rescue: deterministic OCR, coverage-aware acceptance, Markdown cleanup, helper-model retry; Qwen rescue now accepted on pages 15/40/202 without `--force`; Paddle usable as fast first pass with no quality loss.
+- Better figure/media search UX and provenance: separate labels/caption, `match_source`, visible highlight snippets in UI, CLI media output.
+- Multi-book diversity measurable and implemented: extended rerank MRR 0.8194→0.8333, core untouched.
+- Evaluation is more trustworthy: five mislabeled German hard negatives fixed; German rerank now rejects 10/10 valid hard negatives; extended multi-book + 194 core corpus; eval reports scores for diagnostics.
+- Retrieval baseline improved earlier this day: German rerank MRR 0.9730/0.9865, English rerank 0.9787, worksheet 1.0, RGW/etc ranks restored vs rejected experiments.

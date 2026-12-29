@@ -90,7 +90,7 @@
       "reviewed": "2026-11",
       "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "4B quality candidate, not locally validated. Replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Download metadata verified; prompt-template compatibility and gold-set quality must still be tested before replacing the 0.6B default."
+      "notes": "4B quality candidate; replaced inaccessible Qwen GGUF URL with a pinned third-party quantization on 2026-11-09. Local check 2026-12-29 with llama.cpp b13171: /rerank returned collapsed relevance (~1e-21) for both relevant and unrelated documents; rejected as incompatible and model file removed. 0.6B Q8 remains default."
     },
     {
       "id": "qwen3-reranker-0.6b-q8",

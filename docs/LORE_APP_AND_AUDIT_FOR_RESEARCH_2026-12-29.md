@@ -506,10 +506,11 @@ python3 -m unittest scripts/test_eval_gate.py
   appendix actually covers those topics; German rerank negatives now 10/10
   (English hard 8/10). Test corpus is private teaching material, so exact
   pages/ids belong to specific vaults.
-- **Uncommitted state**: at snapshot, changes after `ed6caec` are not yet
-  committed (rerank window, layout de-noise, figure labels, query prefixes,
-  rescue gate/determinism/cascade, eval diagnostics, docs, 194-query eval). Base
-  commit includes all earlier features.
+- **Commit state**: all 29 Dec code changes are committed/pushed through
+  `5dfb066` (after `e3c9356` and `ed6caec`): rerank window, layout de-noise,
+  figure labels + structured media branch, query prefixes, rescue
+  gate/determinism/cascade, multi-book eval/diversity, eval diagnostics and
+  docs. Detailed change log: `docs/WORK_SUMMARY_2026-12-29.md` §13–17.
 
 ---
 
