@@ -6,6 +6,35 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Step 0 audit + Experiment 1 controls, memory bench, and pin audit
+
+**Status:** completed; controls added, pins audited and deferred, no retrieval/rescue behavior changed.
+
+### Step 0 — Cold-smoke failure taxonomy multi-counting
+- `docs/cold-smoke-2026-12-29/cold_smoke_failures.jsonl` has 81 records across four retrieval modes, but only **28 unique `(query, book)` failures**.
+- `F8_RRK = 52` records collapse to **22 unique `(query, book)`** pairs; the per-mode counts are 18 keyword, 6 keyword-rerank, 20 hybrid, 8 hybrid-rerank. It is not 52 independent failures.
+
+### Experiment 1a — Paired bootstrap CI in `scripts/eval_gate.py`
+- Added `--compare <baseline-report.json>` with 10,000-resample paired bootstrap 95% CIs for `ΔMRR`, `ΔRecall@5`, and `ΔNegAcc`.
+- Added gate flags `--max-recall-drop` (default 0.0), `--max-negative-accuracy-drop` (default 0.0), `--max-mrr-ci-drop` (default 0.005), `--bootstrap-samples`, `--bootstrap-seed`.
+- Reports per-mode point deltas, CIs, and writes comparison data into the JSON report.
+- Tests added in `scripts/test_eval_gate.py` cover identical reports, paired deltas, gate failures, and CLI exit behavior.
+
+### Experiment 1b — Process-tree memory harness
+- Added `scripts/mem_bench.py` (`--out`, `--budget-mb`, interval sampling via `ps`) tracking observed descendants of the command and peak combined RSS; smoke-tested on a short local command (~0.9 MiB, 0.54 s).
+- Added `scripts/test_mem_bench.py` covering `ps` parsing, descendant tracking/peak selection, and a real short child-process run.
+- Inspected sequencing: `crates/lore-extract/src/pipeline.rs` waits for the one-shot extraction sidecar to exit before committing the import. However, the optional warm Docling daemon is enabled by default (`LORE_DOCLING_DAEMON`), keeps a 600 s idle timeout and a 120 s converter release timeout, and `shutdown_daemon` is not wired to the VLM rescue path. VLM rescue uses a separate model server; RAM-weighted eviction is not yet implemented in `lore-infer` (`models_max=2` remains count-based). This is documented as a 16 GB Mac co-residency risk; run `mem_bench.py` with the 9.5 GB ingest+embed / 5.5 GB search budgets before changing defaults.
+
+### Experiment 1c — Pin parity audit (deferred)
+- `sidecar/requirements.txt` pins `pymupdf==2.3`, while both bundle manifests (`requirements-bundle-macos-arm64.txt`, `requirements-bundle-win-x64.txt`) pin `pymupdf==2.2` and `docling==2.159.1`.
+- Bundled app Python currently reports `pymupdf 2.2`, `docling 2.159.1`, `docling-core 2.110.0`.
+- Bumping to `pymupdf==2.3` / `docling==2.159.2` was **not** performed: it requires regenerating all platform lockfiles/wheels, checking AGPL-3.0 policy for PyMuPDF 2.3, and running the Docling `replace_broken_text_layer=True` A/B against zero Core-194 regression. Deferred as a separate controlled change.
+
+### Verification
+- `python3 -m unittest scripts/test_eval_gate.py scripts/test_mem_bench.py` passes.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`: clean (351 core, 90 app +1 ignored, 53 extract +3 ignored, 20 CLI, 12 infer).
+- Sidecar tests: 147 passed (2 skipped).
+
 ## 2026-12-29 — Formula rescue experiment: PaddleOCR-VL vs CodeFormulaV2 (experiment only)
 
 **Status:** experiment on a temporary vault copy; no product code changed.
