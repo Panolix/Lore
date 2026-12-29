@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    ChunkOptions, ExportOptions, Store, chunk_book, read_blocks, write_book_file, write_figures,
-    write_json_atomic,
+    ChunkOptions, ExportOptions, SearchFilters, Store, chunk_book, read_blocks, write_book_file,
+    write_figures, write_json_atomic,
 };
 
 fn png() -> Vec<u8> {
@@ -83,6 +83,67 @@ fn fixture(format: &str) -> (tempfile::TempDir, Vault, Store, Book, Vec<Chunk>) 
     crate::rescan(&vault, &store).unwrap();
     let chunks = store.chunks(book.id).unwrap();
     (dir, vault, store, book, chunks)
+}
+
+#[test]
+fn figure_interior_short_labels_attach_to_figure_and_media_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let store = Store::open(vault.db_path()).unwrap();
+    let mut book = Book::new(
+        "atlas",
+        "Atlas",
+        None,
+        "History",
+        Some(8),
+        "de",
+        "synthetic",
+    );
+    book.id = store.upsert_book(&book).unwrap();
+    let root = vault.book_dir(&book.slug);
+    std::fs::create_dir_all(&root).unwrap();
+    let blocks = [
+        json!({"page":1,"type":"paragraph","text":"Die Teilung Deutschlands","bbox":[10,10,90,20]}),
+        json!({"page":1,"type":"paragraph","text":"Königsberg","bbox":[190,190,240,200]}),
+        json!({"page":1,"type":"paragraph","text":"Oder-Neiße-Linie","bbox":[200,210,300,220]}),
+        json!({"page":1,"type":"paragraph","text":"Map of Europe","bbox":[200,230,300,240]}),
+        json!({"page":1,"type":"table","text":"| A | B |","bbox":[200,240,300,260]}),
+        json!({"page":1,"type":"paragraph","text":"Dieser lange Prosatext steht außerhalb der Karte und bleibt im Fließtext.","bbox":[10,500,500,540]}),
+    ];
+    std::fs::write(
+        root.join("blocks.jsonl"),
+        blocks
+            .iter()
+            .map(|block| format!("{block}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let mut figures: Vec<FigureRow> = serde_json::from_value(json!([
+        {
+            "figure_id": "p0001-f01",
+            "page": 1,
+            "path": "figures/p0001-f01.png",
+            "caption": "Map of Europe",
+            "bbox": [180.0, 180.0, 400.0, 300.0]
+        }
+    ]))
+    .unwrap();
+    assert!(collect_figure_labels(&root, &mut figures).unwrap());
+    assert_eq!(
+        figures[0].provenance.extracted_labels,
+        vec!["Königsberg".to_string(), "Oder-Neiße-Linie".to_string()]
+    );
+    // Caption text and tables are not duplicated as extracted labels.
+    assert!(!collect_figure_labels(&root, &mut figures).unwrap());
+    write_figures(&root.join("figures.json"), &figures).unwrap();
+    store.replace_figures(book.id, &figures).unwrap();
+    let hits = store
+        .search_media("Königsberg", &SearchFilters::default(), 5)
+        .unwrap();
+    assert!(
+        hits.iter().any(|hit| hit.media_id == "p0001-f01"),
+        "{hits:?}"
+    );
 }
 
 #[test]

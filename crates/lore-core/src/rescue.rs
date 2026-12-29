@@ -259,7 +259,8 @@ fn is_pipe_table_row(line: &str) -> Option<usize> {
 /// Markdown headings (`# Title`) or pipe-delimited Markdown tables. Pure
 /// plain-text rescues stay a single block with the legacy `rescue-p{:04}` id.
 fn rescue_blocks(rescue: &RescuePage) -> Vec<Block> {
-    let lines: Vec<&str> = rescue.text.lines().collect();
+    let cleaned = clean_rescue_markdown(&rescue.text);
+    let lines: Vec<&str> = cleaned.lines().collect();
     let mut blocks: Vec<(String, bool, u8, bool)> = Vec::new();
     let mut para: Vec<&str> = Vec::new();
     let flush_para = |para: &mut Vec<&str>, out: &mut Vec<(String, bool, u8, bool)>| {
@@ -311,7 +312,7 @@ fn rescue_blocks(rescue: &RescuePage) -> Vec<Block> {
         let text = if heading && blocks.len() == 1 {
             blocks[0].0.clone()
         } else {
-            rescue.text.clone()
+            cleaned
         };
         return vec![Block {
             block_id: Some(format!("rescue-p{:04}", rescue.page)),
@@ -338,12 +339,96 @@ fn rescue_blocks(rescue: &RescuePage) -> Vec<Block> {
         .collect()
 }
 
+/// Strip Markdown syntax that VLM rescues use for structure (ATX heading
+/// markers, emphasis, horizontal rules) before heuristic scoring. The stored
+/// transcription keeps the markup so block parsing can recover headings and
+/// tables; scoring should judge content rather than punctuation.
+fn is_markdown_rule(trimmed: &str) -> bool {
+    trimmed.chars().count() >= 3
+        && trimmed.chars().any(|ch| matches!(ch, '-' | '*' | '_'))
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '-' | '*' | '_' | ' '))
+}
+
+/// Normalize VLM rescue Markdown before block parsing and scoring: drop
+/// horizontal rules and inline emphasis markers while keeping ATX headings and
+/// pipe-table rows intact.
+pub fn clean_rescue_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if is_markdown_rule(line.trim()) {
+            continue;
+        }
+        let cleaned = line.replace("**", "").replace("__", "");
+        out.push_str(&cleaned);
+        out.push('\n');
+    }
+    out.trim_end_matches('\n').to_string()
+}
+
+/// Strip Markdown syntax that VLM rescues use for structure (ATX heading
+/// markers, emphasis, horizontal rules) before heuristic scoring. The stored
+/// transcription keeps heading/table markup so block parsing can recover
+/// structure; scoring should judge content rather than punctuation.
+fn scoring_text(text: &str) -> String {
+    let normalized = clean_rescue_markdown(text);
+    let mut out = String::with_capacity(normalized.len());
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        let content = trimmed.trim_start_matches('#').trim_start();
+        let content = content
+            .strip_prefix("- ")
+            .or_else(|| content.strip_prefix("* "))
+            .or_else(|| content.strip_prefix("+ "))
+            .unwrap_or(content);
+        if content.is_empty() {
+            continue;
+        }
+        out.push_str(content.trim());
+        out.push('\n');
+    }
+    out.trim().to_string()
+}
+fn content_tokens(text: &str) -> Vec<String> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| token.chars().count() >= 2 || token.chars().any(|ch| ch.is_ascii_digit()))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Fraction of baseline token occurrences and distinct token kinds that the
+/// candidate also contains. Used to stop an attractive but truncated rescue
+/// from dropping captions, margin notes or whole columns.
+fn baseline_coverage(existing: &str, candidate: &str) -> (f32, f32) {
+    let base = content_tokens(existing);
+    if base.is_empty() {
+        return (1.0, 1.0);
+    }
+    let candidate_tokens: std::collections::HashSet<String> =
+        content_tokens(candidate).into_iter().collect();
+    let covered = base
+        .iter()
+        .filter(|token| candidate_tokens.contains(*token))
+        .count();
+    let unique: std::collections::HashSet<&String> = base.iter().collect();
+    let covered_kinds = unique
+        .iter()
+        .filter(|token| candidate_tokens.contains(**token))
+        .count();
+    (
+        covered as f32 / base.len() as f32,
+        covered_kinds as f32 / unique.len() as f32,
+    )
+}
+
 /// Deterministic heuristic score (`0.0..=1.0`) for comparing baseline OCR text
 /// against a VLM rescue candidate without running another model.
 /// Rewards readable word coverage and alphanumeric cleanliness while penalizing
 /// symbol soup, single-letter texture noise, repeated lines, and glued tokens.
 pub fn rescue_text_quality_score(text: &str) -> f32 {
-    let trimmed = text.trim();
+    let cleaned = scoring_text(text);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return 0.0;
     }
@@ -446,6 +531,43 @@ pub fn should_accept_rescue(existing_ocr: &str, candidate: &str) -> bool {
             && cand_chars.saturating_mul(2) >= base_chars.saturating_mul(3);
         much_more_complete || cand_score + 0.02 >= base_score
     }
+}
+
+/// Accept a rescue for a flagged page when the regular score comparison is
+/// inconclusive but the transcription demonstrably fixes page layout without
+/// dropping baseline content. Very short baseline fragments are judged by
+/// readable growth instead, because their ratio-based score is artificially
+/// high (a 7-character heading scores 0.76 while conveying almost nothing).
+pub fn should_accept_page_rescue(existing_ocr: &str, candidate: &str, reasons: &[String]) -> bool {
+    if should_accept_rescue(existing_ocr, candidate) {
+        return true;
+    }
+    let cand_score = rescue_text_quality_score(candidate);
+    if cand_score < 0.30 {
+        return false;
+    }
+    let existing_trimmed = existing_ocr.trim();
+    if existing_trimmed.is_empty() {
+        return true;
+    }
+    let base_chars = existing_trimmed.chars().count();
+    let base_tokens = content_tokens(existing_trimmed);
+    let cand_chars = candidate.trim().chars().count();
+    if base_chars < 24 || base_tokens.len() < 4 {
+        let (_, kind_coverage) = baseline_coverage(existing_trimmed, candidate);
+        return cand_chars >= base_chars + 8 && (base_tokens.is_empty() || kind_coverage >= 0.5);
+    }
+    let layout_issue = reasons.iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "layout_fragmented" | "reading_order" | "needs_ocr" | "sparse_text"
+        )
+    });
+    if !layout_issue || cand_score < 0.80 {
+        return false;
+    }
+    let (token_coverage, kind_coverage) = baseline_coverage(existing_trimmed, candidate);
+    token_coverage >= 0.85 && kind_coverage >= 0.80
 }
 
 #[cfg(test)]
@@ -643,5 +765,50 @@ mod tests {
             .block_id
             .clone()
             .unwrap()]));
+    }
+
+    #[test]
+    fn markdown_rescue_markup_does_not_lower_content_score() {
+        let plain = "Die Berliner Mauer wurde 1961 errichtet und teilte die Stadt bis 1989. Millionen Menschen erlebten die Folgen im Alltag.";
+        let markdown = "# Die Berliner Mauer\n\n**Q1** Die Berliner Mauer wurde 1961 errichtet und teilte die Stadt bis 1989.\n\n---\n\n- Millionen Menschen erlebten die Folgen im Alltag.";
+        assert!(
+            (rescue_text_quality_score(markdown) - rescue_text_quality_score(plain)).abs() < 0.02,
+            "markdown score {} vs plain {}",
+            rescue_text_quality_score(markdown),
+            rescue_text_quality_score(plain)
+        );
+    }
+
+    #[test]
+    fn layout_page_rescue_accepts_complete_clean_order_and_rejects_truncation() {
+        let baseline = "Die Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989. Millionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit. Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven aus Ost- und West-Berlin.";
+        let reordered = "# Die Berliner Mauer\n\n## Alltag\nDie Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989.\n\nMillionen Menschen erlebten die Folgen dieser Teilung im Alltag, in ihren Familien und in ihrer Arbeit.\n\n---\n\n**Q1** Die Quellen auf dieser Doppelseite zeigen unterschiedliche Perspektiven aus Ost- und West-Berlin.";
+        let reasons = vec!["reading_order".to_string()];
+        assert!(rescue_text_quality_score(baseline) >= 0.80);
+        assert!(rescue_text_quality_score(reordered) >= 0.80);
+        assert!(
+            !should_accept_rescue(baseline, reordered),
+            "old score-only gate should be inconclusive for near-equal layout rescues"
+        );
+        assert!(should_accept_page_rescue(baseline, reordered, &reasons));
+
+        let truncated = "# Die Berliner Mauer\n\nDie Berliner Mauer wurde am 13. August 1961 errichtet und teilte die Stadt bis zum 9. November 1989.";
+        assert!(!should_accept_page_rescue(baseline, truncated, &reasons));
+        assert!(!should_accept_page_rescue(baseline, reordered, &[]));
+    }
+
+    #[test]
+    fn sparse_baseline_fragment_accepts_clean_longer_rescue() {
+        let reasons = vec!["needs_ocr".into(), "sparse_text".into()];
+        let rescue = "# 7. Fallbeispiel – Held oder Tyrann?";
+        assert!(!should_accept_rescue("Tyrann?", rescue));
+        assert!(should_accept_page_rescue("Tyrann?", rescue, &reasons));
+        assert!(should_accept_page_rescue(
+            "Tyrann?",
+            "# 7. Fallbeispiel – Held oder Tyrann?\n\n1870\n1821.",
+            &reasons
+        ));
+        assert!(!should_accept_page_rescue("Tyrann?", "!!!", &[]));
+        assert!(!should_accept_page_rescue("Tyrann?", "", &[]));
     }
 }

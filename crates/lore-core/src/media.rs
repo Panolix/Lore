@@ -41,6 +41,129 @@ pub struct SourceProvenance {
     pub bbox: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xref: Option<u64>,
+    /// Short map/diagram labels inside the figure bbox, kept as deterministic
+    /// figure metadata (and indexed for media search) without duplicating them
+    /// in prose chunks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted_labels: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LabelBlock {
+    page: u32,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    bbox: Vec<f64>,
+}
+
+fn label_owner(bbox: &[f64], figures: &[FigureRow], page: u32) -> Option<usize> {
+    if bbox.len() != 4 || bbox.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let (x0, y0, x1, y1) = (bbox[0], bbox[1], bbox[2], bbox[3]);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let cx = (x0 + x1) / 2.0;
+    let cy = (y0 + y1) / 2.0;
+    let area = (x1 - x0) * (y1 - y0);
+    for (index, figure) in figures.iter().enumerate() {
+        if figure.page != page {
+            continue;
+        }
+        let Some(rect) = figure.provenance.bbox.as_ref() else {
+            continue;
+        };
+        if rect.len() != 4 || rect.iter().any(|value| !value.is_finite()) {
+            continue;
+        }
+        let margin = 16.0;
+        if cx >= rect[0] - margin
+            && cx <= rect[2] + margin
+            && cy >= rect[1] - margin
+            && cy <= rect[3] + margin
+        {
+            return Some(index);
+        }
+        let overlap_w = (x1.min(rect[2]) - x0.max(rect[0])).max(0.0);
+        let overlap_h = (y1.min(rect[3]) - y0.max(rect[1])).max(0.0);
+        if overlap_w * overlap_h >= 0.6 * area {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// Attach short text blocks inside figure boxes to `figure.provenance.extracted_labels`.
+/// Returns true when any figure changed. Purely additive: prose blocks stay intact.
+pub fn collect_figure_labels(book_dir: &Path, figures: &mut [FigureRow]) -> Result<bool> {
+    if figures.is_empty() {
+        return Ok(false);
+    }
+    let Some(blocks_path) = [
+        book_dir.join("blocks.jsonl"),
+        book_dir.join("source-blocks.jsonl"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file()) else {
+        return Ok(false);
+    };
+    let raw = std::fs::read_to_string(blocks_path)?;
+    let mut per_figure: Vec<Vec<String>> = vec![Vec::new(); figures.len()];
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(block) = serde_json::from_str::<LabelBlock>(line) else {
+            continue;
+        };
+        if block.kind == "table" {
+            continue;
+        }
+        let text = block.text.trim();
+        if text.is_empty() || text.chars().count() > 60 {
+            continue;
+        }
+        let Some(owner) = label_owner(&block.bbox, figures, block.page) else {
+            continue;
+        };
+        let normalized = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let caption = figures[owner]
+            .caption
+            .as_deref()
+            .map(|value| {
+                value
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase()
+            })
+            .unwrap_or_default();
+        if !caption.is_empty() && (normalized == caption || caption.contains(&normalized)) {
+            continue;
+        }
+        let labels = &mut per_figure[owner];
+        if !labels.iter().any(|label| label == text) {
+            labels.push(text.to_string());
+        }
+    }
+    let mut changed = false;
+    for (figure, mut labels) in figures.iter_mut().zip(per_figure) {
+        labels.truncate(200);
+        if figure.provenance.extracted_labels != labels {
+            figure.provenance.extracted_labels = labels;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 #[derive(Debug, Serialize)]

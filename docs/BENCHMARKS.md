@@ -198,10 +198,12 @@ answerable questions with expected pages + 4 negative questions
 - The installed **qwen3-reranker-0.6b-q8_0** improved ordering (keyword MRR
   0.907→0.944; hybrid MRR 0.972→1.000) on this 31-chunk corpus. It costs ~10×
   wall time including a cold server start. After the later `0.05` abstention
-  floor on the 2026-12-29 40-question German eval, hybrid+rerank leads
-  (recall@5 1.000, MRR 0.982, negatives 3/3) over hybrid without rerank
-  (recall@5 1.000, MRR 0.9595, negatives 1/3), so search reranks by default
-  when the configured reranker is installed.
+  floor and 4000-character document window on the 2026-12-29 40-question German
+  eval, hybrid+rerank leads (recall@5 1.000, MRR 0.9865, negatives 3/3;
+  keyword+rerank 1.000 / 0.9730) over hybrid without rerank (recall@5 1.000,
+  MRR 0.9595, negatives 1/3), so search reranks by default when the configured
+  reranker is installed. On the 51-query English materials suite both rerank
+  modes reach recall@5 1.000 / MRR 0.9787 / negatives 4/4.
 - One negative question ("Welche Note bekommt man für gute mündliche
   Mitarbeit?") retrieves passages in every mode because its content words
   appear individually and dense similarity finds the education domain; the
@@ -254,6 +256,26 @@ Consistency checks passed:
   worksheet portrait) remain clean; half-range figure counts are consistent
   with the pages included (textbook 4, bpb Parlament 1, Byzanz 1, Felten 0 due
   to page image only, Ländliche 2).
+
+## Rescue OCR benchmark (2026-12-29, M1 Pro, temporary copies)
+
+Real German textbook pages 15, 40 and 202 were transcribed with both models.
+All outputs were compared visually against rendered page images and by token
+coverage against baseline OCR; pages were processed with deterministic
+`temperature=0`.
+
+| Page | Baseline issue | PaddleOCR-VL 1.6 | Qwen3-VL 8B | Outcome with new gate |
+|---|---|---|---|---|
+| 15 | layout_fragmented, poster OCR garbage | 12 s, 3,360 chars; omitted `Internettipp` margin block, kept line-wrap hyphens; coverage 0.862 tokens / 0.787 kinds | 103 s, 3,603 chars raw (3,561 cleaned); captured sidebar and headings; coverage 0.917 / 0.873 | Paddle rejected → CLI retries Qwen → rescued in 91 s total |
+| 40 | reading_order | 11–15 s, 2,312 chars; omitted photo caption, kept hyphenation; coverage 0.828 / 0.748 | 77 s, 2,677 chars; captured caption/headings, joined hyphenated lines; coverage 0.991 / 0.986 | Paddle rejected by coverage; Qwen accepted |
+| 202 | nearly blank divider; baseline OCR only `Tyrann?` (7 chars) | 7 s, 41 chars `7. Fallbeispiel - Held oder Tyrann? 1827.` | 30 s, 37 chars `# 7. Fallbeispiel – Held oder Tyrann?` | Paddle accepted (sparse-baseline rule) |
+
+Keywords: PaddleOCR-VL 1.6 is 3.5–6× faster and useful as a first pass, but
+omits margin/caption blocks on complex layouts; the coverage gate + Qwen helper
+fallback prevents quality loss. Qwen3-VL produces complete, structured
+Markdown. Earlier 0.1-sampling runs were non-deterministic (Paddle randomly
+included/dropped the page-40 caption and changed dates), which motivated
+deterministic OCR.
 
 ## 4. Known limitations / not covered in this pass
 

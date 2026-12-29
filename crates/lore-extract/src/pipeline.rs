@@ -745,6 +745,18 @@ pub fn ingest(
         &mut figures,
         Some((&book_dir, &staging_dir)),
     );
+    if let Err(error) = lore_core::media::collect_figure_labels(&staging_dir, &mut figures) {
+        return fail(
+            store,
+            book_id,
+            job_id,
+            emit,
+            previous_status,
+            Stage::Extract,
+            &book_dir,
+            format!("could not collect figure labels: {error}"),
+        );
+    }
     if cancelled(&cancel) {
         return fail(
             store,
@@ -1140,6 +1152,7 @@ pub fn edit_and_rechunk(
 
     edit(&book_dir)?;
     let mut figures = read_figures(&book_dir.join("figures.json"))?;
+    lore_core::media::collect_figure_labels(&book_dir, &mut figures)?;
     scope_figures(&book.slug, &mut figures);
     store.replace_figures(book_id, &figures)?;
     write_figures(&book_dir.join("figures.json"), &figures)?;

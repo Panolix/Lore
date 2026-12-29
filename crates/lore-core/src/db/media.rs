@@ -138,27 +138,38 @@ impl Store {
             }
         }
 
-        let figures: Vec<(String, u32, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT figure_id, page, COALESCE(caption, '')
+        let figures: Vec<(String, u32, String, String)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT figure_id, page, COALESCE(caption, ''), {}
                  FROM figures
                  WHERE book_id = ?1 AND (ai_generated = 0 OR reviewed = 1)",
-            )?;
+                self.figure_provenance_column()
+            ))?;
             let rows = stmt.query_map(params![book_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)? as u32,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (figure_id, page, caption) in figures {
+        for (figure_id, page, caption, provenance) in figures {
             let caption_trimmed = caption.trim();
+            let labels = serde_json::from_str::<crate::media::SourceProvenance>(&provenance)
+                .map(|value| value.extracted_labels.join(" · "))
+                .unwrap_or_default();
+            let fts_caption = match (caption_trimmed.is_empty(), labels.is_empty()) {
+                (false, false) => format!("{caption_trimmed} · {labels}"),
+                (false, true) => caption_trimmed.to_string(),
+                (true, false) => labels,
+                (true, true) => String::new(),
+            };
             let description = desc_map.get(figure_id.as_str()).copied().unwrap_or("");
-            if caption_trimmed.is_empty() && description.is_empty() {
+            if fts_caption.is_empty() && description.is_empty() {
                 continue;
             }
             seen_ids.insert(figure_id.clone());
@@ -171,7 +182,7 @@ impl Store {
                     page as i64,
                     title,
                     subject,
-                    caption_trimmed,
+                    fts_caption,
                     description,
                 ],
             )?;

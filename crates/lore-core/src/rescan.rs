@@ -159,6 +159,7 @@ fn rescan_impl(
         let mut figures = read_figures(&figures_path).map_err(|error| {
             crate::CoreError::msg(format!("{}: {error}", figures_path.display()))
         })?;
+        let labels_changed = crate::media::collect_figure_labels(&book_dir, &mut figures)?;
         let before: Vec<String> = figures
             .iter()
             .map(|figure| figure.figure_id.clone())
@@ -169,7 +170,7 @@ fn rescan_impl(
             .map(|figure| figure.figure_id.clone())
             .collect();
         store.replace_figures(book_id, &figures)?;
-        if write_masters && after != before {
+        if write_masters && (after != before || labels_changed) {
             crate::vault::write_figures(&figures_path, &figures)?;
         }
         let descriptions_path = crate::description_path(&book_dir);

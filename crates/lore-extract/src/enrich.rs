@@ -20,6 +20,17 @@ pub trait ModelClient {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String>;
+    /// Greedy OCR transcription. Implementations should disable sampling
+    /// randomness so repeated rescues of the same page are deterministic.
+    fn describe_image_deterministic(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        self.describe_image(image, mime, prompt, max_tokens)
+    }
     fn chat(&self, prompt: &str, max_tokens: u32) -> Result<String>;
 }
 
@@ -32,6 +43,17 @@ impl ModelClient for LlamaServer {
         max_tokens: u32,
     ) -> Result<String> {
         LlamaServer::describe_image(self, image, mime, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn describe_image_deterministic(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        LlamaServer::describe_image_with_temperature(self, image, mime, prompt, max_tokens, 0.0)
             .map_err(|error| CoreError::msg(error.to_string()))
     }
 
@@ -57,6 +79,18 @@ impl ModelClient for RouterHelper<'_> {
     ) -> Result<String> {
         self.router
             .describe_image(&self.spec.id, image, mime, prompt, max_tokens)
+            .map_err(|error| CoreError::msg(error.to_string()))
+    }
+
+    fn describe_image_deterministic(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        self.router
+            .describe_image_with_temperature(&self.spec.id, image, mime, prompt, max_tokens, 0.0)
             .map_err(|error| CoreError::msg(error.to_string()))
     }
 

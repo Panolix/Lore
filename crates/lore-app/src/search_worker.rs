@@ -281,13 +281,14 @@ impl Backend for ModelBackend {
                 spec.label
             ));
         }
+        let intent = lore_core::query_fields::query_intent(
+            &request.input.query,
+            request.input.kind.as_deref(),
+        );
+        let prefix = spec.server.query_prefix_for(intent);
         let vectors = self
             .router(request)?
-            .embed(
-                &spec.id,
-                std::slice::from_ref(&request.input.query),
-                &spec.server.query_prefix,
-            )
+            .embed(&spec.id, std::slice::from_ref(&request.input.query), prefix)
             .map_err(|e| e.to_string())?;
         Ok((
             spec.id.clone(),

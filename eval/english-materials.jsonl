@@ -49,3 +49,13 @@
 {"query": "guests will be clothed and primped picture planned", "book": "passive-voice-mixed-tenses-solutions", "page_numbering": "scan", "expect_pages": ["5"], "note": "answer"}
 {"query": "text for news programme has been written", "book": "passive-voice-mixed-tenses-solutions", "page_numbering": "scan", "expect_pages": ["5"], "note": "answer"}
 {"query": "company had been founded covers felted", "book": "passive-voice-mixed-tenses-solutions", "page_numbering": "scan", "expect_pages": ["5"], "note": "answer"}
+{"query": "past perfect continuous passive worksheet", "book": "passive-voice-mixed-tenses-tasks", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "passive voice past perfect exercises", "book": "passive-voice-mixed-tenses-tasks", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "reported speech exercises", "book": "the-will-future-slides", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "poetry analysis sonnet meter", "book": "english-g-access-g9-band-6-excerpt", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "Shakespeare Macbeth analysis", "book": "english-g-access-g9-band-6-excerpt", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "photosynthesis chloroplast", "book": "english-g-access-g9-band-6-excerpt", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "German grammar Dativ Akkusativ", "book": "the-will-future-slides", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "math fractions worksheet", "book": "the-will-future-overview-handout", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "WWII timeline worksheet", "book": "the-will-future-overview-handout", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "comma splice rules", "book": "the-will-future-slides", "expect_none": true, "note": "hard near-miss negative"}

@@ -320,6 +320,18 @@ impl Router {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, InferError> {
+        self.describe_image_with_temperature(model, image, mime, prompt, max_tokens, 0.1)
+    }
+
+    pub fn describe_image_with_temperature(
+        &self,
+        model: &str,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, InferError> {
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
@@ -336,7 +348,7 @@ impl Router {
                     ]
                 }],
                 "max_tokens": max_tokens,
-                "temperature": 0.1,
+                "temperature": temperature,
                 "chat_template_kwargs": { "enable_thinking": false }
             }),
             "caption request failed",
@@ -684,6 +696,20 @@ impl LlamaServer {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, InferError> {
+        self.describe_image_with_temperature(image, mime, prompt, max_tokens, 0.1)
+    }
+
+    /// Describe an image with an explicit sampling temperature. OCR
+    /// transcription uses `0.0` so repeated rescues are reproducible and do not
+    /// randomly drop captions or change dates.
+    pub fn describe_image_with_temperature(
+        &self,
+        image: &[u8],
+        mime: &str,
+        prompt: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, InferError> {
         use base64::Engine as _;
 
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
@@ -701,7 +727,7 @@ impl LlamaServer {
                     ]
                 }],
                 "max_tokens": max_tokens,
-                "temperature": 0.1,
+                "temperature": temperature,
                 "chat_template_kwargs": { "enable_thinking": false }
             }),
             "caption request failed",

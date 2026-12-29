@@ -115,6 +115,28 @@ pub struct ServerSettings {
     pub image_max_tokens: Option<u32>,
     pub query_prefix: String,
     pub document_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_prefix_exercise: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_prefix_solution: Option<String>,
+}
+
+impl ServerSettings {
+    pub fn query_prefix_for(&self, intent: crate::query_fields::QueryIntent) -> &str {
+        match intent {
+            crate::query_fields::QueryIntent::Exercise => self
+                .query_prefix_exercise
+                .as_deref()
+                .filter(|prefix| !prefix.is_empty())
+                .unwrap_or(&self.query_prefix),
+            crate::query_fields::QueryIntent::Solution => self
+                .query_prefix_solution
+                .as_deref()
+                .filter(|prefix| !prefix.is_empty())
+                .unwrap_or(&self.query_prefix),
+            crate::query_fields::QueryIntent::General => &self.query_prefix,
+        }
+    }
 }
 
 impl Default for ServerSettings {
@@ -138,6 +160,8 @@ impl Default for ServerSettings {
             image_max_tokens: None,
             query_prefix: String::new(),
             document_prefix: String::new(),
+            query_prefix_exercise: None,
+            query_prefix_solution: None,
         }
     }
 }
@@ -975,6 +999,20 @@ mod tests {
             std::fs::read(dir.path().join("mmproj-F16.gguf")).unwrap(),
             b"legacy unknown owner"
         );
+    }
+
+    #[test]
+    fn query_prefix_for_intent_uses_task_variants_with_fallback() {
+        use crate::query_fields::QueryIntent;
+        let server = ServerSettings {
+            query_prefix: "general".into(),
+            query_prefix_exercise: Some("exercise".into()),
+            query_prefix_solution: None,
+            ..ServerSettings::default()
+        };
+        assert_eq!(server.query_prefix_for(QueryIntent::General), "general");
+        assert_eq!(server.query_prefix_for(QueryIntent::Exercise), "exercise");
+        assert_eq!(server.query_prefix_for(QueryIntent::Solution), "general");
     }
 
     #[test]

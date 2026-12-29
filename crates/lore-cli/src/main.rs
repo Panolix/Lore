@@ -348,6 +348,7 @@ async fn real_main() -> CliResult {
                 (None, Some(query_kind)) => Some(query_kind),
                 (None, None) => None,
             };
+            let search_intent = lore_core::query_fields::query_intent(&query, kind.as_deref());
 
             let book_id = match &book {
                 Some(slug) => Some(
@@ -429,7 +430,7 @@ async fn real_main() -> CliResult {
                 store.browse_chunks(&filters, candidates)?
             } else if let Some((server, model)) = &embedding {
                 let prefix = models::by_id(model)
-                    .map(|spec| spec.server.query_prefix.as_str())
+                    .map(|spec| spec.server.query_prefix_for(search_intent))
                     .unwrap_or("");
                 let vectors =
                     server.embed_queries_with_prefix(std::slice::from_ref(&query), prefix)?;
@@ -1249,20 +1250,37 @@ async fn real_main() -> CliResult {
 
             let mut vectors = std::collections::HashMap::new();
             if let Some((server, embedding_id)) = &embedding {
-                let prefix = models::by_id(embedding_id)
-                    .map(|spec| spec.server.query_prefix.as_str())
-                    .unwrap_or("");
-                let mut unique: Vec<String> = Vec::new();
+                let spec = models::by_id(embedding_id);
+                let mut unique: Vec<(String, Option<String>)> = Vec::new();
                 for question in &questions {
-                    if !unique.contains(&question.query) {
-                        unique.push(question.query.clone());
+                    if !unique
+                        .iter()
+                        .any(|(query, kind)| query == &question.query && kind == &question.kind)
+                    {
+                        unique.push((question.query.clone(), question.kind.clone()));
                     }
                 }
 
-                for batch in unique.chunks(8) {
-                    let embeddings = server.embed_queries_with_prefix(batch, prefix)?;
-                    for (query, vector) in batch.iter().zip(embeddings) {
-                        vectors.insert(query.clone(), vector);
+                for intent in [
+                    lore_core::query_fields::QueryIntent::General,
+                    lore_core::query_fields::QueryIntent::Exercise,
+                    lore_core::query_fields::QueryIntent::Solution,
+                ] {
+                    let prefix = spec
+                        .map(|spec| spec.server.query_prefix_for(intent))
+                        .unwrap_or("");
+                    let selected: Vec<String> = unique
+                        .iter()
+                        .filter(|(query, kind)| {
+                            lore_core::query_fields::query_intent(query, kind.as_deref()) == intent
+                        })
+                        .map(|(query, _)| query.clone())
+                        .collect();
+                    for batch in selected.chunks(8) {
+                        let embeddings = server.embed_queries_with_prefix(batch, prefix)?;
+                        for (query, vector) in batch.iter().zip(embeddings) {
+                            vectors.insert(query.clone(), vector);
+                        }
                     }
                 }
             }
@@ -1689,10 +1707,19 @@ async fn real_main() -> CliResult {
                 router: &router,
                 spec,
             };
+            // Fast specialist OCR can miss margin/caption blocks that the
+            // helper vision model captures. Retry pages it produced nothing
+            // usable for (or that the content-coverage gate rejected) with the
+            // helper so a fast OCR model never leaves a flagged page unimproved.
+            let fallback_spec = models::by_id(&config.helper_model).filter(|fallback| {
+                fallback.id != spec.id
+                    && fallback.installed(&models_dir)
+                    && fallback.mmproj_path(&models_dir).is_some()
+            });
             let only_page = page.map(|page| vec![page]);
             for book in books {
                 let started = std::time::Instant::now();
-                let outcome = lore_extract::rescue_book_pages(
+                let mut outcome = lore_extract::rescue_book_pages(
                     &helper,
                     &vault,
                     &store,
@@ -1705,6 +1732,40 @@ async fn real_main() -> CliResult {
                         eprintln!("  {message} ({}/{total})", done + 1);
                     },
                 )?;
+                let mut model_label = spec.label.to_string();
+                if !outcome.rejected.is_empty()
+                    && let Some(fallback_spec) = fallback_spec
+                {
+                    let retry_pages = outcome.rejected.clone();
+                    eprintln!(
+                        "  retrying {} rejected page(s) with {}",
+                        retry_pages.len(),
+                        fallback_spec.label
+                    );
+                    let fallback = lore_extract::RouterHelper {
+                        router: &router,
+                        spec: fallback_spec,
+                    };
+                    let retry = lore_extract::rescue_book_pages(
+                        &fallback,
+                        &vault,
+                        &store,
+                        &book,
+                        &fallback_spec.id,
+                        threshold,
+                        force,
+                        Some(&retry_pages),
+                        &mut |done, total, message| {
+                            eprintln!("  {message} ({}/{total})", done + 1);
+                        },
+                    )?;
+                    outcome.written += retry.written;
+                    outcome.skipped = outcome.skipped.saturating_sub(retry.written);
+                    outcome.rejected = retry.rejected;
+                    if retry.written > 0 {
+                        model_label = format!("{} + {} fallback", spec.label, fallback_spec.label);
+                    }
+                }
                 println!(
                     "{}: {} candidate page(s), {} rescued, {} skipped in {:.1}s with {}",
                     book.title,
@@ -1712,7 +1773,7 @@ async fn real_main() -> CliResult {
                     outcome.written,
                     outcome.skipped,
                     started.elapsed().as_secs_f32(),
-                    spec.label
+                    model_label
                 );
                 if outcome.written > 0 {
                     let rebuilt = rechunk_with_report(&vault, &store, book.id)?;

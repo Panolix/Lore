@@ -18,7 +18,6 @@ use serde_json::json;
 struct EmbeddingState {
     server: LlamaServer,
     model: String,
-    prefix: String,
 }
 
 struct RerankState {
@@ -157,7 +156,11 @@ fn store_error(error: impl std::fmt::Display) -> ErrorData {
 }
 
 impl LoreServer {
-    fn embed_query(&self, query: &str) -> Result<(String, Vec<f32>), ErrorData> {
+    fn embed_query(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+    ) -> Result<(String, Vec<f32>), ErrorData> {
         let config = VaultConfig::load(&self.vault.config_path());
         let mut guard = self
             .embedding
@@ -170,20 +173,17 @@ impl LoreServer {
             *guard = None;
             let (server, model) = crate::start_embedding(&config)
                 .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-            let prefix = models::by_id(&model)
-                .map(|spec| spec.server.query_prefix.clone())
-                .unwrap_or_default();
-            *guard = Some(EmbeddingState {
-                server,
-                model,
-                prefix,
-            });
+            *guard = Some(EmbeddingState { server, model });
         }
         let result = {
             let state = guard.as_mut().expect("embedding state was initialized");
+            let intent = lore_core::query_fields::query_intent(query, kind);
+            let prefix = models::by_id(&state.model)
+                .map(|spec| spec.server.query_prefix_for(intent).to_string())
+                .unwrap_or_default();
             state
                 .server
-                .embed_queries_with_prefix(&[query.to_string()], &state.prefix)
+                .embed_queries_with_prefix(&[query.to_string()], &prefix)
                 .map(|mut vectors| (state.model.clone(), vectors.pop()))
         };
         let (model, maybe_vector) = match result {
@@ -561,7 +561,7 @@ impl LoreServer {
         // store lock is deliberately released while models start/embed/rerank
         // so concurrent read-only MCP calls are not stalled.
         let hybrid_data = if hybrid && !query.trim().is_empty() {
-            Some(self.embed_query(&query)?)
+            Some(self.embed_query(&query, kind.as_deref())?)
         } else {
             None
         };

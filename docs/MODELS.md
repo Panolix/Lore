@@ -14,7 +14,7 @@ the app and can be replaced without rebuilding. The code understands four roles:
 | `embedding` | Vectors for hybrid search and tag matching |
 | `reranker` | Reorders the top search candidates |
 | `helper_vision` | Assistant tasks, summaries, captions, maps, OCR checks |
-| `ocr` | Reserved for a future OCR backend; current ingest uses Docling/Tesseract settings |
+| `ocr` | Dedicated OCR transcription for `lore rescue` when installed; falls back to the helper vision model |
 
 Each entry records the repository, file, pinned revision, required SHA-256, source,
 licence, languages, dimension, memory estimate, release/review dates, measured
@@ -25,16 +25,28 @@ results and server flags. The default picks for a 24 GB GPU profile (21 GB budge
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (unvalidated quality candidate) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (recommended default) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
-| Document OCR | PaddleOCR-VL 1.6 Q8 (preferred for `lore rescue` when installed) | Configured helper vision model as rescue fallback; Granite-Docling 258M Q8 (reserved) |
+| Document OCR | PaddleOCR-VL 1.6 Q8 (fast rescue OCR when installed) | Qwen3-VL 8B helper as complete rescue fallback; Granite-Docling 258M Q8 (reserved) |
+
+Local rescue benchmark on the real German textbook (pages 15/40/202, M1 Pro):
+PaddleOCR-VL 1.6 took **7–18 s/page** versus **24–103 s/page** for Qwen3-VL 8B,
+but on pages 15/40 Paddle omitted margin/caption blocks and kept line-wrap
+hyphens. `lore rescue` therefore runs Paddle first, uses a content-coverage
+gate to reject incomplete transcriptions, and retries rejected pages with the
+configured helper vision model when it differs. On the benchmark pages Paddle
+rescued page 202 (nearly blank chapter divider) in ~7 s; page 15 was rejected
+and completed by the Qwen fallback in ~91 s total. OCR rescue uses deterministic
+sampling (`temperature=0`) and strips Markdown emphasis/horizontal rules before
+chunking while preserving headings and pipe tables.
 
 Qwen3-Embedding 4B is the current baseline: a full-book check reached hybrid MRR 0.94,
 which does not prove it is optimal for every 24 GB GPU or that it beats other models.
 The published reranker numbers and helper/vision notes are shortlist context, not
 reproducible validation. The original 4B reranker URL was unavailable (401); it uses a pinned DevQuasar
 quantization, not an official Qwen GGUF. On the 2026-12-29 40-question German
-eval, the 0.6B reranker with the `0.05` abstention floor leads when enabled:
-recall@5 1.00 / MRR 0.982 / 3-3 negatives, versus recall@5 1.00 / MRR 0.9595 /
-1-3 negatives for hybrid without rerank. An earlier full-book check before the
+eval, the 0.6B reranker with the `0.05` abstention floor and 4000-character
+document window leads when enabled: recall@5 1.00 / MRR 0.9865 / 3-3 negatives
+(keyword+rerank 1.00 / 0.9730), versus recall@5 1.00 / MRR 0.9595 / 1-3
+negatives for hybrid without rerank. An earlier full-book check before the
 floor had scored the reranker lower (0.90 MRR); it is enabled by default when
 installed in MCP/CLI search, and that older result should not be used to revert
 it without testing on the expanded corpus. Qwen3-VL 8B is the recommended local helper/vision
@@ -144,7 +156,7 @@ router rarely needs more than two:
 |---|---|---|
 | Search | Embedding 4B (+ optional 0.6B reranker; 4B candidate unvalidated) | ~4 GB |
 | Tagging/enrichment | Embedding, then helper (8B default) | ~3 GB, then ~7 GB |
-| OCR ingest | Docling/Tesseract sidecar; PaddleOCR-VL catalog entry is reserved and not loaded | — |
+| OCR upgrade / rescue | Docling/Tesseract sidecar for ingest; PaddleOCR-VL 1.6 (~1.5 GB weights + projector) for `lore rescue` when installed, else helper vision | ~1.5 GB |
 
 If the helper and embedding model exceed the budget, unload the embedding model
 first; embedding similarity runs before the model re-rank.

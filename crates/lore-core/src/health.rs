@@ -6,7 +6,7 @@
 //! tiny or oversized units and truncated sentences.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -283,12 +283,14 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
         });
     }
 
+    let explained_fragmented = figure_explained_fragmented_pages(&book_dir, &labels, &figures);
     let fragmented: Vec<String> = labels
         .iter()
         .filter(|label| {
             !label.chapter_opener
                 && !current_rescued_pages.contains(&label.page)
                 && label.layout_fragmented
+                && !explained_fragmented.contains(&label.page)
         })
         .map(|label| label.page.to_string())
         .collect();
@@ -716,6 +718,217 @@ pub fn low_confidence_page_numbers(
         .collect())
 }
 
+#[derive(Debug, Deserialize)]
+struct LayoutBlock {
+    page: u32,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    bbox: Vec<f64>,
+}
+
+fn layout_blocks_by_page(book_dir: &Path) -> HashMap<u32, Vec<LayoutBlock>> {
+    let Some(path) = [
+        book_dir.join("blocks.jsonl"),
+        book_dir.join("source-blocks.jsonl"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file()) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let mut pages: HashMap<u32, Vec<LayoutBlock>> = HashMap::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(block) = serde_json::from_str::<LayoutBlock>(line) {
+            pages.entry(block.page).or_default().push(block);
+        }
+    }
+    pages
+}
+
+fn layout_rect(block: &LayoutBlock) -> Option<[f64; 4]> {
+    if block.bbox.len() != 4 || block.bbox.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let rect = [block.bbox[0], block.bbox[1], block.bbox[2], block.bbox[3]];
+    (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
+}
+
+/// True when figure-interior short blocks explain a page's fragmented-layout
+/// flag. The remaining blocks must neither overlap/segment like a broken text
+/// layer nor contain multiple glued-token signals.
+fn figure_explained_fragmented_page(blocks: &[LayoutBlock], figure_bboxes: &[[f64; 4]]) -> bool {
+    if blocks.len() < 2 {
+        return false;
+    }
+    let rects: Option<Vec<[f64; 4]>> = blocks.iter().map(layout_rect).collect();
+    let Some(rects) = rects else {
+        return false;
+    };
+    let near_figure = |rect: &[f64; 4]| -> bool {
+        let cx = (rect[0] + rect[2]) / 2.0;
+        let cy = (rect[1] + rect[3]) / 2.0;
+        let area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
+        figure_bboxes.iter().any(|figure| {
+            let margin = 16.0;
+            if cx >= figure[0] - margin
+                && cx <= figure[2] + margin
+                && cy >= figure[1] - margin
+                && cy <= figure[3] + margin
+            {
+                return true;
+            }
+            let overlap_w = (rect[2].min(figure[2]) - rect[0].max(figure[0])).max(0.0);
+            let overlap_h = (rect[3].min(figure[3]) - rect[1].max(figure[1])).max(0.0);
+            overlap_w * overlap_h >= 0.6 * area.max(1.0)
+        })
+    };
+    let remaining: Vec<&LayoutBlock> = blocks
+        .iter()
+        .zip(&rects)
+        .filter(|(block, rect)| block.kind != "table" && !near_figure(rect))
+        .map(|(block, _)| block)
+        .collect();
+    if remaining.is_empty() {
+        return true;
+    }
+    if layout_fragmented_blocks(&remaining) {
+        return false;
+    }
+    let mut glued: HashSet<String> = HashSet::new();
+    for block in &remaining {
+        for token in block.text.split(|ch: char| !ch.is_alphanumeric()) {
+            if token.chars().count() < 5
+                || crate::textfix::normalize_fused_function_words(token) != token
+            {
+                continue;
+            }
+            let mut chars = token.chars();
+            let mut previous_lower = false;
+            let mut internal_cap = false;
+            for ch in chars.by_ref() {
+                if ch.is_uppercase() && previous_lower {
+                    internal_cap = true;
+                    break;
+                }
+                previous_lower = ch.is_lowercase();
+            }
+            if internal_cap
+                && !matches!(
+                    token,
+                    "UdSSR"
+                        | "KPdSU"
+                        | "McCarthy"
+                        | "McDonald"
+                        | "McKinley"
+                        | "PowerPoint"
+                        | "YouTube"
+                        | "InDesign"
+                        | "InCopy"
+                        | "InVision"
+                )
+            {
+                glued.insert(token.to_string());
+            }
+        }
+    }
+    glued.len() <= 1
+}
+
+fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
+    let mut texts: Vec<&str> = blocks
+        .iter()
+        .map(|block| block.text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if texts.len() < 6 {
+        return false;
+    }
+    texts.sort_unstable_by_key(|text| text.chars().count());
+    let median = texts[texts.len() / 2].chars().count();
+    if texts.len() >= 35 && median < 55 {
+        let fragments = texts
+            .iter()
+            .filter(|text| text.starts_with(|ch: char| ch.is_lowercase()) || text.ends_with('-'))
+            .count();
+        if fragments >= 10 {
+            return true;
+        }
+    }
+    let rects: Vec<[f64; 4]> = blocks
+        .iter()
+        .filter_map(|block| layout_rect(block))
+        .collect();
+    let mut overlap_pairs = 0usize;
+    for index in 0..rects.len() {
+        let a = rects[index];
+        let a_area = (a[2] - a[0]) * (a[3] - a[1]);
+        for other in &rects[index + 1..] {
+            let overlap_w = (a[2].min(other[2]) - a[0].max(other[0])).max(0.0);
+            let overlap_h = (a[3].min(other[3]) - a[1].max(other[1])).max(0.0);
+            let other_area = (other[2] - other[0]) * (other[3] - other[1]);
+            if overlap_w > 0.0
+                && overlap_h > 0.0
+                && (overlap_w * overlap_h) / a_area.min(other_area).max(1e-9) > 0.35
+            {
+                overlap_pairs += 1;
+                if overlap_pairs >= 4 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn figure_explained_fragmented_pages(
+    book_dir: &Path,
+    labels: &[PageLabel],
+    figures: &[crate::FigureRow],
+) -> HashSet<u32> {
+    let flagged: Vec<u32> = labels
+        .iter()
+        .filter(|label| label.layout_fragmented && !label.chapter_opener)
+        .map(|label| label.page)
+        .collect();
+    if flagged.is_empty() {
+        return HashSet::new();
+    }
+    let blocks_by_page = layout_blocks_by_page(book_dir);
+    let mut figure_boxes: HashMap<u32, Vec<[f64; 4]>> = HashMap::new();
+    for figure in figures {
+        let Some(bbox) = figure.provenance.bbox.as_ref() else {
+            continue;
+        };
+        if bbox.len() != 4 || bbox.iter().any(|value| !value.is_finite()) {
+            continue;
+        }
+        let rect = [bbox[0], bbox[1], bbox[2], bbox[3]];
+        if rect[2] > rect[0] && rect[3] > rect[1] {
+            figure_boxes.entry(figure.page).or_default().push(rect);
+        }
+    }
+    let mut explained = HashSet::new();
+    for page in flagged {
+        let Some(blocks) = blocks_by_page.get(&page) else {
+            continue;
+        };
+        let boxes = figure_boxes.get(&page).map(Vec::as_slice).unwrap_or(&[]);
+        if !boxes.is_empty() && figure_explained_fragmented_page(blocks, boxes) {
+            explained.insert(page);
+        }
+    }
+    explained
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RescueCandidate {
     pub page: u32,
@@ -733,7 +946,10 @@ pub fn rescue_candidate_report(
     let mut by_page: std::collections::BTreeMap<u32, Vec<String>> =
         std::collections::BTreeMap::new();
     let mut chapter_openers = HashSet::new();
-    for label in read_page_labels(book_dir)? {
+    let labels = read_page_labels(book_dir)?;
+    let figures = crate::read_figures(&book_dir.join("figures.json")).unwrap_or_default();
+    let explained_fragmented = figure_explained_fragmented_pages(book_dir, &labels, &figures);
+    for label in labels {
         if label.chapter_opener {
             chapter_openers.insert(label.page);
             continue;
@@ -745,7 +961,7 @@ pub fn rescue_candidate_report(
         if label.chars < 40 {
             reasons.push("sparse_text".to_string());
         }
-        if label.layout_fragmented {
+        if label.layout_fragmented && !explained_fragmented.contains(&label.page) {
             reasons.push("layout_fragmented".to_string());
         }
         if label
@@ -1393,6 +1609,62 @@ mod tests {
             .find(|issue| issue.code == "answer_key_label_mismatch")
             .expect("answer-key mismatch issue");
         assert_eq!(issue.units, vec!["p1.2".to_string()]);
+    }
+
+    #[test]
+    fn rescue_candidates_ignore_figure_label_fragmentation_but_keep_garbled_prose() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[
+                {"page":1,"chars":900,"needs_ocr":false,"ocr_confidence":95.0,"layout_fragmented":true},
+                {"page":2,"chars":900,"needs_ocr":false,"ocr_confidence":95.0,"layout_fragmented":true}
+            ]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("figures.json"),
+            r#"[
+                {"figure_id":"p1-f01","page":1,"path":"figures/p1-f01.png","bbox":[100,100,300,300]},
+                {"figure_id":"p2-f01","page":2,"path":"figures/p2-f01.png","bbox":[100,100,300,300]}
+            ]"#,
+        )
+        .unwrap();
+        let label = |id: &str, page: u32, x0: f64, y0: f64, text: &str| {
+            serde_json::json!({
+                "page": page, "block_id": id, "type": "paragraph",
+                "text": text, "bbox": [x0, y0, x0 + 80.0, y0 + 20.0]
+            })
+            .to_string()
+        };
+        let blocks = [
+            // Page 1: only figure-interior labels plus clean prose.
+            label("p1-a", 1, 120.0, 120.0, "map label one"),
+            label("p1-b", 1, 125.0, 125.0, "map label two"),
+            label("p1-c", 1, 140.0, 150.0, "map label three"),
+            label(
+                "p1-prose",
+                1,
+                20.0,
+                600.0,
+                "Clean prose about the map legend and context.",
+            ),
+            // Page 2: figure labels plus two glued prose tokens outside the figure.
+            label("p2-a", 2, 120.0, 120.0, "map label one"),
+            label("p2-b", 2, 125.0, 125.0, "map label two"),
+            label(
+                "p2-prose",
+                2,
+                20.0,
+                600.0,
+                "ZahEnde EuroZone sind kaputte Woerter im Text.",
+            ),
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert_eq!(report[0].page, 2);
+        assert_eq!(report[0].reasons, vec!["layout_fragmented"]);
     }
 
     #[test]

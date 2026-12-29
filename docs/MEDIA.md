@@ -111,6 +111,9 @@ external/human submissions. The original image remains available through
 
 - `chunks.jsonl`/SQLite retain contributing `block_ids` without changing text IDs.
 - Figure native refs, caption refs and provenance survive review, rescan and bundles.
+  Deterministic short map/diagram labels inside figure boxes are stored in
+  provenance as `extracted_labels` and included in `media_fts` caption search;
+  prose chunks remain unchanged.
 - PDF Docling refs carry a conversion-batch `source_scope`; provenance page numbers
   are translated back to source positions.
 - Bundles include `source-blocks.jsonl` for media provenance and

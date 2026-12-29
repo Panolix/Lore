@@ -19,6 +19,72 @@ pub struct QueryFields {
     pub page: Option<(u32, u32)>,
 }
 
+/// Coarse query intent used to choose an embedding query instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryIntent {
+    General,
+    Exercise,
+    Solution,
+}
+
+/// Choose a task-specific query instruction from an explicit `kind` filter or
+/// common exercise/answer-key wording. Document embeddings stay unchanged.
+pub fn query_intent(query: &str, kind: Option<&str>) -> QueryIntent {
+    if let Some(kind) = kind {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "solution" | "solutions" => return QueryIntent::Solution,
+            "exercise" | "exercises" => return QueryIntent::Exercise,
+            _ => {}
+        }
+    }
+    let lower = query.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let wants_exercise = words.iter().any(|word| {
+        matches!(
+            *word,
+            "aufgabe"
+                | "aufgaben"
+                | "übung"
+                | "übungen"
+                | "uebung"
+                | "uebungen"
+                | "exercise"
+                | "exercises"
+                | "worksheet"
+                | "arbeitsblatt"
+                | "task"
+                | "tasks"
+                | "practice"
+        )
+    });
+    let wants_solution = words.iter().any(|word| {
+        matches!(
+            *word,
+            "lösung"
+                | "lösungen"
+                | "loesung"
+                | "loesungen"
+                | "musterlösung"
+                | "musterloesung"
+                | "solution"
+                | "solutions"
+                | "answer"
+                | "answers"
+                | "antwort"
+                | "antworten"
+        )
+    }) || lower.contains("answer key")
+        || lower.contains("solution key");
+    match (wants_exercise, wants_solution) {
+        (_, true) if !wants_exercise => QueryIntent::Solution,
+        (true, false) => QueryIntent::Exercise,
+        _ => QueryIntent::General,
+    }
+}
+
 impl QueryFields {
     pub fn has_filters(&self) -> bool {
         self.kind.is_some() || self.role.is_some() || self.page.is_some()
@@ -151,6 +217,30 @@ mod tests {
         let role = parse_query_fields("Inhaltsverzeichnis role:contents").unwrap();
         assert_eq!(role.text, "Inhaltsverzeichnis");
         assert_eq!(role.role, Some(SectionRole::Contents));
+    }
+
+    #[test]
+    fn query_intent_prefers_explicit_kind_and_task_words() {
+        assert_eq!(query_intent("Was ist die DDR?", None), QueryIntent::General);
+        assert_eq!(
+            query_intent("Lösungen Passive Voice", None),
+            QueryIntent::Solution
+        );
+        assert_eq!(
+            query_intent("Passive Voice worksheet", None),
+            QueryIntent::Exercise
+        );
+        assert_eq!(
+            query_intent("Aufgaben zur Kubakrise", None),
+            QueryIntent::Exercise
+        );
+        assert_eq!(
+            query_intent("answer key passive", None),
+            QueryIntent::Solution
+        );
+        assert_eq!(query_intent("x", Some("solution")), QueryIntent::Solution);
+        assert_eq!(query_intent("x", Some("exercise")), QueryIntent::Exercise);
+        assert_eq!(query_intent("x", Some("explanation")), QueryIntent::General);
     }
 
     #[test]

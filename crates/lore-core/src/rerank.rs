@@ -16,9 +16,13 @@ pub const CANDIDATES: usize = 30;
 pub const MIN_RERANK_SCORE: f32 = 0.05;
 
 /// One long chunk must not push a batch past the model's context window.
-/// A/B evaluation on the local gold set showed 2000-char passages outperform
-/// 4000-char passages for the bundled rerankers (long tails diluted scores).
-const MAX_DOCUMENT_CHARS: usize = 2000;
+/// 4000 chars keeps worksheet task/answer text near the end of long chunks
+/// visible to the reranker; at 2000 chars two real worksheet queries scored
+/// ~0.0005 and were dropped by the abstention floor. On the 2026-12-29 German
+/// and English suites 4000 improved rerank MRR (0.964→0.973 and 0.936→0.979
+/// for keyword+rerank; 0.982→0.987 for German hybrid+rerank) while keeping all
+/// tested negatives rejected.
+const MAX_DOCUMENT_CHARS: usize = 4000;
 
 /// Build the passage a reranker scores: section context and book title first,
 /// then the text, capped so one long chunk cannot exceed the model's context window.
@@ -243,6 +247,22 @@ mod tests {
         source.text = "Rewrite the sentences.".into();
         let document = document(&source);
         assert!(document.contains("[exercise 5.4]\nRewrite the sentences."));
+    }
+
+    #[test]
+    fn long_worksheet_tail_remains_in_reranker_document() {
+        let mut source = hit("worksheet");
+        source.kind = "exercise".into();
+        source.section = Some("From active to passive:".into());
+        source.text = format!(
+            "{}The photography club will clothe and primp their guests.",
+            "task filler ".repeat(180)
+        );
+        assert!(source.text.chars().count() > 2000);
+        assert!(source.text.chars().count() < 3500);
+        let document = document(&source);
+        assert!(document.contains("The photography club will clothe"));
+        assert!(document.chars().count() <= MAX_DOCUMENT_CHARS);
     }
 
     #[test]

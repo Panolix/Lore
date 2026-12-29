@@ -15,6 +15,9 @@ pub struct RescueOutcome {
     pub candidates: usize,
     pub written: usize,
     pub skipped: usize,
+    /// Pages whose candidate text was rejected by a quality or non-regression
+    /// gate, so a caller can retry them with a stronger fallback model.
+    pub rejected: Vec<u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,6 +53,11 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
 ) -> Result<RescueOutcome> {
     let _guard = vault.lock_material_write(&book.slug)?;
     let dir = vault.book_dir(&book.slug);
+    let report = lore_core::rescue_candidate_report(&dir, threshold)?;
+    let reasons_by_page: std::collections::HashMap<u32, Vec<String>> = report
+        .iter()
+        .map(|candidate| (candidate.page, candidate.reasons.clone()))
+        .collect();
     let candidates = match pages {
         Some(pages) => {
             let mut pages = pages.to_vec();
@@ -57,7 +65,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
             pages.dedup();
             pages
         }
-        None => lore_core::rescue_candidate_pages(&dir, threshold)?,
+        None => reasons_by_page.keys().copied().collect(),
     };
     if candidates.is_empty() {
         return Ok(RescueOutcome::default());
@@ -128,7 +136,7 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
         }
         if text.is_empty() {
             let raw_text = client
-                .describe_image(
+                .describe_image_deterministic(
                     &bytes,
                     "image/png",
                     &rescue_prompt_for(model, book, *page),
@@ -147,19 +155,21 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
                 &format!("page {page}: skipped by quality gate"),
             );
             outcome.skipped += 1;
+            outcome.rejected.push(*page);
             continue;
         }
-        if !force
-            && let Some(baseline) = existing_ocr.get(page)
-            && !lore_core::should_accept_rescue(baseline, &text)
-        {
-            progress(
-                index,
-                candidates.len(),
-                &format!("page {page}: kept baseline OCR (scored higher than rescue)"),
-            );
-            outcome.skipped += 1;
-            continue;
+        if !force && let Some(baseline) = existing_ocr.get(page) {
+            let reasons = reasons_by_page.get(page).map(Vec::as_slice).unwrap_or(&[]);
+            if !lore_core::should_accept_page_rescue(baseline, &text, reasons) {
+                progress(
+                    index,
+                    candidates.len(),
+                    &format!("page {page}: kept baseline OCR (scored higher than rescue)"),
+                );
+                outcome.skipped += 1;
+                outcome.rejected.push(*page);
+                continue;
+            }
         }
         upsert_rescue(
             &mut records,
@@ -196,7 +206,7 @@ pub fn rescue_region_crop<C: ModelClient + ?Sized>(
     } else {
         "Transcribe only the clearly visible text in reading order. Plain text only.".to_string()
     };
-    let raw = client.describe_image(crop_png, "image/png", &prompt, 768)?;
+    let raw = client.describe_image_deterministic(crop_png, "image/png", &prompt, 768)?;
     let cleaned = clean_rescue(&raw);
     if !rescue_text_ok_with_limits(&cleaned, 3, 1) {
         return Ok(None);
@@ -271,14 +281,18 @@ fn clean_rescue(text: &str) -> String {
         let line = line.trim_end();
         if line.trim().is_empty() {
             blank += 1;
-            if blank <= 2 {
+            if blank <= 1 {
                 out.push('\n');
             }
-        } else {
-            blank = 0;
-            out.push_str(line);
-            out.push('\n');
+            continue;
         }
+        let line = lore_core::clean_rescue_markdown(line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        blank = 0;
+        out.push_str(&line);
+        out.push('\n');
     }
     out.trim().to_string()
 }
@@ -394,6 +408,14 @@ mod tests {
         assert_eq!(
             clean_rescue("Kein Zaun\nZeile zwei"),
             "Kein Zaun\nZeile zwei"
+        );
+        assert_eq!(
+            clean_rescue("## Titel\n\n**Q1** Text\n\n---\n\nMehr"),
+            "## Titel\n\nQ1 Text\n\nMehr"
+        );
+        assert_eq!(
+            clean_rescue("| Jahr | Ereignis |\n| --- | --- |\n| 1961 | Mauerbau |"),
+            "| Jahr | Ereignis |\n| --- | --- |\n| 1961 | Mauerbau |"
         );
     }
 
@@ -712,6 +734,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.written, 0);
         assert_eq!(out.skipped, 1);
+        assert_eq!(out.rejected, vec![1]);
     }
 
     #[test]

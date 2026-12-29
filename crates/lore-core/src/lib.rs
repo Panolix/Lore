@@ -108,9 +108,10 @@ pub use rescan::{
     rescan_books_with_masters, rescan_cache_only, rescan_with_control, scope_figures,
 };
 pub use rescue::{
-    RescuePage, apply_rescued_pages, crop_png_norm, page_signature as rescue_page_signature,
-    page_signatures as rescue_page_signatures, read_rescues, read_scanner_glare_bboxes,
-    rescue_is_current, rescue_path, rescue_text_quality_score, should_accept_rescue, upsert_rescue,
+    RescuePage, apply_rescued_pages, clean_rescue_markdown, crop_png_norm,
+    page_signature as rescue_page_signature, page_signatures as rescue_page_signatures,
+    read_rescues, read_scanner_glare_bboxes, rescue_is_current, rescue_path,
+    rescue_text_quality_score, should_accept_page_rescue, should_accept_rescue, upsert_rescue,
     write_rescues,
 };
 pub use revision::Revision;

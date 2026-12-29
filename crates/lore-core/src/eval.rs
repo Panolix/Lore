@@ -51,6 +51,13 @@ pub struct QuestionResult {
     pub expect_none: bool,
     pub returned_hits: usize,
     pub passed: bool,
+    /// Score of the first returned hit (reranker probability when reranked,
+    /// otherwise the fused/keyword score). Useful for threshold diagnostics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_score: Option<f64>,
+    /// Dense cosine similarity of the first returned hit in hybrid mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_dense_score: Option<f32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -243,6 +250,8 @@ fn evaluate_inner(
         }
 
         let top_hit = hits.first().map(summarise);
+        let top_score = hits.first().map(|hit| hit.score);
+        let top_dense_score = hits.first().and_then(|hit| hit.dense_score);
         let passed = error.is_none()
             && if question.expect_none {
                 hits.is_empty()
@@ -264,6 +273,8 @@ fn evaluate_inner(
             expect_none: question.expect_none,
             returned_hits: hits.len(),
             passed,
+            top_score,
+            top_dense_score,
         });
     }
 
