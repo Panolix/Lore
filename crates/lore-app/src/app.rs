@@ -2827,9 +2827,15 @@ impl eframe::App for LoreApp {
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
 
+        let route_before = (self.screen, self.selected);
         self.render_top_bar(ctx);
         self.status_bar(ctx);
         self.dispatch(ctx);
+        // Never let a press/hover animation frozen during navigation replay
+        // when the user quickly backs out of a book or switches tabs.
+        if (self.screen, self.selected) != route_before {
+            ctx.clear_animations();
+        }
         // Save scale once after pointer release (or a keyboard edit), not on
         // every drag frame. Other machine settings are left intact.
         if self.saved_ui_scale != self.ui_scale && !ctx.input(|input| input.pointer.any_down()) {
@@ -2879,7 +2885,7 @@ impl eframe::App for LoreApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [11.0 / 255.0, 13.0 / 255.0, 18.0 / 255.0, 1.0]
+        [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0]
     }
 }
 

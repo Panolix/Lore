@@ -1,21 +1,23 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
+// Refined Charcoal Studio — exact suite parity with TeacherPro v4 & Textbook Scanner.
 // One neutral ramp, one accent. Colour is reserved for state: accent means
 // "this is interactive or current", green/amber/red mean status, nothing else.
-pub const BG: Color32 = Color32::from_rgb(11, 13, 18);
-pub const BG_APP: Color32 = Color32::from_rgb(15, 17, 23);
-pub const PANEL: Color32 = Color32::from_rgb(20, 23, 31);
-pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(28, 32, 43);
-pub const BORDER: Color32 = Color32::from_rgb(37, 42, 54);
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(50, 57, 74);
+pub const BG: Color32 = Color32::from_rgb(20, 20, 20); // #141414
+pub const BG_APP: Color32 = Color32::from_rgb(16, 16, 16); // #101010
+pub const PANEL: Color32 = Color32::from_rgb(26, 26, 26); // #1a1a1a
+pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(33, 33, 33); // #212121
+pub const BORDER: Color32 = Color32::from_rgb(40, 40, 40); // #282828
+pub const BORDER_SOFT: Color32 = Color32::from_rgb(53, 53, 53); // #353535
+pub const BORDER_HOVER: Color32 = Color32::from_rgb(71, 71, 71); // #474747
 
-pub const TEXT: Color32 = Color32::from_rgb(241, 245, 249);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(120, 134, 154);
+pub const TEXT: Color32 = Color32::from_rgb(245, 245, 245); // #f5f5f5
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(166, 166, 166); // #a6a6a6
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(148, 148, 148); // #949494
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
-pub const ACCENT: Color32 = Color32::from_rgb(56, 174, 230);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(76, 187, 240); // #4cbbf0 (Silk Press unified)
+pub const ACCENT: Color32 = Color32::from_rgb(56, 174, 230); // #38aee6
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(86, 190, 238); // #56beee (TeacherPro v4 parity)
 /// Darker accent for the pressed/focused widget fill, so white text on it
 /// still meets 4.5:1. Strong text in egui inherits the active widget colour,
 /// so active.fg must stay light.
@@ -30,12 +32,12 @@ pub const ON_ACCENT: Color32 = Color32::from_rgb(6, 19, 28);
 pub const GREEN: Color32 = Color32::from_rgb(52, 211, 153);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
-pub const PURPLE: Color32 = Color32::from_rgb(0xa1, 0x8c, 0xe8);
+pub const PURPLE: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa (TeacherPro v4 parity)
 
 // Controls sit on PANEL, so they need a lift rather than an outline. Borders
 // are reserved for structure (panes, dividers) and focus rings.
-pub const BUTTON_BG: Color32 = Color32::from_rgb(31, 36, 48);
-pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(40, 46, 61);
+pub const BUTTON_BG: Color32 = Color32::from_rgb(38, 38, 38); // #262626
+pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgb(44, 44, 44); // #2c2c2c
 
 // A compact desktop scale. Body is 14 px at 100% zoom; 11.5 px is reserved
 // for uppercase labels, status and page markers, never running prose.
@@ -49,8 +51,8 @@ pub const FONT_CAPTION: f32 = 13.0;
 /// must read at a glance uses CAPTION or larger.
 pub const FONT_MICRO: f32 = 13.0;
 
-// Uppercase labels need a little tracking to stop reading as shouted body text.
-pub const TRACKING: f32 = 0.6;
+// Uppercase section labels match TeacherPro .tp-section-title (12px, 0.08em tracking).
+pub const TRACKING: f32 = 0.96;
 
 /// A 4-point spacing grid. Use the names, not raw numbers.
 pub const SPACE_XS: f32 = 4.0;
@@ -224,7 +226,8 @@ pub fn apply(ctx: &egui::Context) {
 
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = BG_APP;
+    // Match TeacherPro .tp-input (#262626 elevated fill on #1a1a1a cards).
+    visuals.extreme_bg_color = BUTTON_BG;
     visuals.faint_bg_color = PANEL;
     visuals.override_text_color = Some(TEXT);
 
@@ -246,15 +249,15 @@ pub fn apply(ctx: &egui::Context) {
     // Keep the structural hairline stroke visible: egui paints separators,
     // markdown rules and collapsing-indent guides from this colour.
     visuals.widgets.noninteractive = widget(Color32::TRANSPARENT, BORDER, TEXT_MUTED);
-    visuals.widgets.inactive = widget(PANEL, BORDER, TEXT);
+    visuals.widgets.inactive = widget(BUTTON_BG, BORDER_SOFT, TEXT);
     visuals.widgets.inactive.weak_bg_fill = BUTTON_BG;
     visuals.widgets.hovered = egui::style::WidgetVisuals {
         expansion: 0.0,
-        ..widget(PANEL_ELEVATED, BORDER_SOFT, TEXT)
+        ..widget(BUTTON_BG_HOVER, BORDER_HOVER, TEXT)
     };
     visuals.widgets.hovered.weak_bg_fill = BUTTON_BG_HOVER;
     visuals.widgets.active = widget(ACCENT_ACTIVE, ACCENT_ACTIVE, TEXT);
-    visuals.widgets.open = widget(PANEL_ELEVATED, BORDER_SOFT, TEXT);
+    visuals.widgets.open = widget(BUTTON_BG_HOVER, BORDER_HOVER, TEXT);
     visuals.hyperlink_color = ACCENT_HOVER;
 
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
@@ -268,7 +271,7 @@ pub fn apply(ctx: &egui::Context) {
     // Scroll handles inherit the text colour by default, which draws a bright
     // white bar down the side of every list. Use the quiet surface colour.
     style.spacing.scroll.foreground_color = false;
-    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.floating = false;
 
     style.text_styles.insert(

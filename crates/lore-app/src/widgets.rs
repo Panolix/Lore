@@ -215,6 +215,7 @@ fn paint_button_weighted(
     } else {
         label
     };
+
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -956,8 +957,8 @@ pub fn section_label(ui: &mut Ui, text: &str) {
     ui.add_space(theme::SPACE_XS);
     ui.label(
         RichText::new(text.to_uppercase())
-            .size(theme::FONT_MICRO)
-            .color(theme::TEXT_SOFT)
+            .font(FontId::new(12.0, theme::semibold_family()))
+            .color(theme::TEXT_MUTED)
             .extra_letter_spacing(theme::TRACKING),
     );
     ui.add_space(theme::SPACE_XS);
@@ -1298,6 +1299,7 @@ pub fn tinted_chip(
             StrokeKind::Inside,
         );
     }
+
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label.as_str())
     });
@@ -1442,27 +1444,39 @@ pub fn book_card_with_progress(
         return response;
     }
 
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("hover"),
-        response.hovered(),
-        0.20,
-    ));
-    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("select"),
-        selected,
-        0.20,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("press"),
-        response.is_pointer_button_down_on(),
-        0.11,
-    ));
-    let press_scale = 1.0 - 0.010 * prs_t;
+    // Crisp color/border feedback on big cards (no squishy mesh scaling on text/borders).
+    // Reset stale animation state immediately on click so backing out of a book
+    // never replays a frozen hover/press animation.
+    let (hover_t, prs_t) = if response.clicked() {
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), false, 0.0);
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("press"), false, 0.0);
+        (0.0, 0.0)
+    } else {
+        (
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12),
+            ui.ctx().animate_bool_with_time(
+                response.id.with("press"),
+                response.is_pointer_button_down_on(),
+                0.06,
+            ),
+        )
+    };
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
-    let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
-    let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
+    let pressed_bg = theme::lerp_color(hover_bg, theme::BUTTON_BG, prs_t);
+    let bg = theme::lerp_color(pressed_bg, theme::ACCENT_FAINT, select_t);
+    let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_HOVER, hover_t);
+    // Keep press feedback neutral (#474747) — no blue outline flash on click.
+    let pressed_border = theme::lerp_color(hover_border, theme::BORDER_HOVER, prs_t);
+    let border = theme::lerp_color(pressed_border, theme::ACCENT, select_t);
+    // Subtle, snappy Silk Press (0.7% max, no double-easing; resets cleanly on click).
+    let press_scale = 1.0 - 0.007 * prs_t;
 
     let card_start_idx = silk_press_start(ui);
     ui.painter()
@@ -1688,15 +1702,6 @@ pub fn book_card_with_progress(
     }
 
     apply_silk_press_transform(ui, card_start_idx, rect.center(), press_scale);
-
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_LG),
-            Stroke::new(1.0_f32, theme::ACCENT),
-            StrokeKind::Inside,
-        );
-    }
 
     response.widget_info(|| {
         egui::WidgetInfo::selected(
