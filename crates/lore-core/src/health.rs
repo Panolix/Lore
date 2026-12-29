@@ -81,6 +81,8 @@ struct PageLabel {
     #[serde(default)]
     ocr_confidence: Option<f64>,
     #[serde(default)]
+    ocr_confidence_p10: Option<f64>,
+    #[serde(default)]
     ocr_low_conf_char_ratio: Option<f64>,
     #[serde(default)]
     layout_fragmented: bool,
@@ -603,12 +605,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             if chunk.kind == "table" || chunk_overlaps_ocr(chunk, &ocr_page_numbers) {
                 return false;
             }
-            let text = chunk.text.trim_end();
-            text.chars().count() > 80
-                && !matches!(
-                    text.chars().last(),
-                    Some('.' | '!' | '?' | ':' | ';' | '"' | '”' | '“' | '’' | '»' | ')' | ']')
-                )
+            unit_ends_mid_sentence(&chunk.text)
         })
         .map(|chunk| chunk.chunk_id.clone())
         .collect();
@@ -795,10 +792,41 @@ fn layout_rect(block: &LayoutBlock) -> Option<[f64; 4]> {
     (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
 }
 
+/// A unit ending in a fill-in-the-blank line (`________`, `........`,
+/// `………`) or a markdown table row is intentionally complete.
+fn unit_ends_mid_sentence(text: &str) -> bool {
+    let text = text.trim_end();
+    if text.chars().count() <= 80 {
+        return false;
+    }
+    let trailing_blanks = text
+        .chars()
+        .rev()
+        .take_while(|ch| matches!(ch, '_' | '.' | '…'))
+        .count();
+    if trailing_blanks >= 3 {
+        return false;
+    }
+    let last_line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    let last_line = last_line.trim();
+    if last_line.starts_with('|') && last_line.ends_with('|') {
+        return false;
+    }
+    !matches!(
+        text.chars().last(),
+        Some('.' | '!' | '?' | ':' | ';' | '"' | '”' | '“' | '’' | '»' | ')' | ']')
+    )
+}
+
 // Calibrated OCR-only triage thresholds. They deliberately run only on pages
 // that went through OCR without a native text layer, so born-digital
 // humanities and worksheet books are unaffected.
-const OCR_LOW_CONF_CHAR_RATIO_THRESHOLD: f64 = 0.005;
+const OCR_LOW_CONF_CHAR_RATIO_THRESHOLD: f64 = 0.05;
+const OCR_LOW_CONF_P10_THRESHOLD: f64 = 0.65;
 const OCR_GARBAGE_TOKEN_MIN_LEN: usize = 4;
 const OCR_GARBAGE_MIN_TOKENS: usize = 20;
 const OCR_GARBAGE_MIN_BAD_TOKENS: usize = 2;
@@ -811,8 +839,6 @@ const OCR_OVERLAP_MIN_PAIRS: usize = 3;
 const OCR_OVERLAP_MIN_COVERAGE: f64 = 0.35;
 const OCR_OVERLAP_MAX_COVERAGE: f64 = 1.0;
 const OCR_OVERLAP_MAX_BLOCKS: usize = 20;
-const OCR_OVERLAP_MIN_CHARS: u64 = 1500;
-const OCR_OVERLAP_MAX_CHARS: u64 = 2500;
 
 fn figure_boxes_by_page(figures: &[crate::FigureRow]) -> HashMap<u32, Vec<[f64; 4]>> {
     let mut boxes: HashMap<u32, Vec<[f64; 4]>> = HashMap::new();
@@ -849,15 +875,19 @@ fn ocr_page_only_signals(
     let mut signals = HashMap::new();
     let mut ink_jobs = Vec::new();
     for label in labels {
-        // `has_text_layer == false` marks OCR-only pages; legacy metadata that
-        // predates the field is treated as OCR-only when `ocr` is set.
-        if label.chapter_opener || !label.ocr || label.has_text_layer == Some(true) {
+        // `has_text_layer == false` marks OCR-only pages. Legacy metadata that
+        // predates the field lacks calibrated OCR confidence signals and is
+        // left to the geometric/base checks rather than these OCR-only rules.
+        if label.chapter_opener || !label.ocr || label.has_text_layer != Some(false) {
             continue;
         }
         let mut reasons = Vec::new();
         if label
             .ocr_low_conf_char_ratio
             .is_some_and(|ratio| ratio >= OCR_LOW_CONF_CHAR_RATIO_THRESHOLD)
+            || label
+                .ocr_confidence_p10
+                .is_some_and(|p10| p10 < OCR_LOW_CONF_P10_THRESHOLD)
         {
             reasons.push("ocr_low_confidence_chars".to_string());
         }
@@ -889,8 +919,6 @@ fn ocr_page_only_signals(
             if blocks.len() <= OCR_OVERLAP_MAX_BLOCKS
                 && text_coverage > OCR_OVERLAP_MIN_COVERAGE
                 && text_coverage <= OCR_OVERLAP_MAX_COVERAGE
-                && label.chars > OCR_OVERLAP_MIN_CHARS
-                && label.chars < OCR_OVERLAP_MAX_CHARS
                 && overlapping_block_pairs(&rects) >= OCR_OVERLAP_MIN_PAIRS
             {
                 reasons.push("overlapping_blocks".to_string());
@@ -1016,17 +1044,39 @@ fn ocr_unrecognized_ink_ratio(book_dir: &Path, job: &OcrInkJob) -> Option<f64> {
     }
     let dark_threshold = u32::from(OCR_INK_DARK_THRESHOLD) * 1000;
     let (pixels, _) = image.as_raw().as_chunks::<3>();
-    let outside_dark = pixels
-        .iter()
-        .enumerate()
-        .filter(|(index, rgb)| {
-            !covered[*index]
-                && (299 * u32::from(rgb[0]) + 587 * u32::from(rgb[1]) + 114 * u32::from(rgb[2]))
-                    < dark_threshold
-        })
-        .count();
-    let outside_fraction = outside_dark as f64 / (width as f64 * height as f64);
-    Some(outside_fraction / text_coverage)
+    let pixel_count = (width as usize) * (height as usize);
+    // 0 = covered/ignored, 1 = dark outside text boxes, 2 = light outside.
+    let mut classes = vec![0u8; pixel_count];
+    for (index, rgb) in pixels.iter().enumerate() {
+        if covered[index] {
+            continue;
+        }
+        let luminance = 299 * u32::from(rgb[0]) + 587 * u32::from(rgb[1]) + 114 * u32::from(rgb[2]);
+        classes[index] = if luminance < dark_threshold { 1 } else { 2 };
+    }
+    // Count only stroke-like dark pixels that touch a light outside pixel.
+    // A uniform dark filled box/sidebar contributes its perimeter only, while
+    // unrecognized text/ink strokes have most dark pixels adjacent to paper.
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let mut stroke_dark = 0usize;
+    for y in 0..height_usize {
+        for x in 0..width_usize {
+            let index = y * width_usize + x;
+            if classes[index] != 1 {
+                continue;
+            }
+            let touches_light = (x > 0 && classes[index - 1] == 2)
+                || (x + 1 < width_usize && classes[index + 1] == 2)
+                || (y > 0 && classes[index - width_usize] == 2)
+                || (y + 1 < height_usize && classes[index + width_usize] == 2);
+            if touches_light {
+                stroke_dark += 1;
+            }
+        }
+    }
+    let stroke_fraction = stroke_dark as f64 / (width as f64 * height as f64);
+    Some(stroke_fraction / text_coverage)
 }
 
 fn trim_ocr_edge_punctuation(token: &str) -> &str {
@@ -2571,21 +2621,26 @@ mod tests {
             r#"{"page":4,"type":"paragraph","text":"","bbox":[0,0,60,40]}"#.to_string(),
             format!(r#"{{"page":5,"type":"paragraph","text":"{garbage}","bbox":[0,0,10,10]}}"#),
             format!(r#"{{"page":7,"type":"paragraph","text":"{clean}","bbox":[0,0,10,10]}}"#),
+            format!(r#"{{"page":8,"type":"paragraph","text":"{clean}","bbox":[0,0,10,10]}}"#),
+            format!(r#"{{"page":9,"type":"paragraph","text":"{clean}","bbox":[0,0,40,40]}}"#),
         ];
         std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
         std::fs::write(
             dir.path().join("meta.json"),
             r#"{"page_labels":[
                 {"page":1,"chars":500,"ocr":true,"has_text_layer":false,"width":100,"height":100},
-                {"page":2,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.01,"width":100,"height":100},
+                {"page":2,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.06,"width":100,"height":100},
                 {"page":3,"chars":500,"ocr":true,"has_text_layer":false,"width":100,"height":100},
-                {"page":4,"chars":1600,"ocr":true,"has_text_layer":false,"width":100,"height":100},
+                {"page":4,"chars":900,"ocr":true,"has_text_layer":false,"width":100,"height":100},
                 {"page":5,"chars":1600,"ocr":true,"has_text_layer":true,"ocr_low_conf_char_ratio":0.5,"width":100,"height":100},
                 {"page":6,"chars":1600,"ocr":true,"chapter_opener":true,"ocr_low_conf_char_ratio":0.5,"width":100,"height":100},
-                {"page":7,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.0,"width":100,"height":100}
+                {"page":7,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.0,"width":100,"height":100},
+                {"page":8,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.01,"ocr_confidence_p10":0.60,"width":100,"height":100},
+                {"page":9,"chars":500,"ocr":true,"has_text_layer":false,"ocr_low_conf_char_ratio":0.0,"width":100,"height":100}
             ]}"#,
         )
         .unwrap();
+        // page 3: uniform dark filled box must not trigger unrecognized ink.
         let mut image = image::GrayImage::from_pixel(100, 100, image::Luma([255]));
         for y in 50..100 {
             for x in 0..100 {
@@ -2594,19 +2649,30 @@ mod tests {
         }
         image.save(pages.join("page-0003.png")).unwrap();
         image.save(pages.join("page-0005.png")).unwrap();
+        // page 9: high-frequency dark/light strokes are unrecognized ink.
+        let mut striped = image::GrayImage::from_pixel(100, 100, image::Luma([255]));
+        for y in 50..100 {
+            for x in 0..100 {
+                striped.put_pixel(x, y, image::Luma([if (y - 50) % 4 < 2 { 0 } else { 255 }]));
+            }
+        }
+        striped.save(pages.join("page-0009.png")).unwrap();
 
         let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
         let by_page: std::collections::BTreeMap<u32, Vec<String>> = report
             .into_iter()
             .map(|candidate| (candidate.page, candidate.reasons))
             .collect();
-        assert_eq!(by_page.len(), 4, "{by_page:?}");
+        assert_eq!(by_page.len(), 5, "{by_page:?}");
         assert_eq!(by_page.get(&1), Some(&vec!["ocr_garbage".to_string()]));
         assert_eq!(
             by_page.get(&2),
             Some(&vec!["ocr_low_confidence_chars".to_string()])
         );
-        assert_eq!(by_page.get(&3), Some(&vec!["unrecognized_ink".to_string()]));
+        assert!(
+            !by_page.contains_key(&3),
+            "uniform box must not flag: {by_page:?}"
+        );
         assert_eq!(
             by_page.get(&4),
             Some(&vec!["overlapping_blocks".to_string()])
@@ -2614,5 +2680,24 @@ mod tests {
         assert!(!by_page.contains_key(&5));
         assert!(!by_page.contains_key(&6));
         assert!(!by_page.contains_key(&7));
+        assert_eq!(
+            by_page.get(&8),
+            Some(&vec!["ocr_low_confidence_chars".to_string()])
+        );
+        assert_eq!(by_page.get(&9), Some(&vec!["unrecognized_ink".to_string()]));
+    }
+
+    #[test]
+    fn unit_mid_sentence_check_accepts_fill_blanks_and_table_rows() {
+        let fill_blank = format!("2. Endet ein Adjektiv auf y, dann\n\n{}", "_".repeat(52));
+        assert!(!unit_ends_mid_sentence(&fill_blank));
+        let table_row = "| f) she / put the book on the desk | she was putting | l) you / steal the key | you were stealing |";
+        assert!(!unit_ends_mid_sentence(table_row));
+        assert!(!unit_ends_mid_sentence(
+            "Dies ist ein vollständiger Satz mit ausreichend vielen Wörtern, der mit einem Punkt endet."
+        ));
+        assert!(unit_ends_mid_sentence(
+            "Dies ist ein längerer unvollständiger Satz mit ausreichend vielen Wörtern, der mitten im Satz endet"
+        ));
     }
 }

@@ -8,6 +8,7 @@ Checked sources:
 - Cargo.toml `[workspace.package]` version
 - sidecar/pyproject.toml `[project]` version
 - installer/Lore.iss `AppVersion`
+- crates/lore-cli/src/mcp.rs `MCP_VERSION`
 - docs/releases/v<version>.md exists
 - README.md advertises the current version and links its release notes
 - optional --tag (v<version>) matches the workspace version
@@ -66,6 +67,18 @@ def main() -> int:
         if iss_version != version:
             errors.append(
                 f"installer/Lore.iss AppVersion {iss_version!r} != Cargo.toml {version!r}"
+            )
+
+        mcp = (ROOT / "crates" / "lore-cli" / "src" / "mcp.rs").read_text(
+            encoding="utf-8"
+        )
+        mcp_match = re.search(
+            r'(?m)^\s*const\s+MCP_VERSION\s*:\s*&str\s*=\s*"([^"]+)"\s*;', mcp
+        )
+        mcp_version = mcp_match.group(1) if mcp_match else None
+        if mcp_version != version:
+            errors.append(
+                f"crates/lore-cli/src/mcp.rs MCP_VERSION {mcp_version!r} != Cargo.toml {version!r}"
             )
 
         release_notes = ROOT / "docs" / "releases" / f"v{version}.md"

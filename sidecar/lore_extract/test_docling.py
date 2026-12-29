@@ -227,6 +227,62 @@ class FigureCaptionFallbackTests(unittest.TestCase):
         _attach_nearby_caption_fallbacks([record], pages)
         self.assertEqual(record["caption"], "Fig. 1 direkt darunter")
 
+    def test_numbered_m_and_q_cues_match_two_through_nine(self):
+        for cue in ["M2–M9 Längsschnitt", "M 4 Detailkarte", "Q7 Grundriss", "Q 9 Skizze"]:
+            record = self._record()
+            pages = [
+                {
+                    "page": 5,
+                    "blocks": [
+                        {
+                            "type": "paragraph",
+                            "text": cue,
+                            "bbox": [130.0, 300.0, 430.0, 316.0],
+                        }
+                    ],
+                }
+            ]
+            _attach_nearby_caption_fallbacks([record], pages)
+            self.assertEqual(record["caption"], cue)
+
+    def test_trailing_german_photo_and_caricature_credits(self):
+        for cue in [
+            "Der Bundestag in Bonn, 1961. Foto, 1961.",
+            "Die Teilung Berlins. Karikatur, 1961.",
+            "Mauerbau am 13. August. Foto, 1961",
+        ]:
+            record = self._record()
+            pages = [
+                {
+                    "page": 5,
+                    "blocks": [
+                        {
+                            "type": "paragraph",
+                            "text": cue,
+                            "bbox": [130.0, 300.0, 430.0, 316.0],
+                        }
+                    ],
+                }
+            ]
+            _attach_nearby_caption_fallbacks([record], pages)
+            self.assertEqual(record["caption"], cue)
+
+        record = self._record()
+        pages = [
+            {
+                "page": 5,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "Die Fotografie zeigt den Bundestag in Bonn im Jahr 1961.",
+                        "bbox": [130.0, 300.0, 430.0, 316.0],
+                    }
+                ],
+            }
+        ]
+        _attach_nearby_caption_fallbacks([record], pages)
+        self.assertIsNone(record["caption"])
+
 
 class TableLayoutTests(unittest.TestCase):
     def test_compact_table_removes_alignment_padding(self):
@@ -1450,6 +1506,13 @@ class FinalFigureManifestTests(unittest.TestCase):
             self.assertFalse((figure_dir / "p0001-f02.png").exists())
             meta = json.loads((out / "meta.json").read_text())
             self.assertEqual(meta["figures"], len(records))
+            block_line = next(
+                line
+                for line in (out / "blocks.jsonl").read_text().splitlines()
+                if line.strip()
+            )
+            block_row = json.loads(block_line)
+            self.assertTrue(block_row["has_text_layer"])
             # Every retained manifest entry points at an existing PNG.
             for record in records:
                 self.assertTrue((out / record["path"]).is_file())

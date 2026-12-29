@@ -140,16 +140,28 @@ fn router_arg_path<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(index + 1).map(String::as_str)
 }
 
+/// Runtime and KV-cache working memory add roughly 30% on top of the GGUF
+/// weights + mmproj file sizes (Qwen3-VL 8B is ~5.9 GB on disk but peaks near
+/// 7.7-8.0 GB RSS, which must force PaddleOCR-VL eviction on a 16 GB Mac).
+const ROUTER_RUNTIME_OVERHEAD_PERCENT: u64 = 130;
+
+fn router_file_bytes_to_estimated_mb(bytes: u64) -> u64 {
+    let file_mb = bytes / (1024 * 1024);
+    file_mb
+        .saturating_mul(ROUTER_RUNTIME_OVERHEAD_PERCENT)
+        .div_ceil(100)
+}
+
 fn estimate_router_model_mb(args: &[String]) -> u64 {
-    let mut total = 0u64;
+    let mut bytes = 0u64;
     for flag in ["--model", "--mmproj"] {
         if let Some(path) = router_arg_path(args, flag)
             && let Ok(metadata) = std::fs::metadata(path)
         {
-            total = total.saturating_add(metadata.len() / (1024 * 1024));
+            bytes = bytes.saturating_add(metadata.len());
         }
     }
-    total
+    router_file_bytes_to_estimated_mb(bytes)
 }
 
 fn parse_router_model_statuses(response: &serde_json::Value) -> Vec<RouterModelStatus> {
@@ -2448,6 +2460,17 @@ mod key_tests {
         .to_string();
         assert!(error.contains("finish_reason=length"), "{error}");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn router_memory_estimator_applies_runtime_overhead() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(super::router_file_bytes_to_estimated_mb(0), 0);
+        assert_eq!(super::router_file_bytes_to_estimated_mb(6_000 * MB), 7_800);
+        // Qwen3-VL 8B (~5.9 GB on disk) must exceed the 6500 MB budget by
+        // itself so PaddleOCR-VL is evicted before loading it.
+        let helper = super::router_file_bytes_to_estimated_mb(5_900 * MB);
+        assert!(helper > super::DEFAULT_ROUTER_MEMORY_BUDGET_MB);
     }
 
     #[test]

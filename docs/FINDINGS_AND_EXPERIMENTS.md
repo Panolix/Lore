@@ -6,6 +6,65 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Pre-push audit cleanup: Dev-Cold bisect, Step 2 revert, OCR triage audit
+
+**Status:** Go; all audit cleanup fixes and verification gates pass. Real vault untouched; no eval gold files edited; no push performed.
+
+### Step 1 — Dev-Cold analysis p6/p7 regression fixed (bisected to `96dd385`)
+- The 2 missed positive queries in `vault_cold_nodeskew` vs `lore-exp2-baseline/cold.json` were `Ableitung der Quadratfunktion x^2 ist 2x` and `Betragsfunktion nicht differenzierbar im Nullpunkt` (both baseline rank 1; fresh extraction did not return them at top 5; their frozen gold `expect_pages` is `["6"]`, while the text sits on PDF page 7).
+- Temp extraction bisect on `serlo_analysis_sample.pdf` with the sidecar at each commit (same binary/chunker):
+  - `1666c6b`: 11 chunks (current binary still had Step 2's merge; pages 6–7 one chunk `6-7`, all blocks tier 0).
+  - `fe1db77`: same (pages 6–7 merged).
+  - `96dd385`: 13 chunks; pages 6 and 7 split; blocks on pages 1/3/4/6/7 tier 1.
+  - `7cae60d`: same as `96dd385`.
+- Root cause: `96dd385` added `_docling_page_ocr_used`, which counts a Tesseract fallback on a born-digital text-layer page as OCR; `main.py` then writes `tier: 1` for its blocks and `read_blocks` marks the whole page `ocr`, so `chunk_book` flushes at every page boundary. The old baseline only matched the two page-6 golds through an accidental cross-page chunk.
+- Fix: `main.py` writes `has_text_layer` per block; `chunk.rs::read_blocks` sets `PageDoc.ocr` only when `tier == 1 && has_text_layer != Some(true)`. OCR-only scanned pages still flush at page boundaries, while born-digital pages with Tesseract fallback keep cross-page flow. Gold files untouched.
+- Fresh 4-fixture Dev-Cold vault (`vault_cold` re-extracted with current Docling 2.159.1 + embedded): **Recall@5 `1.0000` in both modes**; `keyword-rerank` `1.0000 / 1.0000 / 0.9918 / 0.8095` (Recall@5/10, MRR, NegAcc); `hybrid-rerank` `1.0000 / 1.0000 / 0.9787 / 0.7143`; `ΔRecall@5 0.0000` both modes. Against the stale old-extraction baseline, hybrid MRR is `-0.0008` (CI lower `-0.0393`, driven by the old extraction text, not the fix); the Dev-Cold stop condition (Recall@5 = 1.0000) passes.
+
+### Step 2 — Step 2 (`1587b0a`) reverted; grammar mid-sentence units audited
+- Reverted `1587b0a`: `merge_tiny_chunks` returns to `prev.tokens < 15`; the duplicate-heading reranker guard and its tests are removed; `rerank.rs` returns to the pre-Step-2 behavior.
+- Inspected all 16 `units_end_mid_sentence` grammar units (12 `exercise`, 3 `solution`, 1 `explanation`):
+  - 4 `exercise` units (`6.2`–`6.5`) end in valid fill-in-the-blank underscore lines (`________`) — cloze false positives, not split sentences.
+  - 5 units end in a Markdown table row (`solution` `5.2`–`5.4`, `exercise` `1.3`, `6.6`) — table-ending false positives.
+  - Remaining 7 are complete worksheet lists/headings/credits, not Docling block continuations: `explanation` `5bb5…` (German example translation), `exercise` `1.4` (`lie → lying` list), `1.5` (`I. Gebrauch` heading), `2.4` (`Bildung des past progressive` heading), `3.2` (`l) you / steal` prompt list), `4.5` (`Create your own at Storyboard That` credit), `9.6` (`Lösungen` heading).
+  - No clean block-continuation bug; `chunk.rs` was not changed for this (beyond the revert + Step 1 fix).
+- Minimal general `health.rs` false-positive fix: `unit_ends_mid_sentence` ignores 3+ trailing fill-blank characters (`_`, `.`, `…`) and trailing Markdown table rows. On the cold-smoke grammar book this reduces `units_end_mid_sentence` from **16 → 7**; the remaining 7 are the list/heading/credit exceptions above.
+
+### Step 3 — OCR triage tightened and clean-scan FP audit
+- `health.rs`:
+  - Removed `1500 < chars < 2500` from `overlapping_blocks` (geometric coverage/pair count only).
+  - `ocr_low_conf_char_ratio` threshold raised `0.005 → 0.05`; added `ocr_confidence_p10 < 0.65` as an independent low-confidence trigger; added `ocr_confidence_p10` to `PageLabel`.
+  - `ocr_page_only_signals` runs only on pages explicitly marked `has_text_layer == Some(false)`; legacy metadata without the field is left to the base/geometric checks (this is what keeps un-re-extracted German history clean).
+  - `unrecognized_ink` now counts only dark outside pixels with an orthogonally adjacent light outside pixel (stroke-like ink), so uniform dark shaded boxes/sidebars contribute perimeter only.
+- **Clean-scan audit (temp vault, current Docling 2.159.1):** re-extracted `english-g-access` pages 12–23 + a 10-page clean rasterized copy (excerpt pages 13–22; 200 dpi RGB image-only PDF):
+  - 10 rasterized content pages: `ocr_low_conf_char_ratio` 0.0–0.0021, `p10` 0.9485–0.9764, **0/10 candidates (0% FP ≤ 3%)**.
+  - Born-digital `english-g-access` excerpt: only existing page 12 `needs_ocr, sparse_text`; **0 new OCR-only signals**.
+- **Clean grammar:** cold-smoke grammar **0/14**.
+- **German 260p history:** **16 candidates** identical set — retains `15, 236–243`; clean FP `7/260 = 2.69%` (≤ 3%); zero new Step-3 OCR-only candidates.
+- **Dev-Cold messy (`messy_scanned_worksheets`):** 3 candidates — page 2 `layout_fragmented`, page 4 `overlapping_blocks`, page 11 `ocr_low_confidence_chars`; degraded-page **recall `3/8 = 0.375`**, **precision `3/3 = 1.000`** (page 6's uniform dark region no longer false-triggers; pages 8/12 are below the 5% ratio threshold).
+
+### Step 4 — Step 1 (`7cae60d`) and Step 4 (`8f86b67`) polish
+- `crates/lore-infer/src/server.rs`: router GGUF + mmproj estimator now applies a `1.3×` runtime/KV overhead (`router_file_bytes_to_estimated_mb`, `div_ceil`); Qwen3-VL 8B estimates ~7.7 GB from ~5.9 GB on disk and exceeds the 6500 MB budget by itself, so `lore-app` also evicts PaddleOCR-VL before loading Qwen3-VL 8B. Unit test added.
+- `scripts/check_release_consistency.py`: checks `crates/lore-cli/src/mcp.rs` `MCP_VERSION` against `Cargo.toml` (alongside pyproject/Inno/README/notes).
+- `sidecar/lore_extract/main.py`: `_CAPTION_FALLBACK_CUE` now matches `(?:m|q)\s*\d+\b` (`M2–M9`, `Q2–Q9`, optional space) and `_has_photo_credit_tail` mirrors `chunk.rs::is_photo_caption` for trailing German credits (`Foto, 1961.`, `Karikatur, …`, `Gemälde` etc.). Unit tests added for numbered cues, trailing credits, and a non-caption prose negative.
+
+### Verification gates
+- **Workspace & sidecar:** `cargo fmt --all --check` pass; `cargo clippy --workspace --all-targets --locked -- -D warnings` pass; `cargo test --workspace --locked` all pass (including 369 `lore-core` lib tests; two order-dependent `lore-extract` test flakes passed individually and on full rerun); sidecar suite 180 tests pass (1 skipped); `scripts/test_eval_gate.py` and `scripts/test_mem_bench.py` pass; `scripts/check_release_consistency.py` reports `release metadata consistent: v1.3.3`.
+- **Core-194 / Ext-18 eval gates (`scripts/eval_gate.py --compare` against `lore-exp2-baseline`):**
+
+| Suite | Pos/Neg | Mode | Recall@5 | Recall@10 | MRR | NegAcc | ΔRecall@5 | ΔMRR (95% CI) | ΔNegAcc |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- | :---: |
+| German 120 (Entdecken 40 + History 80) | 107/13 | keyword-rerank | 1.0000 | 1.0000 | 0.9603 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| German 120 | 107/13 | hybrid-rerank | 1.0000 | 1.0000 | 0.9650 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| English materials | 47/14 | keyword/hybrid-rerank | 1.0000 | 1.0000 | 0.9787 | 0.8571 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Worksheet passive voice | 7/2 | keyword/hybrid-rerank | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Speaker notes | 3/1 | keyword/hybrid-rerank | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Multi-book competition (Ext-18) | 18/0 | keyword/hybrid-rerank | 1.0000 | 1.0000 | 0.9167 | n/a | 0.0000 | +0.0833 [0.0000, +0.1667] | n/a |
+
+- **Dev-Cold (fresh extraction, 61 pos / 21 neg):** Recall@5 = **1.0000** both modes; keyword-rerank MRR 0.9918 / NegAcc 0.8095 (`ΔMRR +0.0123 [0.0000, +0.0369]`); hybrid-rerank MRR 0.9787 / NegAcc 0.7143 (`ΔMRR -0.0008 [-0.0393, +0.0369]`). The hybrid MRR CI lower is against the stale old-extraction baseline; the Dev-Cold recall stop condition passes.
+- **RAM (`scripts/mem_bench.py`, release binary, temp vaults):** hybrid search **4,809.9 MB** (≤5.5 GB PASS); single-page rescue blank-page Qwen3-VL 8B fallback **7,906.1 MB** peak (≤9.5 GB PASS).
+- **Reviewer audit:** independent read-only audit of the final diff returned PASS (no blocking findings); the test JSONL parsing nit was fixed before final sidecar run.
+
 ## 2026-12-29 — Universal schoolbook sprint Step 4: figure-caption fallback + table fidelity diagnosis
 
 **Status:** Partial — **4A Go** (safe additive caption fallback), **4B No-Go / deferred upstream** (Docling TableFormer cell assignment is the root cause; needs upstream pin bump). Real vault untouched.

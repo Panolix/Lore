@@ -4130,13 +4130,42 @@ def _chapter_opener_blocks(
 
 
 _CAPTION_FALLBACK_CUE = re.compile(
-    r"^(?:abb\b|abbildung\b|fig\b|figure\b|[mq]1\b|foto\b|karikatur\b|karte\b|"
+    r"^(?:abb\b|abbildung\b|fig\b|figure\b|(?:m|q)\s*\d+\b|foto\b|karikatur\b|karte\b|"
     r"grafik\b|source\s*:|quelle\s*:)",
     re.IGNORECASE,
+)
+_CAPTION_FALLBACK_PHOTO_MARKERS = (
+    "foto",
+    "photo",
+    "karikatur",
+    "szenenfoto",
+    "plakat",
+    "gemälde",
 )
 _CAPTION_FALLBACK_BAND_PT = 45.0
 _CAPTION_FALLBACK_EDGE_TOLERANCE_PT = 2.0
 _CAPTION_FALLBACK_MIN_OVERLAP = 0.30
+
+
+def _has_photo_credit_tail(text: str) -> bool:
+    """Match trailing photo/caricature credits like ``Foto, 1961.``.
+
+    Mirrors ``chunk.rs::is_photo_caption`` so German history captions ending
+    in a credit line are eligible even when they do not start with a cue word.
+    """
+    trimmed = text.strip()
+    if not trimmed or len(trimmed) > 260:
+        return False
+    lower = trimmed.lower()
+    tail = re.split(r"[.;!?]", lower.rstrip(".) "))[-1].strip()
+    return any(
+        tail == marker
+        or (
+            tail.startswith(marker)
+            and tail[len(marker) : len(marker) + 1] in (",", " ", "/")
+        )
+        for marker in _CAPTION_FALLBACK_PHOTO_MARKERS
+    )
 
 
 def _attach_nearby_caption_fallbacks(
@@ -4146,10 +4175,10 @@ def _attach_nearby_caption_fallbacks(
 
     The fallback is deliberately conservative and additive: only figures whose
     ``caption`` is empty/None are considered, only non-table text blocks that
-    start with a caption cue are searched on the same page, the block must sit
-    within 45 pt immediately below or above the figure bbox, and horizontal
-    overlap must cover at least 30% of the narrower box. Prose blocks are never
-    modified or removed.
+    start with a caption cue or end with a photo/caricature credit are searched
+    on the same page, the block must sit within 45 pt immediately below or
+    above the figure bbox, and horizontal overlap must cover at least 30% of
+    the narrower box. Prose blocks are never modified or removed.
     """
     if not figure_records or not pages:
         return figure_records
@@ -4185,7 +4214,9 @@ def _attach_nearby_caption_fallbacks(
             if str(block.get("type") or "").lower() == "table":
                 continue
             text = str(block.get("text") or "").strip()
-            if not text or not _CAPTION_FALLBACK_CUE.match(text):
+            if not text or not (
+                _CAPTION_FALLBACK_CUE.match(text) or _has_photo_credit_tail(text)
+            ):
                 continue
             try:
                 block_box = [float(value) for value in (block.get("bbox") or [])]
@@ -4412,6 +4443,7 @@ def _finalize(run: ExtractRun) -> int:
         index = page["page"]
         ocr = bool(page.get("ocr"))
         tier = 1 if ocr else 0
+        has_text_layer = bool(page.get("has_text_layer", not ocr))
         tool = run.ocr_tool if ocr else run.text_tool
         kept: list[dict] = []
         page_chars = 0
@@ -4535,6 +4567,7 @@ def _finalize(run: ExtractRun) -> int:
                         "bold": block["bold"],
                         "level": block["level"],
                         "tier": tier,
+                        "has_text_layer": has_text_layer,
                         "tool": tool,
                         "confidence": (
                             float(block["confidence"])
@@ -4603,7 +4636,7 @@ def _finalize(run: ExtractRun) -> int:
                 "ocr_confidence_mean": page.get("ocr_confidence_mean"),
                 "ocr_confidence_p10": page.get("ocr_confidence_p10"),
                 "ocr_low_conf_char_ratio": page.get("ocr_low_conf_char_ratio"),
-                "has_text_layer": bool(page.get("has_text_layer", not ocr)),
+                "has_text_layer": has_text_layer,
                 "layout_fragmented": bool(page.get("layout_fragmented", False)),
                 "formula_loss": formula_loss,
                 "docling_formula_items": int(page.get("docling_formula_items") or 0),
