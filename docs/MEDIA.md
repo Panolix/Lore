@@ -63,7 +63,12 @@ full source:
 - `ai_description: null` until an optional reviewed description exists;
 - the original `media_id`, typed citation and availability.
 
-Search results and `get_unit`/`get_page` include these briefs. A search result can
+Search result `media_hits` keep the printed caption separate from deterministic
+`extracted_labels` and state `match_source` (`figure_label`,
+`figure_caption`, or `media_description`). The FTS snippet highlights the
+matched term; the desktop Search card prefers that snippet over the start of a
+long caption, and CLI text search prints figure/media hits after passage hits.
+A search result can
 show that a passage has a linked table or figure without loading the original
 bytes. `get_media` remains the way to inspect full pixels or complete table
 cells. Briefs are deterministic source metadata, not a substitute for the image

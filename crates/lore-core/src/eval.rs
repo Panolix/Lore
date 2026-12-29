@@ -36,6 +36,11 @@ pub struct EvalQuestion {
     pub page_numbering: EvalNumbering,
     #[serde(default)]
     pub note: Option<String>,
+    /// Search the whole library instead of restricting to `book`. The
+    /// expected book/pages still define relevance, so this measures
+    /// cross-material competition while keeping gold labels.
+    #[serde(default)]
+    pub unscoped: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -202,12 +207,12 @@ fn evaluate_inner(
     let mut negative_correct = 0;
 
     for question in questions {
-        let book_id = match question.book.as_deref() {
+        let expected_book_id = match question.book.as_deref() {
             Some(slug) => store.find_by_slug(slug)?.map(|book| book.id),
             None => None,
         };
 
-        let error = if question.book.is_some() && book_id.is_none() {
+        let error = if question.book.is_some() && expected_book_id.is_none() {
             Some(format!(
                 "unknown book '{}'",
                 question.book.as_deref().unwrap_or_default()
@@ -216,6 +221,11 @@ fn evaluate_inner(
             Some("expect_pages requires a book".to_string())
         } else {
             None
+        };
+        let book_id = if question.unscoped {
+            None
+        } else {
+            expected_book_id
         };
 
         let hits = if error.is_some() {
@@ -512,6 +522,25 @@ mod tests {
 
         let good = r#"{"query":"Nenner","book":"math6","expect_pages":["57"]}"#;
         assert_eq!(parse_questions(good).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unscoped_queries_search_library_but_keep_expected_book_relevance() {
+        let store = store_with_chunks();
+        let questions = parse_questions(
+            r#"{"query":"Brüche addieren","book":"math6","unscoped":true,"expect_pages":["57"]}"#,
+        )
+        .unwrap();
+        let mut seen_book_ids = Vec::new();
+        let report = evaluate_with(&store, &questions, 10, |query, filters| {
+            seen_book_ids.push(filters.book_id);
+            store.search(query, filters, 10)
+        })
+        .unwrap();
+        assert_eq!(seen_book_ids, vec![None]);
+        assert_eq!(report.found, 1);
+        assert_eq!(report.results[0].rank, Some(1));
+        assert_eq!(report.negative_total, 0);
     }
 
     #[test]

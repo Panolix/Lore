@@ -367,7 +367,7 @@ English materials 51 (47 pos / 4 neg):
   0.9820→0.9865; English keyword+rerank 0.9362→0.9787); negatives unchanged.
 - **`layout_fragmented` de-noising**: figure-proximate blocks excluded from
   fragmentation assessment; remaining prose must pass glued-token check.
-  Real German flagged pages **42 → 13**; rescue dry-run candidates **48 → 19**;
+  Real German flagged pages after visual review **42 → 10**; rescue dry-run candidates **48 → 16** (clean chart/prose pages 102/149/177/197 cleared; boxed method pages 236–243 retained);
   remaining pages 15, 102, 149, 177, 197, 236–243. English/worksheet 0.
 - **Figure labels**: 2,835 short non-table blocks inside figure boxes on 149
   pages; 188 German figures now carry deterministic `extracted_labels`
@@ -499,11 +499,13 @@ python3 -m unittest scripts/test_eval_gate.py
   up to 0.986 while a positive top score is 0.206). Another embedding model
   (BGE-M3 1024-dim, cls pooling) may need different thresholds; defer per-model
   config until benchmarked.
-- **Eval composition**: 194 queries (164 pos / 30 neg) satisfy the count
-  target, but visual/figure, multi-book competition, OCR-noise/STEM and RTL
-  strata are still thin; one English suite uses a synthetic notes deck. Test
-  corpus is private teaching material, so exact pages/ids belong to specific
-  vaults.
+- **Eval composition**: 194 core queries (164 pos / 30 neg) + 18 extended
+  unscoped multi-book competition queries; visual/figure, OCR-noise/STEM and
+  RTL strata are still thin; one English suite uses a synthetic notes deck.
+  Five German hard negatives were corrected after finding the timeline
+  appendix actually covers those topics; German rerank negatives now 10/10
+  (English hard 8/10). Test corpus is private teaching material, so exact
+  pages/ids belong to specific vaults.
 - **Uncommitted state**: at snapshot, changes after `ed6caec` are not yet
   committed (rerank window, layout de-noise, figure labels, query prefixes,
   rescue gate/determinism/cascade, eval diagnostics, docs, 194-query eval). Base
@@ -545,8 +547,10 @@ portable with expected pages/sections.
 - fusion alternatives: lower-k RRF, DBSF (German extra MRR 0.9595→0.9452),
   query-adaptive BM25/dense weighting (German 40 recall/MRR regression) — both
   rejected and reverted; baseline RRF K=60 kept;
-- soft cross-material diversity decay — deferred until multi-book eval queries
-  exist (all positive queries are currently book-scoped);
+- soft cross-material diversity decay — implemented (`1.0/0.92/0.85/0.80`
+  after reranking) and measured on new 18-query unscoped
+  `eval/multi-book-competition.jsonl`: rerank MRR 0.8194 → 0.8333, core
+  book-scoped suites unchanged;
 - verify no regression on German 40 + extra 80 + English 61 + worksheet 9 +
   notes 4 before keeping any change.
 

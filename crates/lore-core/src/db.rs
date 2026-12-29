@@ -343,6 +343,12 @@ pub struct MediaHit {
     pub caption: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Which media field caused the match: `figure_label`, `figure_caption`
+    /// or `media_description`.
+    pub match_source: String,
+    /// Deterministic short labels extracted inside a figure box (not prose).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted_labels: Vec<String>,
     pub snippet: String,
     pub score: f64,
     pub source_file: String,

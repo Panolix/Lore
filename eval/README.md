@@ -18,10 +18,13 @@ python3 scripts/eval_gate.py --vault /path/to/vault \
 | `english-materials.jsonl` | English materials vault (textbook excerpt, worksheets, answer keys, slides, handout) | 61 | 47 / 14 | Slides, worksheet/key tasks, handout, excerpt poetry/opinion writing, 14 negatives (4 cross-subject + 10 hard near-miss) |
 | `worksheet-passive-voice-3.jsonl` | `vault4` (`the_passive_voice_3` worksheet + key) | 9 | 7 / 2 | Per-task worksheet and answer-key queries |
 | `speaker-notes.jsonl` | Slides deck copy with injected speaker notes (`the-will-future-slides-notes`) | 4 | 3 / 1 | PPTX speaker notes indexed with their slide |
+| `multi-book-competition.jsonl` (extended) | English materials vault (`vault2`) | 18 | 18 / 0 | Optional `"unscoped": true` queries: searches all books while keeping expected book/pages as gold; measures cross-material competition |
 
-Total: **194 queries** (164 positive, 30 negative) across the five suites.
-The 20 hard near-miss negatives were added from the deep-research
-recommendation to stress same-subject/wrong-era and wrong-grammar-topic cases.
+Total core gate: **194 queries** (164 positive, 30 negative) across the five core
+suites; the extended multi-book competition suite adds **18** query-API cases
+(not counted in the 150–200 core target). The 20 hard near-miss negatives were
+added from the deep-research recommendation to stress same-subject/wrong-era
+and wrong-grammar-topic cases.
 
 ## Measured baseline (2026-12-29)
 
@@ -38,10 +41,10 @@ German textbook (37 pos / 3 neg):
 
 | Mode | Recall@5 | MRR | Negatives |
 |---|---:|---:|---:|
-| keyword | 1.0000 | 0.9088 | 1/10 |
-| keyword + rerank | 1.0000 | 0.9536 | 5/10 (hard subset) |
-| hybrid | 0.9857 | 0.9595 | 1/10 |
-| hybrid + rerank | 1.0000 | 0.9536 | 5/10 (hard subset) |
+| keyword | 1.0000 | 0.9088 | 2/10 |
+| keyword + rerank | 1.0000 | 0.9536 | 10/10 |
+| hybrid | 0.9857 | 0.9595 | 2/10 |
+| hybrid + rerank | 1.0000 | 0.9536 | 10/10 |
 
 ### English materials (47 pos / 14 neg: 4 cross-subject + 10 hard near-miss)
 
@@ -52,14 +55,34 @@ German textbook (37 pos / 3 neg):
 | keyword-rerank | 1.0000 | 0.9787 | 12/14 (4/4 + 8/10 hard) |
 | hybrid-rerank | 1.0000 | 0.9787 | 12/14 (4/4 + 8/10 hard) |
 
-Hard-negative observations (2026-12-29): the 10 English hard near-misses are
-rejected 8/10 after rerank; failures are wrong-tense passive queries
-(`past perfect continuous passive worksheet`, `passive voice past perfect
-exercises`). The 10 German hard near-misses are rejected 5/10 after rerank;
-remaining failures are same-subject/wrong-era queries such as Dreißigjähriger
-Krieg, Französische Revolution, Erster Weltkrieg, Weimarer Republik and Martin
-Luther. These are the target cases for future threshold/fusion work; do not
-tune on the 40-query set alone.
+Hard-negative observations (2026-12-29, updated): the 10 English hard
+near-misses are rejected 8/10 after rerank; remaining failures are wrong-tense
+passive queries (`past perfect continuous passive worksheet`, `passive voice
+past perfect exercises`). The German hard-negative set initially rejected
+5/10; five of those “failures” were **mislabeled** — the book’s timeline
+appendix (scan pp. 228–233) has sections literally titled “Der Erste
+Weltkrieg”, “Weimarer Republik”, “Französische Revolution/Napoleon” and a
+Luther entry, and page 184 discusses the Dreißigjährige Krieg. Those five were
+replaced with genuinely absent near-miss topics (Peloponnesian War, Crimean
+War, Paris Commune, Johannes Calvin, Boxer Rebellion). German hard negatives
+are now rejected **10/10 after rerank** (2/10 keyword/hybrid without rerank).
+Do not tune thresholds on the 40-query set alone.
+
+### Extended multi-book competition (`eval/multi-book-competition.jsonl`, 18 pos, `"unscoped": true`)
+
+| Mode | Recall@5 | MRR | Notes |
+|---|---:|---:|---|
+| keyword | 0.9444 | 0.8250 | cross-book distractors crowd top 10 |
+| hybrid | 0.9444 | 0.8333 | one target missing from top 10 |
+| keyword + rerank | 1.0000 | 0.8333 | 0.8194 before book-diversity decay |
+| hybrid + rerank | 1.0000 | 0.8333 | 0.8194 before book-diversity decay |
+
+Book-diversity decay (`1.0 / 0.92 / 0.85 / 0.80` after reranking, only when
+multiple books are present) improved rerank MRR `0.8194 → 0.8333` with no
+effect on book-scoped suites. Remaining misses are real cross-material
+competition: answer-key chunks outranking worksheet task chunks for the same
+sentence, and ambiguous “will future” queries matching multiple slides/handout
+pages.
 
 Threshold diagnostics added 2026-12-29: every `lore eval --json` result now
 includes optional `top_score` and `top_dense_score` fields for the first

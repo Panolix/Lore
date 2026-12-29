@@ -11,8 +11,8 @@ with the checks run and the improvements implemented or deliberately deferred.
 | §0.2 `textfix.rs` runs before correction hash matching | **Confirmed bug** | Removed normalization from `read_blocks`; normalization now runs after corrections/rescues, and correction matching accepts both the raw and normalized text hash. Verified on a real rescan with a raw-hash correction. |
 | §0.3 PyMuPDF 2.3 in requirements vs 2.2 in docs | **Partially true** | `sidecar/requirements.txt` and `sidecar/pyproject.toml` pin 2.3, **but** both bundle lock files and the installed bundle still pin/report PyMuPDF 2.2. Docs were left describing the actual bundled version; added an explicit drift note in `docs/DEPENDENCIES.md` so locks and docs are regenerated together before shipping 2.3. |
 | §0.4 Do not tune ranking further on the 40-question set | **Confirmed** | No ranking/fusion tuning in this pass. Added real-material eval sets instead. |
-| §1 Expand eval corpus to 150–200 stratified queries | **Target reached (194)** | Expanded to **194 queries** in 5 suites (`eval/`): 40 German base, 80 German history extra (70 pos + 10 hard negatives), 61 English materials (47 pos + 14 negatives), 9 worksheet/key, 4 speaker-notes. Visual/figure, OCR-noise and RTL strata are still thin. |
-| §2.1 De-noise `layout_fragmented` via figure-proximity labels | **Implemented (additive labels + safe health gate)** | Figure-proximate blocks are excluded from the health fragmentation check; remaining prose must also pass a glued-token check. Real German book: 42 → **13** flagged pages, rescue dry-run 48 → **19**. Short figure-interior labels (<=60 chars, caption/table excluded) are attached to `figures.json` provenance as `extracted_labels` and indexed in `media_fts`; real book: 188 figures labelled, 1,247 chunks unchanged, media search `Königsberg` hits page-10 map. A simulation that also stripped labels from prose was **rejected**: hybrid MRR on the 70-query history suite fell 0.9595 → 0.9404, so stripping stays disabled until labels are fused into main search. |
+| §1 Expand eval corpus to 150–200 stratified queries | **Core target reached (194) + extended 18** | Core gate: **194 queries** in 5 suites (`eval/`): 40 German base, 80 German history extra (70 pos + 10 hard negatives), 61 English materials (47 pos + 14 negatives), 9 worksheet/key, 4 speaker-notes. Added extended `multi-book-competition.jsonl` (18 unscoped queries, separate from core count). Five German hard negatives were found mislabeled (topics present in the timeline appendix) and replaced with genuinely absent near-misses. Visual/figure, OCR-noise and RTL strata are still thin. |
+| §2.1 De-noise `layout_fragmented` via figure-proximity labels | **Implemented (additive labels + refined health gate)** | Figure-proximate blocks are excluded from the health fragmentation check; zero-height map labels and proportional glued-token allowance are handled, and overlap false positives from large paragraphs grazing small adjacent-column boxes are ignored. Real German book after visual review: **10** flagged pages (`15, 46, 236–243`; clean prose/chart pages `102/149/177/197` cleared), rescue dry-run **16 candidates** (was 48 originally, 19 before review). Short figure-interior labels are attached to `figures.json` provenance as `extracted_labels` and indexed in `media_fts`; media search returns structured `match_source` (`figure_label` / `figure_caption` / `media_description`), separate labels and raw caption. Stripping prose labels remains **rejected** (hybrid MRR 0.9595 → 0.9404). |
 | §2.2 Strip running headers/footers before chunking | **Not observed in current test books** | Scanned blocks in the top/bottom 9% of pages in the German book and English excerpt: no repeated header/footer blocks matched the `>=30% of pages` criterion. Deferred until a corpus with parsed running headers is available. |
 | §2.3 Wire `paddleocr-vl-1.6-q8` into rescue; Granite-Docling V2 | **Implemented + benchmarked** | `lore rescue` prefers `config.ocr_model` (`paddleocr-vl-1.6-q8`) when installed with mmproj, falls back to the helper vision model, and retries gate-rejected pages with the helper model. PaddleOCR-VL 1.6 benchmarked on real pages: 7–12 s/page vs 24–103 s for Qwen3-VL 8B, but it missed margin/caption blocks on pages 15/40 (lower content coverage) and hyphenated line wraps; Qwen3-VL stayed complete and structured. The new coverage gate rejects incomplete Paddle rescues; Paddle rescued page 202 in 7 s. Granite V2 catalog replacement not done (needs verified V2 repository/hash metadata). |
 | §2.4 Zero-OCR OOXML: DOCX text boxes, SmartArt, charts | **Implemented** | Added stdlib zip/XML extraction in `docling_worker.py` for `w:txbxContent`, `word/diagrams/data*.xml`, and `word/charts/chart*.xml` (series/category/value tables), with anchor-page mapping and duplicate suppression. Unit test covers text box, SmartArt and chart series extraction. An injected text box in the real handout was recovered (Docling captured it itself; the dedup guard prevented a second copy). |
@@ -25,7 +25,7 @@ with the checks run and the improvements implemented or deliberately deferred.
 | §5.1 FTS5 `bm25()` column weights / `chunk_id UNINDEXED` | **Already implemented** | Verified `chunks_fts` declares `chunk_id UNINDEXED`, and `query_fts_table` already calls `bm25(chunks_fts, 0.0, 4.0, 2.0, 2.5, 2.5, 1.0, 2.0, 2.0)`. Penalty constants are additive to the title prior as noted; no change made pending broader eval. (`RERANK_TITLE_WEIGHT` is 0.08 in the tree, not 0.06.) |
 | §5.2 Per-model thresholds in `models.json` | **Tested, no safe change** | Constants remain Rust-side (`MIN_HYBRID_DENSE_SIMILARITY = 0.45`, `MIN_RERANK_SCORE = 0.05`). Dense floor 0.40 dropped English negatives (9/14 → 8/14), 0.50 matched 0.45 exactly. Rerank floors cannot separate hard near-misses from positives: leaked German negatives score up to 0.986 while a positive “Was war die NATO?” has top score 0.206 and English hard misses score 0.728/0.996. Port to `models.json` deferred until another embedding/reranker is benchmarked. |
 | §5.3 Low-k RRF / DBSF / query-adaptive fusion A/B | **Tested, rejected** | Baseline RRF K=60 held on all suites. DBSF dropped German extra hybrid MRR 0.9595 → 0.9452; query-adaptive weights dropped German 40 recall@5 1.0 → 0.973 and MRR 0.9595 → 0.9318 (English hybrid MRR 0.9787 → 0.9894 did not offset the German regression). Both reverted. |
-| §5.4 Soft cross-material diversity decay | **Deferred (unmeasurable)** | All 164 positive eval queries are book-scoped; only one no-book negative exists. No multi-book ranking ground truth yet, so a diversity decay would be untested on positives. Add cross-material eval queries first. |
+| §5.4 Soft cross-material diversity decay | **Implemented + measured** | Added extended `eval/multi-book-competition.jsonl` with `"unscoped": true` support in eval (searches whole library while keeping expected book/pages as gold). `diversify_by_book` applies per-material decay `1.0 / 0.92 / 0.85 / 0.80` after reranking (single-book results unchanged) in CLI, MCP, app and eval. Multi-book rerank MRR improved `0.8194 → 0.8333`; all book-scoped suites unchanged. |
 | §5.5 Conditional `chunks_trigram_fts` fallback | **Already implemented** | Verified `search_fts` calls trigram fallback only when primary hits are below `limit` (strict AND when prefix hits exist, OR only when empty). No change needed. |
 | §6.1 Composite page triage score / review sorting | **Not implemented** | Deferred. |
 | §6.2 Printed-page offset voter | **Not implemented** | Existing printed-page labels/gap checks remain; offset voting deferred. |
@@ -259,3 +259,75 @@ The real vault remains untouched; all file checks used temporary vault copies.
   competition queries first. MRL 512d coarse scan deferred: current
   SQLite blob scan is allocation-free and fast at 1.2k chunks; only worth
   measuring on a 15k+ chunk vault.
+
+## Follow-up implementation pass (2026-12-29, after initial deep-research report)
+
+### Figure/media branch — structured provenance and display
+- `MediaHit` now separates raw caption from `extracted_labels`, and adds
+  `match_source` (`figure_label`, `figure_caption` or `media_description`).
+  Media search joins `figures` for raw caption/provenance instead of showing
+  the merged caption+labels blob; `media_hits` in CLI/MCP/app JSON expose the
+  structured fields.
+- CLI non-JSON search prints figure/media hits (with match source and up to 8
+  labels); desktop Search prefers the FTS highlight snippet when present so
+  map-label hits are not hidden after the first 140 chars of a long caption.
+- Real check: `search "Königsberg"` now returns figure hit
+  `...-p0010-f01` with `match_source: figure_label`, raw caption “1 Die
+  Aufteilung des Deutschen Reiches.” and 29 separated labels (including
+  `Königsberg`), while the highlight remains visible. Tests updated.
+
+### Multi-book evaluation + diversity decay
+- Added optional `unscoped` to `EvalQuestion` (default false) and `eval`
+  support so expected book/pages still validate relevance while search runs
+  without a book filter. Added 18-query `eval/multi-book-competition.jsonl`.
+- Added `rerank::diversify_by_book` (per-book factors `1.0, 0.92, 0.85,
+  0.80`; no-op for single-book result sets) and wired it after reranking in
+  CLI, MCP, desktop worker and eval. Multi-book extended suite rerank MRR
+  `0.8194 → 0.8333`, recall@5 1.0; core book-scoped metrics unchanged.
+- Remaining multi-book misses are substantive: worksheet answer-key chunks
+  outrank the task prompt for the same sentence, and ambiguous “will future”
+  queries match both slides and handout.
+
+### Hard-negative integrity + Qwen3-Reranker 4B attempt
+- **Eval label bug found:** five German “hard near-miss negatives” were
+  actually covered by the book: timeline appendix sections `Der Erste
+  Weltkrieg`, `Weimarer Republik`, `Französische Revolution/Napoleon`, a
+  `Luther` timeline entry and a `Dreißigjähriger Krieg` exercise paragraph.
+  Returning them was correct, not a reranker failure. Replaced with genuinely
+  absent same-domain topics (Peloponnesian War, Crimean War, Paris Commune,
+  Johannes Calvin, Boxer Rebellion) after verifying zero corpus matches.
+  German extra negatives now: keyword/hybrid **2/10**, keyword+rerank and
+  hybrid+rerank **10/10**.
+- Downloaded `qwen3-reranker-4b-q4` (2.3 GiB) for an A/B: manual `/rerank`
+  returned collapsed relevance scores (~1e-21 for both relevant and unrelated
+  documents) with the pinned third-party quant and current llama.cpp build;
+  `lore eval` dropped all hits. Rejected as incompatible and removed the
+  model file. `qwen3-reranker-0.6b-q8` remains the default; English hard
+  negatives remain 8/10.
+- Remaining English hard misses: `past perfect continuous passive worksheet`
+  and `passive voice past perfect exercises` (rerank scores 0.73 / 1.00;
+  worksheet has past participle/simple tenses but no past-perfect continuous
+  content).
+
+### Layout health visual review and gate refinement
+- Visually reviewed remaining flagged pages (`102, 149, 177, 197, 236–243`
+  contact sheets): 102/149/177/197 are clean textbook spreads with charts,
+  tables and captions — **not** rescue targets; 236–243 are boxed “Gewusst
+  wie / arbeiten mit Methode” infographic pages whose extracted chunks
+  genuinely interleave columns, so they stay flagged.
+- Fixed `figure_explained_fragmented_page` to tolerate zero-height/zero-width
+  map labels, allow glued tokens proportional to remaining prose
+  (`1 + chars/1200`) and ignore overlap pairs with >4× area mismatch (large
+  paragraph box grazing small adjacent-column task boxes). Added regression
+  test for zero-height map labels.
+- Result: `layout_fragmented` pages `13 → 10`; rescue candidates `19 → 16`.
+  Pages 102/149/177/197 cleared; page 237/239/46 etc. kept. One page (46)
+  surfaced because its prose blocks are all tightly surrounded by
+  figure-heavy boxes (captions/heading remain only) — visually normal
+  spread, low-priority review.
+- Existing English/worksheet/slides rescue dry-runs remain 0 candidates.
+
+### PPTX/DOCX notes
+- No new implementation in this pass; DOCX OOXML chart/textbox/SmartArt and
+  PPTX speaker notes from earlier pass remain. Slide title fallback for decks
+  without a title placeholder remains open.

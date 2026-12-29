@@ -435,6 +435,7 @@ fn execute_search(
     {
         warnings.push(format!("Reranking skipped: {error}"));
     }
+    lore_core::rerank::diversify_by_book(&mut hits);
     hits.truncate(SEARCH_LIMIT);
     let media_hits = store
         .search_media(query, &filters, 5)

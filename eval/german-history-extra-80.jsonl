@@ -68,13 +68,13 @@
 {"query": "Was war die Währungsreform 1948?", "book": "entdecken-und-verstehen-9-10", "page_numbering": "scan", "expect_pages": ["25", "26"], "note": "currency reform"}
 {"query": "Was war die Kubakrise 1962?", "book": "entdecken-und-verstehen-9-10", "page_numbering": "scan", "expect_pages": ["38", "39"], "note": "Cuban missile crisis"}
 {"query": "Was war der 11. September 2001?", "book": "entdecken-und-verstehen-9-10", "page_numbering": "scan", "expect_pages": ["126"], "note": "9/11"}
-{"query": "Was war der Dreißigjährige Krieg?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "Was war der Peloponnesische Krieg?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative (replaces mislabeled topic present in timeline/appendix)"}
 {"query": "Wie funktionierte die Dampfmaschine?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
-{"query": "Was war die Französische Revolution?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "Was war der Krimkrieg?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative (replaces mislabeled topic present in timeline/appendix)"}
 {"query": "Wer war Napoleon Bonaparte?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
-{"query": "Was war der Erste Weltkrieg?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "Was war die Pariser Kommune?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative (replaces mislabeled topic present in timeline/appendix)"}
 {"query": "Was ist die Photosynthese?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
 {"query": "Wie lautet die Quadratwurzel aus 144?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
-{"query": "Was war die Weimarer Republik?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
-{"query": "Wer war Martin Luther?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}
+{"query": "Was war der Boxeraufstand?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative (replaces mislabeled topic present in timeline/appendix)"}
+{"query": "Wer war Johannes Calvin?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative (replaces mislabeled topic present in timeline/appendix)"}
 {"query": "Was war der Berliner Kongress 1878?", "book": "entdecken-und-verstehen-9-10", "expect_none": true, "note": "hard near-miss negative"}

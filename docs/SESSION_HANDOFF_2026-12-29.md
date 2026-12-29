@@ -8,12 +8,12 @@ temporary vault copies; the real vault at
 
 - Repo: `/Users/pano/Documents/GitHub/Lore`
 - Branch: `main`
-- Last pushed commit: `ed6caec` — *Improve extraction, worksheet workflows,
-  reading order, and evaluation* (on top of `238a865` v1.3.1).
-- There are **uncommitted working-tree changes** on top of `ed6caec`
-  (reranker window fix, 80-query German eval suite (70 pos), layout_fragmented
-  de-noising, figure `extracted_labels` metadata/media indexing and doc
-  updates). Run `git status --short` before editing.
+- Last pushed commit: `e3c9356` — *Expand eval coverage, improve rescue QC, and
+  add figure label metadata* (on top of `ed6caec`).
+- There are **new uncommitted working-tree changes** on top of `e3c9356`
+  (structured media/figure hits, multi-book eval + diversity decay, German
+  hard-negative label fix, layout health refinement, docs). Run
+  `git status --short` before editing.
 - Temporary verification vaults (if still present):
   `/private/var/folders/c8/53fk7_3x1lz4d1rg56cknch40000gn/T/opencode/lore-audit/`
   - `vault_rs`: German textbook, 1,247 chunks, base for 40 + 70 eval + labels
@@ -186,33 +186,23 @@ temporary vault copies; the real vault at
 Uncommitted files currently:
 ```
 M crates/lore-app/src/search_worker.rs
+ M crates/lore-app/src/views/search.rs
+ M crates/lore-cli/src/helpers.rs
  M crates/lore-cli/src/main.rs
  M crates/lore-cli/src/mcp.rs
- M crates/lore-core/assets/models.json
- M crates/lore-core/src/db/media.rs
+ M crates/lore-core/src/db.rs
+ M crates/lore-core/src/db/search.rs
  M crates/lore-core/src/eval.rs
  M crates/lore-core/src/health.rs
- M crates/lore-core/src/lib.rs
- M crates/lore-core/src/media.rs
  M crates/lore-core/src/media_tests.rs
- M crates/lore-core/src/models.rs
- M crates/lore-core/src/query_fields.rs
  M crates/lore-core/src/rerank.rs
- M crates/lore-core/src/rescan.rs
- M crates/lore-core/src/rescue.rs
- M crates/lore-extract/src/enrich.rs
- M crates/lore-extract/src/pipeline.rs
- M crates/lore-extract/src/rescue.rs
- M crates/lore-infer/src/server.rs
- M docs/BENCHMARKS.md
+ M docs/LORE_APP_AND_AUDIT_FOR_RESEARCH_2026-12-29.md
  M docs/MEDIA.md
- M docs/MODELS.md
  M docs/ROADMAP_VERIFICATION_2026-12-29.md
  M docs/SESSION_HANDOFF_2026-12-29.md
  M eval/README.md
- M eval/english-materials.jsonl
-?? docs/LORE_APP_AND_AUDIT_FOR_RESEARCH_2026-12-29.md
-?? eval/german-history-extra-80.jsonl
+ M eval/german-history-extra-80.jsonl
+?? eval/multi-book-competition.jsonl
 ```
 
 ## Current benchmarks (all measured 2026-12-29)
@@ -234,10 +224,10 @@ original gold gives `0.9459`.
 
 | Mode | Recall@5 | MRR | Negatives |
 |---|---:|---:|---:|
-| keyword | 1.0000 | 0.9088 | 1/10 |
-| keyword + rerank | 1.0000 | 0.9536 | 5/10 (hard subset) |
-| hybrid | 0.9857 | 0.9595 | 1/10 |
-| hybrid + rerank | 1.0000 | 0.9536 | 5/10 (hard subset) |
+| keyword | 1.0000 | 0.9088 | 2/10 |
+| keyword + rerank | 1.0000 | 0.9536 | 10/10 |
+| hybrid | 0.9857 | 0.9595 | 2/10 |
+| hybrid + rerank | 1.0000 | 0.9536 | 10/10 |
 
 ### English materials — `eval/english-materials.jsonl` (47 pos / 14 neg)
 
@@ -253,7 +243,12 @@ original gold gives `0.9459`.
   negatives 2/2 in all four modes.
 - `speaker-notes.jsonl` (3 pos / 1 neg, keyword): recall@5 1.0 / MRR 1.0 /
   negative 1/1.
-- Total eval corpus: **194 queries** (164 positive / 30 negative).
+- Total core eval corpus: **194 queries** (164 positive / 30 negative) plus
+  extended `eval/multi-book-competition.jsonl` (18 unscoped queries) where
+  rerank MRR improved 0.8194 → 0.8333 after book-diversity decay.
+- German hard-negative labels were corrected: 5 queries were mislabeled because
+  the book timeline/appendix actually covers those topics; replaced with absent
+  near-miss topics; German rerank negatives now 10/10 (English 8/10 hard).
 - Re-verified after rescue/eval changes: all baseline modes above unchanged.
   On the Qwen-rescued copy (`vault_rescue_qwen`, pages 15/40/202) keyword
   de40 MRR improved 0.9459 → 0.9640 with recall/negatives unchanged; de80
@@ -271,7 +266,7 @@ cd sidecar && python3 -m unittest lore_extract.test_materials
 python3 -m unittest scripts/test_eval_gate.py
 ```
 
-- Rust: **339 core**, 89 app (1 ignored), 47 extract (3 ignored), 20 CLI,
+- Rust: **342 core**, 89 app (1 ignored), 47 extract (3 ignored), 20 CLI,
   7 other workspace tests
 - Eval baselines re-verified after rescue/eval diagnostics changes (all suites
   unchanged; see benchmarks above).
@@ -320,49 +315,54 @@ python3 -m unittest scripts/test_eval_gate.py
 
 ## Where to pick up next (research directions)
 
-1. **Main-search integration of figure labels (highest leverage from this
-   session):** figure `extracted_labels` are in `figures.json` provenance and
-   `media_fts`, while prose chunks still contain 2,835 short label blocks
-   (149 pages). Design first-class figure candidates/fusion or clean display
-   text without changing chunk boundaries/prose FTS, then re-run the 194-query
-   gate and verify map-label queries/media hits. Naive stripping + FTS column
-   already failed (Priority 3), so preserve baseline chunk boundaries.
-2. **Review remaining 13 `layout_fragmented` pages** (`15, 102, 149, 177, 197,
-   236–243`) visually to decide genuine rescue vs clean figure/poster pages;
-   page 15 now rescues cleanly with the new gate + Qwen fallback. Consider a
-   text-quality split for method pages 236–243.
-3. **Fill thin eval strata** while keeping total 150–200: visual/figure-dependent
-   queries, multi-book competition queries (same topic across textbook/worksheet/
-   slides; needed before testing diversity decay), OCR-noise/STEM/RTL cases.
-   Existing 194-query baseline is recorded in `eval/README.md`.
-4. **Ranking experiments remaining (§5.2–5.4):** per-model thresholds in
-   `models.json` only after benchmarking another embedding/reranker model;
-   soft cross-material diversity decay needs multi-book eval queries first;
-   MRL 512d→2560d two-stage dense scan only worth benchmarking on a 15k+ chunk
-   vault. DBSF and query-adaptive fusion are already tried/rejected.
-5. **Hard-negative rejection:** threshold tuning is unsafe (leaked German
-   negatives score up to 0.986 while a positive has top score 0.206; English
-   leaked hard negatives score 0.728/0.996 vs lowest positive 0.763). Needs a
-   stronger reranker model, query-aware evidence or abstention validated on all
-   30 negatives without hurting the 164 positives.
-6. **Figure/media workstream (§3):**
-   - dHash recurring-icon suppression only after finding a real corpus with
-     repeated icons;
-   - crop rendered page previews for vector/overlay figures (maps, timelines,
-     speech bubbles);
-   - structured `media_description` schema (`figure_type`, `verbatim_text`,
-     `entities`, `summary`) and index `verbatim_text` for cartoons/maps;
-   - allow human-approved figure descriptions/captions/labels into main search
-     with explicit `match_source` provenance.
-7. **Remaining roadmap items:** DOCX visual-heading fallback and PDF
-   chart-to-table (`enrich_chart_extraction`), composite page triage score in
-   Health/Review, printed-page offset voter for scans without `/PageLabels`,
-   LLM contextual headers / reviewed media in ordinary search / OCR quote
-   restoration.
+1. **Figure/media integration (partially advanced):** structured `media_hits`
+   now expose raw caption, separated `extracted_labels` and `match_source`
+   (`figure_label`/`figure_caption`/`media_description`), CLI prints media
+   hits and Search shows the FTS highlight snippet. Still open: first-class
+   figure candidates fused/reranked with passage hits, clean display text that
+   preserves chunk boundaries/prose FTS, structured `media_description` JSON
+   (`figure_type`, `verbatim_text`, `entities`, `summary`) and reviewed-media
+   main-search integration. Naive prose label stripping remains rejected.
+2. **Layout/OCR follow-up:** visual review cleared clean chart/prose pages
+   102/149/177/197; boxed method pages 236–243 keep genuine interleaving and
+   remain `layout_fragmented` (consider structured OCR/crop rescue, not plain
+   layout heuristics). Page 46 newly surfaced as figure-heavy with captions
+   only; check if desired. Remaining rescue work: selective cropped-region VLM
+   OCR for suspicious blocks/regions (PaddleOCR-VL vs Qwen3-VL bakeoff),
+   Docling-path checkpoint/resume (PyMuPDF path already checkpoints),
+   running headers/footers on a corpus that has them, PDF chart-to-table
+   (`enrich_chart_extraction`), DOCX visual-heading fallback, PPTX slide-title
+   fallback/crops, composite page triage score, printed-page offset voter.
+3. **Eval strata:** core 194 + extended 18-query unscoped
+   `eval/multi-book-competition.jsonl` (diversity decay improves rerank MRR
+   0.8194 → 0.8333). Still thin: visual/figure-dependent queries, OCR-noise/
+   STEM/formula/table pages, RTL fixtures, more scanned worksheets/DOCX/PPTX.
+4. **Ranking remaining:** per-model thresholds in `models.json` only after a
+   workable alternate embedding/reranker is benchmarked; MRL 512d→2560d
+   two-stage dense scan only on a 15k+ chunk vault. DBSF/query-adaptive fusion
+   rejected. `qwen3-reranker-4b-q4` pinned quant produced collapsed 1e-21
+   scores with this llama.cpp build and was removed; find a compatible
+   stronger reranker before another hard-negative attempt.
+5. **Hard negatives:** German extra set corrected (five mislabeled queries were
+   actually covered by the timeline/appendix; replaced with genuinely absent
+   topics) and now rejects 10/10 after rerank (2/10 keyword/hybrid). English
+   still leaks `past perfect continuous passive worksheet` and `passive voice
+   past perfect exercises` (scores 0.73/1.00; material lacks that tense).
+   Needs a better reranker or query-aware evidence/abstention validated on all
+   positives and 30 negatives.
+6. **Figure/media workstream remaining (§3):** dHash recurring-icon suppression
+   only after finding a real repeated-icon corpus; crop rendered page previews
+   for vector/overlay figures (maps, timelines, speech bubbles); structured
+   media description schema + indexing `verbatim_text`; approve/cite figure
+   descriptions in main search with `match_source` provenance.
+7. **Remaining roadmap items:** OCR quote/value cleanup on OCR prose only;
+   margin/sidebar-aware reading order beyond strict detector; LLM contextual
+   headers only if corpus supports; ingestion parallel pipeline beyond existing
+   PyMuPDF checkpoint.
 8. **Model/runtime hygiene:** Granite-Docling V2 catalog update with verified
-   metadata; regenerate PyMuPDF 2.3 bundle locks when ready; consider optional
-   GLM-OCR / Qwen3-Reranker-4B profiles after verifying catalog metadata and
-   licensing. PaddleOCR-VL 1.6 is installed and benchmarked.
+   metadata; regenerate PyMuPDF 2.3 bundle locks when ready; optional
+   GLM-OCR/OvisOCR2 and EmbeddingGemma 2/Qwen3-Embedding-0.6B profile after
+   verified catalog metadata. PaddleOCR-VL 1.6 is installed and benchmarked.
 
 ## Key files
 

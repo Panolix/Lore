@@ -765,13 +765,24 @@ fn layout_rect(block: &LayoutBlock) -> Option<[f64; 4]> {
 /// True when figure-interior short blocks explain a page's fragmented-layout
 /// flag. The remaining blocks must neither overlap/segment like a broken text
 /// layer nor contain multiple glued-token signals.
-fn figure_explained_fragmented_page(blocks: &[LayoutBlock], figure_bboxes: &[[f64; 4]]) -> bool {
+fn figure_explained_fragmented_page(
+    blocks: &[LayoutBlock],
+    figure_bboxes: &[[f64; 4]],
+    page_width: f64,
+    page_height: f64,
+) -> bool {
     if blocks.len() < 2 {
         return false;
     }
-    let rects: Option<Vec<[f64; 4]>> = blocks.iter().map(layout_rect).collect();
-    let Some(rects) = rects else {
-        return false;
+    // Some extraction labels (map names, diagram pointers) have a zero-height
+    // or zero-width bbox. They still have a usable center for figure proximity,
+    // so do not reject the whole page just because one label is degenerate.
+    let raw_rect = |block: &LayoutBlock| -> Option<[f64; 4]> {
+        (block.bbox.len() == 4
+            && block.bbox.iter().all(|value| value.is_finite())
+            && block.bbox[2] >= block.bbox[0]
+            && block.bbox[3] >= block.bbox[1])
+            .then_some([block.bbox[0], block.bbox[1], block.bbox[2], block.bbox[3]])
     };
     let near_figure = |rect: &[f64; 4]| -> bool {
         let cx = (rect[0] + rect[2]) / 2.0;
@@ -788,19 +799,48 @@ fn figure_explained_fragmented_page(blocks: &[LayoutBlock], figure_bboxes: &[[f6
             }
             let overlap_w = (rect[2].min(figure[2]) - rect[0].max(figure[0])).max(0.0);
             let overlap_h = (rect[3].min(figure[3]) - rect[1].max(figure[1])).max(0.0);
-            overlap_w * overlap_h >= 0.6 * area.max(1.0)
+            area > 0.0 && overlap_w * overlap_h >= 0.6 * area
         })
     };
     let remaining: Vec<&LayoutBlock> = blocks
         .iter()
-        .zip(&rects)
-        .filter(|(block, rect)| block.kind != "table" && !near_figure(rect))
-        .map(|(block, _)| block)
+        .filter(|block| {
+            if block.kind == "table" {
+                return false;
+            }
+            match raw_rect(block) {
+                Some(rect) => !near_figure(&rect),
+                None => true,
+            }
+        })
         .collect();
     if remaining.is_empty() {
         return true;
     }
-    if layout_fragmented_blocks(&remaining) {
+    // A page made almost entirely of figure-proximate blocks (e.g. boxed
+    // method posters) has no trustworthy prose remainder to certify it.
+    let non_empty = remaining
+        .iter()
+        .filter(|block| !block.text.trim().is_empty())
+        .count();
+    let remaining_chars: usize = remaining
+        .iter()
+        .map(|block| block.text.trim().chars().count())
+        .sum();
+    let figure_area: f64 = figure_bboxes
+        .iter()
+        .map(|rect| ((rect[2] - rect[0]).max(0.0)) * ((rect[3] - rect[1]).max(0.0)))
+        .sum();
+    let page_area = page_width.max(1.0) * page_height.max(1.0);
+    let figure_heavy = figure_area / page_area >= 0.40;
+    if figure_heavy
+        && blocks.len() >= 50
+        && remaining.len() * 10 < blocks.len()
+        && remaining_chars < 500
+    {
+        return false;
+    }
+    if non_empty >= 2 && layout_fragmented_blocks(&remaining) {
         return false;
     }
     let mut glued: HashSet<String> = HashSet::new();
@@ -840,7 +880,10 @@ fn figure_explained_fragmented_page(blocks: &[LayoutBlock], figure_bboxes: &[[f6
             }
         }
     }
-    glued.len() <= 1
+    // Larger prose remainders can contain an occasional real brand/campaign
+    // compound without meaning the OCR text layer is broken; keep a bounded
+    // proportional allowance instead of a flat one-token limit.
+    glued.len() <= 1 + remaining_chars / 1200
 }
 
 fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
@@ -875,10 +918,14 @@ fn layout_fragmented_blocks(blocks: &[&LayoutBlock]) -> bool {
             let overlap_w = (a[2].min(other[2]) - a[0].max(other[0])).max(0.0);
             let overlap_h = (a[3].min(other[3]) - a[1].max(other[1])).max(0.0);
             let other_area = (other[2] - other[0]) * (other[3] - other[1]);
-            if overlap_w > 0.0
-                && overlap_h > 0.0
-                && (overlap_w * overlap_h) / a_area.min(other_area).max(1e-9) > 0.35
-            {
+            // A large paragraph box grazing small task boxes in the adjacent
+            // column is normal extraction geometry, not text-layer collision.
+            let smaller = a_area.min(other_area).max(1e-9);
+            let larger = a_area.max(other_area);
+            if larger / smaller > 4.0 {
+                continue;
+            }
+            if overlap_w > 0.0 && overlap_h > 0.0 && (overlap_w * overlap_h) / smaller > 0.35 {
                 overlap_pairs += 1;
                 if overlap_pairs >= 4 {
                     return true;
@@ -917,12 +964,17 @@ fn figure_explained_fragmented_pages(
         }
     }
     let mut explained = HashSet::new();
+    let dimensions: HashMap<u32, (f64, f64)> = labels
+        .iter()
+        .map(|label| (label.page, (label.width, label.height)))
+        .collect();
     for page in flagged {
         let Some(blocks) = blocks_by_page.get(&page) else {
             continue;
         };
         let boxes = figure_boxes.get(&page).map(Vec::as_slice).unwrap_or(&[]);
-        if !boxes.is_empty() && figure_explained_fragmented_page(blocks, boxes) {
+        let (width, height) = dimensions.get(&page).copied().unwrap_or((0.0, 0.0));
+        if !boxes.is_empty() && figure_explained_fragmented_page(blocks, boxes, width, height) {
             explained.insert(page);
         }
     }
@@ -1702,5 +1754,28 @@ mod tests {
         assert_eq!(report.len(), 1, "{report:?}");
         assert_eq!(report[0].page, 2);
         assert_eq!(report[0].reasons, vec!["reading_order"]);
+    }
+
+    #[test]
+    fn rescue_candidates_clear_figure_pages_with_zero_height_map_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":900,"width":600,"height":800,"layout_fragmented":true,"ocr_confidence":95.0}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("figures.json"),
+            r#"[{"figure_id":"p1-f01","page":1,"path":"figures/p1-f01.png","bbox":[100,100,300,300]}]"#,
+        )
+        .unwrap();
+        let blocks = [
+            r#"{"page":1,"type":"paragraph","text":"Jarmuk","bbox":[180,200,220,200]}"#,
+            r#"{"page":1,"type":"paragraph","text":"Dead Sea","bbox":[150,150,220,170]}"#,
+            r#"{"page":1,"type":"paragraph","text":"Clean prose outside the map explains the historical context in two full sentences.","bbox":[20,500,500,540]}"#,
+        ];
+        std::fs::write(dir.path().join("blocks.jsonl"), blocks.join("\n")).unwrap();
+        let report = rescue_candidate_report(dir.path(), 50.0).unwrap();
+        assert!(report.is_empty(), "{report:?}");
     }
 }

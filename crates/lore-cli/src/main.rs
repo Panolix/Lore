@@ -454,6 +454,9 @@ async fn real_main() -> CliResult {
                     Err(error) => eprintln!("rerank failed, keeping fused order: {error}"),
                 }
             }
+            if !reranked {
+                lore_core::rerank::diversify_by_book(&mut hits);
+            }
             hits.truncate(limit);
 
             if json {
@@ -494,43 +497,80 @@ async fn real_main() -> CliResult {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
                 return Ok(());
             }
-            if hits.is_empty() {
+            let media_hits = if query.trim().is_empty() {
+                Vec::new()
+            } else {
+                store.search_media(&query, &filters, limit.min(5))?
+            };
+            if hits.is_empty() && media_hits.is_empty() {
                 println!("No matches for '{raw_query}'.");
                 return Ok(());
             }
 
-            println!(
-                "{} hit(s) for '{}' [{}]\n",
-                hits.len(),
-                raw_query,
-                mode_label(hybrid, reranked)
-            );
-            for (index, hit) in hits.iter().enumerate() {
-                let location = hit
-                    .section
-                    .as_deref()
-                    .or(hit.chapter.as_deref())
-                    .unwrap_or("(untitled section)");
-                let page_label = hit
-                    .source_location
-                    .format
-                    .citation_label(&hit.pages, hit.printed_pages.as_deref());
+            if !hits.is_empty() {
                 println!(
-                    "{:>2}. {:.2}  {} · {} · {}{}",
-                    index + 1,
-                    hit.score,
-                    hit.book_title,
-                    page_label,
-                    hit.kind,
-                    hit.exercise_label
-                        .as_ref()
-                        .map(|label| format!(" · {label}"))
-                        .unwrap_or_default()
+                    "{} hit(s) for '{}' [{}]\n",
+                    hits.len(),
+                    raw_query,
+                    mode_label(hybrid, reranked)
                 );
-                println!("    id   {}", hit.chunk_id);
-                println!("    {location}");
-                println!("    {}", hit.snippet.replace('\n', " "));
-                println!();
+                for (index, hit) in hits.iter().enumerate() {
+                    let location = hit
+                        .section
+                        .as_deref()
+                        .or(hit.chapter.as_deref())
+                        .unwrap_or("(untitled section)");
+                    let page_label = hit
+                        .source_location
+                        .format
+                        .citation_label(&hit.pages, hit.printed_pages.as_deref());
+                    println!(
+                        "{:>2}. {:.2}  {} · {} · {}{}",
+                        index + 1,
+                        hit.score,
+                        hit.book_title,
+                        page_label,
+                        hit.kind,
+                        hit.exercise_label
+                            .as_ref()
+                            .map(|label| format!(" · {label}"))
+                            .unwrap_or_default()
+                    );
+                    println!("    id   {}", hit.chunk_id);
+                    println!("    {location}");
+                    println!("    {}", hit.snippet.replace('\n', " "));
+                    println!();
+                }
+            }
+            if !media_hits.is_empty() {
+                println!("{} figure/media hit(s)\n", media_hits.len());
+                for (index, media) in media_hits.iter().enumerate() {
+                    let page_label = media
+                        .source_location
+                        .format
+                        .citation_label(&media.position.to_string(), None);
+                    println!(
+                        "{:>2}. {:.2}  {} · {} · {} [{}]",
+                        index + 1,
+                        media.score,
+                        media.book_title,
+                        page_label,
+                        media.kind,
+                        media.match_source
+                    );
+                    println!("    id   {}", media.media_id);
+                    println!("    {}", media.snippet.replace('\n', " "));
+                    if !media.extracted_labels.is_empty() {
+                        let labels: Vec<&str> = media
+                            .extracted_labels
+                            .iter()
+                            .take(8)
+                            .map(String::as_str)
+                            .collect();
+                        println!("    labels {}", labels.join(" · "));
+                    }
+                    println!();
+                }
             }
         }
 
@@ -1331,8 +1371,9 @@ async fn real_main() -> CliResult {
                             &mut hits,
                             lore_core::rerank::MIN_RERANK_SCORE,
                         );
-                        hits.truncate(limit);
                     }
+                    lore_core::rerank::diversify_by_book(&mut hits);
+                    hits.truncate(limit);
 
                     Ok(hits)
                 })?;

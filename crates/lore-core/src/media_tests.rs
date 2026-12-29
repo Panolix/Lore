@@ -140,9 +140,24 @@ fn figure_interior_short_labels_attach_to_figure_and_media_search() {
     let hits = store
         .search_media("Königsberg", &SearchFilters::default(), 5)
         .unwrap();
+    let hit = hits
+        .iter()
+        .find(|hit| hit.media_id == "p0001-f01")
+        .unwrap_or_else(|| panic!("{hits:?}"));
+    assert_eq!(hit.match_source, "figure_label");
+    assert_eq!(
+        hit.extracted_labels,
+        vec!["Königsberg".to_string(), "Oder-Neiße-Linie".to_string()]
+    );
+    assert_eq!(hit.caption.as_deref(), Some("Map of Europe"));
+    let caption_hit = store
+        .search_media("Europe", &SearchFilters::default(), 5)
+        .unwrap();
     assert!(
-        hits.iter().any(|hit| hit.media_id == "p0001-f01"),
-        "{hits:?}"
+        caption_hit
+            .iter()
+            .any(|hit| hit.match_source == "figure_caption"),
+        "{caption_hit:?}"
     );
 }
 

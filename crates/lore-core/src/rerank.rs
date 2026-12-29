@@ -115,6 +115,55 @@ pub fn retain_relevant(hits: &mut Vec<SearchHit>, threshold: f32) {
     hits.retain(|hit| hit.score.is_finite() && hit.score >= threshold);
 }
 
+/// Gently decay repeated hits from the same material so a large textbook can
+/// not fill the whole top-k in library-wide searches. The first hit from a
+/// book keeps its score, the second gets 0.92, the third 0.85 and later hits
+/// 0.80. Single-book result sets are returned unchanged.
+///
+/// Applied after reranking (and before truncation) in search paths; scores are
+/// updated to the diversified values so the printed score still explains the
+/// displayed order.
+pub fn diversify_by_book(hits: &mut Vec<SearchHit>) {
+    let distinct_books: std::collections::HashSet<&str> =
+        hits.iter().map(|hit| hit.book_slug.as_str()).collect();
+    if distinct_books.len() <= 1 {
+        return;
+    }
+    let mut remaining: Vec<Option<SearchHit>> = hits.drain(..).map(Some).collect();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut ordered = Vec::with_capacity(remaining.len());
+    while ordered.len() < remaining.len() {
+        let mut best: Option<(usize, f64)> = None;
+        for (index, slot) in remaining.iter().enumerate() {
+            let Some(hit) = slot else { continue };
+            let seen = counts.get(hit.book_slug.as_str()).copied().unwrap_or(0);
+            let factor = match seen {
+                0 => 1.0,
+                1 => 0.92,
+                2 => 0.85,
+                _ => 0.80,
+            };
+            let score = hit.score * factor;
+            if !score.is_finite() {
+                continue;
+            }
+            if best.is_none_or(|(_, best_score)| score > best_score) {
+                best = Some((index, score));
+            }
+        }
+        let Some((index, score)) = best else {
+            // Preserve any non-finite leftovers in original order.
+            ordered.extend(remaining.into_iter().flatten());
+            break;
+        };
+        let mut hit = remaining[index].take().expect("chosen slot exists");
+        hit.score = score;
+        *counts.entry(hit.book_slug.clone()).or_default() += 1;
+        ordered.push(hit);
+    }
+    *hits = ordered;
+}
+
 /// Rerank with a small query-title prior. The cross-encoder remains the main
 /// signal; the prior only breaks near-ties in favour of the chunk whose
 /// section title (or opening heading) matches the query. Stored scores are
@@ -295,5 +344,37 @@ mod tests {
         reorder(&mut hits, &[0.001, 0.75, 0.049]);
         retain_relevant(&mut hits, MIN_RERANK_SCORE);
         assert_eq!(ids(&hits), ["b"]);
+    }
+
+    #[test]
+    fn book_diversity_surfaces_other_materials_without_touching_single_book() {
+        let mut textbook = hit("textbook");
+        textbook.book_slug = "textbook".into();
+        textbook.score = 0.99;
+        let mut textbook2 = hit("textbook2");
+        textbook2.book_slug = "textbook".into();
+        textbook2.score = 0.98;
+        let mut textbook3 = hit("textbook3");
+        textbook3.book_slug = "textbook".into();
+        textbook3.score = 0.97;
+        let mut worksheet = hit("worksheet");
+        worksheet.book_slug = "worksheet".into();
+        worksheet.score = 0.95;
+        let mut hits = vec![textbook, textbook2, textbook3, worksheet];
+        diversify_by_book(&mut hits);
+        assert_eq!(
+            ids(&hits),
+            ["textbook", "worksheet", "textbook2", "textbook3"]
+        );
+        assert!((hits[1].score - 0.95).abs() < 1e-6);
+        assert!((hits[2].score - 0.98 * 0.92).abs() < 1e-6);
+
+        let mut single = vec![hit("a"), hit("b"), hit("c")];
+        reorder(&mut single, &[0.99, 0.98, 0.97]);
+        let before: Vec<f64> = single.iter().map(|hit| hit.score).collect();
+        diversify_by_book(&mut single);
+        assert_eq!(ids(&single), ["a", "b", "c"]);
+        let after: Vec<f64> = single.iter().map(|hit| hit.score).collect();
+        assert_eq!(before, after);
     }
 }

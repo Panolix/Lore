@@ -338,11 +338,18 @@ impl LoreApp {
                                 .color(theme::TEXT),
                         );
                         for media in self.search.media_hits.iter().take(3) {
-                            let snippet = media
-                                .caption
-                                .as_deref()
-                                .or(media.description.as_deref())
-                                .unwrap_or(media.snippet.as_str());
+                            // Prefer the FTS snippet when it highlights the
+                            // matched term; long captions otherwise hide the
+                            // hit (e.g. map labels at the end of a caption).
+                            let snippet = if media.snippet.contains('«') {
+                                media.snippet.as_str()
+                            } else {
+                                media
+                                    .caption
+                                    .as_deref()
+                                    .or(media.description.as_deref())
+                                    .unwrap_or(media.snippet.as_str())
+                            };
                             let snippet: String = snippet.chars().take(140).collect();
                             ui.horizontal_wrapped(|ui| {
                                 widgets::badge(

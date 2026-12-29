@@ -833,17 +833,18 @@ impl Store {
             return Ok(Vec::new());
         }
         let all_terms = fts_terms_query(&terms, " AND ");
-        let hits = self.query_media_fts(&all_terms, filters, limit)?;
+        let hits = self.query_media_fts(&all_terms, &terms, filters, limit)?;
         if !hits.is_empty() || terms.len() <= 1 {
             return Ok(hits);
         }
         let any_terms = fts_terms_query(&terms, " OR ");
-        self.query_media_fts(&any_terms, filters, limit)
+        self.query_media_fts(&any_terms, &terms, filters, limit)
     }
 
     fn query_media_fts(
         &self,
         match_query: &str,
+        terms: &[String],
         filters: &SearchFilters,
         limit: usize,
     ) -> Result<Vec<MediaHit>> {
@@ -854,9 +855,13 @@ impl Store {
                    snippet(media_fts, 6, '«', '»', ' … ', 20) AS cap_snip,
                    snippet(media_fts, 7, '«', '»', ' … ', 20) AS desc_snip,
                    bm25(media_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.5, 3.0, 3.0) AS score,
-                   {} AS source_file
+                   {} AS source_file,
+                   COALESCE(f.caption, '') AS raw_caption,
+                   COALESCE(f.provenance, '{{}}') AS provenance
             FROM media_fts
             JOIN books b ON b.id = media_fts.book_id
+            LEFT JOIN figures f ON f.book_id = media_fts.book_id
+                 AND f.figure_id = media_fts.media_id
             WHERE media_fts MATCH ?1
               AND (?2 IS NULL OR media_fts.book_id = ?2)
               AND (?4 IS NULL OR media_fts.book_id IN (SELECT value FROM json_each(?4)))
@@ -876,14 +881,40 @@ impl Store {
                 let source_file: String = row.get(11)?;
                 let format = source_format_from_row(&source_file, 11)?;
                 let position = row.get::<_, i64>(5)?.max(0) as u32;
-                let caption: String = row.get(6)?;
+                let fts_caption: String = row.get(6)?;
                 let description: String = row.get(7)?;
                 let cap_snip: String = row.get(8)?;
                 let desc_snip: String = row.get(9)?;
+                let raw_caption: String = row.get(12)?;
+                let provenance: String = row.get(13)?;
+                let extracted_labels =
+                    serde_json::from_str::<crate::media::SourceProvenance>(&provenance)
+                        .map(|value| value.extracted_labels)
+                        .unwrap_or_default();
+                let caption = if !raw_caption.trim().is_empty() {
+                    raw_caption
+                } else if extracted_labels.is_empty() {
+                    fts_caption
+                } else {
+                    String::new()
+                };
                 let snippet = if !desc_snip.trim().is_empty() && !description.is_empty() {
                     desc_snip
                 } else {
                     cap_snip
+                };
+                let match_source = if extracted_labels
+                    .iter()
+                    .any(|label| text_matches_terms(label, terms))
+                {
+                    "figure_label"
+                } else if !description.trim().is_empty() && text_matches_terms(&description, terms)
+                {
+                    "media_description"
+                } else if row.get::<_, String>(4)?.as_str() == "figure" {
+                    "figure_caption"
+                } else {
+                    "media_description"
                 };
                 Ok(MediaHit {
                     media_id: row.get(0)?,
@@ -894,6 +925,8 @@ impl Store {
                     position,
                     caption: (!caption.is_empty()).then_some(caption),
                     description: (!description.is_empty()).then_some(description),
+                    match_source: match_source.to_string(),
+                    extracted_labels,
                     snippet,
                     score: row.get(10)?,
                     source_file,
@@ -1114,4 +1147,11 @@ impl Store {
 
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+}
+
+fn text_matches_terms(text: &str, terms: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    terms
+        .iter()
+        .any(|term| !term.is_empty() && lower.contains(&term.to_lowercase()))
 }

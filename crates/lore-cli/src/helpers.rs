@@ -192,6 +192,7 @@ pub(crate) fn apply_rerank(
     let scores = server.rerank(query, &documents)?;
     lore_core::rerank::reorder_with_query(query, hits, &scores);
     lore_core::rerank::retain_relevant(hits, lore_core::rerank::MIN_RERANK_SCORE);
+    lore_core::rerank::diversify_by_book(hits);
     hits.truncate(limit);
     Ok(())
 }
