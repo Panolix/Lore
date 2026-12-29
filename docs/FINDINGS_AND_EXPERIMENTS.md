@@ -6,6 +6,21 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-29 — Universal schoolbook sprint Step 4: figure-caption fallback + table fidelity diagnosis
+
+**Status:** Partial — **4A Go** (safe additive caption fallback), **4B No-Go / deferred upstream** (Docling TableFormer cell assignment is the root cause; needs upstream pin bump). Real vault untouched.
+
+### 4A Figure-caption fallback (Go)
+- `sidecar/lore_extract/docling_worker.py::_collect_pdf_pictures` returns `caption: None` when Docling's `picture.caption_text(document)` is empty; blocks and final figure records are available in `main.py::_finalize`, so the fallback is applied there to both Docling and PyMuPDF figure manifests.
+- `sidecar/lore_extract/main.py`: added `_attach_nearby_caption_fallbacks(figure_records, pages)` and call it after decorative filtering and before writing `figures.json`. Only figures with an empty/None `caption` are considered. It searches non-table text blocks on the same page whose trimmed text starts with a caption cue (`Abb`, `Abbildung`, `Fig`, `Figure`, `M1`, `Q1`, `Foto`, `Karikatur`, `Karte`, `Grafik`, `Source:`, `Quelle:`; case-insensitive), requires horizontal overlap `>= 30%` of the narrower box and vertical gap `-2…45 pt` immediately above/below the figure bbox, and picks the nearest cue block. Existing captions are never replaced, `caption_refs` are left untouched, and text blocks/chunks are never modified or stripped (additive only).
+- Verification:
+  - Applied to the temp cold-smoke `messy-scanned-worksheets` manifest: p5 bbox `[125.9, 99.4, 430.4, 298.2]` gains `caption = "FIGURE 1.25 A bank stack contains one hundred $100 bills, and is worth $10,000. How many bank stacks make up a tillion dollars? (Andrew Magill)"` from the cue block below (`bbox [69.3, 304.3, 499.5, 325.9]`, 6.1 pt gap, 100% horizontal overlap). p4 and p8 captions remain unchanged; the cue paragraph stays present in `blocks.jsonl`.
+  - Sidecar suite: **178 tests passed, 1 skipped** (5 new tests cover attach/no-mutate, existing-caption preservation, cue/table/gap/overlap guards, nearest candidate, whitespace captions, invalid boxes and case-insensitive cues).
+
+### 4B Table merged-cell alignment (No-Go / deferred)
+- Inspected clean grammar p1 table block (`source_ref #/tables/0`, Docling 2.159.1): `table_data` has 9 rows × 3 columns and 26 cells. TableFormer assigned the wrapped active cell text to row 0 (`r0 c1 "You will help him. You are going to help"`) and put the continuation `"him."` in row 1 column 1, leaving row 1 column 2 empty although row 0 column 2 contains both passive future forms. The exported Markdown mirrors the raw cell grid (`| going-to-future | him. |  |`); `compact_table` is a no-op on this block (`compact_table(text) == text`) and `collapse_repeated_table_cells` only handles repeated cells. Messy p1 has no table block at all (column pairs flattened into sentence lists by Docling).
+- Root cause is upstream Docling 2.159.1 table structure / cell-offset assignment, not `compact_table` or `collapse_repeated_table_cells`. A surgical product fix would require reconstructing rows from raw cell bboxes or upgrading Docling (pin-bump to 2.159.2 requires regenerating lockfiles and is already deferred). No code change in 4B; documented here per roadmap.
+
 ## 2026-12-29 — Universal schoolbook sprint Step 3: OCR-page-only rescue triage signals
 
 **Status:** Go; committed after Dev-Cold recall/precision, clean-grammar FP, German history FP and timing gates passed. Real vault untouched.

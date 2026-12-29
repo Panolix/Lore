@@ -22,6 +22,7 @@ from lore_extract import (
 )
 from lore_extract.main import (
     _apply_outline_headings,
+    _attach_nearby_caption_fallbacks,
     _build_outline_map,
     _chapter_opener_blocks,
     _demote_overlapping_headings,
@@ -43,6 +44,188 @@ from lore_extract.main import (
     table_looks_like_misread_prose,
 )
 from lore_extract.textclean import format_formula_text, join_soft_hyphenation
+
+
+class FigureCaptionFallbackTests(unittest.TestCase):
+    def _record(self, caption=None, bbox=None):
+        return {
+            "figure_id": "book-p0005-f01",
+            "page": 5,
+            "bbox": bbox or [125.9, 99.4, 430.4, 298.2],
+            "caption": caption,
+            "caption_refs": None,
+        }
+
+    def test_empty_caption_uses_nearby_cue_block_without_touching_prose(self):
+        record = self._record()
+        pages = [
+            {
+                "page": 5,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "FIGURE 1.25 A bank stack contains one hundred bills.",
+                        "bbox": [69.3, 304.3, 499.5, 325.9],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Strategy",
+                        "bbox": [70.6, 329.8, 116.2, 345.0],
+                    },
+                ],
+            }
+        ]
+        before = json.dumps(pages, sort_keys=True)
+        records = _attach_nearby_caption_fallbacks([record], pages)
+        self.assertEqual(
+            records[0]["caption"],
+            "FIGURE 1.25 A bank stack contains one hundred bills.",
+        )
+        self.assertIsNone(records[0]["caption_refs"])
+        self.assertEqual(json.dumps(pages, sort_keys=True), before)
+
+    def test_existing_caption_is_never_replaced(self):
+        record = self._record(caption="Original caption")
+        pages = [
+            {
+                "page": 5,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "Abb. 1 Näherer Block",
+                        "bbox": [130.0, 300.0, 420.0, 315.0],
+                    }
+                ],
+            }
+        ]
+        _attach_nearby_caption_fallbacks([record], pages)
+        self.assertEqual(record["caption"], "Original caption")
+
+    def test_caption_cues_above_table_blocks_and_geometry_guards(self):
+        above = {
+            "figure_id": "above",
+            "page": 2,
+            "bbox": [100.0, 200.0, 300.0, 300.0],
+            "caption": None,
+        }
+        pages = [
+            {
+                "page": 2,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "Quelle: Wikimedia Commons",
+                        "bbox": [110.0, 182.0, 290.0, 196.0],
+                    },
+                    {
+                        "type": "table",
+                        "text": "Abb. 9 Tabellenblock",
+                        "bbox": [110.0, 302.0, 290.0, 310.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Abb. 9 zu weit entfernt",
+                        "bbox": [110.0, 346.0, 290.0, 360.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Abb. 9 kaum Überlappung",
+                        "bbox": [350.0, 305.0, 590.0, 320.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Fließtext ohne Bildunterschrift",
+                        "bbox": [110.0, 305.0, 290.0, 320.0],
+                    },
+                ],
+            }
+        ]
+        _attach_nearby_caption_fallbacks([above], pages)
+        self.assertEqual(above["caption"], "Quelle: Wikimedia Commons")
+
+        # Each rejected candidate above must leave an uncaptioned figure alone.
+        lone_record = {
+            "figure_id": "lone",
+            "page": 3,
+            "bbox": [100.0, 200.0, 300.0, 300.0],
+            "caption": None,
+        }
+        rejected_pages = [
+            {
+                "page": 3,
+                "blocks": [
+                    {
+                        "type": "table",
+                        "text": "TABLE 1.1 table caption",
+                        "bbox": [100.0, 302.0, 300.0, 315.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Abb. 3 beyond the 45 pt band",
+                        "bbox": [100.0, 346.0, 300.0, 360.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Abb. 3 narrow overlap",
+                        "bbox": [280.0, 302.0, 560.0, 315.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Plain prose under the figure",
+                        "bbox": [100.0, 302.0, 300.0, 315.0],
+                    },
+                ],
+            }
+        ]
+        _attach_nearby_caption_fallbacks([lone_record], rejected_pages)
+        self.assertIsNone(lone_record["caption"])
+
+    def test_whitespace_caption_invalid_boxes_and_case_insensitive_cue(self):
+        record = self._record(caption="   \n")
+        bad_record = {"figure_id": "bad", "page": 5, "bbox": [1.0, 2.0], "caption": None}
+        pages = [
+            "not a page",
+            {
+                "page": 5,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "FIG. 2 malformed bbox ignored",
+                        "bbox": [130.0, 300.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "fig. 2 case-insensitive cue",
+                        "bbox": [130.0, 300.0, 430.0, 316.0],
+                    },
+                ],
+            },
+        ]
+        records = _attach_nearby_caption_fallbacks([record, bad_record], pages)
+        self.assertEqual(records[0]["caption"], "fig. 2 case-insensitive cue")
+        self.assertIsNone(records[1]["caption"])
+
+    def test_nearest_cue_block_wins(self):
+        record = self._record()
+        pages = [
+            {
+                "page": 5,
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text": "Fig. 2 weiter oben",
+                        "bbox": [130.0, 40.0, 430.0, 56.0],
+                    },
+                    {
+                        "type": "paragraph",
+                        "text": "Fig. 1 direkt darunter",
+                        "bbox": [130.0, 300.0, 430.0, 316.0],
+                    },
+                ],
+            }
+        ]
+        _attach_nearby_caption_fallbacks([record], pages)
+        self.assertEqual(record["caption"], "Fig. 1 direkt darunter")
 
 
 class TableLayoutTests(unittest.TestCase):

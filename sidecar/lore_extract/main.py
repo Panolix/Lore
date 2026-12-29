@@ -4129,6 +4129,106 @@ def _chapter_opener_blocks(
     return blocks, classifications
 
 
+_CAPTION_FALLBACK_CUE = re.compile(
+    r"^(?:abb\b|abbildung\b|fig\b|figure\b|[mq]1\b|foto\b|karikatur\b|karte\b|"
+    r"grafik\b|source\s*:|quelle\s*:)",
+    re.IGNORECASE,
+)
+_CAPTION_FALLBACK_BAND_PT = 45.0
+_CAPTION_FALLBACK_EDGE_TOLERANCE_PT = 2.0
+_CAPTION_FALLBACK_MIN_OVERLAP = 0.30
+
+
+def _attach_nearby_caption_fallbacks(
+    figure_records: list[dict], pages: list[dict]
+) -> list[dict]:
+    """Attach a nearby caption-cue text block when Docling left a figure caption empty.
+
+    The fallback is deliberately conservative and additive: only figures whose
+    ``caption`` is empty/None are considered, only non-table text blocks that
+    start with a caption cue are searched on the same page, the block must sit
+    within 45 pt immediately below or above the figure bbox, and horizontal
+    overlap must cover at least 30% of the narrower box. Prose blocks are never
+    modified or removed.
+    """
+    if not figure_records or not pages:
+        return figure_records
+    blocks_by_page: dict[int, list[dict]] = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        try:
+            page_no = int(page.get("page") or 0)
+        except (TypeError, ValueError):
+            continue
+        blocks_by_page[page_no] = page.get("blocks") or []
+    for record in figure_records:
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("caption") or "").strip():
+            continue
+        try:
+            page_no = int(record.get("page") or 0)
+            figure_box = [float(value) for value in (record.get("bbox") or [])]
+        except (TypeError, ValueError):
+            continue
+        if len(figure_box) != 4:
+            continue
+        figure_width = figure_box[2] - figure_box[0]
+        figure_height = figure_box[3] - figure_box[1]
+        if figure_width <= 0.0 or figure_height <= 0.0:
+            continue
+        best: tuple[float, int, str] | None = None
+        for index, block in enumerate(blocks_by_page.get(page_no, [])):
+            if not isinstance(block, dict):
+                continue
+            if str(block.get("type") or "").lower() == "table":
+                continue
+            text = str(block.get("text") or "").strip()
+            if not text or not _CAPTION_FALLBACK_CUE.match(text):
+                continue
+            try:
+                block_box = [float(value) for value in (block.get("bbox") or [])]
+            except (TypeError, ValueError):
+                continue
+            if len(block_box) != 4:
+                continue
+            block_width = block_box[2] - block_box[0]
+            block_height = block_box[3] - block_box[1]
+            if block_width <= 0.0 or block_height <= 0.0:
+                continue
+            overlap = max(
+                0.0, min(figure_box[2], block_box[2]) - max(figure_box[0], block_box[0])
+            )
+            if overlap <= 0.0:
+                continue
+            if overlap / min(figure_width, block_width) < _CAPTION_FALLBACK_MIN_OVERLAP:
+                continue
+            below_gap = block_box[1] - figure_box[3]
+            above_gap = figure_box[1] - block_box[3]
+            gap: float | None = None
+            if (
+                -_CAPTION_FALLBACK_EDGE_TOLERANCE_PT
+                <= below_gap
+                <= _CAPTION_FALLBACK_BAND_PT
+            ):
+                gap = below_gap
+            elif (
+                -_CAPTION_FALLBACK_EDGE_TOLERANCE_PT
+                <= above_gap
+                <= _CAPTION_FALLBACK_BAND_PT
+            ):
+                gap = above_gap
+            if gap is None:
+                continue
+            candidate = (gap, index, text)
+            if best is None or candidate[:2] < best[:2]:
+                best = candidate
+        if best is not None:
+            record["caption"] = best[2]
+    return figure_records
+
+
 def _drop_page_background_pictures(
     pictures: list[dict] | None, pages: list[dict]
 ) -> list[dict]:
@@ -4559,6 +4659,7 @@ def _finalize(run: ExtractRun) -> int:
                 last_page=run.last_page if run.source_format == "pdf" else None,
             )
         )
+    figure_records = _attach_nearby_caption_fallbacks(figure_records, pages)
     # One authoritative manifest after filtering, shared by every backend. The
     # PyMuPDF extractor must not write figures.json before decorative filtering,
     # or the manifest keeps records whose PNGs `_prune_pngs` has just deleted.
