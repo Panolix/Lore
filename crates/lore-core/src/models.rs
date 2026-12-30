@@ -871,6 +871,40 @@ mod tests {
     }
 
     #[test]
+    fn paddleocr_vl_18_is_the_recommended_official_bf16_and_16_stays_selectable() {
+        let current = by_id("paddleocr-vl-1.8-bf16").unwrap();
+        assert_eq!(current.role, ModelRole::Ocr);
+        assert_eq!(current.status, "recommended");
+        assert_eq!(current.source, "official");
+        assert_eq!(current.repo, "PaddlePaddle/PaddleOCR-VL-1.8-GGUF");
+        assert_eq!(current.revision, "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2");
+        assert_eq!(current.file, "PaddleOCR-VL-1.8-GGUF.gguf");
+        assert_eq!(
+            current.sha256.as_deref(),
+            Some("01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac")
+        );
+        assert_eq!(current.size_mb, 892);
+        let mmproj = current.mmproj.as_ref().unwrap();
+        assert_eq!(mmproj.file, "PaddleOCR-VL-1.8-GGUF-mmproj.gguf");
+        assert_eq!(
+            mmproj.sha256.as_deref(),
+            Some("7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567")
+        );
+        assert_eq!(mmproj.size_mb, 841);
+        assert_eq!(current.total_size_mb(), 1_733);
+        assert_eq!(current.memory_mb.typical_total, 2_600);
+        assert!(current.is_recommended());
+
+        let legacy = by_id("paddleocr-vl-1.6-q8").unwrap();
+        assert_eq!(legacy.status, "supported");
+        assert!(!legacy.is_recommended());
+        assert_eq!(
+            recommended(ModelRole::Ocr, 21_000).id,
+            "paddleocr-vl-1.8-bf16"
+        );
+    }
+
+    #[test]
     fn apply_recommendations_selects_every_role() {
         let mut config = VaultConfig::default();
         let chosen = apply_recommendations(&mut config, 21_000);

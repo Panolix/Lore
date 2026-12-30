@@ -109,6 +109,20 @@ fn rescue_model_prefers_installed_ocr_then_falls_back_to_helper() {
 }
 
 #[test]
+fn default_rescue_model_is_paddleocr_vl_18_bf16() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = VaultConfig::default();
+    let ocr = models::by_id(&config.ocr_model).unwrap();
+    assert_eq!(ocr.id, "paddleocr-vl-1.8-bf16");
+    std::fs::write(ocr.path(dir.path()), b"weights").unwrap();
+    std::fs::write(ocr.mmproj_path(dir.path()).unwrap(), b"mmproj").unwrap();
+    assert_eq!(
+        select_rescue_model(&config, dir.path()).unwrap().id,
+        "paddleocr-vl-1.8-bf16"
+    );
+}
+
+#[test]
 fn rescue_dry_run_parses_without_model_flags() {
     let cli = Cli::try_parse_from([
         "lore",

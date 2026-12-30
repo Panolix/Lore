@@ -102,7 +102,9 @@ Bundled by `egui`/`epaint` (`epaint_default_fonts` 0.33.3):
 
 Model weights are not bundled with Lore. They are downloaded on demand from
 their pinned Hugging Face repositories and retain their own licenses (for
-example Qwen Apache-2.0, Gemma 4 Apache-2.0, BGE MIT). The in-app catalog
+example Qwen Apache-2.0, Gemma 4 Apache-2.0, BGE MIT). The default OCR model,
+official PaddleOCR-VL 1.8 BF16 GGUF, and the legacy third-party PaddleOCR-VL
+1.6 Q8 entry are Apache-2.0. The in-app catalog
 (`crates/lore-core/assets/models.json`) records each model's source and
 license. See `docs/MODELS.md`.
 

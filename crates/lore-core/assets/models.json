@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026-12-12",
+  "catalog_version": "2026-12-30",
   "models": [
     {
       "id": "qwen3-embedding-4b-q4",
@@ -232,6 +232,38 @@
       "notes": "Alternative helper/vision candidate. No local comparison against Qwen is recorded; quality, speed and peak VRAM need measurement before promotion."
     },
     {
+      "id": "paddleocr-vl-1.8-bf16",
+      "role": "ocr",
+      "label": "PaddleOCR-VL 1.8 BF16",
+      "repo": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
+      "file": "PaddleOCR-VL-1.8-GGUF.gguf",
+      "revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2",
+      "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
+      "source": "official",
+      "license": "Apache-2.0",
+      "languages": ["de", "en", "multilingual"],
+      "size_mb": 892,
+      "mmproj": {
+        "file": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+        "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
+        "size_mb": 841
+      },
+      "server": {
+        "ngl": 99,
+        "ctx": 8192,
+        "kv": "f16",
+        "parallel": 1,
+        "jinja": true,
+        "reasoning": "off"
+      },
+      "memory_mb": { "weights": 892, "typical_total": 2600 },
+      "released": "2026-12",
+      "reviewed": "2026-12",
+      "status": "recommended",
+      "measured": { "tokens_per_s": null, "gold_set": null },
+      "notes": "Default fast rescue OCR for `lore rescue` when downloaded with its mmproj; falls back to the configured helper vision model. Official first-party BF16 GGUF (Apache-2.0) pinned to an exact revision and SHA-256; `<|end_of_sentence|>` verified as one stop token (id 100272). 2026-12-30 17-page rescue A/B vs 1.6 Q8: German p15 6/8->8/8 probes (Internettipp, www.isgv.de/saebi, gehandelt, umlaut recall 0.75->0.89), p40 7/9->9/9 probes (Fluechtende Kinder, New York Times, Verwachsungen), Physics p4 10/10 probes (Bag CER 0.596->0.551) accepted with the small-denominator gate fix; fresh 17-page rerun median 13.9 s/page, peak RSS 2,535 MB. The 1.6 Q8 entry remains selectable for existing vault configs."
+    },
+    {
       "id": "paddleocr-vl-1.6-q8",
       "role": "ocr",
       "label": "PaddleOCR-VL 1.6",
@@ -259,9 +291,9 @@
       "memory_mb": { "weights": 500, "typical_total": 1500 },
       "released": "2026-09",
       "reviewed": "2026-11",
-      "status": "recommended",
+      "status": "supported",
       "measured": { "tokens_per_s": null, "gold_set": null },
-      "notes": "Preferred option for `lore rescue` when downloaded with its mmproj; falls back to configured helper vision model. Local benchmark 2026-12-29 (German pages 15/40/202): 7-18 s/page vs 24-103 s for Qwen3-VL 8B, but omitted margin/caption blocks on pages 15/40 and kept hyphenated wraps; rescue applies deterministic sampling, content-coverage gating and CLI helper retry, so incomplete fast-OCR results are rejected. 0.9B document-OCR model, 100+ languages, Apache 2.0."
+      "notes": "Legacy fast rescue OCR kept selectable for existing vault configs and installations; falls back to configured helper vision model. Local benchmark 2026-12-29 (German pages 15/40/202): 7-18 s/page vs 24-103 s for Qwen3-VL 8B, but omitted margin/caption blocks on pages 15/40 and kept hyphenated wraps; rescue applies deterministic sampling, content-coverage gating and CLI helper retry, so incomplete fast-OCR results are rejected. 0.9B document-OCR model, 100+ languages, Apache 2.0."
     },
     {
       "id": "granite-docling-258m-q8",

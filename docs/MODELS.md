@@ -25,18 +25,25 @@ results and server flags. The default picks for a 24 GB GPU profile (21 GB budge
 | Embedding | Qwen3-Embedding 4B Q4_K_M | BGE-M3 Q8 |
 | Reranker | Qwen3-Reranker 0.6B Q8 | Qwen3-Reranker 4B Q4_K_M (opt-in High Precision; verified artifact) |
 | Helper and vision | Qwen3-VL 8B Q4_K_M (recommended default) | Qwen3.8 27B UD-Q4_K_XL (optional quality candidate) or Gemma 4 26B A4B UD-Q4_K_XL |
-| Document OCR | PaddleOCR-VL 1.6 Q8 (fast rescue OCR when installed) | Qwen3-VL 8B helper as complete rescue fallback; Granite-Docling 258M Q8 (reserved) |
+| Document OCR | PaddleOCR-VL 1.8 BF16 (official first-party fast rescue OCR when installed) | Qwen3-VL 8B helper as complete rescue fallback; PaddleOCR-VL 1.6 Q8 and Granite-Docling 258M Q8 remain selectable |
 
-Local rescue benchmark on the real German textbook (pages 15/40/202, M1 Pro):
-PaddleOCR-VL 1.6 took **7–18 s/page** versus **24–103 s/page** for Qwen3-VL 8B,
-but on pages 15/40 Paddle omitted margin/caption blocks and kept line-wrap
-hyphens. `lore rescue` therefore runs Paddle first, uses a content-coverage
-gate to reject incomplete transcriptions, and retries rejected pages with the
-configured helper vision model when it differs. On the benchmark pages Paddle
-rescued page 202 (nearly blank chapter divider) in ~7 s; page 15 was rejected
-and completed by the Qwen fallback in ~91 s total. OCR rescue uses deterministic
-sampling (`temperature=0`) and strips Markdown emphasis/horizontal rules before
-chunking while preserving headings and pipe tables.
+Official PaddleOCR-VL 1.8 BF16 GGUF (Apache-2.0, revision
+`160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2`, pinned SHA-256 for weights and
+mmproj) is the default rescue OCR when installed with its projector. On the
+2026-12-30 17-page real-page A/B against 1.6 Q8 it lifted German p15 from 6/8
+to 8/8 probes (`Internettipp`, `www.isgv.de/saebi`, `gehandelt`, umlaut recall
+0.75→0.89), German p40 from 7/9 to 9/9 probes (`Flüchtende Kinder`,
+`New York Times`, `Verwachsungen`), and with the small-denominator formula gate
+Physics p4 is accepted at 10/10 probes (Bag CER 0.596→0.551). In the fresh
+17-page rerun it runs at median ~13.9 s/page (Serlo 7-page 13.14 s/page) versus
+24–103 s/page for Qwen3-VL 8B, with ~2.54 GB peak RSS.
+`PaddleOCR-VL 1.6 Q8` remains in the catalog as a `supported` legacy option for
+existing vault configs. `lore rescue` runs Paddle first, uses a
+content-coverage gate to reject incomplete transcriptions, and retries rejected
+pages with the configured helper vision model when it differs. OCR rescue uses
+deterministic sampling (`temperature=0`) and strips Markdown
+emphasis/horizontal rules before chunking while preserving headings and pipe
+tables.
 
 Qwen3-Embedding 4B is the current baseline: a full-book check reached hybrid MRR 0.94,
 which does not prove it is optimal for every 24 GB GPU or that it beats other models.
@@ -167,7 +174,7 @@ router rarely needs more than two:
 |---|---|---|
 | Search | Embedding 4B (+ optional 0.6B reranker; 4B candidate unvalidated) | ~4 GB |
 | Tagging/enrichment | Embedding, then helper (8B default) | ~3 GB, then ~7 GB |
-| OCR upgrade / rescue | Docling/Tesseract sidecar for ingest; PaddleOCR-VL 1.6 (~1.5 GB weights + projector) for `lore rescue` when installed, else helper vision | ~1.5 GB |
+| OCR upgrade / rescue | Docling/Tesseract sidecar for ingest; PaddleOCR-VL 1.8 BF16 (~1.73 GiB weights + projector) for `lore rescue` when installed, else helper vision | ~2.5 GB |
 
 If the helper and embedding model exceed the budget, unload the embedding model
 first; embedding similarity runs before the model re-rank.
@@ -223,6 +230,15 @@ The inaccessible reranker source and mismatched Paddle/Granite filenames were
 corrected; Granite Q8 now uses the ggml-org conversion and includes its projector.
 This verifies identity/availability, not template compatibility or model quality.
 No new weights were downloaded and real model selections were not changed.
+
+Current OCR default: `paddleocr-vl-1.8-bf16` pins the official
+`PaddlePaddle/PaddleOCR-VL-1.8-GGUF` BF16 weights and mmproj at revision
+`160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2` with SHA-256 checks for both files
+(892 + 841 MiB; ~2.6 GB estimated resident memory). The third-party
+`paddleocr-vl-1.6-q8` entry stays selectable as `supported` for existing
+configs. Regression references: German p15 `Internettipp`/`www.isgv.de/saebi`
+and p40 `Flüchtende Kinder`/`New York Times`/`Verwachsungen` probe recovery;
+Physics p4 `36.6` small-denominator gate acceptance.
 
 Projectors have local names `<model-id>--<remote-filename>` while URLs retain the
 repository filename. Ambiguous old `mmproj-F16.gguf` files are not auto-assigned,

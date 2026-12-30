@@ -314,7 +314,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             pages: fragmented,
             units: Vec::new(),
             fix: Some(
-                "Run `lore rescue` (e.g. with a vision OCR model such as paddleocr-vl-1.6-q8) to recover clean reading order on those pages."
+                "Run `lore rescue` (e.g. with a vision OCR model such as paddleocr-vl-1.8-bf16) to recover clean reading order on those pages."
                     .into(),
             ),
         });

@@ -309,7 +309,7 @@ fn default_helper_model() -> String {
 }
 
 fn default_ocr_model() -> String {
-    "paddleocr-vl-1.6-q8".to_string()
+    "paddleocr-vl-1.8-bf16".to_string()
 }
 
 fn default_extractor() -> String {
@@ -494,5 +494,28 @@ summarizer_model = "qwen3.5-9b-q4"
         assert_eq!(config.embedding_model, recommended[0].id);
         assert_eq!(config.reranker_model, recommended[1].id);
         assert_eq!(config.helper_model, recommended[2].id);
+        assert_eq!(config.ocr_model, "paddleocr-vl-1.8-bf16");
+        assert_eq!(
+            config.ocr_model,
+            crate::models::recommended(crate::models::ModelRole::Ocr, 21_000).id
+        );
+    }
+
+    #[test]
+    fn legacy_paddleocr_vl_16_config_loads_and_remains_selectable() {
+        let legacy: VaultConfig =
+            toml::from_str("version = 2\nocr_model = \"paddleocr-vl-1.6-q8\"\n").unwrap();
+        let repaired = VaultConfig::repair_model_ids(legacy);
+        assert_eq!(repaired.ocr_model, "paddleocr-vl-1.6-q8");
+        let spec = crate::models::by_id(&repaired.ocr_model)
+            .expect("legacy PaddleOCR-VL 1.6 stays in the catalog");
+        assert_eq!(spec.status, "supported");
+
+        let unknown: VaultConfig =
+            toml::from_str("version = 2\nocr_model = \"missing-ocr-model\"\n").unwrap();
+        assert_eq!(
+            VaultConfig::repair_model_ids(unknown).ocr_model,
+            "paddleocr-vl-1.8-bf16"
+        );
     }
 }

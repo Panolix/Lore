@@ -64,9 +64,10 @@ language data is Apache-2.0.
 ## Models and source material
 
 Lore does **not** bundle model weights, publisher PDFs, vault data or generated
-media. Model weights retain their own licenses and are downloaded by the user.
-Publisher and teacher materials are private user data and must not be committed
-or redistributed with Lore.
+media. Model weights retain their own licenses and are downloaded by the user;
+the default official PaddleOCR-VL 1.8 BF16 GGUF and the legacy PaddleOCR-VL 1.6
+Q8 entry are Apache-2.0. Publisher and teacher materials are private user data
+and must not be committed or redistributed with Lore.
 
 ## Rust and Python dependencies
 

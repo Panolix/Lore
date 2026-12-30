@@ -972,6 +972,7 @@ mod tests {
     fn rescue_prompt_adapts_for_paddleocr_models() {
         let book = Book::new("b", "History 9", None, "History", Some(9), "de", "sha");
         assert_eq!(rescue_prompt_for("paddleocr-vl-1.6-q8", &book, 4), "OCR:");
+        assert_eq!(rescue_prompt_for("paddleocr-vl-1.8-bf16", &book, 4), "OCR:");
         assert!(rescue_prompt_for("qwen3vl-8b-instruct-q4", &book, 4).contains("transcribing"));
     }
 

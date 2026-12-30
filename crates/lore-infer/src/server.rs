@@ -2469,11 +2469,18 @@ mod key_tests {
         const MB: u64 = 1024 * 1024;
         assert_eq!(super::router_file_bytes_to_estimated_mb(0), 0);
         assert_eq!(super::router_file_bytes_to_estimated_mb(6_000 * MB), 7_800);
+        // Official PaddleOCR-VL 1.8 BF16 weights + mmproj total 1,817,539,296 B
+        // on disk (935,768,736 + 881,770,560); at 1.3x runtime overhead it
+        // estimates 2,253 MB.
+        assert_eq!(
+            super::router_file_bytes_to_estimated_mb(1_817_539_296),
+            2_253
+        );
         // Qwen3-VL 8B (~5.9 GB on disk, 4795 + 1105 MB files) estimates
-        // ~7.67 GB; together with PaddleOCR-VL (~1.43 GB) it exceeds the
-        // 16 GB Mac budget (8500 MB), so Paddle is evicted before loading it.
+        // ~7.67 GB; together with PaddleOCR-VL 1.8 BF16 (~2.25 GB) it exceeds
+        // the 16 GB Mac budget (8500 MB), so Paddle is evicted before loading it.
         let helper_mb = super::router_file_bytes_to_estimated_mb(5_900 * MB);
-        let paddle_mb = super::router_file_bytes_to_estimated_mb(1_100 * MB);
+        let paddle_mb = super::router_file_bytes_to_estimated_mb(1_817_539_296);
         assert!(helper_mb <= 8500);
         assert!(helper_mb + paddle_mb > 8500);
     }
@@ -2553,10 +2560,12 @@ mod key_tests {
     fn router_budget_tiers_keep_small_search_models_and_evict_paddle_for_qwen() {
         // 1.3× estimates from the catalog file sizes:
         // qwen3-embedding-4b-q4 = 2381 MB, qwen3-reranker-4b-q4 = 2381 MB,
-        // paddleocr-vl-1.6-q8 = 500 + 600 MB, qwen3vl-8b = 4795 + 1105 MB.
+        // paddleocr-vl-1.8-bf16 = 1,817,539,296 B total (2,253 MB estimate),
+        // qwen3vl-8b = 4795 + 1105 MB.
         let embed = 3_095u64;
         let rerank_4b = 3_095u64;
-        let paddle = 1_430u64;
+        let paddle = super::router_file_bytes_to_estimated_mb(1_817_539_296);
+        assert_eq!(paddle, 2_253);
         let helper = 7_670u64;
 
         let status = |id: &str, loaded: bool, estimated_mb: u64| super::RouterModelStatus {
@@ -2575,8 +2584,8 @@ mod key_tests {
             super::plan_router_evictions(&search_models, &lru, "rerank-4b", rerank_4b, 8_500)
                 .is_empty()
         );
-        // Paddle + Qwen3-VL 8B (1430 + 7670 = 9100 > 8500) evicts Paddle
-        // before Qwen loads, even without the CLI's explicit unload.
+        // PaddleOCR-VL 1.8 BF16 + Qwen3-VL 8B (2253 + 7670 = 9923 > 8500)
+        // evicts Paddle before Qwen loads, even without the CLI's explicit unload.
         let paddle_and_helper = vec![
             status("paddle", true, paddle),
             status("helper", false, helper),
