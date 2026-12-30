@@ -233,7 +233,7 @@ pub fn caption_book_with_cancel<C: ModelClient + ?Sized>(
                 &bytes,
                 image_mime(&figure.path, &bytes),
                 &caption_prompt(book, figure),
-                180,
+                CAPTION_MAX_TOKENS,
             )?;
             let figure_id = figure.figure_id.clone();
 
@@ -383,7 +383,7 @@ pub fn describe_media_book_with_cancel<C: ModelClient + ?Sized>(
                 &bytes,
                 mime,
                 &media_description_prompt(book, &asset),
-                220,
+                MEDIA_DESCRIPTION_MAX_TOKENS,
             )?;
             if description.is_empty() {
                 continue;
@@ -748,6 +748,12 @@ fn summarize_source<C: ModelClient + ?Sized>(
     server.chat(&combine_prompt(book, source, &partials.join("\n")), 320)
 }
 
+/// Completion budgets verified in the 2026-12-30 Qwen3-VL 8B figure A/B:
+/// dense map legends need 512 (caption) and 600 (media) tokens to finish with
+/// `finish_reason=stop` instead of truncating.
+const CAPTION_MAX_TOKENS: u32 = 512;
+const MEDIA_DESCRIPTION_MAX_TOKENS: u32 = 600;
+
 fn caption_prompt(book: &Book, figure: &lore_core::FigureRow) -> String {
     let grade = book
         .grade
@@ -757,13 +763,20 @@ fn caption_prompt(book: &Book, figure: &lore_core::FigureRow) -> String {
     format!(
         "Describe this figure from a school textbook so a search index can find it.\n\
          Book: {title}. Subject: {subject}. {grade}Page {page}. Language code: {language}.\n\
-         If it is a chart, graph, map or diagram, start by transcribing its visible title \
-         verbatim (if any), then state what the axes or regions measure and transcribe legend/\
-         category labels and important numbers; do not guess a metric or values that are not \
-         legible, and say when labels are unreadable. \
-         Describe only what is visible: what the figure shows, its important labels or values, \
-         and what a teacher would use it for. Write 2-3 sentences. Do not invent details, do not \
-         repeat the book title, and answer in the language of the book.",
+         Answer in the language of the book. Reply with three short labelled lines (at most 4 concise sentences total):\n\
+         Inventory: name the visible type (map, photo, political cartoon, chart, diagram, artwork or text excerpt) \
+         and the main visible elements, objects and layout. Describe only what is plainly visible.\n\
+         Visible text: transcribe exactly the legible title, caption, speech bubbles, map place names, axis labels, \
+         legend entries and important numbers. Write \"unreadable\" for or omit any label, number or name that is \
+         blurry, tiny (including 6 pt map/legend text), cut off or ambiguous; never guess or complete it.\n\
+         Search use: one concise sentence on what the figure shows and what a teacher could use it for, based only \
+         on visible evidence and the source caption.\n\
+         For a chart, graph or map state what axes or regions measure and transcribe legible legend labels; do not \
+         guess metrics or values that are not legible. For a framed artwork, describe the artwork inside the frame \
+         and mention the frame only when it carries meaning. If the image is only text, do not invent a picture: \
+         identify it as a text excerpt and summarize its heading and main point. Do not add historical background, \
+         causes, consequences, identities, places or symbolism that are not visibly shown or named. Do not invent \
+         facts, do not write a lesson plan, and do not repeat the book title.",
         title = book.title,
         subject = book.subject,
         page = figure.page,
@@ -782,20 +795,24 @@ fn media_description_prompt(book: &Book, asset: &lore_core::media::ImageAssetRef
         .and_then(|value| value.as_str())
         .unwrap_or("");
     format!(
-        "Describe this {kind} from a school teaching material for a teacher's searchable \
-         knowledge base. Book: {title}. Subject: {subject}. {grade}Source position: {position}. \
+        "Describe this {kind} from a school teaching material for a teacher's searchable knowledge base. \
+         Book: {title}. Subject: {subject}. {grade}Source position: {position}. \
          Language code: {language}.\n\
          Source caption: {caption}\n\
-         Describe only what is visible: the important visual content, labels, symbols, map \
-         regions or values, and what a teacher could use it for. Include key visible words, \
-         numbers and place names that a teacher would search for. If the region contains only \
-         text, do not invent a picture: identify it as a text excerpt and summarize its heading \
-         and main point. If it is a framed artwork, describe the artwork inside the frame and \
-         mention the frame only when it carries meaning. Describe a pose, crown or held object \
-         only when it is clearly visible; do not infer it from the setting. Do not identify a \
-         person, place or event unless it is visibly labelled or named in the source caption. Do \
-         not invent facts, do not write a lesson plan, do not repeat the book title, and write \
-         2-4 sentences in the language of the material.",
+         Answer in the language of the material. Reply with three short labelled lines (at most 4 concise sentences total):\n\
+         Inventory: name the visible type (map, photo, political cartoon, chart, diagram, artwork or text excerpt) \
+         and the main visible elements, objects and layout. Describe only what is plainly visible.\n\
+         Visible text: transcribe exactly the legible title, printed caption, speech bubbles, map place names, axis \
+         labels, legend entries and important numbers. Write \"unreadable\" for or omit any label, number or name \
+         that is blurry, tiny (including 6 pt map/legend text), cut off or ambiguous; never guess or complete it.\n\
+         Search use: one concise sentence on what the figure shows and what a teacher could use it for, based only \
+         on visible evidence and the source caption.\n\
+         If the region contains only text, do not invent a picture: identify it as a text excerpt and summarize its \
+         heading and main point. If it is a framed artwork, describe the artwork inside the frame and mention the \
+         frame only when it carries meaning. Describe a pose, crown or held object only when it is clearly visible; \
+         do not infer it from the setting. Do not identify a person, place or event unless it is visibly labelled or \
+         named in the source caption. Do not add historical background, causes, consequences or symbolism that are \
+         not visibly shown. Do not invent facts, do not write a lesson plan, and do not repeat the book title.",
         kind = if asset.kind == "page_image" {
             "source page image"
         } else {
@@ -1041,8 +1058,46 @@ mod tests {
         assert!(prompt.contains("A source caption"));
         assert!(prompt.contains("text excerpt"));
         assert!(prompt.contains("framed artwork"));
+        assert!(prompt.contains("Inventory:"));
+        assert!(prompt.contains("Visible text:"));
+        assert!(prompt.contains("Search use:"));
+        assert!(prompt.contains("never guess or complete it"));
+        assert!(prompt.contains("Do not add historical background"));
         assert!(!prompt.contains("Unrelated page text"));
         assert!(!prompt.contains("Nearby source text"));
+    }
+
+    #[test]
+    fn figure_prompt_budgets_match_verified_ab() {
+        assert_eq!(CAPTION_MAX_TOKENS, 512);
+        assert_eq!(MEDIA_DESCRIPTION_MAX_TOKENS, 600);
+    }
+
+    #[test]
+    fn caption_prompt_grounds_inventory_visible_text_and_search_use() {
+        let book = Book::new(
+            "history7",
+            "History 7",
+            None,
+            "History",
+            Some(7),
+            "de",
+            "sha",
+        );
+        let figure = lore_core::FigureRow {
+            figure_id: "p0001-f01".into(),
+            page: 1,
+            ..Default::default()
+        };
+        let prompt = caption_prompt(&book, &figure);
+
+        assert!(prompt.contains("Inventory:"));
+        assert!(prompt.contains("Visible text:"));
+        assert!(prompt.contains("Search use:"));
+        assert!(prompt.contains("never guess or complete it"));
+        assert!(prompt.contains("Do not add historical background"));
+        assert!(prompt.contains("Grade 7."));
+        assert!(prompt.contains("Language code: de."));
     }
 
     #[test]

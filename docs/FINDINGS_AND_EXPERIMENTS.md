@@ -6,6 +6,17 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 3: Figure grounding prompt A/B (Qwen3-VL 8B) + `media_fts` recall
+
+**Status:** Go; grounded prompts + completion budgets implemented in `lore-extract/src/enrich.rs`; no change to media index/retrieval. Real vault untouched; all work in `/tmp/lore-roadmap/figures`. Detailed report: [`FIGURE_GROUNDING_2026-12-30.md`](FIGURE_GROUNDING_2026-12-30.md).
+
+- **A/B:** 8 real textbook figures (3 historical maps, 2 political cartoons, 2 diagrams, 1 historical diagram) through both `caption_prompt` and `media_description_prompt` (source caption included) for old vs new prompts on Qwen3-VL 8B Instruct Q4_K_M + F16 mmproj, deterministic temp `0.1`, serialized. 32 old/new generations; fig02 rerun at production caps.
+- **Prompt change:** old free-form prompts (old production max tokens 180/220) replaced by three labelled lines **Inventory / Visible text / Search use** with exact transcription, explicit `unreadable`/never-guess rule for blurry/tiny (including 6 pt) labels, no invented identities/background/consequences/symbolism, and concise search-use wording; production max tokens raised to **512/600**. The first new-prompt exploratory A/B used 240/280 caps, where fig02 hit `finish_reason=length`; at 512/600 fig02 completed `stop`. Other old/new variants stopped naturally; no empties/loops.
+- **Grounding outcome:** new prompt avoids/reduces the planted hallucination traps on **7/8** figures — fig01 invented `Vogel`/`St. Peter` labels and "15th century" guess removed (residual: caption calls map "Political cartoon"); fig02 1860–2010 timeline misread as border dates and guessed zone colors removed, exact title/legend/axis/scale transcribed; fig03 invented expressions/Third Reich/Nazi ideology and Mount Rushmore/Allied negotiations removed; fig04 medieval-knight framing removed and exact Siegerdenkmal caption used (both variants still misread partly legible signature); fig08 invented "im Jahr 1945" removed and exact zone legend/scale transcribed (residual "early Cold War" phrasing); fig05–07 exact labels/captions improved with no lost labels. Old missed/violated traps on fig01, fig02, fig03, fig04, fig08.
+- **Cost:** caption 3,424 → 4,755 chars (+38.9%) and 70.5 → 91.2 s total (+20.7 s); media 4,366 → 5,348 chars (+22.5%) and 83.4 → 97.9 s (+14.6 s) across 8 figures (optional `media-describe`, not search latency).
+- **`media_fts` recall check (temp vaults, read-only):** 8/8 expected figures returned as `media_hit` rank 1 with matching body/media descriptor; 4 figure_caption + 4 figure_label matches (water polarity, fluid mosaic, slave ship, Saxony zones). `scripts/smoke_media.py`: 2 materials / 3 images / 1 table / 1 unit with context / master files unchanged.
+- **Tests:** updated media prompt test, new caption prompt test, and prompt-budget constant test; `cargo test -p lore-extract --locked` (56 passed, 3 ignored network tests); `cargo fmt --all`.
+
 ## 2026-12-30 — Step 2: Selective 0.6B→4B reranker cascade / hard-negative audit
 
 **Status:** No-Go for default/always-on cascade; **no code change**. Real vault untouched; all measurements on temp vaults. Detailed tables: [`RERANKER_CASCADE_2026-12-30.md`](RERANKER_CASCADE_2026-12-30.md).
