@@ -1448,8 +1448,7 @@ pub fn book_card_with_progress(
     lang: lore_core::UiLanguage,
     active_progress: Option<f32>,
 ) -> Response {
-    let (response, _, _) =
-        book_card_inner(ui, book, selected, lang, active_progress, false);
+    let (response, _, _) = book_card_inner(ui, book, selected, lang, active_progress, false);
     response
 }
 
@@ -1793,14 +1792,12 @@ fn book_card_inner(
         let cy = dots_rect.center().y;
         let cx = dots_rect.center().x;
         for dx in [-5.0_f32, 0.0, 5.0] {
-            ui.painter().circle_filled(Pos2::new(cx + dx, cy), 1.4, dot_color);
+            ui.painter()
+                .circle_filled(Pos2::new(cx + dx, cy), 1.4, dot_color);
         }
         egui::Popup::menu(&dots_resp).id(popup_id).show(|ui| {
             ui.set_min_width(184.0);
-            if ui
-                .button(crate::i18n::t(lang, "Öffnen", "Open"))
-                .clicked()
-            {
+            if ui.button(crate::i18n::t(lang, "Öffnen", "Open")).clicked() {
                 action = BookCardAction::Open;
                 ui.close();
             }
@@ -1836,8 +1833,10 @@ fn book_card_inner(
                 ui.close();
             }
         });
-        blocked_click =
-            dots_resp.hovered() || dots_resp.clicked() || popup_open || action != BookCardAction::None;
+        blocked_click = dots_resp.hovered()
+            || dots_resp.clicked()
+            || popup_open
+            || action != BookCardAction::None;
     }
 
     response.widget_info(|| {
