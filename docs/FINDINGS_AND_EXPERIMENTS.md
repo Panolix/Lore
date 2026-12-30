@@ -6,6 +6,15 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 2: Selective 0.6B→4B reranker cascade / hard-negative audit
+
+**Status:** No-Go for default/always-on cascade; **no code change**. Real vault untouched; all measurements on temp vaults. Detailed tables: [`RERANKER_CASCADE_2026-12-30.md`](RERANKER_CASCADE_2026-12-30.md).
+
+- **Diagnostic corpus:** 11 hard-negative leak queries × keyword/hybrid = 22 runs (English Core past-perfect leaks, Cold-Smoke grammar/scans leaks, Sealed-Holdout grammar leaks). Candidate pools from release CLI top-30; FTS/fused/dense ranks from `--no-rerank`; 0.6B scores from CLI; 4B scores from verified `Qwen3-Reranker-4B-Q4_K_M.gguf` (`2a693b22…`) `llama-server --rerank` on the same 4000-char rerank passages for top-8 with floor 0.05; canary 0.99 vs ~2e-6.
+- **Outcome:** 4B still leaks English Core `past perfect continuous passive worksheet` (**0.6134**), `passive voice past perfect exercises` (**0.9636–0.9637**), Cold grammar/scans `future perfect passive worksheet` (**0.9090 / 0.9231**), and Sealed-Holdout `passive voice present perfect exercises` can stay above floor on a positive pool (**0.0779**). It rejects Sealed `future perfect passive worksheet` (**0.0424**) and `gerund and infinitive` (**0.0013** hybrid), but 0.6B already rejects the other cases; forcing 4B on 0.6B-empty fused candidates would introduce leaks up to **0.1079**. A cascade must stop on 0.6B abstention, and 4B is not a reliable hard-negative fix.
+- **Latency / RSS:** sealed-vault 30-candidate warm rerank: 0.6B top-30 **1.85–2.86 s**, 4B top-10 adds **3.38–5.77 s** (total **5.22–7.96 s**/query); 4B top-8 across 22 diagnostic runs mean **2.78 s**, median **1.93 s**, max **7.26 s**. CLI cold hybrid search on holdout: 0.6B **5.26 s / 4,842.4 MB** vs 4B **19.1 s / 6,842.2 MB**; warm embedder+0.6B+4B resident peak **8,177.0 MB** (≤8,500 optional PASS, above 5,500 normal search budget). `mem_bench.py` all runs exit 0.
+- **Verdict:** keep `qwen3-reranker-0.6b-q8` default and verified 4B opt-in; hard-negative leaks remain a model/evidence problem, not a threshold/cascade problem.
+
 ## 2026-12-30 — Step 1: Sealed holdout + `--formula-loss` promotion gate
 
 **Status:** Go; `formula_loss` rescue candidates are now included by default (`--no-formula-loss` opts out). Real vault untouched; all work on temp copies; no push. Detailed report: [`SEALED_HOLDOUT_2026-12-30.md`](SEALED_HOLDOUT_2026-12-30.md).
