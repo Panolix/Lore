@@ -6,6 +6,16 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 2: born-digital table cross-check A/B (No-Go, deferred)
+
+**Status:** No-Go for a global `table_mode="fast"` switch and for a targeted PyMuPDF `find_tables()` fallback; no code change.
+
+- Ran Docling 2.159.1 `accurate` vs `fast` side by side on direct source PDFs (no OCR-contaminated combined PDFs) for clean grammar p1 plus five German/English textbook/worksheet table pages. PyMuPDF 2.3 `page.find_tables()` was also dumped on each page.
+- **Grammar p1 (clean worksheet):** `accurate` emitted 1 table / 10 rows with one empty-cell continuation row (`going-to-future | him. |  |`), splitting the wrapped cell; `fast` emitted the same 1 table / 10 rows with the wrapped cell aligned correctly. PyMuPDF detected 2 tables and duplicated merged header/row spans with raw `<br>`/bold markup artifacts.
+- **German textbook (`entdecken-und-verstehen-9-10`):** p35 (1 table / 11 rows) and p97 (4 tables, 4/4/5/3 rows) were byte-identical between `accurate` and `fast`; PyMuPDF missed one p97 table (3 vs 4). On p2, `accurate` emitted 1 table / 4 rows / 4 duplicate-filled columns while `fast` collapsed it to 1 column (4 rows).
+- **English worksheets:** on `passive-voice-mixed-tenses-tasks` p3, `accurate` preserved 3 columns / 7 rows (correct reading order), while `fast` produced 2 columns / 9 rows and corrupted cell text order (e.g. `· The art gestures || course had already painted…`). On `passive-voice-mixed-tenses-solutions` p2, `accurate` collapsed 8 answer rows into one 2-column row (3 lines total); `fast` restored 3 columns / 9 rows but repeated the header and split wrapped sentences.
+- **Verdict:** global `fast` fixes one grammar table but degrades/corrupts other clean pages; PyMuPDF's merged-cell output is worse than Docling on grammar p1 and misses p97 tables. A targeted fast re-extraction only when an empty-cell continuation row appears would need per-page worker plumbing plus a text-integrity guard against the `fast` corruptions seen on en_tasks_p3, which is not justified for a single failure mode. Upstream Docling table alignment remains deferred.
+
 ## 2026-12-30 — Step 1: hardware-adaptive router memory budget, Settings override & test-flake isolation
 **Status:** Go; verification gates pass. Real vault untouched; no push.
 ### Hardware-adaptive router memory budget (keeps 1.3× GGUF + mmproj estimator)
