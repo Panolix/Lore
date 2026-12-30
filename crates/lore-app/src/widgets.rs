@@ -1429,6 +1429,17 @@ pub fn book_card_localized(
     book_card_with_progress(ui, book, selected, lang, None)
 }
 
+/// Quick actions exposed from a Library card's footer overflow (`•••`) menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookCardAction {
+    None,
+    Open,
+    OpenFolder,
+    Reextract,
+    Export,
+    Delete,
+}
+
 /// Cover card for the 3-column Library grid with optional active-job progress bar.
 pub fn book_card_with_progress(
     ui: &mut Ui,
@@ -1437,11 +1448,40 @@ pub fn book_card_with_progress(
     lang: lore_core::UiLanguage,
     active_progress: Option<f32>,
 ) -> Response {
+    let (response, _, _) =
+        book_card_inner(ui, book, selected, lang, active_progress, false);
+    response
+}
+
+/// Cover card for the 3-column Library grid with status pill top-right and a
+/// quiet ghost overflow (`•••`) menu anchored in the bottom-right footer slot.
+/// Returns `(card_clicked, action)` so clicking the menu never opens the book.
+pub fn book_card_with_menu(
+    ui: &mut Ui,
+    book: &lore_core::Book,
+    selected: bool,
+    lang: lore_core::UiLanguage,
+    active_progress: Option<f32>,
+) -> (bool, BookCardAction) {
+    let (response, action, blocked_click) =
+        book_card_inner(ui, book, selected, lang, active_progress, true);
+    let card_clicked = response.clicked() && !blocked_click;
+    (card_clicked, action)
+}
+
+fn book_card_inner(
+    ui: &mut Ui,
+    book: &lore_core::Book,
+    selected: bool,
+    lang: lore_core::UiLanguage,
+    active_progress: Option<f32>,
+    show_menu: bool,
+) -> (Response, BookCardAction, bool) {
     let width = ui.available_width();
     let card_h = 160.0_f32;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::click());
     if !ui.is_rect_visible(rect) {
-        return response;
+        return (response, BookCardAction::None, false);
     }
 
     // Crisp color/border feedback on big cards (no squishy mesh scaling on text/borders).
@@ -1480,10 +1520,10 @@ pub fn book_card_with_progress(
 
     let card_start_idx = silk_press_start(ui);
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), bg);
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS_LG),
+        CornerRadius::same(theme::RADIUS_MD),
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
@@ -1523,8 +1563,8 @@ pub fn book_card_with_progress(
     let (status_fg, status_bg, status_text) = if let Some(progress) = active_progress {
         let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
         let lbl = match lang {
-            crate::i18n::UiLanguage::De => format!("EXTRAKTION ({pct}%)"),
-            crate::i18n::UiLanguage::En => format!("EXTRACTING ({pct}%)"),
+            crate::i18n::UiLanguage::De => format!("Extraktion ({pct}%)"),
+            crate::i18n::UiLanguage::En => format!("Extracting ({pct}%)"),
         };
         (theme::ACCENT, theme::ACCENT_SOFT, lbl)
     } else {
@@ -1532,7 +1572,7 @@ pub fn book_card_with_progress(
         (
             fg,
             bg,
-            crate::i18n::status_label(lang, book.status).to_uppercase(),
+            crate::i18n::status_label(lang, book.status).to_string(),
         )
     };
     let status_galley = ui.painter().layout_no_wrap(
@@ -1652,10 +1692,20 @@ pub fn book_card_with_progress(
     let footer_bottom = if active_progress.is_some() {
         rect.bottom() - 22.0
     } else {
-        rect.bottom() - 14.0
+        rect.bottom() - 12.0
     };
     let tag_y = footer_bottom - 20.0;
-    let tag_limit = rect.right() - pad_x;
+    let divider_y = tag_y - 9.0;
+    ui.painter().hline(
+        (rect.left() + 1.0)..=(rect.right() - 1.0),
+        divider_y,
+        Stroke::new(1.0_f32, theme::BORDER),
+    );
+    let tag_limit = if show_menu {
+        rect.right() - pad_x - 34.0
+    } else {
+        rect.right() - pad_x
+    };
     for tag in tags {
         let tag = truncate(&tag, 18);
         let galley = ui
@@ -1703,6 +1753,93 @@ pub fn book_card_with_progress(
 
     apply_silk_press_transform(ui, card_start_idx, rect.center(), press_scale);
 
+    let mut action = BookCardAction::None;
+    let mut blocked_click = false;
+    if show_menu {
+        let dots_size = Vec2::new(26.0, 26.0);
+        let dots_rect = egui::Rect::from_min_size(
+            Pos2::new(
+                rect.right() - pad_x + 4.0 - dots_size.x,
+                tag_y + 10.0 - dots_size.y * 0.5,
+            ),
+            dots_size,
+        );
+        let dots_id = ui.make_persistent_id(("book-card-dots", book.id));
+        let popup_id = ui.make_persistent_id(("book-card-menu", book.id));
+        let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let dots_resp = ui
+            .interact(dots_rect, dots_id, Sense::click())
+            .on_hover_text(crate::i18n::t(lang, "Weitere Aktionen", "More actions"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let dots_active = dots_resp.hovered() || popup_open;
+        if dots_active {
+            ui.painter().rect_filled(
+                dots_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                theme::BUTTON_BG_HOVER,
+            );
+            ui.painter().rect_stroke(
+                dots_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.0_f32, theme::BORDER_HOVER),
+                StrokeKind::Inside,
+            );
+        }
+        let dot_color = if dots_active {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let cy = dots_rect.center().y;
+        let cx = dots_rect.center().x;
+        for dx in [-5.0_f32, 0.0, 5.0] {
+            ui.painter().circle_filled(Pos2::new(cx + dx, cy), 1.4, dot_color);
+        }
+        egui::Popup::menu(&dots_resp).id(popup_id).show(|ui| {
+            ui.set_min_width(184.0);
+            if ui
+                .button(crate::i18n::t(lang, "Öffnen", "Open"))
+                .clicked()
+            {
+                action = BookCardAction::Open;
+                ui.close();
+            }
+            if ui
+                .button(crate::i18n::t(lang, "Ordner öffnen", "Open folder"))
+                .clicked()
+            {
+                action = BookCardAction::OpenFolder;
+                ui.close();
+            }
+            if ui
+                .button(crate::i18n::t(lang, "Neu extrahieren", "Re-extract"))
+                .clicked()
+            {
+                action = BookCardAction::Reextract;
+                ui.close();
+            }
+            if ui
+                .button(crate::i18n::t(lang, "Für KI exportieren", "Export for AI"))
+                .clicked()
+            {
+                action = BookCardAction::Export;
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button(
+                    RichText::new(crate::i18n::t(lang, "Löschen…", "Delete…")).color(theme::RED),
+                )
+                .clicked()
+            {
+                action = BookCardAction::Delete;
+                ui.close();
+            }
+        });
+        blocked_click =
+            dots_resp.hovered() || dots_resp.clicked() || popup_open || action != BookCardAction::None;
+    }
+
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,
@@ -1711,7 +1848,8 @@ pub fn book_card_with_progress(
             book.title.as_str(),
         )
     });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (response, action, blocked_click)
 }
 
 fn format_badge_label(source_file: &str) -> String {

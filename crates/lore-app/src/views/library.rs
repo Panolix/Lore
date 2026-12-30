@@ -337,6 +337,7 @@ impl LoreApp {
     fn library_materials(&mut self, ui: &mut egui::Ui) {
         let lang = self.ui_language;
         let mut open = None;
+        let mut card_action: Option<(Book, widgets::BookCardAction)> = None;
         let needle = self.filter.trim().to_lowercase();
         let total = self.books.len();
         let matching = self
@@ -469,13 +470,13 @@ impl LoreApp {
                                             || job.title.contains(&book.title))
                                 })
                                 .map(|job| job.progress);
-                            let response = ui
+                            let (card_clicked, action) = ui
                                 .allocate_ui_with_layout(
                                     Vec2::new(card_w, 160.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(card_w);
-                                        widgets::book_card_with_progress(
+                                        widgets::book_card_with_menu(
                                             ui,
                                             book,
                                             false,
@@ -485,7 +486,9 @@ impl LoreApp {
                                     },
                                 )
                                 .inner;
-                            if response.clicked() {
+                            if action != widgets::BookCardAction::None {
+                                card_action = Some((book.clone(), action));
+                            } else if card_clicked {
                                 open = Some(book.id);
                             }
                         }
@@ -494,7 +497,20 @@ impl LoreApp {
                 }
             });
 
-        if let Some(id) = open {
+        if let Some((book, action)) = card_action {
+            match action {
+                widgets::BookCardAction::Open => self.select(book.id),
+                widgets::BookCardAction::OpenFolder => {
+                    crate::app::reveal(&self.vault.book_dir(&book.slug))
+                }
+                widgets::BookCardAction::Reextract => self.reingest_book(&book),
+                widgets::BookCardAction::Export => {
+                    self.open_export_dialog(Some(book.slug.clone()), None, None)
+                }
+                widgets::BookCardAction::Delete => self.confirm_delete = Some(book.id),
+                widgets::BookCardAction::None => {}
+            }
+        } else if let Some(id) = open {
             self.select(id);
         }
     }
