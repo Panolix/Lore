@@ -582,67 +582,98 @@ fn header(
                     ("book-actions", book.id),
                     t(lang, "Weitere Aktionen", "More actions"),
                     |ui| {
-                        if ui.button(t(lang, "Ordner öffnen", "Open folder")).clicked() {
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Ordner öffnen", "Open folder"),
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
                             *action = DetailAction::OpenFolder;
                             ui.close();
                         }
-                        if ui
-                            .button(t(lang, "Paket exportieren…", "Export bundle…"))
-                            .clicked()
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Paket exportieren…", "Export bundle…"),
+                            false,
+                            true,
+                        )
+                        .clicked()
                         {
                             *action = DetailAction::Export;
                             ui.close();
                         }
-                        if ui
-                            .button(t(
+                        if widgets::menu_item(
+                            ui,
+                            t(
                                 lang,
                                 "Mit aktuellen Einstellungen neu extrahieren",
                                 "Re-extract with current settings",
-                            ))
-                            .on_hover_text(t(
-                                lang,
-                                "Nutzt den gewählten Extraktor (oder die Tresorvorgabe) samt aktueller Sprache und DPI",
-                                "Uses the saved book extractor, or the vault default, with current languages and DPI",
-                            ))
-                            .clicked()
+                            ),
+                            false,
+                            true,
+                        )
+                        .on_hover_text(t(
+                            lang,
+                            "Nutzt den gewählten Extraktor (oder die Tresorvorgabe) samt aktueller Sprache und DPI",
+                            "Uses the saved book extractor, or the vault default, with current languages and DPI",
+                        ))
+                        .clicked()
                         {
                             *action = DetailAction::Reextract;
                             ui.close();
                         }
                         ui.separator();
-                        ui.label(
-                            RichText::new(t(lang, "Vorschläge", "Suggestions"))
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                        if ui
-                            .button(t(lang, "Metadaten vorschlagen", "Suggest metadata"))
-                            .clicked()
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(t(lang, "Vorschläge", "Suggestions"))
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_SOFT),
+                            );
+                        });
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Metadaten vorschlagen", "Suggest metadata"),
+                            false,
+                            true,
+                        )
+                        .clicked()
                         {
                             *action = DetailAction::AssistMetadata;
                             ui.close();
                         }
-                        if ui
-                            .button(t(lang, "Tags aus Überschriften", "Tags from headings"))
-                            .clicked()
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Tags aus Überschriften", "Tags from headings"),
+                            false,
+                            true,
+                        )
+                        .clicked()
                         {
                             *action = DetailAction::SuggestTags;
                             ui.close();
                         }
-                        if ui
-                            .button(t(lang, "Lehrplan-Tags (Modell)", "Curriculum tags (model)"))
-                            .clicked()
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Lehrplan-Tags (Modell)", "Curriculum tags (model)"),
+                            false,
+                            true,
+                        )
+                        .clicked()
                         {
                             *action = DetailAction::SuggestSemanticTags;
                             ui.close();
                         }
                         ui.separator();
-                        if ui
-                            .button(
-                                RichText::new(t(lang, "Material löschen", "Delete material"))
-                                    .color(theme::RED),
-                            )
-                            .clicked()
+                        if widgets::menu_item(
+                            ui,
+                            t(lang, "Material löschen", "Delete material"),
+                            true,
+                            true,
+                        )
+                        .clicked()
                         {
                             *action = DetailAction::Delete;
                             ui.close();
@@ -2148,20 +2179,26 @@ fn extractor_selector_localized(
     lang: i18n::UiLanguage,
 ) {
     let vault_default = t(lang, "Tresorvorgabe nutzen", "Use vault default");
-    egui::ComboBox::from_id_salt("book-extractor")
+    widgets::suite_combo("book-extractor")
         .selected_text(
             extractor
                 .map(|ext| i18n::extractor_choice_label(lang, ext))
                 .unwrap_or(vault_default),
         )
         .show_ui(ui, |ui| {
-            ui.selectable_value(extractor, None, vault_default);
+            if widgets::combo_option(ui, extractor.is_none(), vault_default).clicked() {
+                *extractor = None;
+            }
             for value in lore_core::Extractor::ALL {
-                ui.selectable_value(
-                    extractor,
-                    Some(value),
+                if widgets::combo_option(
+                    ui,
+                    *extractor == Some(value),
                     i18n::extractor_choice_label(lang, value),
-                );
+                )
+                .clicked()
+                {
+                    *extractor = Some(value);
+                }
             }
         });
 }

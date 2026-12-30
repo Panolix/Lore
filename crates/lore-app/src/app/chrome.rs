@@ -349,13 +349,18 @@ impl LoreApp {
     }
 
     pub(crate) fn navigate(&mut self, screen: Screen) {
+        let changed = self.screen != screen;
         self.screen = screen;
         if screen == Screen::Catalog {
             self.refresh_catalog();
         }
-        self.review_items = None;
-        if screen == Screen::Health {
-            self.health_reports = None;
+        // Keep cached review/health views visible while refreshing in the
+        // background so clicking tabs never flashes blank or flickers empty states.
+        if screen == Screen::Review && changed {
+            self.request_review();
+        }
+        if screen == Screen::Health && changed {
+            self.request_health();
         }
         if screen == Screen::Search {
             self.focus_search = true;
@@ -396,18 +401,22 @@ impl LoreApp {
                 )
                 .to_string(),
             )
-        } else if self.search.pending.is_some() {
+        } else if self.search.is_slow_pending() {
             Some(
-                t(
-                    lang,
-                    "Suche läuft · Modell wird bei Bedarf im Hintergrund geladen",
-                    "Searching · model loading runs in the background",
-                )
+                if self.search.pending_uses_models() {
+                    t(
+                        lang,
+                        "Suche läuft · Modell wird bei Bedarf im Hintergrund geladen",
+                        "Searching · model loading runs in the background",
+                    )
+                } else {
+                    t(lang, "Suche läuft…", "Searching…")
+                }
                 .to_string(),
             )
-        } else if self.catalog_work.pending.is_some() {
+        } else if self.catalog_work.is_slow() {
             Some(self.catalog_work.message.clone())
-        } else if self.vault_work.pending.is_some() {
+        } else if self.vault_work.is_slow() {
             Some(self.vault_work.message.clone())
         } else {
             None

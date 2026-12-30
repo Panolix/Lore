@@ -76,6 +76,7 @@ pub(crate) enum CatalogEvent {
 #[derive(Default)]
 pub(crate) struct CatalogState {
     pub pending: Option<u64>,
+    pub pending_since: Option<std::time::Instant>,
     pub loaded: bool,
     pub overrides: CatalogOverrides,
     pub progress: f32,
@@ -96,9 +97,14 @@ impl CatalogState {
 
     pub fn begin(&mut self, id: u64, operation: &CatalogOperation) {
         self.pending = Some(id);
+        self.pending_since = Some(std::time::Instant::now());
         self.progress = 0.0;
         self.message = operation.label().into();
         self.mutation = operation.mutation();
+    }
+
+    pub fn is_slow(&self) -> bool {
+        self.pending.is_some() && crate::app::is_slow(self.pending_since)
     }
 
     pub fn progress(&mut self, id: u64, progress: f32, message: String) -> bool {
@@ -115,6 +121,7 @@ impl CatalogState {
             return false;
         }
         self.pending = None;
+        self.pending_since = None;
         self.mutation = false;
         self.loaded = true; // Errors must not trigger a per-frame load/retry loop.
         true

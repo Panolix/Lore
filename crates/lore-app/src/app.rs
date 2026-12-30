@@ -184,6 +184,13 @@ pub(crate) struct Detail {
     pub editing: bool,
 }
 
+pub(crate) const LOADING_DELAY: Duration = Duration::from_millis(250);
+
+/// Delay spinners and loading text so fast local reads never flash a loading screen.
+pub(crate) fn is_slow(since: Option<std::time::Instant>) -> bool {
+    since.is_some_and(|started| started.elapsed() >= LOADING_DELAY)
+}
+
 pub(crate) struct SearchState {
     pub query: String,
     pub kind: Option<String>,
@@ -199,6 +206,7 @@ pub(crate) struct SearchState {
     pub hybrid: bool,
     pub rerank: bool,
     pub pending: Option<u64>,
+    pub pending_since: Option<std::time::Instant>,
     pub submitted: Option<SearchInput>,
     /// Hit whose context was already scrolled to its first match. Reset when a
     /// different hit is opened so long passages start at the highlighted term.
@@ -228,6 +236,7 @@ impl Default for SearchState {
             // installed.
             rerank: true,
             pending: None,
+            pending_since: None,
             submitted: None,
             context_scrolled: None,
         }
@@ -251,12 +260,23 @@ impl SearchState {
 
     fn clear_results(&mut self) {
         self.pending = None;
+        self.pending_since = None;
         self.submitted = None;
         self.hits.clear();
         self.media_hits.clear();
         self.selected = None;
         self.elapsed_ms = 0.0;
         self.context_scrolled = None;
+    }
+
+    pub fn is_slow_pending(&self) -> bool {
+        self.pending.is_some() && is_slow(self.pending_since)
+    }
+
+    pub fn pending_uses_models(&self) -> bool {
+        self.submitted
+            .as_ref()
+            .is_some_and(|input| !input.query.trim().is_empty() && (input.hybrid || input.rerank))
     }
 
     pub fn has_filters(&self) -> bool {
@@ -278,6 +298,7 @@ impl SearchState {
             return None;
         }
         self.pending = None;
+        self.pending_since = None;
         match result {
             Ok(output) => {
                 self.selected = if output.hits.is_empty() {
@@ -611,6 +632,7 @@ pub struct LoreApp {
     pub(crate) review_mode: ReviewMode,
     pub(crate) suggestion_items: Option<Vec<SuggestionItem>>,
     pub(crate) review_pending: Option<u64>,
+    pub(crate) review_pending_since: Option<std::time::Instant>,
     pub(crate) review_errors: Vec<String>,
     pub(crate) incomplete_proposals: Vec<lore_core::Proposal>,
     pub(crate) review_confirmation: Option<ReviewConfirmation>,
@@ -620,6 +642,7 @@ pub struct LoreApp {
     pub(crate) suggestion_book: Option<String>,
     pub(crate) health_reports: Option<Vec<lore_core::BookHealth>>,
     pub(crate) health_pending: Option<u64>,
+    pub(crate) health_pending_since: Option<std::time::Instant>,
     pub(crate) health_error: Option<String>,
     pub(crate) review_editing: Option<String>,
     pub(crate) review_draft: String,
@@ -786,6 +809,7 @@ impl LoreApp {
             review_mode: ReviewMode::Content,
             suggestion_items: None,
             review_pending: None,
+            review_pending_since: None,
             review_errors: Vec::new(),
             incomplete_proposals: Vec::new(),
             review_confirmation: None,
@@ -793,6 +817,7 @@ impl LoreApp {
             suggestion_book: None,
             health_reports: None,
             health_pending: None,
+            health_pending_since: None,
             health_error: None,
             review_editing: None,
             review_draft: String::new(),
@@ -990,7 +1015,9 @@ impl LoreApp {
         let reload_detail = self.detail_pending.is_some();
         self.detail_pending = None;
         self.review_pending = None;
+        self.review_pending_since = None;
         self.health_pending = None;
+        self.health_pending_since = None;
         self.review_items = None;
         self.suggestion_items = None;
         self.health_reports = None;
@@ -1139,7 +1166,10 @@ impl LoreApp {
             .inspection_worker
             .submit(self.vault.clone(), InspectionTask::Review)
         {
-            Ok(id) => self.review_pending = Some(id),
+            Ok(id) => {
+                self.review_pending = Some(id);
+                self.review_pending_since = Some(std::time::Instant::now());
+            }
             Err(error) => {
                 self.review_items = Some(Vec::new());
                 self.suggestion_items = Some(Vec::new());
@@ -1157,7 +1187,10 @@ impl LoreApp {
             .inspection_worker
             .submit(self.vault.clone(), InspectionTask::Health)
         {
-            Ok(id) => self.health_pending = Some(id),
+            Ok(id) => {
+                self.health_pending = Some(id);
+                self.health_pending_since = Some(std::time::Instant::now());
+            }
             Err(error) => {
                 self.health_reports = Some(Vec::new());
                 self.health_error = Some(error);
@@ -1165,10 +1198,10 @@ impl LoreApp {
         }
     }
 
-    /// Force a fresh quality check, discarding any cached report.
+    /// Force a fresh quality check while keeping existing reports visible.
     pub(crate) fn recheck_health(&mut self) {
         self.health_pending = None;
-        self.health_reports = None;
+        self.health_pending_since = None;
         self.health_error = None;
         self.request_health();
     }
@@ -1225,15 +1258,24 @@ impl LoreApp {
 
     fn poll_inspection(&mut self) {
         while let Some(event) = self.inspection_worker.poll() {
-            let pending = match event.slot {
-                0 => &mut self.detail_pending,
-                1 => &mut self.review_pending,
-                _ => &mut self.health_pending,
+            let (pending, pending_since) = match event.slot {
+                0 => (&mut self.detail_pending, None),
+                1 => (
+                    &mut self.review_pending,
+                    Some(&mut self.review_pending_since),
+                ),
+                _ => (
+                    &mut self.health_pending,
+                    Some(&mut self.health_pending_since),
+                ),
             };
             if *pending != Some(event.id) {
                 continue;
             }
             *pending = None;
+            if let Some(since) = pending_since {
+                *since = None;
+            }
             match event.result {
                 Ok(InspectionOutput::Detail(mut detail))
                     if self.selected == Some(detail.book_id) =>
@@ -1312,10 +1354,11 @@ impl LoreApp {
     }
 
     pub(crate) fn run_search(&mut self) {
-        self.invalidate_search();
         if self.search.query.trim().is_empty() && !self.search.has_filters() {
+            self.invalidate_search();
             return;
         }
+        self.search_worker.invalidate();
         let input = self.search.input();
         let request = SearchRequest {
             input: input.clone(),
@@ -1332,9 +1375,14 @@ impl LoreApp {
         match self.search_worker.submit(request) {
             Ok(id) => {
                 self.search.pending = Some(id);
+                self.search.pending_since = Some(std::time::Instant::now());
                 self.search.submitted = Some(input);
             }
-            Err(error) => self.set_toast(error, true),
+            Err(error) => {
+                self.search.pending = None;
+                self.search.pending_since = None;
+                self.set_toast(error, true);
+            }
         }
     }
 
@@ -2052,7 +2100,7 @@ impl LoreApp {
                     .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(theme::SPACE_SM);
-                egui::ComboBox::from_id_salt("semantic-tag-curriculum")
+                widgets::suite_combo("semantic-tag-curriculum")
                     .selected_text(
                         draft
                             .selected
@@ -2061,7 +2109,11 @@ impl LoreApp {
                     )
                     .show_ui(ui, |ui| {
                         for (i, (_, label)) in draft.choices.iter().enumerate() {
-                            ui.selectable_value(&mut draft.selected, Some(i), label);
+                            if widgets::combo_option(ui, draft.selected == Some(i), label.clone())
+                                .clicked()
+                            {
+                                draft.selected = Some(i);
+                            }
                         }
                     });
                 ui.add_space(theme::SPACE_SM);
@@ -2494,11 +2546,9 @@ impl LoreApp {
                                 self.reload();
                             }
                             if outcome.review_dirty {
-                                // Invalidate any in-flight review read so an
-                                // older snapshot cannot repopulate the queue.
+                                // Refresh in place so the review screen never flashes blank.
                                 self.review_pending = None;
-                                self.review_items = None;
-                                self.suggestion_items = None;
+                                self.review_pending_since = None;
                                 self.request_review();
                                 if let Some(id) = self.selected {
                                     self.select(id);
@@ -2518,8 +2568,7 @@ impl LoreApp {
                             self.reload();
                             self.set_toast(error, true);
                             self.review_pending = None;
-                            self.review_items = None;
-                            self.suggestion_items = None;
+                            self.review_pending_since = None;
                             self.request_review();
                         }
                     }
@@ -2889,7 +2938,7 @@ impl eframe::App for LoreApp {
             || !self.downloads.is_empty()
             || !self.runtime_downloads.is_empty()
         {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            ctx.request_repaint_after(Duration::from_millis(210));
         }
     }
 

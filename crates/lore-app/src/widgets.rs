@@ -366,10 +366,70 @@ pub fn overflow_menu(
     .on_hover_text(tooltip);
 
     let popup_id = ui.make_persistent_id(id);
-    egui::Popup::menu(&response).id(popup_id).show(|ui| {
-        ui.set_min_width(196.0);
-        add_contents(ui);
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        .gap(4.0)
+        .frame(suite_popup_frame())
+        .show(|ui| {
+            ui.set_min_width(196.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add_contents(ui);
+        });
+}
+
+/// One row inside an [`overflow_menu`] popup with suite hover styling and an
+/// explicit pointing-hand cursor (or `NotAllowed` when disabled).
+pub fn menu_item(ui: &mut Ui, label: &str, danger: bool, enabled: bool) -> Response {
+    let font = FontId::new(theme::FONT_SMALL, theme::medium_family());
+    let base_fg = if danger { theme::RED } else { theme::TEXT };
+    let fg = if enabled {
+        base_fg
+    } else {
+        base_fg.gamma_multiply(0.45)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let width = ui.available_width().max(galley.size().x + 20.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let response = response.on_hover_cursor(if enabled {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::NotAllowed
     });
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
+        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            hovered,
+            0.06,
+        ));
+        let hover_bg = if danger {
+            theme::tint(theme::RED, 0x24)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+        };
+        let fill = theme::lerp_color(Color32::TRANSPARENT, hover_bg, hover_t);
+        if fill.a() > 0 {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+        }
+        let text_color = if enabled && !danger {
+            theme::lerp_color(theme::TEXT_SECONDARY, Color32::WHITE, hover_t)
+        } else {
+            fg
+        };
+        ui.painter().galley_with_override_text_color(
+            Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+    }
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    response
 }
 
 /// The one primary action on a screen (top bar CTA, modal confirm, empty-state onboarding).
@@ -1129,6 +1189,301 @@ pub fn suite_slider_f32(
     resp
 }
 
+const COMBO_PAD_LEFT: f32 = 11.0;
+const COMBO_PAD_RIGHT: f32 = 10.0;
+const COMBO_ICON_GAP: f32 = 8.0;
+const COMBO_CHEVRON_W: f32 = 12.0;
+
+/// Shared dark popup frame matching the suite's `.csd-menu` components.
+pub fn suite_popup_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(0x1a, 0x1a, 0x1e))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x35, 0x35, 0x3c)))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(egui::Margin::same(4))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        })
+}
+
+/// Exact trigger width used by [`SuiteCombo`] for a given selected label so
+/// `horizontal_wrapped` rows reserve the right amount of space.
+pub fn suite_combo_trigger_width(ui: &Ui, selected: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(selected.to_string(), font, theme::TEXT);
+    (galley.size().x + COMBO_PAD_LEFT + COMBO_PAD_RIGHT + COMBO_ICON_GAP + COMBO_CHEVRON_W)
+        .max(ui.spacing().combo_width)
+}
+
+/// Suite custom-dropdown trigger matching FilmGrainPro's calm `.csd` style:
+/// steady fill with `INPUT_BORDER` → `INPUT_BORDER_HOVER` → `ACCENT` border
+/// transition (120ms), no click squish/bounce, rotating stroke chevron when
+/// open, dark bordered popup 4px below the trigger, 28px option rows with 4px
+/// gap, accent selected row with a vector check mark, and an explicit
+/// pointing-hand cursor throughout.
+pub struct SuiteCombo {
+    id_salt: egui::Id,
+    selected_text: egui::WidgetText,
+    width: Option<f32>,
+    height: Option<f32>,
+}
+
+/// Create a Lore dropdown matching the suite's custom dark dropdowns.
+pub fn suite_combo(id_salt: impl std::hash::Hash) -> SuiteCombo {
+    SuiteCombo {
+        id_salt: egui::Id::new(id_salt),
+        selected_text: egui::WidgetText::default(),
+        width: None,
+        height: None,
+    }
+}
+
+impl SuiteCombo {
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn selected_text(mut self, selected_text: impl Into<egui::WidgetText>) -> Self {
+        self.selected_text = selected_text.into();
+        self
+    }
+
+    pub fn show_ui<R>(
+        self,
+        ui: &mut Ui,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        let Self {
+            id_salt,
+            selected_text,
+            width,
+            height,
+        } = self;
+
+        let button_id = ui.make_persistent_id(id_salt);
+        let popup_id = button_id.with("popup");
+        let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let enabled = ui.is_enabled();
+
+        let trigger_h = ui.spacing().interact_size.y;
+        let chrome_w = COMBO_PAD_LEFT + COMBO_PAD_RIGHT + COMBO_ICON_GAP + COMBO_CHEVRON_W;
+        let (wrap_mode, wrap_w) = match width {
+            Some(fixed_w) => (egui::TextWrapMode::Truncate, (fixed_w - chrome_w).max(0.0)),
+            None => (egui::TextWrapMode::Extend, f32::INFINITY),
+        };
+        let label_plain = selected_text.text().to_owned();
+        let galley =
+            selected_text.into_galley(ui, Some(wrap_mode), wrap_w, egui::TextStyle::Button);
+        let trigger_w = width
+            .unwrap_or_else(|| (galley.size().x + chrome_w).max(ui.spacing().combo_width))
+            .max(chrome_w);
+
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(trigger_w, trigger_h), Sense::click());
+        response.widget_info(|| {
+            let mut info = WidgetInfo::new(WidgetType::ComboBox);
+            info.enabled = enabled;
+            info.current_text_value = Some(label_plain.clone());
+            info
+        });
+        let response = response.on_hover_cursor(if enabled {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::NotAllowed
+        });
+
+        if ui.is_rect_visible(rect) {
+            let hovered = enabled && response.hovered();
+            let focused = enabled && keyboard_focused(ui, &response);
+
+            let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                button_id.with("hov"),
+                hovered,
+                0.12,
+            ));
+            let open_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                button_id.with("open"),
+                is_open,
+                0.12,
+            ));
+            let open_color_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                button_id.with("open_c"),
+                is_open || focused,
+                0.09,
+            ));
+            let chev_color_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                button_id.with("chev_c"),
+                is_open,
+                0.09,
+            ));
+
+            let mut bg = theme::BUTTON_BG;
+            let resting_border =
+                theme::lerp_color(theme::INPUT_BORDER, theme::INPUT_BORDER_HOVER, hov_t);
+            let mut border = theme::lerp_color(resting_border, theme::ACCENT, open_color_t);
+            let mut fg = theme::TEXT;
+            let mut chevron_color =
+                theme::lerp_color(theme::TEXT_MUTED, theme::ACCENT, chev_color_t);
+
+            if !enabled {
+                bg = bg.gamma_multiply(0.45);
+                border = border.gamma_multiply(0.45);
+                fg = fg.gamma_multiply(0.45);
+                chevron_color = chevron_color.gamma_multiply(0.45);
+            }
+
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.0_f32, border),
+                StrokeKind::Inside,
+            );
+
+            ui.painter().galley_with_override_text_color(
+                Pos2::new(
+                    rect.left() + COMBO_PAD_LEFT,
+                    rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                fg,
+            );
+
+            // Lucide-style stroke chevron that rotates 180° and shifts to accent when open.
+            let chev_center = Pos2::new(
+                rect.right() - COMBO_PAD_RIGHT - COMBO_CHEVRON_W * 0.5,
+                rect.center().y,
+            );
+            let angle = open_t * std::f32::consts::PI;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let rot = |dx: f32, dy: f32| {
+                Pos2::new(
+                    chev_center.x + dx * cos_a - dy * sin_a,
+                    chev_center.y + dx * sin_a + dy * cos_a,
+                )
+            };
+            let chev_pts = vec![rot(-3.8, -1.8), rot(0.0, 2.0), rot(3.8, -1.8)];
+            ui.painter().add(egui::Shape::line(
+                chev_pts,
+                Stroke::new(1.5_f32, chevron_color),
+            ));
+        }
+
+        let max_h = height.unwrap_or(260.0);
+        let min_menu_w = rect.width().max(150.0);
+        let inner = egui::Popup::menu(&response)
+            .id(popup_id)
+            .gap(4.0)
+            .width(min_menu_w)
+            .frame(suite_popup_frame())
+            .style(|style: &mut egui::Style| {
+                style.spacing.item_spacing.y = 4.0;
+                style.spacing.button_padding = Vec2::new(10.0, 0.0);
+                style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.open.bg_stroke = Stroke::NONE;
+            })
+            .show(|ui| {
+                ui.set_min_width((min_menu_w - 8.0).max(142.0));
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        add_contents(ui)
+                    })
+                    .inner
+            })
+            .map(|r| r.inner);
+
+        egui::InnerResponse { inner, response }
+    }
+}
+
+/// One option row inside a [`SuiteCombo`] popup: 28px high, 6px radius,
+/// 60ms hover tint, bright hover label, and accent text with a crisp vector
+/// check mark when selected (matching `.csd-option`).
+pub fn combo_option(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
+    let label = label.into();
+    let font_family = if selected {
+        theme::medium_family()
+    } else {
+        egui::FontFamily::Proportional
+    };
+    let font = FontId::new(theme::FONT_SMALL, font_family);
+    let base_fg = if selected {
+        theme::ACCENT
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, base_fg);
+    let check_reserve = if selected { 22.0 } else { 0.0 };
+    let width = ui
+        .available_width()
+        .max(galley.size().x + 20.0 + check_reserve);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let enabled = response.enabled();
+    let response = response.on_hover_cursor(if enabled {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::NotAllowed
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("hov"),
+        hovered,
+        0.06,
+    ));
+    let selected_bg = theme::tint(theme::ACCENT, 0x29);
+    let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
+    let fill = if selected {
+        theme::lerp_color(selected_bg, theme::tint(theme::ACCENT, 0x3b), hover_t)
+    } else {
+        theme::lerp_color(Color32::TRANSPARENT, hover_bg, hover_t)
+    };
+    let fg = if selected {
+        theme::ACCENT
+    } else {
+        theme::lerp_color(theme::TEXT_SECONDARY, Color32::WHITE, hover_t)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+    ui.painter().galley_with_override_text_color(
+        Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    if selected {
+        let cx = rect.right() - 14.0;
+        let cy = rect.center().y;
+        let check_pts = vec![
+            Pos2::new(cx - 4.0, cy + 0.2),
+            Pos2::new(cx - 1.2, cy + 3.0),
+            Pos2::new(cx + 4.2, cy - 3.0),
+        ];
+        ui.painter()
+            .add(egui::Shape::line(check_pts, Stroke::new(1.55_f32, fg)));
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, &label));
+    response
+}
+
 /// Borderless Option C semantic chip for passage-kind filters in Search.
 pub fn kind_chip(
     ui: &mut Ui,
@@ -1143,18 +1498,23 @@ pub fn kind_chip(
     let size = Vec2::new(probe.size().x + 20.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
-        return response;
+        return response.on_hover_cursor(CursorIcon::PointingHand);
     }
+    let enabled = response.enabled();
+    let hovered = enabled && response.hovered();
     let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hov"),
-        response.hovered(),
+        hovered,
         theme::T_CONTROL,
     ));
-    let fill = if selected {
-        bg
+    // Resting chips keep their full tint; hovering lifts the tint slightly
+    // without dipping dark first.
+    let hover_fill = if bg.a() < 255 {
+        theme::tint(bg, bg.a().saturating_add(0x14))
     } else {
-        theme::lerp_color(bg.gamma_multiply(0.82), bg, hover_t)
+        Color32::from_rgb(0x36, 0x36, 0x3a)
     };
+    let fill = theme::lerp_color(bg, hover_fill, hover_t);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
     if selected {
@@ -1167,7 +1527,7 @@ pub fn kind_chip(
     }
     ui.painter()
         .galley(rect.center() - probe.size() * 0.5, probe, fg);
-    if response.has_focus() {
+    if keyboard_focused(ui, &response) {
         ui.painter().rect_stroke(
             rect.expand(1.0),
             CornerRadius::same(theme::RADIUS_SM + 1),
@@ -2201,77 +2561,84 @@ fn book_card_inner(
             ui.painter()
                 .circle_filled(Pos2::new(cx + dx, cy), 1.4, dot_color);
         }
-        egui::Popup::menu(&dots_resp).id(popup_id).show(|ui| {
-            ui.set_min_width(184.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let menu_row = |ui: &mut Ui, label: &str, danger: bool| -> bool {
-                let w = ui.available_width().max(176.0);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
-                if ui.is_rect_visible(rect) {
-                    if resp.hovered() {
-                        let bg = if danger {
-                            theme::tint(theme::RED, 0x24)
-                        } else {
-                            theme::BUTTON_BG_HOVER
-                        };
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+        egui::Popup::menu(&dots_resp)
+            .id(popup_id)
+            .gap(4.0)
+            .frame(suite_popup_frame())
+            .show(|ui| {
+                ui.set_min_width(184.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let menu_row = |ui: &mut Ui, label: &str, danger: bool| -> bool {
+                    let w = ui.available_width().max(176.0);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        if resp.hovered() {
+                            let bg = if danger {
+                                theme::tint(theme::RED, 0x24)
+                            } else {
+                                theme::BUTTON_BG_HOVER
+                            };
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(theme::RADIUS_SM),
+                                bg,
+                            );
+                        }
+                        let fg = if danger { theme::RED } else { theme::TEXT };
+                        let galley = ui.painter().layout_no_wrap(
+                            label.to_string(),
+                            FontId::new(theme::FONT_SMALL, theme::medium_family()),
+                            fg,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+                            galley,
+                            fg,
+                        );
                     }
-                    let fg = if danger { theme::RED } else { theme::TEXT };
-                    let galley = ui.painter().layout_no_wrap(
-                        label.to_string(),
-                        FontId::new(theme::FONT_SMALL, theme::medium_family()),
-                        fg,
-                    );
-                    ui.painter().galley(
-                        Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        fg,
-                    );
+                    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                };
+                if menu_row(ui, crate::i18n::t(lang, "Öffnen", "Open"), false) {
+                    action = BookCardAction::Open;
+                    ui.close();
                 }
-                resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-            };
-            if menu_row(ui, crate::i18n::t(lang, "Öffnen", "Open"), false) {
-                action = BookCardAction::Open;
-                ui.close();
-            }
-            if menu_row(
-                ui,
-                crate::i18n::t(lang, "Ordner öffnen", "Open folder"),
-                false,
-            ) {
-                action = BookCardAction::OpenFolder;
-                ui.close();
-            }
-            if menu_row(
-                ui,
-                crate::i18n::t(lang, "Neu extrahieren", "Re-extract"),
-                false,
-            ) {
-                action = BookCardAction::Reextract;
-                ui.close();
-            }
-            if menu_row(
-                ui,
-                crate::i18n::t(lang, "Für KI exportieren", "Export for AI"),
-                false,
-            ) {
-                action = BookCardAction::Export;
-                ui.close();
-            }
-            ui.add_space(2.0);
-            let div_y = ui.cursor().top() + 1.0;
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                div_y,
-                Stroke::new(1.0_f32, theme::BORDER),
-            );
-            ui.add_space(5.0);
-            if menu_row(ui, crate::i18n::t(lang, "Löschen…", "Delete…"), true) {
-                action = BookCardAction::Delete;
-                ui.close();
-            }
-        });
+                if menu_row(
+                    ui,
+                    crate::i18n::t(lang, "Ordner öffnen", "Open folder"),
+                    false,
+                ) {
+                    action = BookCardAction::OpenFolder;
+                    ui.close();
+                }
+                if menu_row(
+                    ui,
+                    crate::i18n::t(lang, "Neu extrahieren", "Re-extract"),
+                    false,
+                ) {
+                    action = BookCardAction::Reextract;
+                    ui.close();
+                }
+                if menu_row(
+                    ui,
+                    crate::i18n::t(lang, "Für KI exportieren", "Export for AI"),
+                    false,
+                ) {
+                    action = BookCardAction::Export;
+                    ui.close();
+                }
+                ui.add_space(2.0);
+                let div_y = ui.cursor().top() + 1.0;
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    div_y,
+                    Stroke::new(1.0_f32, theme::BORDER),
+                );
+                ui.add_space(5.0);
+                if menu_row(ui, crate::i18n::t(lang, "Löschen…", "Delete…"), true) {
+                    action = BookCardAction::Delete;
+                    ui.close();
+                }
+            });
         blocked_click = dots_resp.hovered()
             || dots_resp.clicked()
             || popup_open

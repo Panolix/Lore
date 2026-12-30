@@ -247,22 +247,21 @@ impl LoreApp {
                                 .unwrap_or_else(|| slug.to_string())
                         })
                         .unwrap_or_else(|| all_materials.to_string());
-                    egui::ComboBox::from_id_salt("export-book")
+                    widgets::suite_combo("export-book")
                         .selected_text(widgets::truncate(&selected_book_label, 42))
                         .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.export_book.is_none(), all_materials)
+                            if widgets::combo_option(ui, self.export_book.is_none(), all_materials)
                                 .clicked()
                             {
                                 self.export_book = None;
                             }
                             for (slug, title) in &books {
-                                if ui
-                                    .selectable_label(
-                                        self.export_book.as_deref() == Some(slug),
-                                        format!("{title} ({slug})"),
-                                    )
-                                    .clicked()
+                                if widgets::combo_option(
+                                    ui,
+                                    self.export_book.as_deref() == Some(slug),
+                                    format!("{title} ({slug})"),
+                                )
+                                .clicked()
                                 {
                                     self.export_book = Some(slug.clone());
                                     self.export_subject = None;
@@ -276,24 +275,27 @@ impl LoreApp {
                 let all_grades = t(lang, "Alle Klassen", "All grades");
                 widgets::form_row(ui, label_w, t(lang, "Kategorie", "Category"), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    egui::ComboBox::from_id_salt("export-subject")
+                    widgets::suite_combo("export-subject")
                         .selected_text(self.export_subject.as_deref().unwrap_or(all_subjects))
                         .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.export_subject.is_none(), all_subjects)
-                                .clicked()
+                            if widgets::combo_option(
+                                ui,
+                                self.export_subject.is_none(),
+                                all_subjects,
+                            )
+                            .clicked()
                             {
                                 self.export_subject = None;
                                 self.export_grade = None;
                                 self.export_book = None;
                             }
                             for subject in &subjects {
-                                if ui
-                                    .selectable_label(
-                                        self.export_subject.as_deref() == Some(subject),
-                                        subject,
-                                    )
-                                    .clicked()
+                                if widgets::combo_option(
+                                    ui,
+                                    self.export_subject.as_deref() == Some(subject),
+                                    subject.clone(),
+                                )
+                                .clicked()
                                 {
                                     self.export_subject = Some(subject.clone());
                                     self.export_grade = None;
@@ -301,27 +303,26 @@ impl LoreApp {
                                 }
                             }
                         });
-                    egui::ComboBox::from_id_salt("export-grade")
+                    widgets::suite_combo("export-grade")
                         .selected_text(
                             self.export_grade
                                 .map(|grade| i18n::grade_label(lang, grade))
                                 .unwrap_or_else(|| all_grades.to_string()),
                         )
                         .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.export_grade.is_none(), all_grades)
+                            if widgets::combo_option(ui, self.export_grade.is_none(), all_grades)
                                 .clicked()
                             {
                                 self.export_grade = None;
                                 self.export_book = None;
                             }
                             for grade in &grades {
-                                if ui
-                                    .selectable_label(
-                                        self.export_grade == Some(*grade),
-                                        i18n::grade_label(lang, *grade),
-                                    )
-                                    .clicked()
+                                if widgets::combo_option(
+                                    ui,
+                                    self.export_grade == Some(*grade),
+                                    i18n::grade_label(lang, *grade),
+                                )
+                                .clicked()
                                 {
                                     self.export_grade = Some(*grade);
                                     self.export_book = None;
@@ -353,20 +354,24 @@ impl LoreApp {
                 .default_open(false)
                 .show(ui, |ui| {
                     widgets::form_row(ui, label_w, t(lang, "Zielsystem", "Harness"), |ui| {
-                        egui::ComboBox::from_id_salt("export-target")
+                        widgets::suite_combo("export-target")
                             .selected_text(match self.export_target {
                                 1 => "opencode",
                                 2 => "Claude Desktop",
                                 _ => t(lang, "allgemein", "generic"),
                             })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.export_target,
-                                    0,
-                                    t(lang, "allgemein", "generic"),
-                                );
-                                ui.selectable_value(&mut self.export_target, 1, "opencode");
-                                ui.selectable_value(&mut self.export_target, 2, "Claude Desktop");
+                                for (value, label) in [
+                                    (0, t(lang, "allgemein", "generic")),
+                                    (1, "opencode"),
+                                    (2, "Claude Desktop"),
+                                ] {
+                                    if widgets::combo_option(ui, self.export_target == value, label)
+                                        .clicked()
+                                    {
+                                        self.export_target = value;
+                                    }
+                                }
                             });
                     });
 

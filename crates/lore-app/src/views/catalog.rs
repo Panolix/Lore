@@ -48,16 +48,17 @@ impl LoreApp {
                                     "Optional catalog actions",
                                 ),
                                 |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new(t(
-                                                lang,
-                                                "Optionale KI-Themenübersichten erstellen",
-                                                "Write optional AI topic summaries",
-                                            )),
-                                        )
-                                        .clicked()
+                                    if widgets::menu_item(
+                                        ui,
+                                        t(
+                                            lang,
+                                            "Optionale KI-Themenübersichten erstellen",
+                                            "Write optional AI topic summaries",
+                                        ),
+                                        false,
+                                        !busy,
+                                    )
+                                    .clicked()
                                     {
                                         synthesize = true;
                                         ui.close();
@@ -319,11 +320,13 @@ impl LoreApp {
                     .color(theme::TEXT),
                 );
                 ui.add_space(theme::SPACE_XS);
-                egui::ComboBox::from_id_salt("merge-target")
+                widgets::suite_combo("merge-target")
                     .selected_text(&target)
                     .show_ui(ui, |ui| {
                         for name in &choices {
-                            ui.selectable_value(&mut target, name.clone(), name);
+                            if widgets::combo_option(ui, &target == name, name.clone()).clicked() {
+                                target = name.clone();
+                            }
                         }
                     });
                 ui.add_space(theme::SPACE_SM);
@@ -373,7 +376,7 @@ impl LoreApp {
 }
 
 fn catalog_busy(ui: &mut egui::Ui, state: &crate::catalog_worker::CatalogState) {
-    if state.pending.is_some() {
+    if state.is_slow() {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(&state.message);
@@ -492,13 +495,17 @@ fn catalog_topic_card(
                         ("topic-actions", &topic.name),
                         t(lang, "Themenaktionen", "Topic actions"),
                         |ui| {
-                            if ui
-                                .button(t(
+                            if widgets::menu_item(
+                                ui,
+                                t(
                                     lang,
                                     "Mit anderem Thema zusammenführen…",
                                     "Combine with another topic…",
-                                ))
-                                .clicked()
+                                ),
+                                false,
+                                enabled,
+                            )
+                            .clicked()
                             {
                                 merge = true;
                                 ui.close();
@@ -553,6 +560,13 @@ mod tests {
         let mut busy = CatalogState::default();
         busy.begin(1, &CatalogOperation::Build);
         let mut harness = Harness::new_ui(move |ui| catalog_busy(ui, &busy));
+        harness.run();
+        assert!(harness.query_by_label("Building catalog").is_none());
+        let mut slow = CatalogState::default();
+        slow.begin(1, &CatalogOperation::Build);
+        slow.pending_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(300));
+        let mut harness = Harness::new_ui(move |ui| catalog_busy(ui, &slow));
         // Spinners intentionally repaint continuously; do not run to idle.
         harness.run_steps(2);
         harness.get_by_label("Building catalog");

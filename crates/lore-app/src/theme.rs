@@ -95,7 +95,8 @@ pub const PRESS_DELTA: f32 = 0.020; // scale 0.98 (GPU-locked uniform press)
 
 /// A translucent tint of `color`, used for status backgrounds.
 pub fn tint(color: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
 /// Smoothly interpolate between two sRGB colours for hover/selection motion.
@@ -108,7 +109,10 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
         return to;
     }
     let mix = |a: u8, b: u8| -> u8 { ((a as f32) + ((b as f32) - (a as f32)) * t).round() as u8 };
-    Color32::from_rgba_unmultiplied(
+    // `Color32` stores premultiplied RGBA; interpolating directly in
+    // premultiplied space avoids double-premultiplying translucent colours
+    // into dark flashes mid-animation.
+    Color32::from_rgba_premultiplied(
         mix(from.r(), to.r()),
         mix(from.g(), to.g()),
         mix(from.b(), to.b()),
@@ -308,11 +312,12 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.slider_width = 150.0;
     style.spacing.menu_margin = egui::Margin::same(SPACE_SM as i8);
     style.spacing.window_margin = egui::Margin::same(SPACE_LG as i8);
-    // Scroll handles inherit the text colour by default, which draws a bright
-    // white bar down the side of every list. Use the quiet surface colour.
+    // Scrollbars overlay their content and stay hidden until hovered/scrolled,
+    // matching the suite's overlay-scroll web apps instead of drawing static
+    // bars beside every list and reading pane.
     style.spacing.scroll.foreground_color = false;
     style.spacing.scroll.bar_width = 8.0;
-    style.spacing.scroll.floating = false;
+    style.spacing.scroll.floating = true;
 
     style.text_styles.insert(
         TextStyle::Heading,
@@ -335,4 +340,30 @@ pub fn apply(ctx: &egui::Context) {
     );
 
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tint_does_not_double_premultiply_translucent_colors() {
+        let base = tint(ACCENT, 0x29);
+        let brighter = tint(base, 0x3d);
+        assert!(brighter.r() > base.r());
+        assert!(brighter.g() > base.g());
+        assert!(brighter.b() > base.b());
+        assert_eq!(brighter.a(), 0x3d);
+    }
+
+    #[test]
+    fn lerp_color_stays_monotonic_for_translucent_colors() {
+        let from = tint(ACCENT, 0x29);
+        let to = tint(ACCENT, 0x3b);
+        let mid = lerp_color(from, to, 0.5);
+        assert!(mid.r() >= from.r() && mid.r() <= to.r());
+        assert!(mid.g() >= from.g() && mid.g() <= to.g());
+        assert!(mid.b() >= from.b() && mid.b() <= to.b());
+        assert!(mid.a() >= from.a() && mid.a() <= to.a());
+    }
 }

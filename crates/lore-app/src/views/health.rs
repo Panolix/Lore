@@ -51,9 +51,11 @@ impl LoreApp {
                     );
                     return;
                 }
-                if self.health_pending.is_some() {
-                    ui.spinner();
-                    ui.label(t(lang, "Prüfe Materialien…", "Checking materials…"));
+                if self.health_pending.is_some() && reports.is_empty() {
+                    if crate::app::is_slow(self.health_pending_since) {
+                        ui.spinner();
+                        ui.label(t(lang, "Prüfe Materialien…", "Checking materials…"));
+                    }
                     return;
                 }
 

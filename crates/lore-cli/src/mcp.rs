@@ -1131,7 +1131,7 @@ impl LoreServer {
 // The rmcp macro requires a literal. Keep this in sync with the workspace
 // version; `mcp_version_matches_the_crate` fails the test suite otherwise.
 #[allow(dead_code)]
-const MCP_VERSION: &str = "1.4.2";
+const MCP_VERSION: &str = "1.4.3";
 
 #[tool_handler(
     name = "lore",

@@ -23,7 +23,7 @@ impl LoreApp {
                 widgets::content_wide(ui, |ui| {
                     let mut search_count_chip: Option<(String, String)> = None;
                     if !self.search.query.trim().is_empty() || self.search.has_filters() {
-                        search_count_chip = Some(if self.search.pending.is_some() {
+                        search_count_chip = Some(if self.search.is_slow_pending() {
                             ("…".to_string(), t(lang, "Suche läuft…", "Searching…").to_string())
                         } else if self.search.submitted.is_none() {
                             ("·".to_string(), t(lang, "Suchbereit", "Ready to search").to_string())
@@ -173,60 +173,106 @@ impl LoreApp {
                         ui.add_space(theme::SPACE_SM);
                     }
 
-                    // Combined Option C tinted passage-kind chips + compact metadata filters.
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
-                        let kinds: [(&str, Option<&str>); 7] = [
-                            (t(lang, "Alle", "All"), None),
-                            (t(lang, "Erklärungen", "Explanations"), Some("explanation")),
-                            (t(lang, "Aufgaben", "Exercises"), Some("exercise")),
-                            (t(lang, "Lösungen", "Solutions"), Some("solution")),
-                            (t(lang, "Zusammenfassungen", "Summaries"), Some("summary")),
-                            (t(lang, "Wortschatz", "Vocabulary"), Some("vocabulary")),
-                            (t(lang, "Tabellen", "Tables"), Some("table")),
-                        ];
-
-                        for (label, kind) in kinds {
-                            let active = self.search.kind.as_deref() == kind;
-                            let (fg, bg) = match kind {
-                                Some(k) => kind_style(k),
-                                None => (theme::TEXT_SECONDARY, theme::BUTTON_BG),
-                            };
-                            if widgets::kind_chip(ui, active, label, fg, bg).clicked() {
-                                self.search.kind = kind.map(str::to_string);
-                                run = true;
+                    // Combined Option C tinted passage-kind chips (left) + search mode toggles (right).
+                    let kinds: [(&str, Option<&str>); 7] = [
+                        (t(lang, "Alle", "All"), None),
+                        (t(lang, "Erklärungen", "Explanations"), Some("explanation")),
+                        (t(lang, "Aufgaben", "Exercises"), Some("exercise")),
+                        (t(lang, "Lösungen", "Solutions"), Some("solution")),
+                        (t(lang, "Zusammenfassungen", "Summaries"), Some("summary")),
+                        (t(lang, "Wortschatz", "Vocabulary"), Some("vocabulary")),
+                        (t(lang, "Tabellen", "Tables"), Some("table")),
+                    ];
+                    let sem_label = t(lang, "Semantisch", "Semantic");
+                    let wide_chip_row = ui.available_width() >= 900.0;
+                    if wide_chip_row && has_embeddings {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
+                            for (label, kind) in kinds {
+                                let active = self.search.kind.as_deref() == kind;
+                                let (fg, bg) = match kind {
+                                    Some(k) => kind_style(k),
+                                    None => (theme::TEXT_SECONDARY, theme::BUTTON_BG),
+                                };
+                                if widgets::kind_chip(ui, active, label, fg, bg).clicked() {
+                                    self.search.kind = kind.map(str::to_string);
+                                    run = true;
+                                }
                             }
-                        }
-
-                        if has_embeddings {
-                            ui.add_space(6.0);
-                            if widgets::kind_chip(
-                                ui,
-                                self.search.hybrid,
-                                t(lang, "Semantisch", "Semantic"),
-                                theme::ACCENT,
-                                theme::tint(theme::ACCENT, 0x22),
-                            )
-                            .clicked()
-                            {
-                                self.search.hybrid = !self.search.hybrid;
-                                run = true;
-                            }
-                            if reranker_installed
-                                && widgets::kind_chip(
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
+                                if reranker_installed
+                                    && widgets::kind_chip(
+                                        ui,
+                                        self.search.rerank,
+                                        "Rerank",
+                                        theme::PURPLE,
+                                        theme::tint(theme::PURPLE, 0x22),
+                                    )
+                                    .clicked()
+                                {
+                                    self.search.rerank = !self.search.rerank;
+                                    run = true;
+                                }
+                                if widgets::kind_chip(
                                     ui,
-                                    self.search.rerank,
-                                    "Rerank",
-                                    theme::PURPLE,
-                                    theme::tint(theme::PURPLE, 0x22),
+                                    self.search.hybrid,
+                                    sem_label,
+                                    theme::ACCENT,
+                                    theme::tint(theme::ACCENT, 0x22),
                                 )
                                 .clicked()
-                            {
-                                self.search.rerank = !self.search.rerank;
-                                run = true;
+                                {
+                                    self.search.hybrid = !self.search.hybrid;
+                                    run = true;
+                                }
+                            });
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
+                            for (label, kind) in kinds {
+                                let active = self.search.kind.as_deref() == kind;
+                                let (fg, bg) = match kind {
+                                    Some(k) => kind_style(k),
+                                    None => (theme::TEXT_SECONDARY, theme::BUTTON_BG),
+                                };
+                                if widgets::kind_chip(ui, active, label, fg, bg).clicked() {
+                                    self.search.kind = kind.map(str::to_string);
+                                    run = true;
+                                }
                             }
-                        }
-                    });
+
+                            if has_embeddings {
+                                ui.add_space(12.0);
+                                if widgets::kind_chip(
+                                    ui,
+                                    self.search.hybrid,
+                                    sem_label,
+                                    theme::ACCENT,
+                                    theme::tint(theme::ACCENT, 0x22),
+                                )
+                                .clicked()
+                                {
+                                    self.search.hybrid = !self.search.hybrid;
+                                    run = true;
+                                }
+                                if reranker_installed
+                                    && widgets::kind_chip(
+                                        ui,
+                                        self.search.rerank,
+                                        "Rerank",
+                                        theme::PURPLE,
+                                        theme::tint(theme::PURPLE, 0x22),
+                                    )
+                                    .clicked()
+                                {
+                                    self.search.rerank = !self.search.rerank;
+                                    run = true;
+                                }
+                            }
+                        });
+                    }
 
                     ui.add_space(6.0);
 
@@ -253,28 +299,28 @@ impl LoreApp {
 
                         let current_label = widgets::truncate(&current, 26);
                         wrapped_combo(ui, &current_label, |ui| {
-                            egui::ComboBox::from_id_salt("search-book")
+                            widgets::suite_combo("search-book")
                                 .selected_text(
                                     theme::medium_text(current_label.clone(), theme::FONT_CAPTION),
                                 )
                                 .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(
-                                            self.search.book_id.is_none(),
-                                            all_materials,
-                                        )
-                                        .clicked()
+                                    if widgets::combo_option(
+                                        ui,
+                                        self.search.book_id.is_none(),
+                                        all_materials,
+                                    )
+                                    .clicked()
                                     {
                                         self.search.book_id = None;
                                         run = true;
                                     }
                                     for (id, title) in &books {
-                                        if ui
-                                            .selectable_label(
-                                                self.search.book_id == Some(*id),
-                                                widgets::truncate(title, 40),
-                                            )
-                                            .clicked()
+                                        if widgets::combo_option(
+                                            ui,
+                                            self.search.book_id == Some(*id),
+                                            widgets::truncate(title, 40),
+                                        )
+                                        .clicked()
                                         {
                                             self.search.book_id = Some(*id);
                                             run = true;
@@ -378,12 +424,15 @@ impl LoreApp {
                         {
                             run = true;
                         }
-                        self.invalidate_search();
-                        selected = None;
-                        // Clearing the query while filters are active should keep
-                        // showing the filtered passages instead of an empty page.
                         if self.search.query.trim().is_empty() && self.search.has_filters() {
                             run = true;
+                        }
+                        // Only wipe visible results when the user changed input without
+                        // immediately re-running; filter clicks keep the old list on screen
+                        // until the fast SQLite query returns (zero loading flash).
+                        if !run {
+                            self.invalidate_search();
+                            selected = None;
                         }
                     }
                 if run {
@@ -409,14 +458,20 @@ impl LoreApp {
 
                 if self.search.hits.is_empty() && self.search.media_hits.is_empty() {
                     if self.search.pending.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(t(
-                                lang,
-                                "Suche läuft · Modelle werden bei Bedarf im Hintergrund geladen",
-                                "Searching · models load in the background when needed",
-                            ));
-                        });
+                        if self.search.is_slow_pending() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(if self.search.pending_uses_models() {
+                                    t(
+                                        lang,
+                                        "Suche läuft · Modelle werden bei Bedarf im Hintergrund geladen",
+                                        "Searching · models load in the background when needed",
+                                    )
+                                } else {
+                                    t(lang, "Suche läuft…", "Searching…")
+                                });
+                            });
+                        }
                         return;
                     }
                     if self.search.submitted.is_none() {
@@ -612,17 +667,10 @@ fn material_filters(
     )
 }
 
-/// ComboBox does not report its width to a wrapping parent layout (egui 0.33),
-/// so reserve the width it is about to use; this lets `horizontal_wrapped`
-/// rows containing dropdowns wrap instead of overflowing the window.
+/// Reserve the width [`widgets::SuiteCombo`] is about to use so
+/// `horizontal_wrapped` rows wrap cleanly instead of overflowing the window.
 fn wrapped_combo<R>(ui: &mut Ui, selected: &str, add_combo: impl FnOnce(&mut Ui) -> R) -> R {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(selected.to_string(), font, theme::TEXT);
-    let margin = ui.spacing().button_padding;
-    let icon_width = ui.spacing().icon_width + ui.spacing().icon_spacing;
-    let width = (galley.size().x + icon_width + 2.0 * margin.x).max(ui.spacing().combo_width);
+    let width = widgets::suite_combo_trigger_width(ui, selected);
     ui.allocate_ui_with_layout(
         Vec2::new(width, ui.spacing().interact_size.y),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -658,15 +706,20 @@ fn material_filters_localized(
     let all_types = t(lang, "Alle Materialarten", "All material types");
     let selected_subject = subject.as_deref().unwrap_or(all_subjects).to_string();
     wrapped_combo(ui, &selected_subject, |ui| {
-        egui::ComboBox::from_id_salt("search-subject")
+        widgets::suite_combo("search-subject")
             .selected_text(theme::medium_text(
                 selected_subject.clone(),
                 theme::FONT_CAPTION,
             ))
             .show_ui(ui, |ui| {
-                ui.selectable_value(subject, None, all_subjects);
+                if widgets::combo_option(ui, subject.is_none(), all_subjects).clicked() {
+                    *subject = None;
+                }
                 for value in subjects {
-                    ui.selectable_value(subject, Some(value.clone()), value);
+                    let selected = subject.as_deref() == Some(value.as_str());
+                    if widgets::combo_option(ui, selected, value.clone()).clicked() {
+                        *subject = Some(value);
+                    }
                 }
             });
     });
@@ -674,15 +727,25 @@ fn material_filters_localized(
         .map(|grade| i18n::grade_label(lang, grade))
         .unwrap_or_else(|| all_grades.to_string());
     wrapped_combo(ui, &selected_grade, |ui| {
-        egui::ComboBox::from_id_salt("search-grade")
+        widgets::suite_combo("search-grade")
             .selected_text(theme::medium_text(
                 selected_grade.clone(),
                 theme::FONT_CAPTION,
             ))
             .show_ui(ui, |ui| {
-                ui.selectable_value(grade, None, all_grades);
+                if widgets::combo_option(ui, grade.is_none(), all_grades).clicked() {
+                    *grade = None;
+                }
                 for value in grades {
-                    ui.selectable_value(grade, Some(value), i18n::grade_label(lang, value));
+                    if widgets::combo_option(
+                        ui,
+                        *grade == Some(value),
+                        i18n::grade_label(lang, value),
+                    )
+                    .clicked()
+                    {
+                        *grade = Some(value);
+                    }
                 }
             });
     });
@@ -691,16 +754,21 @@ fn material_filters_localized(
         .map(|v| i18n::material_type_label(lang, v))
         .unwrap_or_else(|| all_types.to_string());
     wrapped_combo(ui, &selected_type, |ui| {
-        egui::ComboBox::from_id_salt("search-material-type")
+        widgets::suite_combo("search-material-type")
             .selected_text(theme::medium_text(
                 selected_type.clone(),
                 theme::FONT_CAPTION,
             ))
             .show_ui(ui, |ui| {
-                ui.selectable_value(material_type, None, all_types);
+                if widgets::combo_option(ui, material_type.is_none(), all_types).clicked() {
+                    *material_type = None;
+                }
                 for value in types {
                     let display = i18n::material_type_label(lang, &value);
-                    ui.selectable_value(material_type, Some(value.clone()), display);
+                    let selected = material_type.as_deref() == Some(value.as_str());
+                    if widgets::combo_option(ui, selected, display).clicked() {
+                        *material_type = Some(value);
+                    }
                 }
             });
     });
@@ -732,22 +800,24 @@ fn curriculum_filter_localized(
         .unwrap_or(all_curricula);
     let current_label = widgets::truncate(current, 28);
     wrapped_combo(ui, &current_label, |ui| {
-        egui::ComboBox::from_id_salt("search-curriculum")
+        widgets::suite_combo("search-curriculum")
             .selected_text(theme::medium_text(
                 current_label.clone(),
                 theme::FONT_CAPTION,
             ))
             .show_ui(ui, |ui| {
-                ui.selectable_value(selection, None, all_curricula);
+                if widgets::combo_option(ui, selection.is_none(), all_curricula).clicked() {
+                    *selection = None;
+                }
                 for curriculum in curricula {
-                    if ui
-                        .selectable_label(
-                            selection
-                                .as_ref()
-                                .is_some_and(|s| s.curriculum_id == curriculum.id),
-                            &curriculum.id,
-                        )
-                        .clicked()
+                    if widgets::combo_option(
+                        ui,
+                        selection
+                            .as_ref()
+                            .is_some_and(|s| s.curriculum_id == curriculum.id),
+                        &curriculum.id,
+                    )
+                    .clicked()
                     {
                         *selection = Some(lore_core::taxonomy::CurriculumSelection {
                             curriculum_id: curriculum.id.clone(),
@@ -773,20 +843,28 @@ fn curriculum_filter_localized(
             });
         let current_label = widgets::truncate(current, 32);
         wrapped_combo(ui, &current_label, |ui| {
-            egui::ComboBox::from_id_salt("search-curriculum-node")
+            widgets::suite_combo("search-curriculum-node")
                 .selected_text(theme::medium_text(
                     current_label.clone(),
                     theme::FONT_CAPTION,
                 ))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut selection.node_id, None, all_nodes);
+                    if widgets::combo_option(ui, selection.node_id.is_none(), all_nodes).clicked() {
+                        selection.node_id = None;
+                    }
                     if let Some(curriculum) = curriculum {
                         for (depth, node) in lore_core::flatten_curriculum(curriculum) {
-                            ui.selectable_value(
-                                &mut selection.node_id,
-                                Some(node.id.clone()),
-                                format!("{}{} · {}", "  ".repeat(depth), node.label, node.id),
-                            );
+                            let label =
+                                format!("{}{} · {}", "  ".repeat(depth), node.label, node.id);
+                            if widgets::combo_option(
+                                ui,
+                                selection.node_id.as_deref() == Some(node.id.as_str()),
+                                label,
+                            )
+                            .clicked()
+                            {
+                                selection.node_id = Some(node.id.clone());
+                            }
                         }
                     }
                 });

@@ -256,7 +256,7 @@ impl LoreApp {
                     });
                     ui.add_space(theme::SPACE_SM);
 
-                    if self.vault_work.pending.is_some() {
+                    if self.vault_work.is_slow() {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(&self.vault_work.message);
@@ -307,9 +307,11 @@ impl LoreApp {
                         });
                         ui.add_space(theme::SPACE_SM);
                     }
-                    if self.review_pending.is_some() {
-                        ui.spinner();
-                        ui.label(t(lang, "Lade Prüfwarteschlange…", "Loading review queue…"));
+                    if self.review_pending.is_some() && self.review_items.is_none() {
+                        if crate::app::is_slow(self.review_pending_since) {
+                            ui.spinner();
+                            ui.label(t(lang, "Lade Prüfwarteschlange…", "Loading review queue…"));
+                        }
                         return;
                     }
                     if !self.review_errors.is_empty() && items.is_empty() && no_suggestions {
@@ -365,25 +367,28 @@ impl LoreApp {
                                             suggestion_book: &mut Option<String>,
                                             suggestion_all: &mut bool| {
                             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                            egui::ComboBox::from_id_salt("suggestion-book")
+                            widgets::suite_combo("suggestion-book")
                                 .selected_text(theme::medium_text(
                                     current_label.clone(),
                                     theme::FONT_CAPTION,
                                 ))
                                 .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(suggestion_book.is_none(), all_books)
-                                        .clicked()
+                                    if widgets::combo_option(
+                                        ui,
+                                        suggestion_book.is_none(),
+                                        all_books,
+                                    )
+                                    .clicked()
                                     {
                                         *suggestion_book = None;
                                     }
                                     for (slug, title) in &book_options {
-                                        if ui
-                                            .selectable_label(
-                                                suggestion_book.as_ref() == Some(slug),
-                                                widgets::truncate(title, 40),
-                                            )
-                                            .clicked()
+                                        if widgets::combo_option(
+                                            ui,
+                                            suggestion_book.as_ref() == Some(slug),
+                                            widgets::truncate(title, 40),
+                                        )
+                                        .clicked()
                                         {
                                             *suggestion_book = Some(slug.clone());
                                         }

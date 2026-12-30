@@ -311,7 +311,7 @@ impl LoreApp {
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.spacing_mut().button_padding = Vec2::new(theme::BTN_PAD_X, 6.0);
-            egui::ComboBox::from_id_salt("sort-books")
+            widgets::suite_combo("sort-books")
                 .height(220.0)
                 .selected_text(
                     theme::medium_text(self.sort_by.label_in(lang), theme::FONT_CAPTION)
@@ -319,7 +319,11 @@ impl LoreApp {
                 )
                 .show_ui(ui, |ui| {
                     for sort in [SortBy::Recent, SortBy::Title, SortBy::Subject] {
-                        ui.selectable_value(&mut self.sort_by, sort, sort.label_in(lang));
+                        if widgets::combo_option(ui, self.sort_by == sort, sort.label_in(lang))
+                            .clicked()
+                        {
+                            self.sort_by = sort;
+                        }
                     }
                 });
         });

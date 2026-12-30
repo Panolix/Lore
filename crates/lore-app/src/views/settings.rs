@@ -166,7 +166,7 @@ impl LoreApp {
                                                     {
                                                         backup_vault = true;
                                                     }
-                                                    if self.vault_work.pending.is_some() {
+                                                    if self.vault_work.is_slow() {
                                                         ui.spinner();
                                                         ui.label(
                                                             RichText::new(&self.vault_work.message)
@@ -264,7 +264,7 @@ impl LoreApp {
                                                     ),
                                                     true,
                                                     |ui| {
-                                                        egui::ComboBox::from_id_salt("vault-extractor")
+                                                        widgets::suite_combo("vault-extractor")
                                                             .width(210.0)
                                                             .selected_text(i18n::vault_extractor_label(
                                                                 lang,
@@ -272,14 +272,14 @@ impl LoreApp {
                                                             ))
                                                             .show_ui(ui, |ui| {
                                                                 for value in ["auto", "docling", "pymupdf"] {
-                                                                    if ui
-                                                                        .selectable_value(
-                                                                            &mut self.vault_config.extractor,
-                                                                            value.to_string(),
-                                                                            i18n::vault_extractor_label(lang, value),
-                                                                        )
-                                                                        .changed()
+                                                                    if widgets::combo_option(
+                                                                        ui,
+                                                                        self.vault_config.extractor == value,
+                                                                        i18n::vault_extractor_label(lang, value),
+                                                                    )
+                                                                    .clicked()
                                                                     {
+                                                                        self.vault_config.extractor = value.to_string();
                                                                         dirty = true;
                                                                     }
                                                                 }
@@ -297,7 +297,7 @@ impl LoreApp {
                                                     ),
                                                     true,
                                                     |ui| {
-                                                        egui::ComboBox::from_id_salt("vault-docling-ocr")
+                                                        widgets::suite_combo("vault-docling-ocr")
                                                             .width(210.0)
                                                             .selected_text(i18n::docling_ocr_label(
                                                                 lang,
@@ -305,14 +305,14 @@ impl LoreApp {
                                                             ))
                                                             .show_ui(ui, |ui| {
                                                                 for value in lore_core::config::DOCLING_OCR_ENGINES {
-                                                                    if ui
-                                                                        .selectable_value(
-                                                                            &mut self.vault_config.docling_ocr,
-                                                                            value.to_string(),
-                                                                            i18n::docling_ocr_label(lang, value),
-                                                                        )
-                                                                        .changed()
+                                                                    if widgets::combo_option(
+                                                                        ui,
+                                                                        self.vault_config.docling_ocr == value,
+                                                                        i18n::docling_ocr_label(lang, value),
+                                                                    )
+                                                                    .clicked()
                                                                     {
+                                                                        self.vault_config.docling_ocr = value.to_string();
                                                                         dirty = true;
                                                                     }
                                                                 }
@@ -330,7 +330,7 @@ impl LoreApp {
                                                     ),
                                                     true,
                                                     |ui| {
-                                                        egui::ComboBox::from_id_salt("vault-ocr-language")
+                                                        widgets::suite_combo("vault-ocr-language")
                                                             .width(210.0)
                                                             .selected_text(i18n::ocr_language_label(
                                                                 lang,
@@ -338,14 +338,14 @@ impl LoreApp {
                                                             ))
                                                             .show_ui(ui, |ui| {
                                                                 for value in lore_core::config::OCR_LANGUAGES {
-                                                                    if ui
-                                                                        .selectable_value(
-                                                                            &mut self.vault_config.ocr_language,
-                                                                            value.to_string(),
-                                                                            i18n::ocr_language_label(lang, value),
-                                                                        )
-                                                                        .changed()
+                                                                    if widgets::combo_option(
+                                                                        ui,
+                                                                        self.vault_config.ocr_language == value,
+                                                                        i18n::ocr_language_label(lang, value),
+                                                                    )
+                                                                    .clicked()
                                                                     {
+                                                                        self.vault_config.ocr_language = value.to_string();
                                                                         dirty = true;
                                                                     }
                                                                 }
@@ -367,7 +367,7 @@ impl LoreApp {
                                                     ),
                                                     false,
                                                     |ui| {
-                                                        egui::ComboBox::from_id_salt("vault-default-lang")
+                                                        widgets::suite_combo("vault-default-lang")
                                                             .width(210.0)
                                                             .selected_text(default_lang_label)
                                                             .show_ui(ui, |ui| {
@@ -375,14 +375,14 @@ impl LoreApp {
                                                                     ("de", t(lang, "Deutsch (de)", "German (de)")),
                                                                     ("en", t(lang, "Englisch (en)", "English (en)")),
                                                                 ] {
-                                                                    if ui
-                                                                        .selectable_value(
-                                                                            &mut self.vault_config.language,
-                                                                            code.to_string(),
-                                                                            lbl,
-                                                                        )
-                                                                        .changed()
+                                                                    if widgets::combo_option(
+                                                                        ui,
+                                                                        self.vault_config.language == code,
+                                                                        lbl,
+                                                                    )
+                                                                    .clicked()
                                                                     {
+                                                                        self.vault_config.language = code.to_string();
                                                                         dirty = true;
                                                                     }
                                                                 }

@@ -185,6 +185,7 @@ fn run(
 #[derive(Default)]
 pub(crate) struct VaultState {
     pub pending: Option<u64>,
+    pub pending_since: Option<std::time::Instant>,
     pub progress: Option<f32>,
     pub message: String,
 }
@@ -192,8 +193,13 @@ pub(crate) struct VaultState {
 impl VaultState {
     pub fn begin(&mut self, id: u64, message: impl Into<String>) {
         self.pending = Some(id);
+        self.pending_since = Some(std::time::Instant::now());
         self.progress = None;
         self.message = message.into();
+    }
+
+    pub fn is_slow(&self) -> bool {
+        self.pending.is_some() && crate::app::is_slow(self.pending_since)
     }
 
     pub fn update(&mut self, id: u64, progress: Option<f32>, message: String) -> bool {
@@ -210,6 +216,7 @@ impl VaultState {
             return false;
         }
         self.pending = None;
+        self.pending_since = None;
         self.progress = None;
         self.message.clear();
         true
