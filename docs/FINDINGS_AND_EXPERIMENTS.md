@@ -6,6 +6,16 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 5: Final verification and roadmap close-out
+
+**Status:** All roadmap steps executed; local commits only, **no push**; real vault read-only and untouched; `/tmp/lore-roadmap/` cleaned after saving numbers.
+
+- **Commits:** `b7bf926` formula-loss rescue promotion + sealed holdout report/spec/builder; `7f6b369` selective 4B cascade hard-negative audit (log-only, No-Go); `c978035` figure grounding prompts + budgets (Go); `218f353` release bundle pin-sync audit (log-only, No-Go for unverified local lockfile edit); this close-out entry.
+- **Verification:** `cargo fmt --all --check`, `git diff --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo build --release --locked`, `cargo test --workspace --locked` pass (**lore-app 91 passed +1 ignored, lore-cli 23, lore-core 384, lore-extract 56 +3 ignored, lore-infer 15; 569 passed, 0 failed**). Sidecar `python3 -B -m unittest discover -s sidecar/lore_extract -p 'test_*.py'`: **180 OK (4 skipped)**. `scripts/test_eval_gate.py` (3 tests), `scripts/test_mem_bench.py` (3 tests), `scripts/smoke_media.py` (2 materials / 3 images / 1 table / 1 unit with context), `scripts/check_release_consistency.py`: `release metadata consistent: v1.3.3`. `lore --version`: `lore 1.3.3`.
+- **Eval gates (release binary):** Core-194 + Ext-18 zero regression — German 120 recall@5 1.0000, MRR 0.9603/0.9650, neg 1.0000, deltas 0.0000; English 61 recall@5 1.0000, MRR 0.9787 both, neg 0.8571, deltas 0.0000; worksheet 9 MRR 1.0000/neg 1.0000; speaker notes 4 MRR 1.0000/neg 1.0000; multi-book Ext-18 MRR 0.9167, ΔRecall@5 0.0000, ΔMRR +0.0833 [0, +0.1667]. Sealed holdout 48 queries baseline vs formula-loss rescue identical (0.0000 all deltas). All memory budgets passed: ingest 3,519.2 MB ≤9,500; rescue 2,340.7 MB ≤9,500; hybrid search 4,842.4 MB ≤5,500; optional 4B search 6,842.2 MB / cascade 8,177.0 MB ≤8,500.
+- **Review:** read-only `reviewer` audit passed Step 1 (test gaps closed) and Step 3 (doc numeric wording and prompt-budget test gap closed); Step 2/4 were log-only with no code changes.
+- **Cleanup:** all temp copies, model symlinks/downloads, PDFs, figures, vault copies, logs and experiment scripts under `/tmp/lore-roadmap/` removed after preserving measurements in docs. No evaluation fixtures, model weights, publisher PDFs, or real vault files committed.
+
 ## 2026-12-30 — Step 4: Release packaging pin-sync audit (log-only, no code change)
 
 **Status:** Audit recorded; **no code/lockfile change** in this environment. Real vault untouched; no push.
