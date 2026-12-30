@@ -2420,9 +2420,46 @@ mod key_tests {
             );
             let handle = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                let _ = stream.read(&mut request);
-                stream.write_all(response.as_bytes()).unwrap();
+                // Drain the full request (headers + Content-Length body) before
+                // replying. Closing a socket with unread request bytes sends RST
+                // on Windows, which can abort the client read before it sees the
+                // complete body.
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let mut body_start = None;
+                let mut content_length = 0usize;
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if body_start.is_none()
+                        && let Some(header_end) =
+                            request.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        body_start = Some(header_end + 4);
+                        let headers = String::from_utf8_lossy(&request[..header_end]);
+                        content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                if name.eq_ignore_ascii_case("content-length") {
+                                    value.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                    }
+                    if let Some(start) = body_start
+                        && request.len() >= start + content_length
+                    {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             });
             (format!("http://{address}/v1/chat/completions"), handle)
         }
