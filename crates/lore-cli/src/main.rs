@@ -1506,7 +1506,7 @@ async fn real_main() -> CliResult {
                 .into());
             }
 
-            let router = start_router()?;
+            let router = start_router(&vault)?;
             let embedding = lore_extract::RouterEmbedding {
                 router: &router,
                 spec,
@@ -1607,7 +1607,7 @@ async fn real_main() -> CliResult {
                 return Ok(());
             }
 
-            let router = start_router()?;
+            let router = start_router(&vault)?;
             let helper = lore_extract::RouterHelper {
                 router: &router,
                 spec,
@@ -1666,7 +1666,7 @@ async fn real_main() -> CliResult {
             let book = store
                 .find_by_slug(&book)?
                 .ok_or_else(|| format!("no book with slug '{book}'"))?;
-            let router = start_router()?;
+            let router = start_router(&vault)?;
             let helper = lore_extract::RouterHelper {
                 router: &router,
                 spec,
@@ -1760,7 +1760,7 @@ async fn real_main() -> CliResult {
             // Stop the warm Docling extraction daemon before loading the
             // vision rescue model so both do not stay resident together.
             lore_extract::Sidecar::discover().shutdown_docling_daemon();
-            let router = start_router()?;
+            let router = start_router(&vault)?;
             let helper = lore_extract::RouterHelper {
                 router: &router,
                 spec,
@@ -1801,15 +1801,10 @@ async fn real_main() -> CliResult {
                         retry_pages.len(),
                         fallback_spec.label
                     );
-                    // Unload the fast OCR VLM before loading the larger
-                    // helper VLM so both vision models never co-reside on a
-                    // 16 GB machine.
-                    if let Err(error) = router.unload(&spec.id) {
-                        eprintln!(
-                            "  warning: could not unload {} before fallback: {error}",
-                            spec.id
-                        );
-                    }
+                    // The router's memory budget evicts the fast OCR VLM
+                    // automatically when the larger helper VLM does not fit
+                    // (e.g. 8500 MB on a 16 GB Mac), while machines with more
+                    // VRAM/RAM keep it warm without a forced cold reload.
                     let fallback = lore_extract::RouterHelper {
                         router: &router,
                         spec: fallback_spec,
@@ -1977,7 +1972,7 @@ async fn real_main() -> CliResult {
                 return Ok(());
             }
 
-            let router = start_router()?;
+            let router = start_router(&vault)?;
             let helper = lore_extract::RouterHelper {
                 router: &router,
                 spec,
@@ -2108,7 +2103,7 @@ async fn real_main() -> CliResult {
                     )
                     .into());
                 }
-                let router = start_router()?;
+                let router = start_router(&vault)?;
                 let helper = lore_extract::RouterHelper {
                     router: &router,
                     spec,
@@ -2186,7 +2181,7 @@ async fn real_main() -> CliResult {
                         )
                         .into());
                     }
-                    let router = start_router()?;
+                    let router = start_router(&vault)?;
                     let reply = router
                         .chat(&spec.id, &prompt, 500, 0.0)
                         .map_err(|error| error.to_string())?;
@@ -2391,7 +2386,7 @@ async fn real_main() -> CliResult {
                             .ok_or(
                                 "Select/install an embedding model before requesting semantic tags",
                             )?;
-                        let router = start_router()?;
+                        let router = start_router(&vault)?;
                         let client = lore_extract::semantic_tags::RouterTagEmbedding {
                             router: &router,
                             spec,

@@ -42,6 +42,7 @@ pub(crate) struct SearchRequest {
     pub models_dir: PathBuf,
     pub embedding_model: String,
     pub reranker_model: String,
+    pub router_memory_budget_mb: u64,
 }
 
 pub(crate) struct SearchOutput {
@@ -242,6 +243,7 @@ trait Backend {
 #[derive(Default)]
 struct ModelBackend {
     router: Option<lore_infer::Router>,
+    router_budget_mb: Option<u64>,
     vectors: lore_core::VectorCache,
 }
 
@@ -249,19 +251,29 @@ impl ModelBackend {
     fn router(&mut self, request: &SearchRequest) -> Result<&lore_infer::Router, String> {
         let needs_restart = match self.router.as_mut() {
             None => true,
-            Some(router) => !router.is_alive(),
+            Some(router) => {
+                !router.is_alive() || self.router_budget_mb != Some(request.router_memory_budget_mb)
+            }
         };
         if needs_restart {
             self.router = None;
+            self.router_budget_mb = None;
             let preset = models::write_presets(&request.models_dir).map_err(|e| e.to_string())?;
             let binary = lore_infer::default_llama_server().ok_or_else(|| {
                 "llama-server not found. Install the llama.cpp runtime from Models or set LORE_LLAMA_SERVER."
                     .to_string()
             })?;
             self.router = Some(
-                lore_infer::Router::start(&binary, &request.models_dir, &preset, 2)
-                    .map_err(|e| e.to_string())?,
+                lore_infer::Router::start(
+                    &binary,
+                    &request.models_dir,
+                    &preset,
+                    2,
+                    request.router_memory_budget_mb,
+                )
+                .map_err(|e| e.to_string())?,
             );
+            self.router_budget_mb = Some(request.router_memory_budget_mb);
         }
         Ok(self.router.as_ref().expect("router was initialized"))
     }
@@ -328,6 +340,7 @@ impl Backend for ModelBackend {
 
     fn reset(&mut self) {
         self.router = None;
+        self.router_budget_mb = None;
         self.vectors.clear();
     }
 }
@@ -523,6 +536,7 @@ mod tests {
             },
             embedding_model: "test-embedding".into(),
             reranker_model: "test-reranker".into(),
+            router_memory_budget_mb: 8500,
         };
         (dir, request, first_id)
     }

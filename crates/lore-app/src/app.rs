@@ -1324,6 +1324,10 @@ impl LoreApp {
             models_dir: self.models_dir.clone(),
             embedding_model: self.vault_config.embedding_model.clone(),
             reranker_model: self.vault_config.reranker_model.clone(),
+            router_memory_budget_mb: lore_core::active_router_memory_budget_mb(
+                &self.machine,
+                self.vault_config.router_memory_budget_mb,
+            ),
         };
         match self.search_worker.submit(request) {
             Ok(id) => {
@@ -2170,13 +2174,18 @@ impl LoreApp {
         let vault = self.vault.clone();
         let models_dir = self.models_dir.clone();
         let tx = self.tx.clone();
+        let router_budget = lore_core::active_router_memory_budget_mb(
+            &self.machine,
+            self.vault_config.router_memory_budget_mb,
+        );
         std::thread::spawn(move || {
             let result: Result<String, String> = (|| {
                 let store = Store::open_read_only(vault.db_path()).map_err(|e| e.to_string())?;
                 let curriculum = lore_core::load_curriculum(&path).map_err(|e| e.to_string())?;
                 let preset = models::write_presets(&models_dir).map_err(|e| e.to_string())?;
-                let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
-                    .map_err(|e| e.to_string())?;
+                let router =
+                    lore_infer::Router::start(&binary, &models_dir, &preset, 2, router_budget)
+                        .map_err(|e| e.to_string())?;
                 let client = lore_extract::semantic_tags::RouterTagEmbedding {
                     router: &router,
                     spec,

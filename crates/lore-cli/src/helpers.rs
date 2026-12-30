@@ -6,13 +6,19 @@ use lore_extract::{ExtractEvent, PipelineEvent};
 use lore_infer::{LlamaServer, Mode, Router, ServerOptions};
 
 /// One router for every model. The preset lists the models currently on disk;
-/// `--models-max 2` enforces the two-model memory plan.
-pub(crate) fn start_router() -> Result<Router, Box<dyn std::error::Error>> {
+/// `--models-max 2` enforces the two-model count plan, while the resolved
+/// memory budget (env > config/Settings override > hardware auto default)
+/// drives LRU eviction.
+pub(crate) fn start_router(vault: &Vault) -> Result<Router, Box<dyn std::error::Error>> {
     let models_dir = models::default_models_dir();
     let preset = models::write_presets(&models_dir)?;
     let binary = lore_infer::default_llama_server()
         .ok_or("llama-server not found. Run `lore runtime install` or set LORE_LLAMA_SERVER")?;
-    Ok(Router::start(&binary, &models_dir, &preset, 2)?)
+    let config = VaultConfig::load(&vault.config_path());
+    let machine = lore_core::MachineProfile::load(&lore_core::machine_path(vault.root()));
+    let budget =
+        lore_core::active_router_memory_budget_mb(&machine, config.router_memory_budget_mb);
+    Ok(Router::start(&binary, &models_dir, &preset, 2, budget)?)
 }
 
 pub(crate) fn select_rescue_model(

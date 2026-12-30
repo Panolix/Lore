@@ -6,6 +6,40 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 1: hardware-adaptive router memory budget, Settings override & test-flake isolation
+**Status:** Go; verification gates pass. Real vault untouched; no push.
+### Hardware-adaptive router memory budget (keeps 1.3× GGUF + mmproj estimator)
+- `crates/lore-core/src/machine.rs`: `MachineProfile::router_memory_budget_mb()` + `AcceleratorKind`:
+| Detected hardware | Formula | Auto budget (tiers) |
+| :--- | :--- | :--- |
+| Unified RAM (Apple Silicon / iGPU) | `min(total - 7500 MB, total * 0.70)`, round down 500 MB below 10 GB / 1 GB at or above 10 GB, floor 4096 MB | 8 GB → **4096**, 16 GB → **8500**, 24 GB → **16000**, 32 GB → **22000**, 64 GB → **44000** MB |
+| Discrete GPU (CUDA/Vulkan) | ~85% of detected nominal VRAM (`vram_gb * 1000 * 0.85`), round down 500 MB | 8 GB → **6500**, 12 GB → **10000**, 16 GB → **13500**, 24 GB → **20000** MB |
+| CPU-only fallback | `min(total - 7500 MB, total * 0.65)`, floor 3072 MB | 8 GB → **3072**, 16 GB → **8500**, 32 GB → **20500** MB |
+- Strict precedence: `LORE_ROUTER_MEMORY_BUDGET_MB` env (highest; `0` = unlimited) → `VaultConfig.router_memory_budget_mb` (`None` = Auto, `Some(0)` = Unlimited, `Some(mb)` = custom; serde-default/omitted when None, backward compatible) → auto-detected default. Shared resolver `lore_core::active_router_memory_budget_mb` is used by both CLI `start_router(&vault)` and all desktop-app router starts.
+- Settings → Models card (`crates/lore-app/src/views/settings.rs`, `i18n.rs`, EN/DE labels): **Auto** chip displays the live value (e.g. `Auto (8.5 GB) · Recommended`), **Custom** MB field with GB preview, **Unlimited**, effective budget readout, and an env-override note; saving resets/restarts the warm search router so no manual `config.toml` edit is needed.
+- Router (`crates/lore-infer/src/server.rs`): `Router::start` now takes the resolved budget; `prepare_model` returns a `MutexGuard` held through the inference call so concurrent load/eviction checks and `unload` are serialized and cannot race past `memory_budget_mb`. Tests cover realistic estimates (embed/rerank 4B fit at 8500 MB; Paddle evicted for Qwen3-VL 8B; all three fit at 20000 MB).
+- Unified rescue path: removed the unconditional CLI `router.unload(&spec.id)` before the Qwen3-VL 8B fallback; at 16 GB (`8500 MB`) PaddleOCR-VL + Qwen3-VL 8B (~1.43 + 7.67 GB estimates) auto-evicts Paddle, while larger VRAM/RAM keeps warm models.
+### Test flake isolation
+- Audited `crates/lore-extract`: no process-wide env-var mutation exists in Rust tests. Isolated Python interpreter probing in a `#[cfg(test)]` `Sidecar::test_interpreter()` `OnceLock` cache shared by the runner probe tests and fake-sidecar pipeline test (production interpreter discovery unchanged); `cargo test -p lore-extract --locked` passed **3×** in a row.
+### Verification
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`: **all pass** (374 core, 91 app +1 ignored, 53 extract +3 ignored, 21 CLI, 15 infer).
+- Sidecar `python -m unittest discover -s sidecar/lore_extract -p "test_*.py"`: **180 tests OK (2 skipped)**. `scripts/test_eval_gate.py` + `scripts/test_mem_bench.py` pass; `scripts/check_release_consistency.py`: `release metadata consistent: v1.3.3`.
+- **Core-194 / Ext-18 eval gates (`eval_gate.py --compare` vs `lore-exp2-baseline`):**
+| Suite | Pos/Neg | Mode | Recall@5 | MRR | NegAcc | ΔRecall@5 | ΔMRR (95% CI) | ΔNegAcc |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :--- | :---: |
+| German 120 | 107/13 | keyword-rerank | 1.0000 | 0.9603 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| German 120 | 107/13 | hybrid-rerank | 1.0000 | 0.9650 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| English materials | 47/14 | keyword-rerank | 1.0000 | 0.9787 | 0.8571 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| English materials | 47/14 | hybrid-rerank | 1.0000 | 0.9787 | 0.8571 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Worksheet passive voice | 7/2 | keyword-rerank | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Worksheet passive voice | 7/2 | hybrid-rerank | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Speaker notes | 3/1 | keyword-rerank | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Speaker notes | 3/1 | hybrid-rerank | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 0.0000 [0.0000, 0.0000] | 0.0000 |
+| Multi-book competition (Ext-18) | 18/0 | keyword-rerank | 1.0000 | 0.9167 | n/a | 0.0000 | +0.0833 [0.0000, +0.1667] | n/a |
+| Multi-book competition (Ext-18) | 18/0 | hybrid-rerank | 1.0000 | 0.9167 | n/a | 0.0000 | +0.0833 [0.0000, +0.1667] | n/a |
+- **Live memory (`scripts/mem_bench.py`, release binary, temp copies):** hybrid search **4,717.3 MB** (≤5.5 GB PASS); forced blank-page Qwen3-VL 8B fallback rescue **7,847.1 MB** peak (≤9.5 GB PASS), PaddleOCR-VL auto-evicted at 8500 MB without the old CLI unload.
+- **Reviewer audit:** independent read-only audit of the Step 1 diff — PASS after verifying findings against actual code.
+
 ## 2026-12-30 — Pre-push audit cleanup: Dev-Cold bisect, Step 2 revert, OCR triage audit
 
 **Status:** Go; all audit cleanup fixes and verification gates pass. Real vault untouched; no eval gold files edited; no push performed.

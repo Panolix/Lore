@@ -504,6 +504,83 @@ pub fn health_issue_copy(lang: UiLanguage, issue: &HealthIssue) -> (String, Opti
     }
 }
 
+/// Format a router memory budget in GB (or "Unlimited" for 0).
+pub fn format_memory_budget_mb(mb: u64) -> String {
+    if mb == 0 {
+        return "∞".to_string();
+    }
+    let gb = mb as f64 / 1000.0;
+    if (gb - gb.round()).abs() < 0.05 {
+        format!("{:.0} GB", gb.round())
+    } else {
+        format!("{:.1} GB", gb)
+    }
+}
+
+pub fn router_memory_title(lang: UiLanguage) -> &'static str {
+    t(
+        lang,
+        "Arbeitsspeicher-Budget des Modell-Routers",
+        "Model router memory budget",
+    )
+}
+
+pub fn router_memory_description(lang: UiLanguage) -> &'static str {
+    t(
+        lang,
+        "Der Router hält Embedding-, Reranker- und Hilfsmodelle im Speicher und entlädt die am längsten ungenutzten Modelle, bevor ein neues Modell das Budget überschreitet. Auto berechnet den sicheren Wert aus dem erkannten Arbeitsspeicher bzw. VRAM.",
+        "The router keeps embedding, reranker and helper models warm and unloads the least recently used ones before a new model exceeds this budget. Auto derives a safe value from the detected RAM or VRAM.",
+    )
+}
+
+pub fn router_memory_auto_label(lang: UiLanguage, auto_mb: u64) -> String {
+    let value = format_memory_budget_mb(auto_mb);
+    match lang {
+        UiLanguage::De => format!("Automatisch ({value}) · Empfohlen"),
+        UiLanguage::En => format!("Auto ({value}) · Recommended"),
+    }
+}
+
+pub fn router_memory_custom_label(lang: UiLanguage) -> &'static str {
+    t(lang, "Benutzerdefiniert", "Custom")
+}
+
+pub fn router_memory_unlimited_label(lang: UiLanguage) -> &'static str {
+    t(lang, "Unbegrenzt", "Unlimited")
+}
+
+pub fn router_memory_effective_label(lang: UiLanguage, effective_mb: u64) -> String {
+    let value = if effective_mb == 0 {
+        router_memory_unlimited_label(lang).to_string()
+    } else {
+        format!(
+            "{} ({} MB)",
+            format_memory_budget_mb(effective_mb),
+            effective_mb
+        )
+    };
+    match lang {
+        UiLanguage::De => format!("Wirksam: {value}"),
+        UiLanguage::En => format!("Effective: {value}"),
+    }
+}
+
+pub fn router_memory_env_override_note(lang: UiLanguage, env_mb: u64) -> String {
+    let value = if env_mb == 0 {
+        router_memory_unlimited_label(lang).to_string()
+    } else {
+        format_memory_budget_mb(env_mb)
+    };
+    match lang {
+        UiLanguage::De => format!(
+            "Die Umgebungsvariable LORE_ROUTER_MEMORY_BUDGET_MB überschreibt die Einstellung ({value})."
+        ),
+        UiLanguage::En => format!(
+            "The LORE_ROUTER_MEMORY_BUDGET_MB environment variable overrides this setting ({value})."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,5 +662,42 @@ mod tests {
             assert_eq!(en_msg, "orig");
             assert_eq!(en_fix.as_deref(), Some("orig fix"));
         }
+    }
+
+    #[test]
+    fn router_memory_budget_labels_cover_both_languages() {
+        assert_eq!(format_memory_budget_mb(8500), "8.5 GB");
+        assert_eq!(format_memory_budget_mb(16_000), "16 GB");
+        assert_eq!(format_memory_budget_mb(0), "∞");
+        assert_eq!(
+            router_memory_auto_label(UiLanguage::En, 8500),
+            "Auto (8.5 GB) · Recommended"
+        );
+        assert_eq!(
+            router_memory_auto_label(UiLanguage::De, 8500),
+            "Automatisch (8.5 GB) · Empfohlen"
+        );
+        assert_eq!(router_memory_custom_label(UiLanguage::En), "Custom");
+        assert_eq!(
+            router_memory_custom_label(UiLanguage::De),
+            "Benutzerdefiniert"
+        );
+        assert_eq!(router_memory_unlimited_label(UiLanguage::En), "Unlimited");
+        assert_eq!(router_memory_unlimited_label(UiLanguage::De), "Unbegrenzt");
+        assert_eq!(
+            router_memory_effective_label(UiLanguage::En, 0),
+            "Effective: Unlimited"
+        );
+        assert_eq!(
+            router_memory_effective_label(UiLanguage::De, 8500),
+            "Wirksam: 8.5 GB (8500 MB)"
+        );
+        assert!(
+            router_memory_env_override_note(UiLanguage::En, 12_000)
+                .contains("LORE_ROUTER_MEMORY_BUDGET_MB")
+        );
+        assert!(router_memory_env_override_note(UiLanguage::De, 0).contains("Unbegrenzt"));
+        assert!(!router_memory_title(UiLanguage::En).is_empty());
+        assert!(!router_memory_description(UiLanguage::De).is_empty());
     }
 }

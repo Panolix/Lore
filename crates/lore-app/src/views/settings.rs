@@ -9,6 +9,7 @@ impl LoreApp {
     pub(crate) fn settings_view(&mut self, ctx: &egui::Context) {
         let lang = self.ui_language;
         let mut dirty = false;
+        let mut router_budget_changed = false;
         let mut change_vault = false;
         let mut switch_vault_to: Option<std::path::PathBuf> = None;
         let mut reveal_vault = false;
@@ -914,6 +915,13 @@ impl LoreApp {
                                         }
 
                                         SettingsSection::Models => {
+                                            self.router_memory_card(
+                                                ui,
+                                                lang,
+                                                &mut dirty,
+                                                &mut router_budget_changed,
+                                            );
+                                            ui.add_space(10.0);
                                             self.models_body(ui, true);
                                         }
 
@@ -1182,10 +1190,17 @@ impl LoreApp {
 
         if dirty {
             match self.vault_config.save(&self.vault.config_path()) {
-                Ok(()) => self.set_toast(
-                    t(lang, "Einstellungen gespeichert", "Settings saved"),
-                    false,
-                ),
+                Ok(()) => {
+                    self.set_toast(
+                        t(lang, "Einstellungen gespeichert", "Settings saved"),
+                        false,
+                    );
+                    if router_budget_changed {
+                        // Restart the warm search router so the new budget takes
+                        // effect immediately without editing config.toml manually.
+                        self.reset_model_servers();
+                    }
+                }
                 Err(error) => self.set_toast(error.to_string(), true),
             }
         }
@@ -1295,6 +1310,105 @@ impl LoreApp {
         if reveal_cache {
             crate::app::reveal(&self.vault.cache_dir());
         }
+    }
+
+    fn router_memory_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: i18n::UiLanguage,
+        dirty: &mut bool,
+        budget_changed: &mut bool,
+    ) {
+        let auto_budget = self.machine.router_memory_budget_mb();
+        let current = self.vault_config.router_memory_budget_mb;
+        let env_override = lore_core::env_router_memory_budget_mb();
+        let effective =
+            lore_core::resolve_router_memory_budget_mb(&self.machine, current, env_override);
+        widgets::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::section_label(ui, i18n::router_memory_title(lang));
+            ui.label(
+                RichText::new(i18n::router_memory_description(lang))
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let auto_selected = current.is_none();
+                if widgets::chip(
+                    ui,
+                    auto_selected,
+                    i18n::router_memory_auto_label(lang, auto_budget),
+                )
+                .clicked()
+                    && !auto_selected
+                {
+                    self.vault_config.router_memory_budget_mb = None;
+                    *dirty = true;
+                    *budget_changed = true;
+                }
+                let custom_selected = matches!(current, Some(mb) if mb > 0);
+                if widgets::chip(ui, custom_selected, i18n::router_memory_custom_label(lang))
+                    .clicked()
+                    && !custom_selected
+                {
+                    self.vault_config.router_memory_budget_mb = Some(auto_budget);
+                    *dirty = true;
+                    *budget_changed = true;
+                }
+                let unlimited_selected = current == Some(0);
+                if widgets::chip(
+                    ui,
+                    unlimited_selected,
+                    i18n::router_memory_unlimited_label(lang),
+                )
+                .clicked()
+                    && !unlimited_selected
+                {
+                    self.vault_config.router_memory_budget_mb = Some(0);
+                    *dirty = true;
+                    *budget_changed = true;
+                }
+            });
+            if let Some(mb) = current.filter(|mb| *mb > 0) {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(t(lang, "Eigenes Budget (MB)", "Custom budget (MB)"))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_SOFT),
+                    );
+                    let mut value = mb.min(u32::MAX as u64) as u32;
+                    let changed = widgets::numeric_field(ui, &mut value, 512..=131_072).changed();
+                    if changed {
+                        let value = value.clamp(512, 131_072) as u64;
+                        if value != mb {
+                            self.vault_config.router_memory_budget_mb = Some(value);
+                            *dirty = true;
+                            *budget_changed = true;
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!("= {}", i18n::format_memory_budget_mb(value as u64)))
+                            .size(theme::FONT_SMALL)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(i18n::router_memory_effective_label(lang, effective))
+                    .size(theme::FONT_CAPTION)
+                    .color(theme::TEXT_SOFT),
+            );
+            if let Some(env_mb) = env_override {
+                ui.label(
+                    RichText::new(i18n::router_memory_env_override_note(lang, env_mb))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::AMBER),
+                );
+            }
+        });
     }
 }
 

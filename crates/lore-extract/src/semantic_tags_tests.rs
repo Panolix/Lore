@@ -558,7 +558,9 @@ fn installed_model_paraphrase_quality_smoke() {
     let binary =
         lore_infer::default_llama_server().expect("llama-server must already be installed");
     let start = std::time::Instant::now();
-    let router = lore_infer::Router::start(&binary, &models, &preset, 2).unwrap();
+    let machine = lore_core::MachineProfile::default();
+    let budget = lore_core::active_router_memory_budget_mb(&machine, None);
+    let router = lore_infer::Router::start(&binary, &models, &preset, 2, budget).unwrap();
     let client = RouterTagEmbedding {
         router: &router,
         spec,

@@ -113,20 +113,13 @@ impl ServerOptions {
     }
 }
 
-/// Default active-model RAM budget for the llama-server router. The router's
-/// `--models-max 2` limit is a count, not a memory bound: PaddleOCR-VL plus
-/// Qwen3-VL 8B fit under two slots but exhausted a 16 GB Mac. We estimate each
-/// loaded model from its GGUF weights + projector file sizes and evict least
-/// recently used models until the next model fits this budget. Override with
-/// `LORE_ROUTER_MEMORY_BUDGET_MB` (0 disables the budget).
-const DEFAULT_ROUTER_MEMORY_BUDGET_MB: u64 = 6500;
-
-fn router_memory_budget_mb() -> u64 {
-    std::env::var("LORE_ROUTER_MEMORY_BUDGET_MB")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_ROUTER_MEMORY_BUDGET_MB)
-}
+// The active-model RAM budget is resolved by `lore-core` from the machine
+// profile (hardware-adaptive default), the vault config/Settings override and
+// `LORE_ROUTER_MEMORY_BUDGET_MB` (0 disables the budget). The router's
+// `--models-max 2` limit is a count, not a memory bound: PaddleOCR-VL plus
+// Qwen3-VL 8B fit under two slots but exhausted a 16 GB Mac. We estimate each
+// loaded model at 1.3× its GGUF weights + projector file sizes and evict least
+// recently used models until the next model fits the budget.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RouterModelStatus {
@@ -272,6 +265,7 @@ impl Router {
         _models_dir: &Path,
         preset_path: &Path,
         models_max: u32,
+        memory_budget_mb: u64,
     ) -> Result<Self, InferError> {
         if !binary.is_file() {
             return Err(InferError::ServerNotFound);
@@ -337,7 +331,7 @@ impl Router {
             preserve_log: false,
             log_path,
             rerank_canary: std::sync::Mutex::new(std::collections::HashMap::new()),
-            memory_budget_mb: router_memory_budget_mb(),
+            memory_budget_mb,
             active_models: std::sync::Mutex::new(Vec::new()),
             budget_gate: std::sync::Mutex::new(()),
             _job: job,
@@ -472,8 +466,16 @@ impl Router {
     /// Ensure the active models stay within the RAM budget before requesting
     /// `model`. Best effort: if the status endpoint is unavailable the request
     /// is left to llama-server rather than failing inference.
-    fn prepare_model(&self, model: &str) -> Result<(), InferError> {
-        let _gate = self
+    ///
+    /// The returned guard keeps `budget_gate` locked through the inference
+    /// request so two simultaneous requests cannot both observe the old model
+    /// set, skip eviction, and then load models that together exceed
+    /// `memory_budget_mb`. Explicit `unload` takes the same gate.
+    fn prepare_model<'a>(
+        &'a self,
+        model: &str,
+    ) -> Result<std::sync::MutexGuard<'a, ()>, InferError> {
+        let gate = self
             .budget_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -483,7 +485,7 @@ impl Router {
             if let Some(status) = statuses.iter().find(|status| status.id == model) {
                 if status.loaded {
                     self.touch_active_model(model);
-                    return Ok(());
+                    return Ok(gate);
                 }
                 let evict = plan_router_evictions(
                     &statuses,
@@ -503,7 +505,7 @@ impl Router {
             }
         }
         self.touch_active_model(model);
-        Ok(())
+        Ok(gate)
     }
 
     /// Explicitly unload a model from the router and wait until the router
@@ -567,7 +569,7 @@ impl Router {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        self.prepare_model(model)?;
+        let _budget_gate = self.prepare_model(model)?;
         let input: Vec<String> = texts
             .iter()
             .map(|text| format!("{query_prefix}{text}"))
@@ -600,7 +602,7 @@ impl Router {
         query: &str,
         documents: &[String],
     ) -> Result<Vec<f32>, InferError> {
-        self.prepare_model(model)?;
+        let _budget_gate = self.prepare_model(model)?;
         let response = self.post_json(
             "/rerank",
             Duration::from_secs(300),
@@ -649,7 +651,7 @@ impl Router {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, InferError> {
-        self.prepare_model(model)?;
+        let _budget_gate = self.prepare_model(model)?;
         let response = self.post_json(
             "/v1/chat/completions",
             Duration::from_secs(600),
@@ -685,7 +687,7 @@ impl Router {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, InferError> {
-        self.prepare_model(model)?;
+        let _budget_gate = self.prepare_model(model)?;
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
@@ -721,7 +723,7 @@ impl Router {
         prompt: &str,
         sampling: &ImageSampling,
     ) -> Result<String, InferError> {
-        self.prepare_model(model)?;
+        let _budget_gate = self.prepare_model(model)?;
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(image);
         let url = format!("data:{mime};base64,{encoded}");
@@ -2467,10 +2469,13 @@ mod key_tests {
         const MB: u64 = 1024 * 1024;
         assert_eq!(super::router_file_bytes_to_estimated_mb(0), 0);
         assert_eq!(super::router_file_bytes_to_estimated_mb(6_000 * MB), 7_800);
-        // Qwen3-VL 8B (~5.9 GB on disk) must exceed the 6500 MB budget by
-        // itself so PaddleOCR-VL is evicted before loading it.
-        let helper = super::router_file_bytes_to_estimated_mb(5_900 * MB);
-        assert!(helper > super::DEFAULT_ROUTER_MEMORY_BUDGET_MB);
+        // Qwen3-VL 8B (~5.9 GB on disk, 4795 + 1105 MB files) estimates
+        // ~7.67 GB; together with PaddleOCR-VL (~1.43 GB) it exceeds the
+        // 16 GB Mac budget (8500 MB), so Paddle is evicted before loading it.
+        let helper_mb = super::router_file_bytes_to_estimated_mb(5_900 * MB);
+        let paddle_mb = super::router_file_bytes_to_estimated_mb(1_100 * MB);
+        assert!(helper_mb <= 8500);
+        assert!(helper_mb + paddle_mb > 8500);
     }
 
     #[test]
@@ -2542,5 +2547,59 @@ mod key_tests {
         assert!(super::plan_router_evictions(&small, &lru, "rerank", 640, 6500).is_empty());
         // A zero budget disables explicit eviction.
         assert!(super::plan_router_evictions(&only_paddle, &lru, "helper", 5700, 0).is_empty());
+    }
+
+    #[test]
+    fn router_budget_tiers_keep_small_search_models_and_evict_paddle_for_qwen() {
+        // 1.3× estimates from the catalog file sizes:
+        // qwen3-embedding-4b-q4 = 2381 MB, qwen3-reranker-4b-q4 = 2381 MB,
+        // paddleocr-vl-1.6-q8 = 500 + 600 MB, qwen3vl-8b = 4795 + 1105 MB.
+        let embed = 3_095u64;
+        let rerank_4b = 3_095u64;
+        let paddle = 1_430u64;
+        let helper = 7_670u64;
+
+        let status = |id: &str, loaded: bool, estimated_mb: u64| super::RouterModelStatus {
+            id: id.into(),
+            loaded,
+            estimated_mb,
+        };
+        let lru = vec!["embed".to_string(), "rerank-4b".to_string()];
+        let search_models = vec![
+            status("embed", true, embed),
+            status("rerank-4b", false, rerank_4b),
+        ];
+        // 16 GB unified Mac (8500 MB): Embedder 4B + opt-in Reranker 4B stay
+        // warm together (3095 + 3095 = 6190 <= 8500).
+        assert!(
+            super::plan_router_evictions(&search_models, &lru, "rerank-4b", rerank_4b, 8_500)
+                .is_empty()
+        );
+        // Paddle + Qwen3-VL 8B (1430 + 7670 = 9100 > 8500) evicts Paddle
+        // before Qwen loads, even without the CLI's explicit unload.
+        let paddle_and_helper = vec![
+            status("paddle", true, paddle),
+            status("helper", false, helper),
+        ];
+        let evict = super::plan_router_evictions(
+            &paddle_and_helper,
+            &["paddle".to_string()],
+            "helper",
+            helper,
+            8_500,
+        );
+        assert_eq!(evict, vec!["paddle".to_string()]);
+
+        // 24 GB discrete GPU (20000 MB): Embedder 4B + Reranker 4B +
+        // Qwen3-VL 8B all fit (3095 + 3095 + 7670 = 13860 <= 20000), so no
+        // warm model is evicted for the rescue fallback.
+        let all_three = vec![
+            status("embed", true, embed),
+            status("rerank-4b", true, rerank_4b),
+            status("helper", false, helper),
+        ];
+        assert!(
+            super::plan_router_evictions(&all_three, &lru, "helper", helper, 20_000).is_empty()
+        );
     }
 }

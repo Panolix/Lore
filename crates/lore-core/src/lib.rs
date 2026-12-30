@@ -90,7 +90,11 @@ pub use lookup::{
     exercise_payload, outline_payload, page_payload, page_text, printed_label, printed_to_scan,
     source_position_range, topics_payload, truncate_chars, unit_payload,
 };
-pub use machine::{MachineProfile, machine_path};
+pub use machine::{
+    AcceleratorKind, MachineProfile, ROUTER_MEMORY_BUDGET_ENV, active_router_memory_budget_mb,
+    env_router_memory_budget_mb, machine_path, parse_router_memory_budget_env,
+    resolve_router_memory_budget_mb,
+};
 pub use media_description::{
     MediaDescription, description_path, read_media_descriptions,
     set_reviewed as set_media_reviewed, upsert as upsert_media_description,

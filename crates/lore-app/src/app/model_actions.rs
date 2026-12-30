@@ -66,7 +66,7 @@ impl LoreApp {
         models::select(&mut self.vault_config, spec.role, &spec.id);
     }
 
-    pub(super) fn reset_model_servers(&mut self) {
+    pub(crate) fn reset_model_servers(&mut self) {
         self.search_worker.reset();
         self.search.clear_results();
         self.search_embedding_count = self
@@ -546,6 +546,10 @@ impl LoreApp {
         let models_dir = self.models_dir.clone();
         let spec_id = spec.id.clone();
         let prompt_book = book.clone();
+        let router_budget = lore_core::active_router_memory_budget_mb(
+            &self.machine,
+            self.vault_config.router_memory_budget_mb,
+        );
         std::thread::spawn(move || {
             let result: std::result::Result<String, String> = (|| {
                 let sample = std::fs::read_to_string(vault.book_markdown(&book.slug))
@@ -559,8 +563,9 @@ impl LoreApp {
                 let binary = lore_infer::default_llama_server().ok_or_else(|| {
                     "llama-server not found; install a runtime in Models".to_string()
                 })?;
-                let router = lore_infer::Router::start(&binary, &models_dir, &preset, 2)
-                    .map_err(|error| error.to_string())?;
+                let router =
+                    lore_infer::Router::start(&binary, &models_dir, &preset, 2, router_budget)
+                        .map_err(|error| error.to_string())?;
                 let _ = tx.send(UiEvent::ModelJob {
                     run,
                     progress: 0.3,

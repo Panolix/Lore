@@ -173,15 +173,22 @@ impl Sidecar {
     }
 
     /// Locate a Python 3.11+ interpreter for test fixtures; `None` skips the
-    /// test when no suitable interpreter is installed.
+    /// test when no suitable interpreter is installed. Cached and serialized
+    /// so parallel tests don't race on repeated interpreter probes.
     #[cfg(test)]
     pub(crate) fn test_interpreter() -> Option<(PathBuf, Vec<String>)> {
-        system_python_candidates()
-            .into_iter()
-            .find(|(program, args)| {
-                check_python_with_timeout(program, args, Duration::from_secs(5))
-                    != PythonState::Incompatible
+        static TEST_PYTHON: std::sync::OnceLock<Option<(PathBuf, Vec<String>)>> =
+            std::sync::OnceLock::new();
+        TEST_PYTHON
+            .get_or_init(|| {
+                system_python_candidates()
+                    .into_iter()
+                    .find(|(program, args)| {
+                        check_python_with_timeout(program, args, Duration::from_secs(5))
+                            != PythonState::Incompatible
+                    })
             })
+            .clone()
     }
 
     pub fn python(&self) -> &Path {
@@ -827,12 +834,7 @@ mod tests {
     }
 
     fn working_python() -> Option<(PathBuf, Vec<String>)> {
-        system_python_candidates()
-            .into_iter()
-            .find(|(program, args)| {
-                check_python_with_timeout(program, args, Duration::from_secs(5))
-                    != PythonState::Incompatible
-            })
+        Sidecar::test_interpreter()
     }
 
     #[test]

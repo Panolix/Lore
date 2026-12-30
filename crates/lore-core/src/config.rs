@@ -185,6 +185,11 @@ pub struct VaultConfig {
     /// opts the vault in. While disabled, `lore serve` refuses connections.
     #[serde(default)]
     pub mcp_enabled: bool,
+    /// Optional router memory budget override in MB. `None` = Auto (hardware
+    /// adaptive), `Some(0)` = Unlimited, `Some(mb)` = custom budget. The
+    /// `LORE_ROUTER_MEMORY_BUDGET_MB` environment variable still wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_memory_budget_mb: Option<u64>,
 }
 
 impl Default for VaultConfig {
@@ -206,6 +211,7 @@ impl Default for VaultConfig {
             ocr_language: default_ocr_language(),
             assistant_enabled: false,
             mcp_enabled: false,
+            router_memory_budget_mb: None,
         }
     }
 }
@@ -449,6 +455,36 @@ summarizer_model = "qwen3.5-9b-q4"
                 .unwrap()
                 .mcp_enabled
         );
+    }
+
+    #[test]
+    fn router_memory_budget_defaults_to_auto_and_roundtrips_overrides() {
+        let default = VaultConfig::default();
+        assert_eq!(default.router_memory_budget_mb, None);
+        // Older config files without the field stay in Auto mode.
+        let legacy: VaultConfig = toml::from_str("version = 2\nlanguage = \"de\"\n").unwrap();
+        assert_eq!(legacy.router_memory_budget_mb, None);
+        // Auto is omitted from saved TOML rather than writing null.
+        assert!(
+            !toml::to_string(&default)
+                .unwrap()
+                .contains("router_memory_budget_mb")
+        );
+        for override_mb in [Some(0), Some(8500), Some(16_000)] {
+            let config = VaultConfig {
+                router_memory_budget_mb: override_mb,
+                ..Default::default()
+            };
+            let text = toml::to_string(&config).unwrap();
+            assert!(text.contains("router_memory_budget_mb"));
+            let parsed: VaultConfig = toml::from_str(&text).unwrap();
+            assert_eq!(parsed.router_memory_budget_mb, override_mb);
+        }
+        // Preserve overrides when legacy model ids are repaired on load.
+        let manual: VaultConfig =
+            toml::from_str("version = 2\nrouter_memory_budget_mb = 0\n").unwrap();
+        let repaired = VaultConfig::repair_model_ids(manual);
+        assert_eq!(repaired.router_memory_budget_mb, Some(0));
     }
 
     #[test]
