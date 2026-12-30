@@ -6,6 +6,19 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 4: Release packaging pin-sync audit (log-only, no code change)
+
+**Status:** Audit recorded; **no code/lockfile change** in this environment. Real vault untouched; no push.
+
+- **Observed pin drift (read-only):** `sidecar/requirements.txt` and `sidecar/pyproject.toml` require `pymupdf==2.3` and optional `docling==2.159.2`; both `sidecar/requirements-bundle-macos-arm64.txt` and `sidecar/requirements-bundle-win-x64.txt` still pin `docling==2.159.1`, `docling-slim==2.159.1`, `pymupdf==2.2`, `pymupdf-layout==2.2`, `pymupdf4llm==2.2`; `crates/lore-extract/src/setup.rs` `DOCLING_VERSION = "2.159.1"`. License/prose files (`licenses/PyMuPDF-AGPL-NOTICE.txt`, `BINARY-LICENSING.md`, `docs/LICENSING.md`, `docs/THIRD_PARTY_NOTICES.md`) still describe PyMuPDF 2.2; `docs/DEPENDENCIES.md` already records the drift.
+- **Why no lockfile edit here:** the two bundle lockfiles are platform-specific pip resolution outputs installed by `scripts/package-macos.sh` (`pip install -r requirements-bundle-macos-arm64.txt`) and `scripts/package-windows.ps1` (`pip install -r requirements-bundle-win-x64.txt`). Regenerating/verifying the `win-x64` lockfile (CPython 3.12 `x86_64-pc-windows-msvc` wheel availability and hashes/transitives) cannot be done natively on this macOS arm64 host; hand-editing pins would leave an unverified installer. The only observed code-facing mention, `replace_broken_text_layer`, is a Docling option, not a PyMuPDF 2.3 Python API dependency; no production code calls it and no PyMuPDF 2.3 feature is required.
+- **Exact release-checklist steps to resync (run on release builders, not this audit):**
+  1. On native **Windows x64** (CPython 3.12, Linux/WSL does not substitute) and **macOS arm64**, run `pip-compile`/`uv pip compile` from `sidecar/pyproject.toml` + `sidecar/requirements.txt` with the verified `docling==2.159.2` extra (and `pymupdf==2.3`, `pymupdf-layout`, `pymupdf4llm`), regenerating each `requirements-bundle-*.txt`; verify platform wheels install with `pip install --dry-run --require-hashes` or an isolated venv and record resolved hashes/sizes.
+  2. Verify `pymupdf.__version__ == "2.3"` and `docling.__version__ == "2.159.2"` in both isolated bundles; run the sidecar extraction fixtures and `scripts/check_release_consistency.py --tag <release>`.
+  3. Bump `DOCLING_VERSION` (`crates/lore-extract/src/setup.rs`) and the bundle header comments in the same release change; update `licenses/PyMuPDF-AGPL-NOTICE.txt`, `BINARY-LICENSING.md`, `docs/LICENSING.md`, `docs/THIRD_PARTY_NOTICES.md` (and `docs/RELEASE.md`/`docs/DEPENDENCIES.md` prose) from 2.2/2.159.1 to 2.3/2.159.2 after confirming AGPL-3.0/commercial terms are unchanged.
+  4. Build both installers with `scripts/package-macos.sh` and `scripts/package-windows.ps1` / `build-installer.ps1`, inspect staged Python/PyMuPDF/Docling metadata and `licenses/python-stack/` notices, run `scripts/collect_python_licenses.py`, verify `lore --version` / installer metadata and update only release artifacts that pass checks.
+- **Verdict:** No-Go for unverified local lockfile edits; keep current bundles unchanged until native release-builder regeneration above. No production code changed.
+
 ## 2026-12-30 — Step 3: Figure grounding prompt A/B (Qwen3-VL 8B) + `media_fts` recall
 
 **Status:** Go; grounded prompts + completion budgets implemented in `lore-extract/src/enrich.rs`; no change to media index/retrieval. Real vault untouched; all work in `/tmp/lore-roadmap/figures`. Detailed report: [`FIGURE_GROUNDING_2026-12-30.md`](FIGURE_GROUNDING_2026-12-30.md).
