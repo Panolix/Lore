@@ -828,11 +828,10 @@ pub fn ingest(
                         matches!(
                             json.get("producer").and_then(|v| v.as_str()),
                             Some("folioscan" | "textbook-scanner")
-                        )
-                            && json
-                                .get("schema_version")
-                                .and_then(|v| v.as_u64())
-                                .is_some()
+                        ) && json
+                            .get("schema_version")
+                            .and_then(|v| v.as_u64())
+                            .is_some()
                             && json.get("pages").and_then(|v| v.as_array()).is_some()
                     })
         })

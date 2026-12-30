@@ -52,7 +52,9 @@ pub fn stage_colors(status: lore_core::StageStatus) -> (Color32, Color32) {
 /// Semantic Option C borderless tints for passage kinds (7 distinct hues).
 pub fn kind_style(kind: &str) -> (Color32, Color32) {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "explanation" | "concept" | "definition" => (theme::ACCENT, theme::tint(theme::ACCENT, 0x29)),
+        "explanation" | "concept" | "definition" => {
+            (theme::ACCENT, theme::tint(theme::ACCENT, 0x29))
+        }
         "exercise" | "task" | "practice" => (theme::AMBER, theme::tint(theme::AMBER, 0x29)),
         "solution" | "answer" | "key" => (theme::GREEN, theme::tint(theme::GREEN, 0x29)),
         "summary" | "overview" => (theme::PURPLE, theme::tint(theme::PURPLE, 0x29)),
@@ -106,9 +108,10 @@ fn paint_button(
 /// Returns true only when focus came from keyboard navigation (matching CSS `:focus-visible`).
 fn keyboard_focused(ui: &Ui, response: &Response) -> bool {
     response.has_focus()
-        && ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(egui::Id::new("lore-kb-focus")).unwrap_or(false))
+        && ui.ctx().data(|d| {
+            d.get_temp::<bool>(egui::Id::new("lore-kb-focus"))
+                .unwrap_or(false)
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -446,10 +449,14 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
         let cx = start_x + icon_w * 0.5;
         let cy = rect.center().y;
         let plus_stroke = Stroke::new(1.45_f32, fg);
-        ui.painter()
-            .line_segment([Pos2::new(cx - 4.5, cy), Pos2::new(cx + 4.5, cy)], plus_stroke);
-        ui.painter()
-            .line_segment([Pos2::new(cx, cy - 4.5), Pos2::new(cx, cy + 4.5)], plus_stroke);
+        ui.painter().line_segment(
+            [Pos2::new(cx - 4.5, cy), Pos2::new(cx + 4.5, cy)],
+            plus_stroke,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx, cy - 4.5), Pos2::new(cx, cy + 4.5)],
+            plus_stroke,
+        );
         if has_text {
             let text_pos = egui::pos2(
                 start_x + icon_w + gap,
@@ -641,7 +648,8 @@ fn pillar_tab_inner(
             );
         }
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
         }
         let start_x = rect.center().x - content_w * 0.5;
         if let Some(icon) = icon {
@@ -912,8 +920,12 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, accessible_label: &str) -> R
         let border = theme::lerp_color(off_border, on_fill, on_t);
         let radius = CornerRadius::same(12);
         ui.painter().rect_filled(rect, radius, bg);
-        ui.painter()
-            .rect_stroke(rect, radius, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
         let knob_x = rect.left() + 12.0 + on_t * 18.0;
         let knob_center = Pos2::new(knob_x, rect.center().y);
         ui.painter().circle_filled(
@@ -938,7 +950,12 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, accessible_label: &str) -> R
         }
     }
     response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, accessible_label)
+        WidgetInfo::selected(
+            WidgetType::Checkbox,
+            ui.is_enabled(),
+            *value,
+            accessible_label,
+        )
     });
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -1002,7 +1019,9 @@ pub fn suite_slider_u32(
             ui.add_space(10.0);
             let readout = format!("{value} {unit}");
             let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
-            let galley = ui.painter().layout_no_wrap(readout, font, theme::TEXT_SECONDARY);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(readout, font, theme::TEXT_SECONDARY);
             let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(68.0, 24.0), Sense::hover());
             ui.painter().rect_filled(
                 pill_rect,
@@ -1826,11 +1845,7 @@ fn format_book_stats(
     }
 }
 
-fn paint_book_cover(
-    ui: &mut Ui,
-    cover_rect: egui::Rect,
-    cover: Option<&egui::TextureHandle>,
-) {
+fn paint_book_cover(ui: &mut Ui, cover_rect: egui::Rect, cover: Option<&egui::TextureHandle>) {
     let radius = CornerRadius::same(theme::RADIUS_SM);
     ui.painter()
         .rect_filled(cover_rect, radius, theme::PANEL_ELEVATED);
@@ -1995,7 +2010,10 @@ fn book_card_inner(
     ui.painter()
         .rect_filled(pill_rect, CornerRadius::same(theme::RADIUS_SM), status_bg);
     ui.painter().circle_filled(
-        Pos2::new(pill_rect.left() + theme::TAG_PAD_X + 3.0, pill_rect.center().y),
+        Pos2::new(
+            pill_rect.left() + theme::TAG_PAD_X + 3.0,
+            pill_rect.center().y,
+        ),
         3.0,
         status_fg,
     );
@@ -2044,8 +2062,11 @@ fn book_card_inner(
     }
     let title_top = top + theme::TAG_H + 8.0;
     let title_h = title_galley.size().y;
-    ui.painter()
-        .galley(Pos2::new(content_left, title_top), title_galley, theme::TEXT);
+    ui.painter().galley(
+        Pos2::new(content_left, title_top),
+        title_galley,
+        theme::TEXT,
+    );
 
     let stats = format_book_stats(lang, book.page_count, book.chunk_count, book.figure_count);
     let stats_galley = ui.painter().layout_no_wrap(
@@ -2054,8 +2075,11 @@ fn book_card_inner(
         theme::TEXT_MUTED,
     );
     let stats_y = title_top + title_h + 5.0;
-    ui.painter()
-        .galley(Pos2::new(content_left, stats_y), stats_galley, theme::TEXT_MUTED);
+    ui.painter().galley(
+        Pos2::new(content_left, stats_y),
+        stats_galley,
+        theme::TEXT_MUTED,
+    );
 
     // Footer: subject/grade/language micro-pills anchored cleanly near the bottom.
     let mut tags: Vec<String> = Vec::new();
@@ -2100,10 +2124,8 @@ fn book_card_inner(
         if tag_x + pill_w > tag_limit {
             break;
         }
-        let pill_rect = egui::Rect::from_min_size(
-            Pos2::new(tag_x, tag_y),
-            Vec2::new(pill_w, theme::TAG_H),
-        );
+        let pill_rect =
+            egui::Rect::from_min_size(Pos2::new(tag_x, tag_y), Vec2::new(pill_w, theme::TAG_H));
         ui.painter().rect_filled(
             pill_rect,
             CornerRadius::same(theme::RADIUS_SM),
@@ -2213,15 +2235,27 @@ fn book_card_inner(
                 action = BookCardAction::Open;
                 ui.close();
             }
-            if menu_row(ui, crate::i18n::t(lang, "Ordner öffnen", "Open folder"), false) {
+            if menu_row(
+                ui,
+                crate::i18n::t(lang, "Ordner öffnen", "Open folder"),
+                false,
+            ) {
                 action = BookCardAction::OpenFolder;
                 ui.close();
             }
-            if menu_row(ui, crate::i18n::t(lang, "Neu extrahieren", "Re-extract"), false) {
+            if menu_row(
+                ui,
+                crate::i18n::t(lang, "Neu extrahieren", "Re-extract"),
+                false,
+            ) {
                 action = BookCardAction::Reextract;
                 ui.close();
             }
-            if menu_row(ui, crate::i18n::t(lang, "Für KI exportieren", "Export for AI"), false) {
+            if menu_row(
+                ui,
+                crate::i18n::t(lang, "Für KI exportieren", "Export for AI"),
+                false,
+            ) {
                 action = BookCardAction::Export;
                 ui.close();
             }
@@ -2477,26 +2511,126 @@ fn paint_icon_sized(painter: &egui::Painter, center: Pos2, icon: Icon, color: Co
             // Exact Lucide `settings` icon (viewBox="0 0 24 24", stroke-width="1.9", 16x16px)
             // matching FolioScan, FilmLogPro, and TeacherPro.
             const LUCIDE_SETTINGS: &[(f32, f32)] = &[
-                (0.22, -10.00), (-0.22, -10.00), (-0.99, -9.85), (-1.63, -9.41), (-2.07, -8.77), (-2.22, -8.00),
-                (-2.22, -7.82), (-2.29, -7.30), (-2.49, -6.82), (-2.81, -6.41), (-3.22, -6.09), (-3.65, -5.84),
-                (-4.13, -5.64), (-4.65, -5.57), (-5.17, -5.64), (-5.65, -5.84), (-5.80, -5.92), (-6.54, -6.17),
-                (-7.32, -6.12), (-8.02, -5.78), (-8.53, -5.19), (-8.75, -4.81), (-9.00, -4.07), (-8.95, -3.29),
-                (-8.61, -2.59), (-8.02, -2.08), (-7.87, -1.98), (-7.46, -1.66), (-7.14, -1.25), (-6.94, -0.77),
-                (-6.87, -0.26), (-6.87, 0.25), (-6.94, 0.77), (-7.14, 1.25), (-7.45, 1.67), (-7.87, 1.99),
-                (-8.02, 2.08), (-8.61, 2.59), (-8.95, 3.29), (-9.00, 4.07), (-8.75, 4.81), (-8.53, 5.19),
-                (-8.02, 5.78), (-7.32, 6.12), (-6.54, 6.17), (-5.80, 5.92), (-5.65, 5.84), (-5.17, 5.64),
-                (-4.65, 5.57), (-4.13, 5.64), (-3.65, 5.84), (-3.22, 6.09), (-2.81, 6.41), (-2.49, 6.82),
-                (-2.29, 7.30), (-2.22, 7.82), (-2.22, 8.00), (-2.07, 8.77), (-1.63, 9.41), (-0.99, 9.85),
-                (-0.22, 10.00), (0.22, 10.00), (0.99, 9.85), (1.63, 9.41), (2.07, 8.77), (2.22, 8.00),
-                (2.22, 7.82), (2.29, 7.30), (2.49, 6.82), (2.81, 6.41), (3.22, 6.09), (3.65, 5.84),
-                (4.13, 5.64), (4.65, 5.57), (5.17, 5.64), (5.65, 5.84), (5.80, 5.92), (6.54, 6.17),
-                (7.32, 6.12), (8.02, 5.78), (8.53, 5.19), (8.75, 4.80), (9.00, 4.06), (8.95, 3.28),
-                (8.61, 2.58), (8.02, 2.07), (7.87, 1.99), (7.45, 1.67), (7.14, 1.25), (6.94, 0.77),
-                (6.87, 0.25), (6.87, -0.25), (6.94, -0.77), (7.14, -1.25), (7.45, -1.67), (7.87, -1.99),
-                (8.02, -2.08), (8.61, -2.59), (8.95, -3.29), (9.00, -4.07), (8.75, -4.81), (8.53, -5.19),
-                (8.02, -5.78), (7.32, -6.12), (6.54, -6.17), (5.80, -5.92), (5.65, -5.84), (5.17, -5.64),
-                (4.65, -5.57), (4.13, -5.64), (3.65, -5.84), (3.22, -6.09), (2.81, -6.41), (2.49, -6.82),
-                (2.29, -7.30), (2.22, -7.82), (2.22, -8.00), (2.07, -8.77), (1.63, -9.41), (0.99, -9.85),
+                (0.22, -10.00),
+                (-0.22, -10.00),
+                (-0.99, -9.85),
+                (-1.63, -9.41),
+                (-2.07, -8.77),
+                (-2.22, -8.00),
+                (-2.22, -7.82),
+                (-2.29, -7.30),
+                (-2.49, -6.82),
+                (-2.81, -6.41),
+                (-3.22, -6.09),
+                (-3.65, -5.84),
+                (-4.13, -5.64),
+                (-4.65, -5.57),
+                (-5.17, -5.64),
+                (-5.65, -5.84),
+                (-5.80, -5.92),
+                (-6.54, -6.17),
+                (-7.32, -6.12),
+                (-8.02, -5.78),
+                (-8.53, -5.19),
+                (-8.75, -4.81),
+                (-9.00, -4.07),
+                (-8.95, -3.29),
+                (-8.61, -2.59),
+                (-8.02, -2.08),
+                (-7.87, -1.98),
+                (-7.46, -1.66),
+                (-7.14, -1.25),
+                (-6.94, -0.77),
+                (-6.87, -0.26),
+                (-6.87, 0.25),
+                (-6.94, 0.77),
+                (-7.14, 1.25),
+                (-7.45, 1.67),
+                (-7.87, 1.99),
+                (-8.02, 2.08),
+                (-8.61, 2.59),
+                (-8.95, 3.29),
+                (-9.00, 4.07),
+                (-8.75, 4.81),
+                (-8.53, 5.19),
+                (-8.02, 5.78),
+                (-7.32, 6.12),
+                (-6.54, 6.17),
+                (-5.80, 5.92),
+                (-5.65, 5.84),
+                (-5.17, 5.64),
+                (-4.65, 5.57),
+                (-4.13, 5.64),
+                (-3.65, 5.84),
+                (-3.22, 6.09),
+                (-2.81, 6.41),
+                (-2.49, 6.82),
+                (-2.29, 7.30),
+                (-2.22, 7.82),
+                (-2.22, 8.00),
+                (-2.07, 8.77),
+                (-1.63, 9.41),
+                (-0.99, 9.85),
+                (-0.22, 10.00),
+                (0.22, 10.00),
+                (0.99, 9.85),
+                (1.63, 9.41),
+                (2.07, 8.77),
+                (2.22, 8.00),
+                (2.22, 7.82),
+                (2.29, 7.30),
+                (2.49, 6.82),
+                (2.81, 6.41),
+                (3.22, 6.09),
+                (3.65, 5.84),
+                (4.13, 5.64),
+                (4.65, 5.57),
+                (5.17, 5.64),
+                (5.65, 5.84),
+                (5.80, 5.92),
+                (6.54, 6.17),
+                (7.32, 6.12),
+                (8.02, 5.78),
+                (8.53, 5.19),
+                (8.75, 4.80),
+                (9.00, 4.06),
+                (8.95, 3.28),
+                (8.61, 2.58),
+                (8.02, 2.07),
+                (7.87, 1.99),
+                (7.45, 1.67),
+                (7.14, 1.25),
+                (6.94, 0.77),
+                (6.87, 0.25),
+                (6.87, -0.25),
+                (6.94, -0.77),
+                (7.14, -1.25),
+                (7.45, -1.67),
+                (7.87, -1.99),
+                (8.02, -2.08),
+                (8.61, -2.59),
+                (8.95, -3.29),
+                (9.00, -4.07),
+                (8.75, -4.81),
+                (8.53, -5.19),
+                (8.02, -5.78),
+                (7.32, -6.12),
+                (6.54, -6.17),
+                (5.80, -5.92),
+                (5.65, -5.84),
+                (5.17, -5.64),
+                (4.65, -5.57),
+                (4.13, -5.64),
+                (3.65, -5.84),
+                (3.22, -6.09),
+                (2.81, -6.41),
+                (2.49, -6.82),
+                (2.29, -7.30),
+                (2.22, -7.82),
+                (2.22, -8.00),
+                (2.07, -8.77),
+                (1.63, -9.41),
+                (0.99, -9.85),
             ];
             let ls = (16.0_f32 / 24.0_f32) * (s / 0.92_f32);
             let cog_stroke = Stroke::new(1.9_f32 * ls, color);

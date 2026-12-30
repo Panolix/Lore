@@ -881,7 +881,7 @@ fn hit_relevance(
     lang: i18n::UiLanguage,
 ) -> (f32, egui::Color32, &'static str) {
     let frac = if let Some(dense) = hit.dense_score {
-        dense.clamp(0.0, 1.0) as f32
+        dense.clamp(0.0, 1.0)
     } else if hit.score < 0.0 {
         ((-hit.score) / 10.0).clamp(0.18, 1.0) as f32
     } else if hit.score > 0.0 && hit.score < 0.1 {
@@ -890,7 +890,11 @@ fn hit_relevance(
         hit.score.clamp(0.15, 1.0) as f32
     };
     if frac >= 0.72 {
-        (frac, theme::GREEN, t(lang, "Starker Treffer", "Strong match"))
+        (
+            frac,
+            theme::GREEN,
+            t(lang, "Starker Treffer", "Strong match"),
+        )
     } else if frac >= 0.45 {
         (frac, theme::AMBER, t(lang, "Guter Treffer", "Good match"))
     } else {

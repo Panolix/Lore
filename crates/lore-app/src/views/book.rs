@@ -192,8 +192,10 @@ impl LoreApp {
                         ui.set_width(ui.available_width());
                         let w = ui.available_width();
                         for frac in [0.46_f32, 0.84_f32, 0.68_f32] {
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(w * frac, 12.0), Sense::hover());
-                            ui.painter().rect_filled(r, CornerRadius::same(6), theme::BUTTON_BG);
+                            let (r, _) =
+                                ui.allocate_exact_size(Vec2::new(w * frac, 12.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), theme::BUTTON_BG);
                             ui.add_space(10.0);
                         }
                     });
@@ -1366,17 +1368,23 @@ fn structure_tab(
 ) {
     let dirty_id = egui::Id::new(("lore-structure-baseline", detail.book_id));
     let baseline: Vec<(u32, String)> = ui.ctx().data(|d| {
-        d.get_temp::<Vec<(u32, String)>>(dirty_id).unwrap_or_else(|| {
-            detail
-                .structure
-                .chapters
-                .iter()
-                .map(|c| (c.start_page, c.title.clone()))
-                .collect()
-        })
+        d.get_temp::<Vec<(u32, String)>>(dirty_id)
+            .unwrap_or_else(|| {
+                detail
+                    .structure
+                    .chapters
+                    .iter()
+                    .map(|c| (c.start_page, c.title.clone()))
+                    .collect()
+            })
     });
-    if ui.ctx().data(|d| d.get_temp::<Vec<(u32, String)>>(dirty_id)).is_none() {
-        ui.ctx().data_mut(|d| d.insert_temp(dirty_id, baseline.clone()));
+    if ui
+        .ctx()
+        .data(|d| d.get_temp::<Vec<(u32, String)>>(dirty_id))
+        .is_none()
+    {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(dirty_id, baseline.clone()));
     }
     let current: Vec<(u32, String)> = detail
         .structure
@@ -1391,8 +1399,11 @@ fn structure_tab(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
-                theme::semibold_text(t(lang, "Kapitelstruktur", "Chapter structure"), theme::FONT_BODY)
-                    .color(theme::TEXT),
+                theme::semibold_text(
+                    t(lang, "Kapitelstruktur", "Chapter structure"),
+                    theme::FONT_BODY,
+                )
+                .color(theme::TEXT),
             );
             ui.label(
                 RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
@@ -1426,7 +1437,8 @@ fn structure_tab(
             };
             if save_clicked && is_dirty {
                 detail.structure_save = true;
-                ui.ctx().data_mut(|d| d.remove::<Vec<(u32, String)>>(dirty_id));
+                ui.ctx()
+                    .data_mut(|d| d.remove::<Vec<(u32, String)>>(dirty_id));
             }
             if is_dirty {
                 widgets::status_pill(
@@ -1436,11 +1448,8 @@ fn structure_tab(
                     theme::tint(theme::AMBER, 0x24),
                 );
             }
-            if widgets::secondary_button(
-                ui,
-                t(lang, "+ Kapitel hinzufügen", "+ Add chapter"),
-            )
-            .clicked()
+            if widgets::secondary_button(ui, t(lang, "+ Kapitel hinzufügen", "+ Add chapter"))
+                .clicked()
             {
                 detail.structure.chapters.push(lore_core::ChapterBoundary {
                     start_page: 1,
