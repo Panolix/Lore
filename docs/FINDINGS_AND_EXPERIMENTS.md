@@ -6,6 +6,15 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 4: FTS5 trigram fallback audit (already implemented; typo tolerance deferred)
+
+**Status:** No code change; the conditional trigram fallback is already present. Audited behavior, storage, and latency on the temp German vault (`vault_rs`, 1,247 chunks) and documented the remaining limitation.
+
+- **Existing implementation:** `chunks_trigram_fts` (`TRIGRAM_FTS_SCHEMA`, `crates/lore-core/src/db.rs`) is populated on import/reindex and queried from `search_fts` (`crates/lore-core/src/db/search.rs:1030`) only when the strict `unicode61` passes (`AND`, orthographic, alias expansion, OR when empty, stemmed) leave fewer than `limit` hits. It skips trigram when a query term is a single-digit label unless no hits exist, joins terms with `AND` when prefix hits already exist and `OR` only when all prior passes are empty, and excludes terms shorter than 3 chars.
+- **Storage / latency (read-only measurements):** DB size **29.41 MB**; `chunks_trigram_fts_data` **7,995,392 B** + `chunks_trigram_fts_content` **1,200,128 B** ≈ **9.2 MB** (~31% of DB, ~7.4 KB/chunk). 50-run medians on this vault: unicode exact 0.02 ms, unicode prefix `Mauer*` 0.03 ms; trigram substring `"Mauer"` 0.21 ms, `"Wirtschaft"` 0.14 ms (max 1.82 ms) — small at this vault size.
+- **Behavior checks:** `Mauer` returns 342 hits in both indexes; `Wirtschaft` returns 162 trigram hits vs 142 unicode prefix hits (adds mid-compound matches such as `Landwirtschaft`); fragment `tschaft` returns 430 trigram hits vs 0 unicode. **One-char OCR typo limitation:** `Koreakrleg` returns 0 hits because the trigram phrase query requires a contiguous matching substring (`Koreakrieg` does not contain `Koreakrleg`); FTS5 trigram is substring matching, not edit-distance/fuzzy matching. The `Passiv` → `Passivbildung` test passes via the unicode prefix pass as well as trigram coverage.
+- **Verdict:** requirement satisfied by existing code; no new fallback added. True 1-char typo tolerance would need edit-distance/query-variant generation or a separate index, with a recall/noise evaluation budget; deferred rather than adding an unmeasured pass.
+
 ## 2026-12-30 — Step 3: tree-guided section hints in `get_outline`
 
 **Status:** Go; additive deterministic metadata with zero LLM cost. Real vault untouched; no push.
