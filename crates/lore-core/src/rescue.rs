@@ -783,11 +783,51 @@ fn formula_loss_rescue_acceptable(
             .iter()
             .filter(|token| cand_tokens.contains(**token))
             .count();
-        if (kept as f32 / baseline_multi_digit.len() as f32) < 0.90 {
+        let strict_ratio_ok = (kept as f32 / baseline_multi_digit.len() as f32) >= 0.90;
+        // Small baselines (4..=10 multi-digit tokens) cannot express "95%"
+        // under a 0.90 cutoff: losing one of six tokens drops the ratio to
+        // 0.833. Allow exactly one miss only when the candidate adds strong
+        // net-new distinct numeric/math content, and never when the miss looks
+        // like a near-identical digit-substitution drift of a new token.
+        let missed_tokens: Vec<&&String> = baseline_multi_digit
+            .iter()
+            .filter(|token| !cand_tokens.contains(**token))
+            .collect();
+        let small_denominator_ok = (4..=10).contains(&baseline_multi_digit.len())
+            && missed_tokens.len() <= 1
+            && new_tokens >= 4
+            && missed_tokens.iter().all(|missed| {
+                !missed_token_looks_like_numeric_drift(missed, &base_tokens, &cand_tokens)
+            });
+        if !strict_ratio_ok && !small_denominator_ok {
             return false;
         }
     }
     true
+}
+
+fn missed_token_looks_like_numeric_drift(
+    missed: &str,
+    base_tokens: &HashSet<String>,
+    cand_tokens: &HashSet<String>,
+) -> bool {
+    if !missed.chars().any(|ch| ch.is_ascii_digit()) {
+        return false;
+    }
+    let missed_chars: Vec<char> = missed.chars().collect();
+    cand_tokens.iter().any(|token| {
+        if base_tokens.contains(token) || !token.chars().any(|ch| ch.is_ascii_digit()) {
+            return false;
+        }
+        let cand_chars: Vec<char> = token.chars().collect();
+        cand_chars.len() == missed_chars.len()
+            && cand_chars
+                .iter()
+                .zip(missed_chars.iter())
+                .filter(|(a, b)| a != b)
+                .count()
+                <= 1
+    })
 }
 
 /// Scanned STEM pages have garbled OCR baselines, so strict baseline token and
@@ -1222,6 +1262,122 @@ mod tests {
             0,
             false
         ));
+    }
+
+    fn nums(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    fn formula_small_denominator_case(
+        baseline_numbers: &[String],
+        kept: usize,
+        new_numbers: &[String],
+    ) -> (String, String) {
+        let prose = "The physics worked example explains vector components, directions, measurements, and the resulting values in clear sentences for students reviewing each calculation step carefully.";
+        let baseline = format!(
+            "{prose} The recorded baseline values are {} and remain part of the original text.",
+            baseline_numbers.join(", ")
+        );
+        let kept_values = baseline_numbers[..kept].join(", ");
+        let candidate = format!(
+            "{prose} The recorded baseline values are {kept_values} and remain part of the original text. Additional recovered values {} complete the missing equations and measurements.",
+            new_numbers.join(", ")
+        );
+        (baseline, candidate)
+    }
+
+    #[test]
+    fn formula_loss_small_denominator_allows_one_miss_with_strong_new_numeric_gain() {
+        let baseline_numbers = nums(&["10.1", "11.2", "12.3", "13.4", "14.5", "15.6"]);
+        let four_new = nums(&["81.1", "82.2", "83.3", "84.4"]);
+        let (baseline, candidate) = formula_small_denominator_case(&baseline_numbers, 5, &four_new);
+        assert!(formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+
+        let three_new = nums(&["81.1", "82.2", "83.3"]);
+        let (baseline, candidate) =
+            formula_small_denominator_case(&baseline_numbers, 5, &three_new);
+        assert!(!formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+
+        let six_new = nums(&["81.1", "82.2", "83.3", "84.4", "85.5", "86.6"]);
+        let (baseline, candidate) = formula_small_denominator_case(&baseline_numbers, 4, &six_new);
+        assert!(!formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+    }
+
+    #[test]
+    fn formula_loss_small_denominator_handles_ten_token_baseline_and_large_strict_cutoff() {
+        let ten_numbers = nums(&[
+            "10.1", "11.2", "12.3", "13.4", "14.5", "15.6", "16.7", "17.8", "18.9", "19.1",
+        ]);
+        let new_numbers = nums(&["81.1", "82.2", "83.3", "84.4"]);
+        let (baseline, candidate) = formula_small_denominator_case(&ten_numbers, 9, &new_numbers);
+        assert!(formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+
+        let (baseline, candidate) = formula_small_denominator_case(&ten_numbers, 8, &new_numbers);
+        assert!(!formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+
+        let twenty_numbers: Vec<String> = (0..20)
+            .map(|index| format!("{}.{}", 30 + index, (index % 9) + 1))
+            .collect();
+        let five_new = nums(&["91.1", "92.2", "93.3", "94.4", "95.5"]);
+        let (baseline, candidate) = formula_small_denominator_case(&twenty_numbers, 17, &five_new);
+        assert!(!formula_loss_rescue_acceptable(&baseline, &candidate, 0));
+    }
+
+    #[test]
+    fn formula_loss_zero_multi_digit_baseline_keeps_existing_behavior() {
+        let prose = "The physics worked example explains vector components, directions, measurements, and the resulting values in clear sentences for students reviewing each calculation step carefully.";
+        let baseline =
+            format!("{prose} Single digit values 1, 2 and 3 are present in the baseline sentence.");
+        let enough_new = format!(
+            "{prose} Single digit values 1, 2 and 3 are present in the baseline sentence. New values 81.1, 82.2 and 83.3 were recovered."
+        );
+        assert!(formula_loss_rescue_acceptable(&baseline, &enough_new, 0));
+
+        let too_few_new = format!(
+            "{prose} Single digit values 1, 2 and 3 are present in the baseline sentence. New values 81.1 and 82.2 were recovered."
+        );
+        assert!(!formula_loss_rescue_acceptable(&baseline, &too_few_new, 0));
+    }
+
+    #[test]
+    fn formula_loss_small_denominator_still_rejects_length_and_loop_guards() {
+        let baseline_numbers = nums(&["10.1", "11.2", "12.3", "13.4", "14.5", "15.6"]);
+        let new_numbers = nums(&["81.1", "82.2", "83.3", "84.4"]);
+        let (baseline, candidate) =
+            formula_small_denominator_case(&baseline_numbers, 5, &new_numbers);
+
+        let filler = (0..180)
+            .map(|index| format!("filler{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let huge = format!("{candidate} {filler}");
+        assert!(!formula_loss_rescue_acceptable(&baseline, &huge, 0));
+
+        let repeated_line = format!(
+            "{candidate}\nIntro line.\nDie Formel gilt immer wieder.\nDie Formel gilt immer wieder.\nDie Formel gilt immer wieder.\nDie Formel gilt immer wieder.\nDie Formel gilt immer wieder.\nClosing line."
+        );
+        assert!(!formula_loss_rescue_acceptable(
+            &baseline,
+            &repeated_line,
+            0
+        ));
+
+        let repeated_six_gram =
+            format!("{candidate} {}", "Die Formel gilt immer wieder. ".repeat(8));
+        assert!(!formula_loss_rescue_acceptable(
+            &baseline,
+            &repeated_six_gram,
+            0
+        ));
+    }
+
+    #[test]
+    fn formula_loss_small_denominator_rejects_near_identical_digit_drift() {
+        let baseline_numbers = nums(&["10.1", "11.2", "12.3", "13.4", "14.5", "15.6"]);
+        let drift_and_new = nums(&["15.7", "81.1", "82.2", "83.3", "84.4"]);
+        let (baseline, candidate) =
+            formula_small_denominator_case(&baseline_numbers, 5, &drift_and_new);
+        assert!(!formula_loss_rescue_acceptable(&baseline, &candidate, 0));
     }
 
     #[test]

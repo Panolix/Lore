@@ -6,6 +6,16 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Implement approved model/engine audit changes
+
+**Status:** In progress; real vault read-only, all checks on temp copies, no push.
+
+### Step 1 — Small-denominator `formula_loss_rescue_acceptable` gate
+- **Rule (`crates/lore-core/src/rescue.rs`):** baselines with `> 10` multi-digit numeric/math tokens keep the strict `>= 0.90` retention threshold. Small denominators (`4 <= baseline_multi_digit <= 10`) may miss at most **1** baseline multi-digit token only when the candidate adds `new_tokens >= 4` distinct net-new numeric/math tokens and the missed token is not a near-identical digit-substitution drift of a new candidate token. The `0`-multi-digit path is unchanged; quality/coverage, `<= 2.5x` length cap, `>15%` repeated lines / 6-gram, running-header/footer dedupe, chatter-prefix and script-drift guards are unchanged.
+- **17-page audit replay:** applying the new branch to the saved `vl18-bf16` outputs and baseline vault texts flips only **Physics p4** (`6` baseline multi-digit tokens, `5` kept, missed `36.6`, `18` new distinct). No rejected Serlo or messy page becomes accepted; German p15/p40 were already accepted and only Physics p4 satisfies the small-denominator numeric branch.
+- **Tests:** five new unit tests cover all seven required cases: `5/6` + 4 new accepted, `5/6` + 3 new rejected, `4/6` + 6 new rejected (max 1 miss), `9/10` accepted / `8/10` rejected, `17/20` rejected (`>10` strict), zero-multi-digit baseline behavior, and length/repetition guards rejected even with `5/6` + 4 new (plus near-identical drift rejection).
+- **Verification:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p lore-core --locked` (**382 passed**); independent read-only `reviewer` audit PASS.
+
 ## 2026-12-30 — Model & engine upgrade audit (`PaddleOCR-VL-1.8`, `PP-OCRv6`, `PP-DocLayoutV4`, pin check)
 
 **Status:** Audit only — no production changes; real vault read-only; all work in `/tmp/lore-upgrade-audit` temp copies. Detailed report: [`MODEL_UPGRADE_AUDIT_2026-12-30.md`](MODEL_UPGRADE_AUDIT_2026-12-30.md). Serialized CPU/Metal runs; all ingest/rescue peaks passed ≤9.5 GB.
