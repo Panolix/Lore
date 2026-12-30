@@ -364,9 +364,13 @@ pub(crate) enum Command {
         /// List candidate pages and reasons without running a model.
         #[arg(long)]
         dry_run: bool,
-        /// Also include born-digital pages whose formulas likely were lost.
-        #[arg(long)]
+        /// Also include born-digital pages whose formulas likely were lost
+        /// (formula-loss pages are included by default; kept for compatibility).
+        #[arg(long, conflicts_with = "no_formula_loss")]
         formula_loss: bool,
+        /// Exclude born-digital pages whose formulas likely were lost.
+        #[arg(long, conflicts_with = "formula_loss")]
+        no_formula_loss: bool,
     },
 
     /// List, approve, reject, or edit reviewed media descriptions.

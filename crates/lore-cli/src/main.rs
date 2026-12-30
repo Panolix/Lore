@@ -85,6 +85,10 @@ fn print_correction_summary(report: &lore_core::ApplyReport, prefix: &str) {
     print_correction_details(report);
 }
 
+fn include_formula_loss_candidates(formula_loss: bool, no_formula_loss: bool) -> bool {
+    formula_loss || !no_formula_loss
+}
+
 fn main() -> CliResult {
     // The command match is large enough to sit close to the default Windows
     // main-thread stack limit. Run it on a worker with a generous stack so a
@@ -1703,7 +1707,10 @@ async fn real_main() -> CliResult {
             force,
             dry_run,
             formula_loss,
+            no_formula_loss,
         } => {
+            let include_formula_loss =
+                include_formula_loss_candidates(formula_loss, no_formula_loss);
             let vault = open_vault(&cli.vault)?;
             let store = Store::open(vault.db_path())?;
             let books = if let Some(slug) = book {
@@ -1728,7 +1735,7 @@ async fn real_main() -> CliResult {
                     let report = lore_core::rescue_candidate_report_with_options(
                         &vault.book_dir(&book.slug),
                         threshold,
-                        formula_loss,
+                        include_formula_loss,
                     )?;
                     let report: Vec<_> = report
                         .into_iter()
@@ -1786,7 +1793,7 @@ async fn real_main() -> CliResult {
                     threshold,
                     force,
                     only_page.as_deref(),
-                    formula_loss,
+                    include_formula_loss,
                     &mut |done, total, message| {
                         eprintln!("  {message} ({}/{total})", done + 1);
                     },
@@ -1818,7 +1825,7 @@ async fn real_main() -> CliResult {
                         threshold,
                         force,
                         Some(&retry_pages),
-                        formula_loss,
+                        include_formula_loss,
                         &mut |done, total, message| {
                             eprintln!("  {message} ({}/{total})", done + 1);
                         },

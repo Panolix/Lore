@@ -1,0 +1,48 @@
+{"query": "Subsidiaritätsprinzip und Proportionalität Entscheidungsebene", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["1"], "note": "German EU: multi-level system principles"}
+{"query": "Aushandlung politischer Ziele EU Klimakrise Ukraine", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["2"], "note": "German EU: policy goals"}
+{"query": "Frontex Schengen-Raum Hauptsitz Warschau", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["3"], "note": "German EU: Frontex"}
+{"query": "EASA Drohnen Europa Symbolbild Flugsicherheit Köln", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["4"], "note": "German EU: photo caption"}
+{"query": "OLAF Amt für Betrugsbekämpfung Exekutivagenturen", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["4"], "note": "German EU: agencies"}
+{"query": "USB-C-Ladekabel Pflicht Laptops 2026 Elektroschrott", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["5"], "note": "German EU: photo caption"}
+{"query": "Charta der Grundrechte Artikel 1 Würde des Menschen unantastbar", "book": "sealed-holdout-german-eu-institutions", "page_numbering": "scan", "expect_pages": ["6"], "note": "German EU: pull quote"}
+{"query": "How to use modals can may must should Ersatzformen", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["1"], "note": "Grammar: modal table"}
+{"query": "to be allowed to to be able to to have to simple past", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["1"], "note": "Grammar: substitute forms"}
+{"query": "Test yourself modals Yesterday I musste stay at home", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["2"], "note": "Grammar: cloze exercise"}
+{"query": "Solutions modals had to was able to weren't allowed to", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["2"], "note": "Grammar: separate solutions"}
+{"query": "repetition of the tenses Stundenentwurf Phase Inhalt Methode Zeit", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["3"], "note": "Grammar: lesson table"}
+{"query": "Erarbeitungsphase Arbeitsblatt repetition expert amateur", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["4"], "note": "Grammar: differentiation notes"}
+{"query": "sentence snakes practise the tenses negation questions", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["5"], "note": "Grammar: practice lesson"}
+{"query": "Tom cleaned his father's car yesterday Did Tom clean", "book": "sealed-holdout-english-grammar-worksheets", "page_numbering": "scan", "expect_pages": ["6"], "note": "Grammar: worked example"}
+{"query": "Key Terms great man theory revisionism historiography", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["1"], "note": "World History: key terms"}
+{"query": "primary source diary entry review question", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["2"], "note": "World History: review question"}
+{"query": "father of history Sima Qian Herodotus", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["2"], "note": "World History: review question"}
+{"query": "Vienna 1529 panoramic map St. Stephen's Cathedral Suleiman siege", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["3"], "note": "World History: map caption"}
+{"query": "Plan of a Slave Ship diagram tightly packed hold Zong 132", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["4"], "note": "World History: diagram caption"}
+{"query": "water polarity hydrogen bonds hydrophilic hydrophobic Figure 2.13", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["5"], "note": "Biology: water diagram"}
+{"query": "fluid mosaic model Davson Danielli sandwich plasma membrane", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["6"], "note": "Biology: membrane model"}
+{"query": "plasma membrane receptors HIV signal transduction", "book": "sealed-holdout-english-humanities-science", "page_numbering": "scan", "expect_pages": ["6"], "note": "Biology: membrane receptors"}
+{"query": "Theorem 2.1 Two Important Limits limit x approaches a equals a", "book": "sealed-holdout-calculus-formulas", "page_numbering": "scan", "expect_pages": ["1"], "note": "Calculus: limit theorem formula"}
+{"query": "Table of Functional Values limit sin(1/x) 0.544021110889", "book": "sealed-holdout-calculus-formulas", "page_numbering": "scan", "expect_pages": ["1"], "note": "Calculus: numeric table probe"}
+{"query": "Using the Chain and Power Rules derivative 1/(3x^2+1)^2", "book": "sealed-holdout-calculus-formulas", "page_numbering": "scan", "expect_pages": ["2"], "note": "Calculus: chain rule formula"}
+{"query": "Using the Chain and Power Rules with a Trigonometric Function sin^3 x derivative", "book": "sealed-holdout-calculus-formulas", "page_numbering": "scan", "expect_pages": ["2"], "note": "Calculus: trig chain rule"}
+{"query": "pizzeria profit function R(x)=10x C(x)=2x+x^2 maximize profit", "book": "sealed-holdout-calculus-formulas", "page_numbering": "scan", "expect_pages": ["3"], "note": "Calculus: optimization exercise"}
+{"query": "one-sided limit g(x) approaches 2 from the left equals -1", "book": "sealed-holdout-scanned-calculus-formulas", "page_numbering": "scan", "expect_pages": ["1"], "note": "Scanned Calculus: one-sided limit"}
+{"query": "Figure 2.17 sin(1/x) oscillates between -1 and 1", "book": "sealed-holdout-scanned-calculus-formulas", "page_numbering": "scan", "expect_pages": ["1"], "note": "Scanned Calculus: graph caption"}
+{"query": "Example 3.52 derivative cos(5x^2) -10x sin(5x^2)", "book": "sealed-holdout-scanned-calculus-formulas", "page_numbering": "scan", "expect_pages": ["2"], "note": "Scanned Calculus: cosine chain rule"}
+{"query": "patient pulse 70 bpm 80 bpm 120 bpm minimize expression", "book": "sealed-holdout-scanned-calculus-formulas", "page_numbering": "scan", "expect_pages": ["3"], "note": "Scanned Calculus: optimization numbers"}
+{"query": "truck gas consumption g(v) = av + b/v minimize fuel consumption", "book": "sealed-holdout-scanned-calculus-formulas", "page_numbering": "scan", "expect_pages": ["3"], "note": "Scanned Calculus: optimization formula"}
+{"query": "future perfect passive worksheet", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar tense absent"}
+{"query": "reported speech indirect questions exercises", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar topic absent"}
+{"query": "gerund and infinitive verb patterns", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar topic absent"}
+{"query": "conditional clauses type 2 if clauses", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar topic absent"}
+{"query": "relative clauses defining and non-defining", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar topic absent"}
+{"query": "passive voice present perfect exercises", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: grammar topic absent"}
+{"query": "irregular verbs table go went gone", "book": "sealed-holdout-english-grammar-worksheets", "expect_none": true, "note": "hard negative: list absent"}
+{"query": "Was war der Marshallplan?", "book": "sealed-holdout-german-eu-institutions", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Was ist die Europäische Bürgerinitiative?", "book": "sealed-holdout-german-eu-institutions", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "photosynthesis light-dependent reactions chloroplast", "book": "sealed-holdout-english-humanities-science", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Treaty of Westphalia 1648 peace of Westphalia", "book": "sealed-holdout-english-humanities-science", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "DNA replication semiconservative double helix", "book": "sealed-holdout-english-humanities-science", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "integration by parts u dv formula", "book": "sealed-holdout-calculus-formulas", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Taylor series Maclaurin expansion", "book": "sealed-holdout-scanned-calculus-formulas", "expect_none": true, "note": "hard negative: topic absent"}
+{"query": "Kepler's laws elliptical orbit planet motion", "book": "sealed-holdout-scanned-calculus-formulas", "expect_none": true, "note": "hard negative: topic absent"}

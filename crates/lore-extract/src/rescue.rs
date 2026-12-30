@@ -60,13 +60,13 @@ pub fn rescue_book_pages<C: ModelClient + ?Sized>(
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<RescueOutcome> {
     rescue_book_pages_with_options(
-        client, vault, store, book, model, threshold, force, pages, false, progress,
+        client, vault, store, book, model, threshold, force, pages, true, progress,
     )
 }
 
-/// Like [`rescue_book_pages`], optionally including born-digital `formula_loss`
-/// pages as candidates. This remains opt-in until formula rescue passes its
-/// triage/quality gates.
+/// Like [`rescue_book_pages`], with explicit control over born-digital
+/// `formula_loss` candidates. Formula-loss rescue passed the sealed-holdout
+/// gate and is included by default; pass `false` to exclude those pages.
 #[allow(clippy::too_many_arguments)]
 pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
     client: &C,
@@ -910,6 +910,67 @@ mod tests {
         .unwrap();
         assert_eq!(explicit.candidates, 1);
         assert_eq!(explicit.written, 1);
+    }
+
+    #[test]
+    fn rescue_book_pages_includes_formula_loss_by_default_with_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open(vault.db_path()).unwrap();
+        let book = Book::new(
+            "formeln",
+            "Mathematik 10",
+            None,
+            "Mathematik",
+            Some(10),
+            "de",
+            "sha-formeln",
+        );
+        let id = store.upsert_book(&book).unwrap();
+        let book = store.get_book(id).unwrap().unwrap();
+        let book_dir = vault.book_dir(&book.slug);
+        std::fs::create_dir_all(book_dir.join("pages")).unwrap();
+        std::fs::write(book_dir.join("pages/page-0001.png"), b"png").unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            r#"{"page_labels":[{"page":1,"chars":900,"needs_ocr":false,"ocr":false,"ocr_confidence":95.0,"formula_loss":true}]}"#,
+        )
+        .unwrap();
+        let fake = Fake {
+            text: "x = (b ± √(b² - 4ac)) / 2a\n∑∞k=1 ak = limn→∞ (Sn) = S".into(),
+        };
+        let mut progress = |_: usize, _: usize, _: &str| {};
+
+        let outcome = rescue_book_pages(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            None,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(outcome.candidates, 1);
+        assert_eq!(outcome.written, 1);
+
+        let excluded = rescue_book_pages_with_options(
+            &fake,
+            &vault,
+            &store,
+            &book,
+            "fake-vision",
+            50.0,
+            false,
+            None,
+            false,
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(excluded.candidates, 0);
+        assert_eq!(excluded.written, 0);
     }
 
     #[test]

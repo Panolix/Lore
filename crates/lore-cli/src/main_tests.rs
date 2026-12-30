@@ -161,10 +161,46 @@ fn rescue_dry_run_accepts_formula_loss_flag() {
         cli.command,
         Command::Rescue {
             formula_loss: true,
+            no_formula_loss: false,
             dry_run: true,
             ..
         }
     ));
+}
+
+#[test]
+fn rescue_dry_run_accepts_no_formula_loss_opt_out() {
+    let cli = Cli::try_parse_from([
+        "lore",
+        "rescue",
+        "--book",
+        "synthetic",
+        "--dry-run",
+        "--no-formula-loss",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Rescue {
+            formula_loss: false,
+            no_formula_loss: true,
+            dry_run: true,
+            ..
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "lore",
+            "rescue",
+            "--dry-run",
+            "--formula-loss",
+            "--no-formula-loss",
+        ])
+        .is_err()
+    );
+    assert!(super::include_formula_loss_candidates(false, false));
+    assert!(super::include_formula_loss_candidates(true, false));
+    assert!(!super::include_formula_loss_candidates(false, true));
 }
 
 #[test]

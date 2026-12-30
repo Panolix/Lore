@@ -341,7 +341,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             pages: formula_loss,
             units: Vec::new(),
             fix: Some(
-                "Run `lore rescue --book <slug> --formula-loss` (or Repair page with vision in Library → Pages) to recover the missing formulas and values."
+                "Run `lore rescue --book <slug>` (or Repair page with vision in Library → Pages) to recover the missing formulas and values."
                     .into(),
             ),
         });
@@ -1564,19 +1564,20 @@ pub struct RescueCandidate {
 
 /// Pages worth sending to a vision model together with exact reason codes
 /// (`needs_ocr`, `sparse_text`, `layout_fragmented`, `reading_order`,
-/// `low_confidence`) so the Health UI and CLI rescue can explain why each page
-/// was flagged.
+/// `low_confidence`, `formula_loss`) so the Health UI and CLI rescue can
+/// explain why each page was flagged. Formula-loss candidates are included by
+/// default since the sealed-holdout gate passed; call
+/// [`rescue_candidate_report_with_options`] with `false` to opt out.
 pub fn rescue_candidate_report(
     book_dir: &std::path::Path,
     threshold: f64,
 ) -> Result<Vec<RescueCandidate>> {
-    rescue_candidate_report_with_options(book_dir, threshold, false)
+    rescue_candidate_report_with_options(book_dir, threshold, true)
 }
 
-/// Like [`rescue_candidate_report`], optionally including pages whose formulas
-/// were likely lost during extraction (`formula_loss`). This is opt-in so the
-/// default rescue candidate set stays unchanged unless formula rescue is asked
-/// for explicitly.
+/// Like [`rescue_candidate_report`], with explicit control over whether
+/// pages whose formulas were likely lost during extraction (`formula_loss`)
+/// are included as candidates.
 pub fn rescue_candidate_report_with_options(
     book_dir: &std::path::Path,
     threshold: f64,
@@ -2569,7 +2570,7 @@ mod tests {
     }
 
     #[test]
-    fn rescue_candidate_report_formula_loss_is_opt_in() {
+    fn rescue_candidate_report_formula_loss_is_default_with_opt_out() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("meta.json"),
@@ -2580,7 +2581,12 @@ mod tests {
         )
         .unwrap();
         let default_report = rescue_candidate_report(dir.path(), 50.0).unwrap();
-        assert!(default_report.is_empty(), "{default_report:?}");
+        assert_eq!(default_report.len(), 1);
+        assert_eq!(default_report[0].page, 1);
+        assert_eq!(default_report[0].reasons, vec!["formula_loss"]);
+
+        let excluded = rescue_candidate_report_with_options(dir.path(), 50.0, false).unwrap();
+        assert!(excluded.is_empty(), "{excluded:?}");
 
         let report = rescue_candidate_report_with_options(dir.path(), 50.0, true).unwrap();
         assert_eq!(report.len(), 1);
