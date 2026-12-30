@@ -19,20 +19,187 @@ impl LoreApp {
             return;
         };
         let Some(mut detail) = self.detail.take() else {
-            if widgets::ghost_button(ui, t(lang, "Zurück zur Bibliothek", "Back to library"))
-                .clicked()
-            {
-                self.selected = None;
-            }
-            if self.detail_pending.is_some() {
-                ui.spinner();
-                ui.label(t(lang, "Lade Material…", "Loading material…"));
-            }
+            // Keep the header & tab well locked in exact final coordinates from frame 0
+            // so opening a book never jumps or flashes a raw left-side spinner.
+            let fmt = lore_core::SourceFormat::from_path(Path::new(&book.source_file))
+                .unwrap_or(lore_core::SourceFormat::Pdf);
+            let mut loading_action = DetailAction::None;
+            let mut dummy_edit = false;
+            let total_w = ui.available_width();
+            let back_label = t(lang, "← Bibliothek", "← Library");
+            let open_label = i18n::open_source_label(lang, fmt);
+            let edit_label = t(lang, "Details bearbeiten", "Edit details");
+            let btn_font = FontId::new(theme::FONT_SMALL, theme::medium_family());
+            let back_w = ui
+                .painter()
+                .layout_no_wrap(back_label.to_string(), btn_font.clone(), theme::TEXT)
+                .size()
+                .x
+                + 24.0;
+            let open_w = ui
+                .painter()
+                .layout_no_wrap(open_label.to_string(), btn_font.clone(), theme::TEXT)
+                .size()
+                .x
+                + 24.0;
+            let edit_w = ui
+                .painter()
+                .layout_no_wrap(edit_label.to_string(), btn_font, theme::TEXT)
+                .size()
+                .x
+                + 24.0;
+            let right_w = open_w + 8.0 + edit_w + 8.0 + 32.0;
+            let gap = theme::SPACE_MD;
+            let center_w = (total_w - back_w - right_w - gap * 2.0).max(160.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(back_w, 34.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        if widgets::secondary_button(ui, back_label).clicked() {
+                            loading_action = DetailAction::Back;
+                        }
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(center_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(center_w);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let format_lbl = std::path::Path::new(&book.source_file)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.to_ascii_uppercase())
+                                .unwrap_or_else(|| "DOC".to_string());
+                            ui.label(
+                                theme::medium_text(format_lbl, theme::FONT_MICRO)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.label(
+                                RichText::new("·")
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_SOFT),
+                            );
+                            let (fg, bg) = status_colors(book.status);
+                            widgets::status_pill(ui, i18n::status_label(lang, book.status), fg, bg);
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                theme::semibold_text(&book.title, theme::FONT_TITLE)
+                                    .color(theme::TEXT),
+                            )
+                            .wrap(),
+                        );
+                        let mut meta_parts: Vec<String> = Vec::new();
+                        if book.page_count > 0 {
+                            meta_parts.push(format!(
+                                "{} {} · {}",
+                                book.page_count,
+                                if book.page_count == 1 {
+                                    i18n::position_name(lang, fmt)
+                                } else {
+                                    i18n::position_plural(lang, fmt)
+                                },
+                                i18n::count_passages(lang, book.chunk_count)
+                            ));
+                        }
+                        let meta = i18n::book_meta_line(lang, &book);
+                        if !meta.is_empty() {
+                            meta_parts.push(meta);
+                        }
+                        let added: String = book.added_at.chars().take(10).collect();
+                        if !added.is_empty() {
+                            meta_parts.push(format!("{} {added}", t(lang, "hinzugefügt", "added")));
+                        }
+                        ui.label(
+                            RichText::new(meta_parts.join(" · "))
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, 34.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_enabled_ui(false, |ui| {
+                            let _ = widgets::secondary_button(ui, "•••");
+                            let _ = widgets::secondary_button(ui, edit_label);
+                            let _ = widgets::secondary_button(ui, open_label);
+                        });
+                        dummy_edit = true;
+                    },
+                );
+            });
+            let _ = dummy_edit;
+            ui.add_space(theme::SPACE_SM);
+            ui.horizontal(|ui| {
+                egui::Frame::NONE
+                    .fill(theme::BG_APP)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let _ = widgets::tab_icon(
+                                ui,
+                                Icon::Text,
+                                i18n::reader_tab_label(lang, fmt),
+                                true,
+                            );
+                            let _ = widgets::tab_icon(
+                                ui,
+                                Icon::Figures,
+                                t(lang, "Abbildungen", "Figures"),
+                                false,
+                            );
+                            let _ = widgets::tab_icon(
+                                ui,
+                                Icon::Summaries,
+                                t(lang, "Zusammenfassungen", "Summaries"),
+                                false,
+                            );
+                            let _ = widgets::tab_icon(
+                                ui,
+                                Icon::Structure,
+                                t(lang, "Struktur", "Structure"),
+                                false,
+                            );
+                        });
+                    });
+            });
+            ui.add_space(theme::SPACE_SM);
             if let Some(error) = &self.detail_error {
                 ui.colored_label(theme::RED, error);
                 if widgets::secondary_button(ui, t(lang, "Erneut versuchen", "Retry")).clicked() {
                     self.select(book_id);
                 }
+            } else if self.detail_pending.is_some() {
+                // Quiet skeleton block in the body slot (zero left-side spinner flash).
+                egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .inner_margin(egui::Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let w = ui.available_width();
+                        for frac in [0.46_f32, 0.84_f32, 0.68_f32] {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(w * frac, 12.0), Sense::hover());
+                            ui.painter().rect_filled(r, CornerRadius::same(6), theme::BUTTON_BG);
+                            ui.add_space(10.0);
+                        }
+                    });
+            }
+            if matches!(loading_action, DetailAction::Back) {
+                self.selected = None;
             }
             return;
         };
@@ -58,12 +225,12 @@ impl LoreApp {
         );
         ui.add_space(theme::SPACE_SM);
 
-        let tab_row = ui.horizontal(|ui| {
+        ui.horizontal(|ui| {
             egui::Frame::NONE
                 .fill(theme::BG_APP)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                .inner_margin(egui::Margin::same(3))
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -118,13 +285,34 @@ impl LoreApp {
                         }
                     });
                 });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !detail.summaries.is_empty() {
+                    widgets::status_pill(
+                        ui,
+                        t(lang, "Zusammenfassungen bereit", "Summaries ready"),
+                        theme::PURPLE,
+                        theme::tint(theme::PURPLE, 0x29),
+                    );
+                }
+                let core_done = [Stage::Extract, Stage::Chunk].iter().all(|stage| {
+                    detail
+                        .stages
+                        .iter()
+                        .find(|s| s.stage == *stage)
+                        .is_some_and(|s| s.status == StageStatus::Done)
+                });
+                if core_done {
+                    widgets::status_pill(
+                        ui,
+                        t(lang, "Indexiert", "Indexed"),
+                        theme::GREEN,
+                        theme::tint(theme::GREEN, 0x29),
+                    );
+                }
+            });
         });
-        let line_y = tab_row.response.rect.bottom() + 0.5;
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            line_y,
-            Stroke::new(1.0_f32, theme::BORDER),
-        );
         ui.add_space(theme::SPACE_SM);
         stage_strip(ui, &detail, lang);
         ui.add_space(theme::SPACE_SM);
@@ -1176,199 +1364,329 @@ fn structure_tab(
     detected: &[DetectedChapter],
     lang: i18n::UiLanguage,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        if widgets::ghost_button(ui, t(lang, "Kapitel hinzufügen", "Add chapter")).clicked() {
-            detail.structure.chapters.push(lore_core::ChapterBoundary {
-                start_page: 1,
-                title: String::new(),
-                role: None,
-            });
-        }
-        if widgets::accent_soft_button(ui, t(lang, "Struktur speichern", "Save structure"))
-            .clicked()
-        {
-            detail.structure_save = true;
-        }
-    });
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(t(
-            lang,
-            "Lore erkennt Kapitel automatisch aus Überschriften und Seitenumbrüchen. Manuelle Grenzen hier überschreiben diese Erkennung: Jede Zeile legt fest, dass ab dieser Seite ein neues Kapitel beginnt. Speichern baut die Passagen neu auf, damit Zitate, Kapitelanzeige und Filter den Namen tragen.",
-            "Lore detects chapters automatically from headings and page breaks. Manual boundaries here override that: each row says a new chapter starts on that page. Saving rebuilds the passages so citations, chapter labels and filters use the name.",
-        ))
-        .size(theme::FONT_SMALL)
-        .color(theme::TEXT_MUTED),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
-            t(
-                lang,
-                "Seitenzahlen sind Scan-Positionen, nicht die gedruckte Buchseite.",
-                "Page numbers are scan positions, not the printed book page.",
-            )
-        } else {
-            t(
-                lang,
-                "Positionen beziehen sich auf Abschnitte, Folien oder Bilder der Quelldatei.",
-                "Positions refer to source sections, slides or images, not printed PDF pages.",
-            )
+    let dirty_id = egui::Id::new(("lore-structure-baseline", detail.book_id));
+    let baseline: Vec<(u32, String)> = ui.ctx().data(|d| {
+        d.get_temp::<Vec<(u32, String)>>(dirty_id).unwrap_or_else(|| {
+            detail
+                .structure
+                .chapters
+                .iter()
+                .map(|c| (c.start_page, c.title.clone()))
+                .collect()
         })
-        .size(theme::FONT_CAPTION)
-        .color(theme::TEXT_SOFT),
-    );
-    ui.add_space(8.0);
+    });
+    if ui.ctx().data(|d| d.get_temp::<Vec<(u32, String)>>(dirty_id)).is_none() {
+        ui.ctx().data_mut(|d| d.insert_temp(dirty_id, baseline.clone()));
+    }
+    let current: Vec<(u32, String)> = detail
+        .structure
+        .chapters
+        .iter()
+        .map(|c| (c.start_page, c.title.clone()))
+        .collect();
+    let is_dirty = current != baseline;
 
-    ScrollArea::vertical()
-        .id_salt("book-structure")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            widgets::section_label(
-                ui,
-                t(lang, "Manuelle Kapitelgrenzen", "Manual chapter boundaries"),
+    // Compact toolbar row: title + 1-line hint on left, bordered actions + dirty-aware Save on right.
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                theme::semibold_text(t(lang, "Kapitelstruktur", "Chapter structure"), theme::FONT_BODY)
+                    .color(theme::TEXT),
             );
-            if detail.structure.chapters.is_empty() {
-                ui.label(
-                    RichText::new(t(
+            ui.label(
+                RichText::new(if detail.source_format == lore_core::SourceFormat::Pdf {
+                    t(
                         lang,
-                        "Keine manuellen Grenzen festgelegt – aktuell gilt die automatisch erkannte Struktur darunter.",
-                        "No manual boundaries set — the automatically detected structure below is currently in use.",
-                    ))
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
-                );
-            } else {
-                let mut remove = None;
-                for (index, chapter) in detail.structure.chapters.iter_mut().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("{:>2}", index + 1))
-                                .monospace()
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                        );
-                        widgets::numeric_field(
-                            ui,
-                            &mut chapter.start_page,
-                            1..=page_count.max(1),
-                        );
-                        let title_width = (ui.available_width() - 110.0).clamp(150.0, 520.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut chapter.title)
-                                .hint_text(t(lang, "Kapitel 1 · Beispiel", "Unit 1 · Australia"))
-                                .desired_width(title_width),
-                        );
-                        if widgets::ghost_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
-                            remove = Some(index);
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-                if let Some(index) = remove {
-                    detail.structure.chapters.remove(index);
-                }
-            }
-
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                widgets::section_label(
-                    ui,
-                    t(lang, "Automatisch erkannt", "Detected automatically"),
-                );
-                if !detected.is_empty()
-                    && widgets::ghost_button(
-                        ui,
-                        t(
-                            lang,
-                            "Erkannte Kapitel übernehmen",
-                            "Use detected chapters",
-                        ),
+                        "Scan-Positionen · Speichern baut Passagen neu auf.",
+                        "Scan positions · Saving rebuilds passages.",
                     )
-                    .on_hover_text(t(
+                } else {
+                    t(
                         lang,
-                        "Kopiert die erkannten Kapitel in die manuellen Grenzen; du kannst sie vor dem Speichern anpassen.",
-                        "Copies the detected chapters into the manual boundaries so you can adjust them before saving.",
-                    ))
+                        "Quell-Abschnitte · Speichern baut Passagen neu auf.",
+                        "Source sections · Saving rebuilds passages.",
+                    )
+                })
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_SOFT),
+            );
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let save_clicked = if is_dirty {
+                widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure"))
                     .clicked()
-                {
-                    detail.structure.chapters = detected
-                        .iter()
-                        .filter(|chapter| chapter.start_page > 0)
-                        .map(|chapter| lore_core::ChapterBoundary {
-                            start_page: chapter.start_page,
-                            title: chapter.title.clone(),
-                            role: None,
-                        })
-                        .collect();
-                }
-            });
-            if detected.is_empty() {
-                ui.label(
-                    RichText::new(t(
-                        lang,
-                        "Noch keine Kapitel in den Passagen erkannt.",
-                        "No chapters detected in the passages yet.",
-                    ))
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
+            } else {
+                ui.add_enabled_ui(false, |ui| {
+                    widgets::primary_button(ui, t(lang, "Struktur speichern", "Save structure"))
+                })
+                .inner
+                .clicked()
+            };
+            if save_clicked && is_dirty {
+                detail.structure_save = true;
+                ui.ctx().data_mut(|d| d.remove::<Vec<(u32, String)>>(dirty_id));
+            }
+            if is_dirty {
+                widgets::status_pill(
+                    ui,
+                    t(lang, "Ungespeichert", "Unsaved"),
+                    theme::AMBER,
+                    theme::tint(theme::AMBER, 0x24),
                 );
-                return;
             }
-            for chapter in detected {
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::RADIUS_SM)
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {}",
-                                    t(lang, "Seite", "Page"),
-                                    chapter.start_page
-                                ))
-                                .size(theme::FONT_MICRO)
-                                .color(theme::ACCENT_HOVER),
-                            );
-                            ui.label(
-                                RichText::new(&chapter.title)
-                                    .size(theme::FONT_SMALL)
-                                    .strong()
-                                    .color(theme::TEXT),
-                            );
-                            ui.label(
-                                RichText::new(if lang == i18n::UiLanguage::De {
-                                    format!("{} Einheiten", chapter.units)
+            if widgets::secondary_button(
+                ui,
+                t(lang, "+ Kapitel hinzufügen", "+ Add chapter"),
+            )
+            .clicked()
+            {
+                detail.structure.chapters.push(lore_core::ChapterBoundary {
+                    start_page: 1,
+                    title: String::new(),
+                    role: None,
+                });
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    // Recessed framed container with pinned header so the scrollable area boundary is unmistakable.
+    let well_h = ui.available_height().max(160.0);
+    egui::Frame::NONE
+        .fill(theme::BG_APP)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(well_h);
+
+            // Pinned header bar inside the recessed well
+            egui::Frame::NONE
+                .fill(theme::PANEL)
+                .inner_margin(egui::Margin::symmetric(14, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let manual_n = detail.structure.chapters.len();
+                        let det_n = detected.len();
+                        ui.label(
+                            theme::semibold_text(
+                                if manual_n > 0 {
+                                    t(lang, "Manuelle & erkannte Kapitel", "Manual & detected chapters")
                                 } else {
-                                    format!("{} units", chapter.units)
-                                })
-                                .size(theme::FONT_MICRO)
-                                .color(theme::TEXT_SOFT),
-                            );
-                        });
-                        if !chapter.sections.is_empty() {
-                            let mut preview = chapter
-                                .sections
-                                .iter()
-                                .take(4)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                            if chapter.sections.len() > 4 {
-                                preview.push_str(&format!(" · +{}", chapter.sections.len() - 4));
+                                    t(lang, "Automatisch erkannte Kapitel", "Detected chapters")
+                                },
+                                theme::FONT_SMALL,
+                            )
+                            .color(theme::TEXT),
+                        );
+                        let status_txt = if manual_n > 0 {
+                            match lang {
+                                i18n::UiLanguage::De => format!("{manual_n} manuell · {det_n} erkannt"),
+                                i18n::UiLanguage::En => format!("{manual_n} manual · {det_n} detected"),
                             }
-                            ui.label(
-                                RichText::new(widgets::truncate(&preview, 110))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                        }
+                        } else {
+                            match lang {
+                                i18n::UiLanguage::De => format!("{det_n} erkannt · keine manuellen Grenzen"),
+                                i18n::UiLanguage::En => format!("{det_n} detected · no manual boundaries"),
+                            }
+                        };
+                        widgets::status_pill(ui, &status_txt, theme::TEXT_MUTED, theme::BUTTON_BG);
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !detected.is_empty()
+                                && widgets::secondary_button(
+                                    ui,
+                                    t(lang, "Alle übernehmen", "Adopt all"),
+                                )
+                                .on_hover_text(t(
+                                    lang,
+                                    "Kopiert alle erkannten Kapitel in die manuellen Grenzen; du kannst sie vor dem Speichern anpassen.",
+                                    "Copies all detected chapters into manual boundaries so you can adjust them before saving.",
+                                ))
+                                .clicked()
+                            {
+                                detail.structure.chapters = detected
+                                    .iter()
+                                    .filter(|chapter| chapter.start_page > 0)
+                                    .map(|chapter| lore_core::ChapterBoundary {
+                                        start_page: chapter.start_page,
+                                        title: chapter.title.clone(),
+                                        role: None,
+                                    })
+                                    .collect();
+                            }
+                        });
                     });
-                ui.add_space(4.0);
-            }
+                });
+
+            let sep_rect = ui.available_rect_before_wrap();
+            ui.painter().hline(
+                sep_rect.x_range(),
+                sep_rect.top(),
+                Stroke::new(1.0_f32, theme::BORDER),
+            );
+
+            // Inner scroll viewport with explicit padding & clear framed edges
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(10, 10))
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("book-structure")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if !detail.structure.chapters.is_empty() {
+                                ui.label(
+                                    theme::medium_text(
+                                        t(lang, "Manuelle Kapitelgrenzen", "Manual boundaries"),
+                                        theme::FONT_CAPTION,
+                                    )
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                                let mut remove = None;
+                                for (index, chapter) in detail.structure.chapters.iter_mut().enumerate() {
+                                    egui::Frame::new()
+                                        .fill(theme::PANEL)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(theme::RADIUS_SM)
+                                        .inner_margin(egui::Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                ui.label(
+                                                    RichText::new(format!("{:>2}", index + 1))
+                                                        .size(theme::FONT_MICRO)
+                                                        .color(theme::TEXT_SOFT),
+                                                );
+                                                widgets::numeric_field(
+                                                    ui,
+                                                    &mut chapter.start_page,
+                                                    1..=page_count.max(1),
+                                                );
+                                                let title_width = (ui.available_width() - 96.0).clamp(140.0, 560.0);
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut chapter.title)
+                                                        .hint_text(t(lang, "Kapitel 1 · Beispiel", "Unit 1 · Australia"))
+                                                        .desired_width(title_width),
+                                                );
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if widgets::secondary_button(ui, t(lang, "Entfernen", "Remove")).clicked() {
+                                                        remove = Some(index);
+                                                    }
+                                                });
+                                            });
+                                        });
+                                    ui.add_space(5.0);
+                                }
+                                if let Some(index) = remove {
+                                    detail.structure.chapters.remove(index);
+                                }
+                                ui.add_space(10.0);
+                                ui.label(
+                                    theme::medium_text(
+                                        t(lang, "Automatisch erkannt (Vorschau)", "Detected automatically (preview)"),
+                                        theme::FONT_CAPTION,
+                                    )
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                            }
+
+                            if detected.is_empty() {
+                                ui.label(
+                                    RichText::new(t(
+                                        lang,
+                                        "Noch keine Kapitel in den Passagen erkannt.",
+                                        "No chapters detected in the passages yet.",
+                                    ))
+                                    .size(theme::FONT_SMALL)
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                return;
+                            }
+                            for chapter in detected {
+                                egui::Frame::new()
+                                    .fill(theme::PANEL)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(theme::RADIUS_SM)
+                                    .inner_margin(egui::Margin::symmetric(12, 9))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                                    widgets::status_pill(
+                                                        ui,
+                                                        &format!("{} {}", t(lang, "S.", "p."), chapter.start_page),
+                                                        theme::ACCENT_HOVER,
+                                                        theme::ACCENT_FAINT,
+                                                    );
+                                                    ui.label(
+                                                        theme::semibold_text(&chapter.title, theme::FONT_SMALL)
+                                                            .color(theme::TEXT),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(if lang == i18n::UiLanguage::De {
+                                                            format!("{} Einheiten", chapter.units)
+                                                        } else {
+                                                            format!("{} units", chapter.units)
+                                                        })
+                                                        .size(theme::FONT_MICRO)
+                                                        .color(theme::TEXT_SOFT),
+                                                    );
+                                                });
+                                                if !chapter.sections.is_empty() {
+                                                    let mut preview = chapter
+                                                        .sections
+                                                        .iter()
+                                                        .take(4)
+                                                        .cloned()
+                                                        .collect::<Vec<_>>()
+                                                        .join(" · ");
+                                                    if chapter.sections.len() > 4 {
+                                                        preview.push_str(&format!(" · +{}", chapter.sections.len() - 4));
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(widgets::truncate(&preview, 110))
+                                                            .size(theme::FONT_CAPTION)
+                                                            .color(theme::TEXT_SOFT),
+                                                    );
+                                                }
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let exists = detail.structure.chapters.iter().any(|c| c.start_page == chapter.start_page);
+                                                if exists {
+                                                    widgets::status_pill(
+                                                        ui,
+                                                        t(lang, "Übernommen", "Adopted"),
+                                                        theme::GREEN,
+                                                        theme::tint(theme::GREEN, 0x24),
+                                                    );
+                                                } else if widgets::secondary_button(
+                                                    ui,
+                                                    t(lang, "Übernehmen", "Adopt"),
+                                                )
+                                                .clicked()
+                                                {
+                                                    detail.structure.chapters.push(lore_core::ChapterBoundary {
+                                                        start_page: chapter.start_page,
+                                                        title: chapter.title.clone(),
+                                                        role: None,
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(5.0);
+                            }
+                        });
+                });
         });
 }
 

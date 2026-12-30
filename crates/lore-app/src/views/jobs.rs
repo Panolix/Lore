@@ -33,6 +33,7 @@ impl LoreApp {
                     };
 
                     ui.horizontal(|ui| {
+                        ui.add_space(-theme::BTN_PAD_X);
                         if widgets::ghost_button(ui, t(lang, "← Bibliothek", "← Library"))
                             .clicked()
                         {

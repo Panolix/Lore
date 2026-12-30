@@ -243,12 +243,14 @@ impl LoreApp {
     }
 
     fn library_search_input(&mut self, ui: &mut egui::Ui, lang: i18n::UiLanguage) {
-        // Reserve a crisp 248x28 slot with explicit LTR layout so the icon stays
-        // anchored left and the box shares the exact baseline height of chips/dropdowns.
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(248.0, 28.0), egui::Sense::hover());
+        // Reserve a crisp 248x32 slot (suite Option A) with border-only hover and I-beam cursor.
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::new(248.0, 32.0), egui::Sense::hover());
+        let _ = box_resp.on_hover_cursor(egui::CursorIcon::Text);
         let mut focused = false;
+        let hovered = ui.rect_contains_pointer(rect);
+        // Border-only hover (no background fill flash) matching the suite input spec.
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::PANEL);
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::BUTTON_BG);
 
         let icon_center = egui::pos2(rect.left() + 14.0, rect.center().y);
         widgets::paint_inline_icon(
@@ -285,9 +287,11 @@ impl LoreApp {
         );
 
         let border = if focused {
-            Stroke::new(1.5_f32, theme::ACCENT)
+            Stroke::new(1.0_f32, theme::ACCENT)
+        } else if hovered {
+            Stroke::new(1.0_f32, theme::INPUT_BORDER_HOVER)
         } else {
-            Stroke::new(1.0_f32, theme::BORDER)
+            Stroke::new(1.0_f32, theme::INPUT_BORDER)
         };
         ui.painter().rect_stroke(
             rect,
@@ -305,8 +309,8 @@ impl LoreApp {
         total: usize,
     ) {
         ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 28.0;
-            ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.spacing_mut().button_padding = Vec2::new(theme::BTN_PAD_X, 6.0);
             egui::ComboBox::from_id_salt("sort-books")
                 .height(220.0)
                 .selected_text(
@@ -470,6 +474,12 @@ impl LoreApp {
                                             || job.title.contains(&book.title))
                                 })
                                 .map(|job| job.progress);
+                            let cover_path = self
+                                .vault
+                                .book_dir(&book.slug)
+                                .join("pages")
+                                .join("page-0001.png");
+                            let cover = self.images.get(ui.ctx(), &cover_path, 160);
                             let (card_clicked, action) = ui
                                 .allocate_ui_with_layout(
                                     Vec2::new(card_w, 160.0),
@@ -482,6 +492,7 @@ impl LoreApp {
                                             false,
                                             lang,
                                             active_progress,
+                                            cover.as_ref(),
                                         )
                                     },
                                 )

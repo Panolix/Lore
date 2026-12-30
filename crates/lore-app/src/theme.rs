@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
-// Refined Charcoal Studio — exact suite parity with TeacherPro v4 & Textbook Scanner.
+// Refined Charcoal Studio — exact suite parity with TeacherPro v4 & FolioScan.
 // One neutral ramp, one accent. Colour is reserved for state: accent means
 // "this is interactive or current", green/amber/red mean status, nothing else.
 pub const BG: Color32 = Color32::from_rgb(20, 20, 20); // #141414
@@ -10,9 +10,12 @@ pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(33, 33, 33); // #212121
 pub const BORDER: Color32 = Color32::from_rgb(40, 40, 40); // #282828
 pub const BORDER_SOFT: Color32 = Color32::from_rgb(53, 53, 53); // #353535
 pub const BORDER_HOVER: Color32 = Color32::from_rgb(71, 71, 71); // #474747
+pub const INPUT_BORDER: Color32 = Color32::from_rgb(99, 99, 99); // #636363 (3.05:1 WCAG 1.4.11)
+pub const INPUT_BORDER_HOVER: Color32 = Color32::from_rgb(122, 122, 122); // #7a7a7a
 
 pub const TEXT: Color32 = Color32::from_rgb(245, 245, 245); // #f5f5f5
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(166, 166, 166); // #a6a6a6
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(217, 217, 217); // #d9d9d9
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(179, 179, 179); // #b3b3b3
 pub const TEXT_SOFT: Color32 = Color32::from_rgb(148, 148, 148); // #949494
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
 
@@ -68,7 +71,7 @@ pub const MEASURE: f32 = 720.0;
 /// Centred page column on wide displays (reading, forms, settings).
 pub const CONTENT_MAX: f32 = 1080.0;
 /// Wider workspace column for grids and side-by-side split panes.
-pub const CONTENT_WIDE: f32 = 1320.0;
+pub const CONTENT_WIDE: f32 = 1280.0;
 /// Canonical modal width tiers so every dialog shares balanced proportions.
 pub const DIALOG_COMPACT: f32 = 420.0;
 pub const DIALOG_FORM: f32 = 520.0;
@@ -78,6 +81,17 @@ pub const DIALOG_WIDE: f32 = 560.0;
 pub const RADIUS_SM: u8 = 6;
 pub const RADIUS_MD: u8 = 10;
 pub const RADIUS_LG: u8 = 14;
+
+/// Unified Option C tag & compact button geometry (suite parity).
+pub const TAG_H: f32 = 24.0;
+pub const TAG_PAD_X: f32 = 9.0;
+pub const BTN_H: f32 = 28.0;
+pub const BTN_PAD_X: f32 = 12.0;
+
+/// Ultra-Soft Calm Studio motion tokens (suite parity).
+pub const T_CONTROL: f32 = 0.20;
+pub const T_PRESS: f32 = 0.11;
+pub const PRESS_DELTA: f32 = 0.020; // scale 0.98 (GPU-locked uniform press)
 
 /// A translucent tint of `color`, used for status backgrounds.
 pub fn tint(color: Color32, alpha: u8) -> Color32 {
@@ -100,6 +114,32 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
         mix(from.b(), to.b()),
         mix(from.a(), to.a()),
     )
+}
+
+/// Smooth 200ms toggle curve matching CSS `cubic-bezier(0.2, 0.0, 0.0, 1.0)`.
+pub fn ease_out_smooth(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    const X1: f32 = 0.2;
+    const Y1: f32 = 0.0;
+    const X2: f32 = 0.0;
+    const Y2: f32 = 1.0;
+    let bezier = |u: f32, p1: f32, p2: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        if bezier(mid, X1, X2) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(0.5 * (lo + hi), Y1, Y2)
 }
 
 /// Exact Calm Studio curve matching CSS `cubic-bezier(0.22, 1.0, 0.36, 1.0)`.
@@ -263,7 +303,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.button_padding = egui::vec2(BTN_PAD_X, 5.0);
     style.spacing.interact_size = egui::vec2(28.0, 28.0);
     style.spacing.slider_width = 150.0;
     style.spacing.menu_margin = egui::Margin::same(SPACE_SM as i8);
@@ -271,7 +311,7 @@ pub fn apply(ctx: &egui::Context) {
     // Scroll handles inherit the text colour by default, which draws a bright
     // white bar down the side of every list. Use the quiet surface colour.
     style.spacing.scroll.foreground_color = false;
-    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.bar_width = 8.0;
     style.spacing.scroll.floating = false;
 
     style.text_styles.insert(

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::app::LoreApp;
 use crate::i18n::{self, t};
 use crate::theme;
-use crate::widgets::{self, badge, kind_style, pill};
+use crate::widgets::{self, kind_style, pill};
 
 impl LoreApp {
     pub(crate) fn search_view(&mut self, ctx: &egui::Context) {
@@ -45,8 +45,8 @@ impl LoreApp {
                     let right_controls_w = if has_text { 158.0 } else { 88.0 };
                     let mut focused = false;
                     let bar = egui::Frame::NONE
-                        .fill(theme::PANEL)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .fill(theme::BUTTON_BG)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                         .inner_margin(Margin::symmetric(14, 7))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -107,21 +107,29 @@ impl LoreApp {
                                 });
                             });
                         });
+                    if focused {
+                        ui.painter().rect_stroke(
+                            bar.response.rect.expand(1.5),
+                            CornerRadius::same(theme::RADIUS_SM + 1),
+                            Stroke::new(2.0_f32, theme::tint(theme::ACCENT, 0x30)),
+                            StrokeKind::Inside,
+                        );
+                    }
                     let bar_stroke = if focused {
-                        Stroke::new(1.5_f32, theme::ACCENT)
+                        Stroke::new(1.0_f32, theme::ACCENT)
                     } else {
-                        Stroke::new(1.0_f32, theme::BORDER_SOFT)
+                        Stroke::new(1.0_f32, theme::INPUT_BORDER)
                     };
                     ui.painter().rect_stroke(
                         bar.response.rect,
-                        CornerRadius::same(theme::RADIUS_MD),
+                        CornerRadius::same(theme::RADIUS_SM),
                         bar_stroke,
                         StrokeKind::Inside,
                     );
 
                     ui.add_space(theme::SPACE_SM);
 
-                    // Row 2: Semantic / Rerank toggle bar directly under the command bar.
+                    // Row 2: Compact merged filter toolbar (kind chips + dropdowns + search mode).
                     let has_embeddings = self.search_embedding_count > 0;
                     let reranker_installed =
                         lore_core::models::by_id(&self.vault_config.reranker_model)
@@ -162,50 +170,10 @@ impl LoreApp {
                                     });
                                 });
                             });
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing =
-                                Vec2::new(theme::SPACE_MD, theme::SPACE_XS);
-                            let _ = widgets::custom_checkbox(
-                                ui,
-                                &mut self.search.hybrid,
-                                t(lang, "Semantisch", "Semantic"),
-                            );
-                            let _ = ui.add_enabled_ui(reranker_installed, |ui| {
-                                widgets::custom_checkbox(ui, &mut self.search.rerank, "Rerank")
-                            });
-                            let detail = if self.search.hybrid && self.search.rerank {
-                                t(
-                                    lang,
-                                    "Stichwort- + semantische Suche mit Reranking",
-                                    "Keyword + semantic search, then reranked",
-                                )
-                            } else if self.search.rerank {
-                                t(
-                                    lang,
-                                    "Stichwortsuche mit Reranking",
-                                    "Keyword search, then reranked",
-                                )
-                            } else if !self.search.hybrid {
-                                t(lang, "Stichwortsuche", "Keyword search")
-                            } else {
-                                t(
-                                    lang,
-                                    "Stichwort- + semantische Suche",
-                                    "Keyword + semantic search",
-                                )
-                            };
-                            ui.label(
-                                RichText::new(detail)
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_SOFT),
-                            );
-                        });
+                        ui.add_space(theme::SPACE_SM);
                     }
 
-                    ui.add_space(theme::SPACE_SM);
-
-                    // Row 3: Passage-type chips on their own dedicated horizontal row.
+                    // Combined Option C tinted passage-kind chips + compact metadata filters.
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
                         let kinds: [(&str, Option<&str>); 7] = [
@@ -220,8 +188,41 @@ impl LoreApp {
 
                         for (label, kind) in kinds {
                             let active = self.search.kind.as_deref() == kind;
-                            if widgets::chip(ui, active, label).clicked() {
+                            let (fg, bg) = match kind {
+                                Some(k) => kind_style(k),
+                                None => (theme::TEXT_SECONDARY, theme::BUTTON_BG),
+                            };
+                            if widgets::kind_chip(ui, active, label, fg, bg).clicked() {
                                 self.search.kind = kind.map(str::to_string);
+                                run = true;
+                            }
+                        }
+
+                        if has_embeddings {
+                            ui.add_space(6.0);
+                            if widgets::kind_chip(
+                                ui,
+                                self.search.hybrid,
+                                t(lang, "Semantisch", "Semantic"),
+                                theme::ACCENT,
+                                theme::tint(theme::ACCENT, 0x22),
+                            )
+                            .clicked()
+                            {
+                                self.search.hybrid = !self.search.hybrid;
+                                run = true;
+                            }
+                            if reranker_installed
+                                && widgets::kind_chip(
+                                    ui,
+                                    self.search.rerank,
+                                    "Rerank",
+                                    theme::PURPLE,
+                                    theme::tint(theme::PURPLE, 0x22),
+                                )
+                                .clicked()
+                            {
+                                self.search.rerank = !self.search.rerank;
                                 run = true;
                             }
                         }
@@ -229,7 +230,7 @@ impl LoreApp {
 
                     ui.add_space(6.0);
 
-                    // Row 4: Metadata dropdowns (+ inline curriculum filter and Reset).
+                    // Metadata dropdowns (+ inline curriculum filter and Reset).
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, theme::SPACE_XS);
 
@@ -875,6 +876,28 @@ fn format_score_label(hit: &lore_core::SearchHit, lang: i18n::UiLanguage) -> Str
     }
 }
 
+fn hit_relevance(
+    hit: &lore_core::SearchHit,
+    lang: i18n::UiLanguage,
+) -> (f32, egui::Color32, &'static str) {
+    let frac = if let Some(dense) = hit.dense_score {
+        dense.clamp(0.0, 1.0) as f32
+    } else if hit.score < 0.0 {
+        ((-hit.score) / 10.0).clamp(0.18, 1.0) as f32
+    } else if hit.score > 0.0 && hit.score < 0.1 {
+        (hit.score * 25.0).clamp(0.2, 1.0) as f32
+    } else {
+        hit.score.clamp(0.15, 1.0) as f32
+    };
+    if frac >= 0.72 {
+        (frac, theme::GREEN, t(lang, "Starker Treffer", "Strong match"))
+    } else if frac >= 0.45 {
+        (frac, theme::AMBER, t(lang, "Guter Treffer", "Good match"))
+    } else {
+        (frac, theme::TEXT_SOFT, t(lang, "Treffer", "Match"))
+    }
+}
+
 fn hit_row(
     ui: &mut Ui,
     hit: &lore_core::SearchHit,
@@ -902,39 +925,46 @@ fn hit_row(
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
 
-            // Header line: Book title · citation on left, quiet kind badge on right.
+            let section_heading = hit
+                .section
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| hit.chapter.as_deref().filter(|s| !s.trim().is_empty()));
+            let title = section_heading.unwrap_or(hit.book_title.as_str());
+            let cite = i18n::citation_label(
+                lang,
+                hit.source_location.format,
+                &hit.pages,
+                hit.printed_pages.as_deref(),
+            );
+            // Dedupe: don't print the book title twice when section/chapter is empty.
+            let subtitle = if section_heading.is_some() {
+                format!("{} · {cite}", widgets::truncate(&hit.book_title, 30))
+            } else {
+                cite
+            };
+
+            // Row 1: SemiBold title on left, vivid Option C dot badge on right.
             ui.horizontal(|ui| {
-                let cite = i18n::citation_label(
-                    lang,
-                    hit.source_location.format,
-                    &hit.pages,
-                    hit.printed_pages.as_deref(),
-                );
-                let meta = format!("{} · {cite}", widgets::truncate(&hit.book_title, 26));
                 ui.label(
-                    RichText::new(meta)
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_MUTED),
+                    theme::semibold_text(widgets::truncate(title, 44), theme::FONT_SMALL)
+                        .color(theme::TEXT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    badge(ui, &i18n::kind_badge_label(lang, &hit.kind), fg, bg);
+                    widgets::status_pill(ui, &i18n::kind_badge_label(lang, &hit.kind), fg, bg);
                 });
             });
 
-            // Prominent SemiBold section/chapter title.
-            let heading = hit
-                .section
-                .clone()
-                .or_else(|| hit.chapter.clone())
-                .unwrap_or_else(|| hit.book_title.clone());
+            // Row 2: Single non-redundant source · citation subtitle.
             ui.label(
-                theme::semibold_text(widgets::truncate(&heading, 54), theme::FONT_SMALL)
-                    .color(theme::TEXT),
+                RichText::new(subtitle)
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_SOFT),
             );
 
-            // Highlighted excerpt around the matching term.
+            // Row 3: Highlighted excerpt around the matching term.
             let excerpt = hit_excerpt(hit, terms, 165);
             ui.add(
                 egui::Label::new(widgets::highlighted_job(
@@ -942,20 +972,35 @@ fn hit_row(
                     terms,
                     theme::FONT_CAPTION,
                     if selected {
-                        theme::TEXT_MUTED
+                        theme::TEXT_SECONDARY
                     } else {
-                        theme::TEXT_SOFT
+                        theme::TEXT_MUTED
                     },
                 ))
                 .wrap(),
             );
 
-            // Score metadata footer (mode-aware, real scores only).
-            ui.label(
-                RichText::new(format_score_label(hit, lang))
-                    .size(theme::FONT_MICRO)
-                    .color(theme::TEXT_SOFT),
-            );
+            // Row 4: Clean visual relevance meter instead of raw decimal score.
+            let (rel_frac, rel_color, rel_label) = hit_relevance(hit, lang);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 4.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(bar_rect, CornerRadius::same(2), theme::BUTTON_BG);
+                let fill_rect = egui::Rect::from_min_size(
+                    bar_rect.min,
+                    Vec2::new(bar_rect.width() * rel_frac, bar_rect.height()),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(2), rel_color);
+                ui.label(
+                    RichText::new(rel_label)
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_SOFT),
+                );
+            })
+            .response
+            .on_hover_text(format_score_label(hit, lang));
         })
         .response;
 

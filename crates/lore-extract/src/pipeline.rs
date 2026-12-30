@@ -799,9 +799,9 @@ pub fn ingest(
             );
         }
     }
-    // Import optional Textbook Scanner sidecar flags (`<pdf>.lore-sidecar.json`),
+    // Import optional FolioScan sidecar flags (`<pdf>.lore-sidecar.json`),
     // falling back to `<stem>_raw.lore-sidecar.json` for searchable PDFs when it
-    // is a validated Textbook Scanner sidecar.
+    // is a validated FolioScan sidecar.
     let scanner_sidecar = request.source.with_extension("lore-sidecar.json");
     let raw_fallback = request
         .source
@@ -825,7 +825,10 @@ pub fn ingest(
                     .ok()
                     .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                     .is_some_and(|json| {
-                        json.get("producer").and_then(|v| v.as_str()) == Some("textbook-scanner")
+                        matches!(
+                            json.get("producer").and_then(|v| v.as_str()),
+                            Some("folioscan" | "textbook-scanner")
+                        )
                             && json
                                 .get("schema_version")
                                 .and_then(|v| v.as_u64())

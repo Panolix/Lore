@@ -17,22 +17,28 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 **Current release: v1.4.1** — [release notes](docs/releases/v1.4.1.md)
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/library.png" width="880" alt="Lore Library view showing six demo teaching materials with subject, grade and status tags">
+</p>
+
 ## What it does
 
-- **Native desktop app.** Library browsing, page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window.
-- **PDF, Office and image import.** PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling. Original formats and table structure are preserved.
-- **Citable retrieval.** Content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels and solution links when detected; source media (figures, tables, captions) delivered with context.
+- **Native desktop app.** Library browsing (Option A cover cards with quick-actions menu), page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window matching the Charcoal Studio suite UI (FolioScan & TeacherPro).
+- **PDF, Office and image import.** PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling, and optional **FolioScan** sidecar handoff (accepts both `folioscan` and legacy `textbook-scanner` producers). Original formats and table structure are preserved.
+- **Citable retrieval.** Content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels, deterministic outline section hints (`get_outline`) and solution links when detected; source media (figures, tables, captions, numbered cues and photo credits) delivered with context.
 - **Search and organization.** Keyword or hybrid retrieval, optional reranking with out-of-domain abstention, fielded query tokens (`kind:`, `role:`, `page:`), spread/page bundles, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles. Material-type-aware unit classification (textbook, worksheet, answer key, slides), canonical section roles, title-aware ranking for natural-language questions, acronym/compound expansion, and omission of front-matter/table-of-contents noise (and student loan-form data) from ordinary agent searches.
-- **Reviewable enrichment.** Optional tags, captions, summaries and media-description drafts reviewed in the app before use; corrections and vector text hashes prevent stale embeddings.
-- **Local models.** Optional embedding, reranker and enrichment models run through llama.cpp; an in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are not supported) with resumable verified downloads.
+- **OCR rescue & grounded enrichment.** **PaddleOCR-VL 1.8 BF16** default rescue OCR (with PaddleOCR-VL 1.6 Q8 selectable), **formula-loss rescue** enabled by default, OCR-only triage signals for degraded scans, grounded **Inventory / Visible text / Search use** figure descriptions, and reviewable tags, captions and summaries. Corrections and vector text hashes prevent stale embeddings.
+- **Local models.** Optional embedding, reranker, rescue OCR and enrichment models run through llama.cpp with a **hardware-adaptive router memory budget** (`Auto` / `Custom` / `Unlimited`, or `LORE_ROUTER_MEMORY_BUDGET_MB`). An in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are not supported) with resumable verified downloads.
 - **Read-only CLI and MCP.** Scriptable JSON commands and a stdio MCP server for lesson-planning agents, with the same filters and citation guarantees.
 - **Backups and safety.** Checksummed export/import, manifest-verified backups, journaled proposal decisions, path-confined vault storage and explicit recovery for interrupted operations.
 
 ## Requirements
 
 - Rust 1.92+ (edition 2024)
-- **macOS bundle (Apple Silicon):** `Lore.app` is self-contained. It bundles standalone Python 3.12 with PyMuPDF 2.2 and Docling 2.159.1, Tesseract 5 with relocatable dylibs, Apache-2.0 `tessdata_fast` language data (`deu`, `eng`, `osd`, configs in `sidecar/tessdata`), and the pinned llama.cpp Metal runtime. You only need to download GGUF model weights from the existing **Models** screen; Docling model weights download on first Office/image import.
-- **Windows installer:** also self-contained for the extraction stack — `package-windows.ps1` bundles standalone Python 3.12 with PyMuPDF 2.2 + Docling 2.159.1, Tesseract 5.5.3 with DLLs (language data ships in `sidecar/tessdata`), and the pinned llama.cpp CPU runtime under `tools\llama`. Optional CUDA 13/CUDA 12 llama.cpp builds and GGUF models are downloaded from the **Models** screen.
+- **macOS bundle (Apple Silicon):** `Lore.app` is self-contained. It bundles standalone Python 3.12 with PyMuPDF 2.3 and Docling 2.159.2, Tesseract 5 with relocatable dylibs, Apache-2.0 `tessdata_fast` language data (`deu`, `eng`, `osd`, configs in `sidecar/tessdata`), and the pinned llama.cpp Metal runtime. You only need to download GGUF model weights from the **Models** screen; Docling model weights download on first Office/image import.
+- **Windows installer:** also self-contained for the extraction stack — `package-windows.ps1` bundles standalone Python 3.12 with PyMuPDF 2.3 + Docling 2.159.2, Tesseract 5.5.3 with DLLs (language data ships in `sidecar/tessdata`), and the pinned llama.cpp CPU runtime under `tools\llama`. Optional CUDA 13/CUDA 12 llama.cpp builds and GGUF models are downloaded from the **Models** screen.
 - **Source runs:** Python 3.11+ for the sidecar (`python -m pip install -r sidecar\requirements.txt`, or `bash scripts/setup-macos.sh` on macOS), Tesseract 5 for OCR (`brew install tesseract` on macOS or the UB Mannheim installer on Windows), and optional Docling (`scripts/install-docling.ps1 -Persist` or `bash scripts/install-docling.sh`). The llama.cpp runtime and GGUF models are managed from the **Models** screen.
 - Linux builds need X11/Wayland/GL development headers (see the `Linux build dependencies` step in `.github/workflows/ci.yml`).
 
@@ -116,11 +122,11 @@ Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF 
 ## Documentation
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
-- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Quality audit 2026-12-28](docs/QUALITY_AUDIT_2026-12-28.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
-- [Release notes v1.3.1](docs/releases/v1.3.1.md)
+- [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Model upgrade audit 2026-12-30](docs/MODEL_UPGRADE_AUDIT_2026-12-30.md) · [Figure grounding](docs/FIGURE_GROUNDING_2026-12-30.md) · [Sealed holdout](docs/SEALED_HOLDOUT_2026-12-30.md) · [Reranker cascade](docs/RERANKER_CASCADE_2026-12-30.md) · [Quality audit 2026-12-28](docs/QUALITY_AUDIT_2026-12-28.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
+- [Release notes v1.4.1](docs/releases/v1.4.1.md) · [Release notes v1.4.0](docs/releases/v1.4.0.md)
 - [Future improvement roadmap](docs/ROADMAP.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License
 
-Source code is licensed under **CC BY-NC-SA 4.0**; see [LICENSE](LICENSE), [NOTICE](NOTICE), [COMMERCIAL.md](COMMERCIAL.md) and [CLA.md](CLA.md). Copyright © 2026 Panagiotis Smponias. Third-party license texts are in [`licenses/`](licenses/). Prebuilt Windows and macOS installers bundle PyMuPDF 2.2, `pymupdf-layout` and `pymupdf4llm` (AGPL-3.0 or Artifex commercial) and are distributed as a combined work under **AGPL-3.0** — see [BINARY-LICENSING.md](BINARY-LICENSING.md) and [docs/LICENSING.md](docs/LICENSING.md). Releases published up to and including v1.0.12 keep MIT OR Apache-2.0 for anyone who received them.
+Source code is licensed under **CC BY-NC-SA 4.0**; see [LICENSE](LICENSE), [NOTICE](NOTICE), [COMMERCIAL.md](COMMERCIAL.md) and [CLA.md](CLA.md). Copyright © 2026 Panagiotis Smponias. Third-party license texts are in [`licenses/`](licenses/). Prebuilt Windows and macOS installers bundle PyMuPDF 2.3, `pymupdf-layout` and `pymupdf4llm` (AGPL-3.0 or Artifex commercial) and are distributed as a combined work under **AGPL-3.0** — see [BINARY-LICENSING.md](BINARY-LICENSING.md) and [docs/LICENSING.md](docs/LICENSING.md). Releases published up to and including v1.0.12 keep MIT OR Apache-2.0 for anyone who received them.

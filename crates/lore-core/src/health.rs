@@ -671,7 +671,7 @@ pub fn check_book(vault: &Vault, store: &Store, slug: &str) -> Result<BookHealth
             code: "scanner_glare_clipped".to_string(),
             severity: "medium".to_string(),
             message: format!(
-                "{} page(s) flagged with clipped glare by Textbook Scanner",
+                "{} page(s) flagged with clipped glare by FolioScan",
                 glared_pages.len()
             ),
             count: glared_pages.len(),
@@ -1654,7 +1654,7 @@ pub fn rescue_candidate_report_with_options(
             })
             .or_insert_with(|| vec!["reading_order".to_string()]);
     }
-    // Merge optional Textbook Scanner handoff flags (glare/edge warnings) when
+    // Merge optional FolioScan handoff flags (glare/edge warnings) when
     // `scanner-sidecar.json` is present alongside the extracted book files.
     for (page, flag_reasons) in read_scanner_sidecar_flags(book_dir) {
         if chapter_openers.contains(&page) {

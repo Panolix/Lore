@@ -215,12 +215,16 @@ pub fn stage_label(lang: UiLanguage, stage: Stage) -> &'static str {
 
 pub fn stage_status_label(lang: UiLanguage, status: StageStatus) -> &'static str {
     match (lang, status) {
-        (UiLanguage::De, StageStatus::Pending) => "ausstehend",
-        (UiLanguage::De, StageStatus::Running) => "läuft",
-        (UiLanguage::De, StageStatus::Done) => "fertig",
-        (UiLanguage::De, StageStatus::Failed) => "fehlgeschlagen",
-        (UiLanguage::De, StageStatus::Skipped) => "übersprungen",
-        (UiLanguage::En, _) => status.as_str(),
+        (UiLanguage::De, StageStatus::Pending) => "Ausstehend",
+        (UiLanguage::De, StageStatus::Running) => "Läuft",
+        (UiLanguage::De, StageStatus::Done) => "Fertig",
+        (UiLanguage::De, StageStatus::Failed) => "Fehlgeschlagen",
+        (UiLanguage::De, StageStatus::Skipped) => "Übersprungen",
+        (UiLanguage::En, StageStatus::Pending) => "Pending",
+        (UiLanguage::En, StageStatus::Running) => "Running",
+        (UiLanguage::En, StageStatus::Done) => "Done",
+        (UiLanguage::En, StageStatus::Failed) => "Failed",
+        (UiLanguage::En, StageStatus::Skipped) => "Skipped",
     }
 }
 

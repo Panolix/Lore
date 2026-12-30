@@ -160,7 +160,7 @@ pub fn rescue_book_pages_with_options<C: ModelClient + ?Sized>(
             }
         }
         let bytes = std::fs::read(&image_path)?;
-        // When Textbook Scanner exported a localized glare ROI for this page
+        // When FolioScan exported a localized glare ROI for this page
         // and baseline OCR exists, try targeted patch rescue first so clean
         // paragraphs outside the glare spot are never altered.
         let mut text = String::new();

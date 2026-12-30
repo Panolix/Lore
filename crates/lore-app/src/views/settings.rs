@@ -36,29 +36,14 @@ impl LoreApp {
                         Some(t(lang, "Gespeichert in lore.toml", "Stored in lore.toml")),
                         |_ui| {},
                     );
-                    ui.add_space(theme::SPACE_MD);
+                    ui.add_space(theme::SPACE_LG);
 
-                    ui.horizontal_wrapped(|ui| {
-                        for candidate in SettingsSection::ALL {
-                            if widgets::tab(
-                                ui,
-                                candidate.label_in(lang),
-                                self.settings_section == candidate,
-                            )
-                            .on_hover_text(candidate.hint_in(lang))
-                            .clicked()
-                            {
-                                self.settings_section = candidate;
-                            }
-                        }
-                    });
-                    let (rule, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(rule, 0, theme::BORDER);
-                    ui.add_space(theme::SPACE_MD);
-
+                    // Left vertical settings rail (TeacherPro parity): never wraps in
+                    // German and never sits flush on a horizontal divider.
+                    let avail_h = ui.available_height();
+                    let use_rail = ui.available_width() >= 680.0;
+                    let mut next_section = section;
+                    let mut render_content = |ui: &mut egui::Ui| {
                     ScrollArea::vertical()
                         .id_salt("settings-scroll")
                         .auto_shrink([false, false])
@@ -252,7 +237,11 @@ impl LoreApp {
                                                 ui.set_width(ui.available_width());
                                                 widgets::section_label(
                                                     ui,
-                                                    t(lang, "PDF-Extraktion", "PDF extraction"),
+                                                    t(
+                                                        lang,
+                                                        "Extraktions-Engine",
+                                                        "Extraction engine",
+                                                    ),
                                                 );
                                                 ui.label(
                                                     RichText::new(t(
@@ -260,35 +249,32 @@ impl LoreApp {
                                                         "Gilt für neu hinzugefügte Materialien. Bestehende Materialien behalten ihre aktuelle Ausgabe.",
                                                         "Applies to the next material you add. Existing materials keep their current output.",
                                                     ))
-                                                    .size(theme::FONT_SMALL)
+                                                    .size(theme::FONT_CAPTION)
                                                     .color(theme::TEXT_MUTED),
                                                 );
-                                                ui.add_space(16.0);
+                                                ui.add_space(10.0);
 
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(t(lang, "Extraktor", "Extractor"))
-                                                            .size(theme::FONT_BODY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            egui::ComboBox::from_id_salt(
-                                                                "vault-extractor",
-                                                            )
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Extraktor", "Extractor"),
+                                                    t(
+                                                        lang,
+                                                        "Auto nutzt Docling, sofern installiert. Docling erhält Tabellenzeilen; PyMuPDF + Tesseract ist schneller bei Wörterbüchern.",
+                                                        "Auto uses Docling when installed. Docling keeps table rows; PyMuPDF + Tesseract is faster for dictionaries.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        egui::ComboBox::from_id_salt("vault-extractor")
+                                                            .width(210.0)
                                                             .selected_text(i18n::vault_extractor_label(
                                                                 lang,
                                                                 &self.vault_config.extractor,
                                                             ))
                                                             .show_ui(ui, |ui| {
-                                                                for value in
-                                                                    ["auto", "docling", "pymupdf"]
-                                                                {
+                                                                for value in ["auto", "docling", "pymupdf"] {
                                                                     if ui
                                                                         .selectable_value(
-                                                                            &mut self
-                                                                                .vault_config
-                                                                                .extractor,
+                                                                            &mut self.vault_config.extractor,
                                                                             value.to_string(),
                                                                             i18n::vault_extractor_label(lang, value),
                                                                         )
@@ -298,44 +284,30 @@ impl LoreApp {
                                                                     }
                                                                 }
                                                             });
-                                                        },
-                                                    );
-                                                });
-                                                ui.label(
-                                                    RichText::new(t(
-                                                        lang,
-                                                        "Automatisch nutzt Docling, sofern installiert. Docling erhält Tabellenzeilen; PyMuPDF + Tesseract ist schneller und bei Wörterbüchern oft besser.",
-                                                        "Auto uses Docling when it is installed. Docling keeps table rows; PyMuPDF + Tesseract is faster and better for dictionaries.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                    },
                                                 );
 
-                                                ui.add_space(14.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new("Docling-OCR")
-                                                            .size(theme::FONT_BODY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            egui::ComboBox::from_id_salt(
-                                                                "vault-docling-ocr",
-                                                            )
+                                                widgets::setting_row(
+                                                    ui,
+                                                    "Docling OCR",
+                                                    t(
+                                                        lang,
+                                                        "Auto behält Doclings Standardwahl bei. CUDA Torch nutzt deine NVIDIA-GPU bei aktivem CUDA.",
+                                                        "Auto keeps Docling's default. CUDA Torch uses your NVIDIA GPU when CUDA is available.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        egui::ComboBox::from_id_salt("vault-docling-ocr")
+                                                            .width(210.0)
                                                             .selected_text(i18n::docling_ocr_label(
                                                                 lang,
                                                                 &self.vault_config.docling_ocr,
                                                             ))
                                                             .show_ui(ui, |ui| {
-                                                                for value in
-                                                                    lore_core::config::DOCLING_OCR_ENGINES
-                                                                {
+                                                                for value in lore_core::config::DOCLING_OCR_ENGINES {
                                                                     if ui
                                                                         .selectable_value(
-                                                                            &mut self
-                                                                                .vault_config
-                                                                                .docling_ocr,
+                                                                            &mut self.vault_config.docling_ocr,
                                                                             value.to_string(),
                                                                             i18n::docling_ocr_label(lang, value),
                                                                         )
@@ -345,48 +317,30 @@ impl LoreApp {
                                                                     }
                                                                 }
                                                             });
-                                                        },
-                                                    );
-                                                });
-                                                ui.label(
-                                                    RichText::new(t(
-                                                        lang,
-                                                        "Auto behält Doclings Standardwahl bei. CUDA Torch nutzt die RTX 4090 bei aktivem CUDA; OCR-Qualität am besten vorab an eigenem Material prüfen.",
-                                                        "Auto keeps Docling's current choice. CUDA Torch uses the RTX 4090 when the extraction device resolves to CUDA; validate OCR quality on your own English/German material before making it the default.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                    },
                                                 );
 
-                                                ui.add_space(14.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(t(
-                                                            lang,
-                                                            "OCR-Sprache",
-                                                            "OCR language",
-                                                        ))
-                                                        .size(theme::FONT_BODY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            egui::ComboBox::from_id_salt(
-                                                                "vault-ocr-language",
-                                                            )
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "OCR-Sprache", "OCR language"),
+                                                    t(
+                                                        lang,
+                                                        "Für zweisprachige Schulbücher (z. B. Englisch mit deutschen Hinweisen) „Zweisprachig (Deutsch + Englisch)“ wählen.",
+                                                        "Pick Bilingual for textbooks with German instructions and English vocabulary so umlauts stay intact.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        egui::ComboBox::from_id_salt("vault-ocr-language")
+                                                            .width(210.0)
                                                             .selected_text(i18n::ocr_language_label(
                                                                 lang,
                                                                 &self.vault_config.ocr_language,
                                                             ))
                                                             .show_ui(ui, |ui| {
-                                                                for value in
-                                                                    lore_core::config::OCR_LANGUAGES
-                                                                {
+                                                                for value in lore_core::config::OCR_LANGUAGES {
                                                                     if ui
                                                                         .selectable_value(
-                                                                            &mut self
-                                                                                .vault_config
-                                                                                .ocr_language,
+                                                                            &mut self.vault_config.ocr_language,
                                                                             value.to_string(),
                                                                             i18n::ocr_language_label(lang, value),
                                                                         )
@@ -396,126 +350,122 @@ impl LoreApp {
                                                                     }
                                                                 }
                                                             });
-                                                        },
-                                                    );
-                                                });
-                                                ui.label(
-                                                    RichText::new(t(
-                                                        lang,
-                                                        "Für zweisprachige Schulbücher (z. B. Englisch mit deutschen Hinweisen oder Vokabeln) „Zweisprachig (Deutsch + Englisch)“ wählen, damit Umlaute erhalten bleiben.",
-                                                        "For bilingual textbooks (e.g. English books with German instructions or vocabulary), pick Bilingual (German + English) so umlauts stay intact.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                    },
                                                 );
 
-                                                ui.add_space(14.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(t(
-                                                            lang,
-                                                            "Seitenbild-DPI",
-                                                            "Page image DPI",
-                                                        ))
-                                                        .size(theme::FONT_BODY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{}",
-                                                                    self.vault_config.dpi
-                                                                ))
-                                                                .size(theme::FONT_SMALL)
-                                                                .color(theme::TEXT_MUTED),
-                                                            );
-                                                        },
-                                                    );
-                                                });
-                                                if ui
-                                                    .add(
-                                                        egui::Slider::new(
+                                                let default_lang_label = match self.vault_config.language.as_str() {
+                                                    "en" => t(lang, "Englisch (en)", "English (en)"),
+                                                    _ => t(lang, "Deutsch (de)", "German (de)"),
+                                                };
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Standardsprache für Materialien", "Default material language"),
+                                                    t(
+                                                        lang,
+                                                        "Wird genutzt, wenn die Sprache einer Datei nicht automatisch erkannt werden kann.",
+                                                        "Used when importing files whose language cannot be detected automatically.",
+                                                    ),
+                                                    false,
+                                                    |ui| {
+                                                        egui::ComboBox::from_id_salt("vault-default-lang")
+                                                            .width(210.0)
+                                                            .selected_text(default_lang_label)
+                                                            .show_ui(ui, |ui| {
+                                                                for (code, lbl) in [
+                                                                    ("de", t(lang, "Deutsch (de)", "German (de)")),
+                                                                    ("en", t(lang, "Englisch (en)", "English (en)")),
+                                                                ] {
+                                                                    if ui
+                                                                        .selectable_value(
+                                                                            &mut self.vault_config.language,
+                                                                            code.to_string(),
+                                                                            lbl,
+                                                                        )
+                                                                        .changed()
+                                                                    {
+                                                                        dirty = true;
+                                                                    }
+                                                                }
+                                                            });
+                                                    },
+                                                );
+                                            });
+
+                                            ui.add_space(theme::SPACE_MD);
+
+                                            widgets::card(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                widgets::section_label(
+                                                    ui,
+                                                    t(lang, "Vorschaubilder & Medien", "Preview images & media"),
+                                                );
+                                                ui.add_space(6.0);
+
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Seitenbild-Auflösung", "Page image resolution"),
+                                                    t(
+                                                        lang,
+                                                        "Nur für Vorschaubilder (Seitenansicht & Vision-Reparatur); OCR läuft immer mit 300 DPI.",
+                                                        "Used for thumbnails and the page inspector. OCR always runs at 300 DPI.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        if widgets::suite_slider_u32(
+                                                            ui,
                                                             &mut self.vault_config.dpi,
                                                             100..=220,
+                                                            "DPI",
                                                         )
-                                                        .show_value(false),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    dirty = true;
-                                                }
-                                                ui.label(
-                                                    RichText::new(t(
-                                                        lang,
-                                                        "Nur für Vorschaubilder (Seitenansicht & Vision-Reparatur); OCR läuft separat mit 300 DPI. Höher ist schärfer, benötigt aber mehr Speicherplatz.",
-                                                        "Preview images only (page inspector & vision repair); OCR already runs at 300 DPI. Higher is sharper, larger on disk.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                        .changed()
+                                                        {
+                                                            dirty = true;
+                                                        }
+                                                    },
                                                 );
 
-                                                ui.add_space(14.0);
-                                                if widgets::custom_checkbox(
+                                                widgets::setting_row(
                                                     ui,
-                                                    &mut self.vault_config.page_images,
+                                                    t(lang, "Seitenbilder erzeugen", "Render page images"),
                                                     t(
-                                                        lang,
-                                                        "Seitenbilder erzeugen",
-                                                        "Render page images",
-                                                    ),
-                                                )
-                                                .changed()
-                                                {
-                                                    dirty = true;
-                                                }
-                                                ui.label(
-                                                    RichText::new(t(
                                                         lang,
                                                         "Erforderlich für Vorschaubilder, Seitenansicht und Vision-Reparatur.",
-                                                        "Needed for thumbnails and the page inspector.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                        "Generate PNG previews for thumbnails and the page inspector.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        if widgets::toggle_switch(
+                                                            ui,
+                                                            &mut self.vault_config.page_images,
+                                                            t(lang, "Seitenbilder erzeugen", "Render page images"),
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            dirty = true;
+                                                        }
+                                                    },
                                                 );
 
-                                                ui.add_space(10.0);
-                                                if widgets::custom_checkbox(
+                                                widgets::setting_row(
                                                     ui,
-                                                    &mut self.vault_config.figures,
+                                                    t(lang, "Eingebettete Abbildungen zuschneiden", "Crop embedded figures"),
                                                     t(
                                                         lang,
-                                                        "Eingebettete Abbildungen zuschneiden",
-                                                        "Crop embedded figures",
+                                                        "Rasterbilder werden separat gespeichert; Vektorgrafiken werden derzeit übersprungen.",
+                                                        "Extract raster figures separately. Vector diagrams are skipped for now.",
                                                     ),
-                                                )
-                                                .changed()
-                                                {
-                                                    dirty = true;
-                                                }
-                                                ui.label(
-                                                    RichText::new(t(
-                                                        lang,
-                                                        "Nur Rasterbilder; Vektorgrafiken werden derzeit übersprungen.",
-                                                        "Raster images only. Vector diagrams are skipped for now.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
-                                                );
-
-                                                ui.add_space(14.0);
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{}: {}",
-                                                        t(
-                                                            lang,
-                                                            "Standardsprache für Materialien",
-                                                            "Default language",
-                                                        ),
-                                                        self.vault_config.language
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                    false,
+                                                    |ui| {
+                                                        if widgets::toggle_switch(
+                                                            ui,
+                                                            &mut self.vault_config.figures,
+                                                            t(lang, "Eingebettete Abbildungen zuschneiden", "Crop embedded figures"),
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            dirty = true;
+                                                        }
+                                                    },
                                                 );
                                             });
                                         }
@@ -527,48 +477,110 @@ impl LoreApp {
                                                     ui,
                                                     t(lang, "Suchindex", "Search index"),
                                                 );
-                                                kv(ui, t(lang, "Materialien", "Materials"), &stats.total.to_string());
-                                                kv(ui, t(lang, "Passagen", "Passages"), &stats.chunks.to_string());
-                                                kv(ui, t(lang, "Abbildungen", "Figures"), &stats.figures.to_string());
-                                                kv(
+                                                ui.add_space(6.0);
+                                                widgets::setting_row(
                                                     ui,
-                                                    t(lang, "Suchvektoren", "Search vectors"),
-                                                    &format!(
-                                                        "{} / {} {}",
-                                                        self.search_embedding_count,
-                                                        stats.chunks,
-                                                        t(lang, "Passagen", "passages")
-                                                    ),
-                                                );
-                                                kv(
-                                                    ui,
-                                                    t(lang, "Stichwortindex", "Keyword index"),
-                                                    if self.store.fts_enabled() {
-                                                        t(lang, "verfügbar", "available")
-                                                    } else {
-                                                        t(lang, "nicht verfügbar", "unavailable")
-                                                    },
-                                                );
-                                                kv(
-                                                    ui,
-                                                    "llama.cpp",
-                                                    match lore_core::runtime::resolve(&self.machine) {
-                                                        Some(spec) => spec.label.as_str(),
-                                                        None => t(
-                                                            lang,
-                                                            "nicht installiert",
-                                                            "not installed",
-                                                        ),
-                                                    },
-                                                );
-                                                kv(
-                                                    ui,
-                                                    t(lang, "Gewichtung", "Ranking"),
+                                                    t(lang, "Bibliotheksbestand", "Library contents"),
                                                     t(
                                                         lang,
-                                                        "Stichworte und Titel gewichtet",
-                                                        "Keyword and title weighted",
+                                                        "Indexierte Materialien, Passagen und Abbildungen im aktiven Tresor.",
+                                                        "Indexed materials, passages and figures in the active vault.",
                                                     ),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            &format!(
+                                                                "{} · {} · {}",
+                                                                stats.total,
+                                                                stats.chunks,
+                                                                stats.figures
+                                                            ),
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Suchvektoren", "Search vectors"),
+                                                    t(
+                                                        lang,
+                                                        "Aktivieren die semantische und hybride Suche (benötigt Embedding-Modell).",
+                                                        "Power semantic similarity and hybrid ranking (requires an embedding model).",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        let (fg, bg) = if self.search_embedding_count > 0 {
+                                                            (theme::GREEN, theme::tint(theme::GREEN, 0x29))
+                                                        } else {
+                                                            (theme::AMBER, theme::tint(theme::AMBER, 0x29))
+                                                        };
+                                                        widgets::status_pill(
+                                                            ui,
+                                                            &format!(
+                                                                "{} / {}",
+                                                                self.search_embedding_count,
+                                                                stats.chunks
+                                                            ),
+                                                            fg,
+                                                            bg,
+                                                        );
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Stichwortindex", "Keyword index"),
+                                                    t(
+                                                        lang,
+                                                        "SQLite FTS5 Volltextsuche mit gewichteten Titeln und Abschnitten.",
+                                                        "SQLite FTS5 full-text search with weighted titles and sections.",
+                                                    ),
+                                                    true,
+                                                    |ui| {
+                                                        let fts_ok = self.store.fts_enabled();
+                                                        let (fg, bg, lbl) = if fts_ok {
+                                                            (
+                                                                theme::GREEN,
+                                                                theme::tint(theme::GREEN, 0x29),
+                                                                t(lang, "Verfügbar", "Available"),
+                                                            )
+                                                        } else {
+                                                            (
+                                                                theme::RED,
+                                                                theme::tint(theme::RED, 0x29),
+                                                                t(lang, "Nicht verfügbar", "Unavailable"),
+                                                            )
+                                                        };
+                                                        widgets::status_pill(ui, lbl, fg, bg);
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    "llama.cpp",
+                                                    t(
+                                                        lang,
+                                                        "Lokale Laufzeitumgebung für Embedding-, Reranker- und Vision-Modelle.",
+                                                        "Local runtime engine for embedding, reranker and vision models.",
+                                                    ),
+                                                    false,
+                                                    |ui| {
+                                                        if let Some(spec) = lore_core::runtime::resolve(&self.machine) {
+                                                            widgets::status_pill(
+                                                                ui,
+                                                                &spec.label,
+                                                                theme::GREEN,
+                                                                theme::tint(theme::GREEN, 0x29),
+                                                            );
+                                                        } else {
+                                                            widgets::status_pill(
+                                                                ui,
+                                                                t(lang, "Nicht installiert", "Not installed"),
+                                                                theme::TEXT_MUTED,
+                                                                theme::BUTTON_BG,
+                                                            );
+                                                        }
+                                                    },
                                                 );
                                                 ui.add_space(14.0);
                                                 let vault_busy = self.vault_write_busy();
@@ -976,44 +988,67 @@ impl LoreApp {
                                                 );
                                                 ui.add_space(14.0);
 
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(t(lang, "Skalierung", "Scale"))
-                                                            .size(theme::FONT_BODY),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{:.0}%",
-                                                                    self.ui_scale * 100.0
-                                                                ))
-                                                                .size(theme::FONT_SMALL)
-                                                                .color(theme::TEXT_MUTED),
-                                                            );
-                                                        },
-                                                    );
-                                                });
-
-                                                let changed = ui
-                                                    .add(
-                                                        egui::Slider::new(
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Skalierung", "Scale"),
+                                                    t(lang, "Oberflächengröße in Schritten von 5 %.", "Interface scale in 5% increments."),
+                                                    true,
+                                                    |ui| {
+                                                        if widgets::suite_slider_f32(
+                                                            ui,
                                                             &mut self.ui_scale,
                                                             1.0..=1.5,
+                                                            0.05,
+                                                            |v| format!("{:.0}%", v * 100.0),
                                                         )
-                                                        .step_by(0.05)
-                                                        .show_value(false),
-                                                    )
-                                                    .changed();
-                                                if changed {
-                                                    theme::apply_scale(ctx, self.ui_scale);
-                                                }
-
-                                                ui.add_space(14.0);
-                                                kv(ui, t(lang, "Schriftart", "Typeface"), t(lang, "Inter (integriert)", "Inter (bundled)"));
-                                                kv(ui, "Code", t(lang, "Integrierte Festbreitenschrift", "Bundled monospace"));
-                                                kv(ui, t(lang, "Farbschema", "Palette"), t(lang, "Precision Dunkel", "Precision Dark"));
+                                                        .changed()
+                                                        {
+                                                            theme::apply_scale(ctx, self.ui_scale);
+                                                        }
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Schriftart", "Typeface"),
+                                                    t(lang, "Inter v4 variabel (integriert, 2.937 Glyphen).", "Inter v4 variable (bundled, 2,937 glyphs)."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            "Inter v4",
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Code-Schrift", "Monospace"),
+                                                    t(lang, "Integrierte Festbreitenschrift für Pfade & JSON.", "Bundled monospace for file paths & JSON."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            t(lang, "Festbreite", "Monospace"),
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
+                                                );
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Farbschema", "Palette"),
+                                                    t(lang, "Gemeinsames Designsystem der Dokument-Suite.", "Shared design system across the Document Suite."),
+                                                    false,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            "Charcoal Studio",
+                                                            theme::ACCENT,
+                                                            theme::tint(theme::ACCENT, 0x29),
+                                                        );
+                                                    },
+                                                );
                                             });
 
                                             ui.add_space(10.0);
@@ -1036,11 +1071,33 @@ impl LoreApp {
                                                     ("Esc".to_string(), t(lang, "Ansicht oder Dialog schließen", "Close panel or dialog")),
                                                 ] {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(keys)
-                                                                .monospace()
-                                                                .size(theme::FONT_CAPTION)
-                                                                .color(theme::TEXT),
+                                                        let kb_galley = ui.painter().layout_no_wrap(
+                                                            keys.clone(),
+                                                            egui::FontId::new(
+                                                                theme::FONT_CAPTION,
+                                                                egui::FontFamily::Monospace,
+                                                            ),
+                                                            theme::TEXT_SECONDARY,
+                                                        );
+                                                        let (kb_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::new(kb_galley.size().x + 12.0, 22.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            kb_rect,
+                                                            egui::CornerRadius::same(5),
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                        ui.painter().rect_stroke(
+                                                            kb_rect,
+                                                            egui::CornerRadius::same(5),
+                                                            egui::Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                                                            egui::StrokeKind::Inside,
+                                                        );
+                                                        ui.painter().galley(
+                                                            kb_rect.center() - kb_galley.size() * 0.5,
+                                                            kb_galley,
+                                                            theme::TEXT_SECONDARY,
                                                         );
                                                         ui.with_layout(
                                                             Layout::right_to_left(Align::Center),
@@ -1064,53 +1121,93 @@ impl LoreApp {
                                                     ui,
                                                     t(lang, "Über Lore", "About Lore"),
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     t(lang, "Version", "Version"),
-                                                    env!("CARGO_PKG_VERSION"),
+                                                    t(lang, "Aktuelle Build-Version.", "Installed application build."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            concat!("v", env!("CARGO_PKG_VERSION")),
+                                                            theme::ACCENT,
+                                                            theme::tint(theme::ACCENT, 0x29),
+                                                        );
+                                                    },
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     t(lang, "Extraktion", "Extraction"),
-                                                    t(
-                                                        lang,
-                                                        "Docling / PyMuPDF über Python-Sidecar",
-                                                        "Docling / PyMuPDF via Python sidecar",
-                                                    ),
+                                                    t(lang, "Docling / PyMuPDF über Python-Sidecar.", "Docling / PyMuPDF via Python sidecar."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            "Sidecar",
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     t(lang, "Speicher", "Store"),
-                                                    t(
-                                                        lang,
-                                                        "SQLite · neu aufbaubarer Cache",
-                                                        "SQLite · rebuildable cache",
-                                                    ),
+                                                    t(lang, "SQLite · neu aufbaubarer Cache.", "SQLite · rebuildable cache."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            "SQLite",
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     t(lang, "Suche", "Search"),
-                                                    t(
-                                                        lang,
-                                                        "Stichwort + semantisch · Reranking",
-                                                        "Keyword + semantic · reranked",
-                                                    ),
+                                                    t(lang, "Stichwort + semantisch · Reranking.", "Keyword + semantic · reranked."),
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            t(lang, "Hybrid", "Hybrid"),
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
                                                 );
-                                                kv(ui, t(lang, "GPU", "GPU"), &self.machine.gpu);
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
-                                                    t(lang, "Backend", "Backend"),
-                                                    &self.machine.llama_cpp_build,
+                                                    "GPU",
+                                                    &self.machine.gpu,
+                                                    true,
+                                                    |ui| {
+                                                        widgets::pill(
+                                                            ui,
+                                                            &self.machine.llama_cpp_build,
+                                                            theme::TEXT_SECONDARY,
+                                                            theme::BUTTON_BG,
+                                                        );
+                                                    },
                                                 );
-                                                ui.add_space(12.0);
-                                                ui.label(
-                                                    RichText::new(t(
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Datenschutz", "Privacy"),
+                                                    t(
                                                         lang,
                                                         "Die gesamte Verarbeitung läuft lokal. Embedding- und Reranker-Modelle bleiben für die Sitzung geladen; Hilfs- und OCR-Modelle laufen bei Bedarf.",
                                                         "All processing runs locally. The embedding and reranker stay loaded for the session; helper and OCR models run on demand.",
-                                                    ))
-                                                    .size(theme::FONT_CAPTION)
-                                                    .color(theme::TEXT_SOFT),
+                                                    ),
+                                                    false,
+                                                    |ui| {
+                                                        widgets::status_pill(
+                                                            ui,
+                                                            t(lang, "Lokal", "Local"),
+                                                            theme::GREEN,
+                                                            theme::tint(theme::GREEN, 0x24),
+                                                        );
+                                                    },
                                                 );
                                             });
 
@@ -1121,55 +1218,45 @@ impl LoreApp {
                                                     ui,
                                                     t(lang, "Sidecar", "Sidecar"),
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     t(lang, "Ordner", "Folder"),
                                                     &self.sidecar.dir().display().to_string(),
+                                                    true,
+                                                    |_| {},
                                                 );
-                                                kv(
+                                                widgets::setting_row(
                                                     ui,
                                                     "Python",
                                                     &self.sidecar.python().display().to_string(),
+                                                    true,
+                                                    |_| {},
                                                 );
                                                 let (fg, bg) = if self.sidecar.available() {
                                                     (theme::GREEN, theme::tint(theme::GREEN, 32))
                                                 } else {
                                                     (theme::RED, theme::tint(theme::RED, 32))
                                                 };
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(t(lang, "Status", "Status"))
-                                                            .size(theme::FONT_CAPTION)
-                                                            .color(theme::TEXT_SOFT),
-                                                    );
-                                                    widgets::pill(
-                                                        ui,
-                                                        if self.sidecar.available() {
-                                                            t(lang, "verfügbar", "available")
-                                                        } else {
-                                                            t(lang, "fehlt", "missing")
-                                                        },
-                                                        fg,
-                                                        bg,
-                                                    );
-                                                });
-                                                if let Some(probe) = &self.sidecar_probe {
-                                                    ui.label(
-                                                        RichText::new(probe)
-                                                            .size(theme::FONT_CAPTION)
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
-                                                } else {
-                                                    ui.label(
-                                                        RichText::new(t(
-                                                            lang,
-                                                            "prüfe…",
-                                                            "checking…",
-                                                        ))
-                                                        .size(theme::FONT_CAPTION)
-                                                        .color(theme::TEXT_SOFT),
-                                                    );
-                                                }
+                                                widgets::setting_row(
+                                                    ui,
+                                                    t(lang, "Status", "Status"),
+                                                    self.sidecar_probe
+                                                        .as_deref()
+                                                        .unwrap_or_else(|| t(lang, "prüfe…", "checking…")),
+                                                    false,
+                                                    |ui| {
+                                                        widgets::status_pill(
+                                                            ui,
+                                                            if self.sidecar.available() {
+                                                                t(lang, "Verfügbar", "Available")
+                                                            } else {
+                                                                t(lang, "Fehlt", "Missing")
+                                                            },
+                                                            fg,
+                                                            bg,
+                                                        );
+                                                    },
+                                                );
                                                 ui.add_space(8.0);
                                                 if widgets::secondary_button(
                                                     ui,
@@ -1185,6 +1272,114 @@ impl LoreApp {
 
                                     ui.add_space(theme::SPACE_XL);
                                 });
+                    };
+
+                    if use_rail {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 20.0;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(196.0, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    for candidate in SettingsSection::ALL {
+                                        let active = next_section == candidate;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(196.0, 30.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let hovered = resp.hovered();
+                                        let bg = if active {
+                                            theme::BUTTON_BG
+                                        } else if hovered {
+                                            theme::PANEL_ELEVATED
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        };
+                                        let fg = if active {
+                                            theme::ACCENT
+                                        } else if hovered {
+                                            theme::TEXT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        };
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(theme::RADIUS_SM),
+                                            bg,
+                                        );
+                                        let galley = ui.painter().layout_no_wrap(
+                                            candidate.label_in(lang).to_string(),
+                                            egui::FontId::new(
+                                                theme::FONT_SMALL,
+                                                theme::medium_family(),
+                                            ),
+                                            fg,
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(
+                                                rect.left() + 10.0,
+                                                rect.center().y - galley.size().y * 0.5,
+                                            ),
+                                            galley,
+                                            fg,
+                                        );
+                                        if resp.has_focus() {
+                                            ui.painter().rect_stroke(
+                                                rect.expand(1.0),
+                                                egui::CornerRadius::same(theme::RADIUS_SM + 1),
+                                                egui::Stroke::new(2.0_f32, theme::ACCENT),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                        if resp
+                                            .on_hover_text(candidate.hint_in(lang))
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            next_section = candidate;
+                                        }
+                                    }
+                                },
+                            );
+                            let pane_w = ui.available_width().max(260.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(pane_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(pane_w);
+                                    render_content(ui);
+                                },
+                            );
+                        });
+                    } else {
+                        egui::Frame::NONE
+                            .fill(theme::BG_APP)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(egui::Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+                                    for candidate in SettingsSection::ALL {
+                                        if widgets::tab(
+                                            ui,
+                                            candidate.label_in(lang),
+                                            next_section == candidate,
+                                        )
+                                        .on_hover_text(candidate.hint_in(lang))
+                                        .clicked()
+                                        {
+                                            next_section = candidate;
+                                        }
+                                    }
+                                });
+                            });
+                        ui.add_space(theme::SPACE_MD);
+                        render_content(ui);
+                    }
+                    drop(render_content);
+                    self.settings_section = next_section;
                 });
             });
 
@@ -1463,23 +1658,6 @@ fn mcp_client_snippets(command: &[String]) -> (String, String) {
         serde_json::to_string_pretty(&opencode).unwrap_or_default(),
         serde_json::to_string_pretty(&claude).unwrap_or_default(),
     )
-}
-
-fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(key)
-                .size(theme::FONT_SMALL)
-                .color(theme::TEXT_SOFT),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(value)
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT),
-            );
-        });
-    });
 }
 
 #[cfg(test)]

@@ -100,7 +100,7 @@ pub fn rescue_is_current(rescue: &RescuePage, signatures: &HashMap<u32, String>)
 }
 
 /// Read normalized glare ROI boxes (`[x0, y0, x1, y1]`) exported by
-/// Textbook Scanner in `scanner-sidecar.json` for targeted patch rescue.
+/// FolioScan in `scanner-sidecar.json` for targeted patch rescue.
 pub fn read_scanner_glare_bboxes(book_dir: &Path) -> HashMap<u32, [f64; 4]> {
     let mut out = HashMap::new();
     let Ok(raw) = std::fs::read_to_string(book_dir.join("scanner-sidecar.json")) else {

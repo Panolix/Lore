@@ -11,6 +11,20 @@ impl LoreApp {
     }
 
     pub(super) fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let kb_id = egui::Id::new("lore-kb-focus");
+        let (kb_key, ptr_down) = ctx.input(|i| {
+            let key = i.key_pressed(egui::Key::Tab)
+                || i.key_pressed(egui::Key::ArrowUp)
+                || i.key_pressed(egui::Key::ArrowDown)
+                || i.key_pressed(egui::Key::ArrowLeft)
+                || i.key_pressed(egui::Key::ArrowRight);
+            (key, i.pointer.any_pressed())
+        });
+        if ptr_down {
+            ctx.data_mut(|d| d.insert_temp(kb_id, false));
+        } else if kb_key {
+            ctx.data_mut(|d| d.insert_temp(kb_id, true));
+        }
         let lang = self.ui_language;
         let running_jobs = self
             .jobs
@@ -50,7 +64,7 @@ impl LoreApp {
                 } else if compact {
                     94.0
                 } else {
-                    108.0
+                    104.0
                 };
 
                 let left_rect =
@@ -70,8 +84,8 @@ impl LoreApp {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 if let Some(tex) = &self.brand_icon {
                                     ui.add(
-                                        egui::Image::new((tex.id(), Vec2::splat(24.0)))
-                                            .corner_radius(CornerRadius::same(5)),
+                                        egui::Image::new((tex.id(), Vec2::splat(26.0)))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
                                     );
                                 }
                                 ui.label(
@@ -96,7 +110,7 @@ impl LoreApp {
                 let l_search = t(lang, "Suche", "Search");
                 let l_review = t(lang, "Prüfung", "Review");
 
-                let font_id = egui::FontId::new(theme::FONT_SMALL, theme::semibold_family());
+                let font_id = egui::FontId::new(theme::FONT_SMALL, theme::medium_family());
                 let slot_w = [l_lib, l_search, l_review]
                     .iter()
                     .map(|s| {
@@ -108,11 +122,11 @@ impl LoreApp {
                             + 24.0
                     })
                     .fold(min_slot_w, f32::max);
-                // 3 equal slots + 2 gaps (3px) + 2 inner margins (3px) + 2 borders (1px)
-                let pill_w = 3.0 * slot_w + 6.0 + 6.0 + 2.0;
-                // 28 px pillar_tab + 3 px top/bottom inner margin = 34 px pill height
-                // (8 px breathing room above and below inside the 50 px bar).
-                let center_rect = Rect::from_center_size(full.center(), Vec2::new(pill_w, 34.0));
+                // 3 equal slots + 2 gaps (2px) + 2 inner margins (4px) + 2 borders (1px)
+                let pill_w = 3.0 * slot_w + 4.0 + 8.0 + 2.0;
+                // 28 px pillar_tab + 4 px top/bottom inner margin + 1 px top/bottom border = 38 px pill height
+                // (exact concentric 10px outer - 4px pad = 6px inner radius, matching FolioScan).
+                let center_rect = Rect::from_center_size(full.center(), Vec2::new(pill_w, 38.0));
 
                 let is_lib = matches!(
                     self.screen,
@@ -129,8 +143,8 @@ impl LoreApp {
                         egui::Frame::NONE
                             .fill(theme::BG_APP)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                            .inner_margin(Margin::same(3))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(Margin::same(4))
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 if widgets::pillar_tab_icon(
@@ -254,9 +268,9 @@ impl LoreApp {
                         }
 
                         let add_label = if compact {
-                            "+"
+                            ""
                         } else {
-                            t(lang, "+ Material", "+ Add")
+                            t(lang, "Material", "Add")
                         };
                         if widgets::topbar_primary_button(ui, add_label)
                             .on_hover_text(format!(
@@ -284,9 +298,8 @@ impl LoreApp {
     }
 
     /// Shared secondary navigation band for every lens (Bibliothek tabs,
-    /// Prüfung tabs). Callers render it at the top of the panel root, so tabs,
-    /// action buttons, subtitle and divider always sit in the same centred
-    /// workspace column as the body below, independent of the active tab.
+    /// Prüfung tabs). Uses the suite-parity recessed segmented well with zero
+    /// dividing line so tabs and action buttons never perch on a rule.
     pub(crate) fn render_lens_header(
         &mut self,
         ui: &mut egui::Ui,
@@ -297,27 +310,30 @@ impl LoreApp {
         let mut target: Option<Screen> = None;
         let current = self.screen;
         widgets::content_wide(ui, |ui| {
-            let row = ui.horizontal(|ui| {
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                for &(screen, label) in tabs {
-                    if widgets::tab(ui, label, current == screen).clicked() && current != screen {
-                        target = Some(screen);
-                    }
-                }
+                egui::Frame::NONE
+                    .fill(theme::BG_APP)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for &(screen, label) in tabs {
+                            if widgets::tab(ui, label, current == screen).clicked()
+                                && current != screen
+                            {
+                                target = Some(screen);
+                            }
+                        }
+                    });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
                     actions(ui);
                 });
             });
-            let line_y = row.response.rect.bottom() + 0.5;
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                line_y,
-                Stroke::new(1.0_f32, theme::BORDER),
-            );
-            ui.add_space(theme::SPACE_SM);
             if let Some(sub) = subtitle {
-                ui.add_space(theme::SPACE_XS);
+                ui.add_space(theme::SPACE_SM);
                 ui.label(
                     egui::RichText::new(sub)
                         .size(theme::FONT_CAPTION)

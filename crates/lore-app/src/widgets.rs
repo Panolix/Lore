@@ -49,8 +49,27 @@ pub fn stage_colors(status: lore_core::StageStatus) -> (Color32, Color32) {
 }
 
 /// Passage-kind chips are neutral: colour is reserved for status and errors.
-pub fn kind_style(_kind: &str) -> (Color32, Color32) {
-    (theme::TEXT_MUTED, theme::PANEL_ELEVATED)
+/// Semantic Option C borderless tints for passage kinds (7 distinct hues).
+pub fn kind_style(kind: &str) -> (Color32, Color32) {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "explanation" | "concept" | "definition" => (theme::ACCENT, theme::tint(theme::ACCENT, 0x29)),
+        "exercise" | "task" | "practice" => (theme::AMBER, theme::tint(theme::AMBER, 0x29)),
+        "solution" | "answer" | "key" => (theme::GREEN, theme::tint(theme::GREEN, 0x29)),
+        "summary" | "overview" => (theme::PURPLE, theme::tint(theme::PURPLE, 0x29)),
+        "vocabulary" | "glossary" | "vocab" => {
+            let fg = Color32::from_rgb(0xf4, 0x72, 0xb6); // #f472b6
+            (fg, theme::tint(fg, 0x29))
+        }
+        "table" => {
+            let fg = Color32::from_rgb(0x2d, 0xd4, 0xbf); // #2dd4bf
+            (fg, theme::tint(fg, 0x29))
+        }
+        "figure" | "image" | "diagram" | "media" => {
+            let fg = Color32::from_rgb(0xfb, 0x92, 0x3c); // #fb923c
+            (fg, theme::tint(fg, 0x29))
+        }
+        _ => (theme::TEXT_MUTED, theme::PANEL_ELEVATED),
+    }
 }
 
 // ------------------------------------------------------------------ buttons
@@ -84,6 +103,14 @@ fn paint_button(
     )
 }
 
+/// Returns true only when focus came from keyboard navigation (matching CSS `:focus-visible`).
+fn keyboard_focused(ui: &Ui, response: &Response) -> bool {
+    response.has_focus()
+        && ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(egui::Id::new("lore-kb-focus")).unwrap_or(false))
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Records the starting shape index so Silk Press can transform the entire widget uniformly on GPU.
 fn silk_press_start(ui: &Ui) -> egui::layers::ShapeIdx {
@@ -94,7 +121,7 @@ fn silk_press_start(ui: &Ui) -> egui::layers::ShapeIdx {
 }
 
 /// Scales fill, border, icon, and text glyph meshes together around `center` (zero font-atlas churn),
-/// matching CSS `transform: scale(0.982)` identically to TeacherPro & Textbook-Scanner.
+/// matching CSS `transform: scale(0.98)` identically to TeacherPro & FolioScan.
 fn apply_silk_press_transform(
     ui: &Ui,
     start_idx: egui::layers::ShapeIdx,
@@ -142,18 +169,17 @@ fn paint_button_weighted(
     let enabled = response.enabled();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    // Silk Press: smooth 200ms calm hover, 110ms gentle press scale + dim (no 0ms snap/flash).
     let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         hovered,
-        0.20,
+        theme::T_CONTROL,
     ));
     let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("press"),
         pressed,
-        0.11,
+        theme::T_PRESS,
     ));
-    let press_scale = 1.0 - 0.020 * prs_t;
+    let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let mut bg = theme::lerp_color(fill, hover_fill, hov_t);
     let mut text_color = theme::lerp_color(fg, hover_fg, hov_t);
     let mut stroke = stroke;
@@ -192,15 +218,15 @@ fn paint_button_weighted(
     }
     apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
-    if response.has_focus() {
+    if keyboard_focused(ui, &response) {
         let focus_color = if fg == theme::RED {
             theme::RED
         } else {
             theme::ACCENT
         };
         ui.painter().rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(theme::RADIUS_SM + 2),
+            rect.expand(1.0),
+            CornerRadius::same(theme::RADIUS_SM + 1),
             Stroke::new(2.0_f32, focus_color),
             StrokeKind::Inside,
         );
@@ -331,8 +357,8 @@ pub fn overflow_menu(
         theme::BUTTON_BG,
         theme::BUTTON_BG_HOVER,
         Stroke::NONE,
-        32.0,
-        Some(32.0),
+        theme::BTN_H,
+        Some(theme::BTN_H),
     )
     .on_hover_text(tooltip);
 
@@ -353,9 +379,9 @@ pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::ACCENT,
         theme::ACCENT_HOVER,
         Stroke::NONE,
-        32.0,
+        theme::BTN_H,
         None,
-        theme::semibold_family(),
+        egui::FontFamily::Proportional, // egui dark-on-cyan gamma thickens ink by ~100-150 units; 400 stays crisp
     )
 }
 
@@ -369,56 +395,74 @@ pub fn accent_soft_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::TEXT,
         theme::ACCENT_FAINT,
         theme::ACCENT_SOFT,
-        Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x88)),
-        32.0,
+        Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0x85)),
+        theme::BTN_H,
         None,
     )
 }
 
 /// 28 px tall primary button aligned with `pillar_tab` and `icon_tab` in the top bar.
 pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
-    let font_id = FontId::new(theme::FONT_SMALL, theme::semibold_family());
+    // egui blends dark-on-cyan in sRGB gamma, thickening ink dramatically; 400 stays crisp and matches web apps.
+    let font_id = FontId::new(theme::FONT_SMALL, egui::FontFamily::Proportional);
+    let has_text = !label.is_empty();
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, theme::ON_ACCENT);
-    let min_w = if label.len() <= 2 {
-        28.0
-    } else {
-        galley.size().x + 20.0
-    };
+    let icon_w = 10.0_f32;
+    let gap = if has_text { 6.0_f32 } else { 0.0_f32 };
+    let content_w = icon_w + gap + if has_text { galley.size().x } else { 0.0 };
+    let min_w = if !has_text { 28.0 } else { content_w + 24.0 };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 28.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            ui.is_enabled(),
+            if has_text { label } else { "Add" },
+        )
+    });
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        // Silk Press: zero 0ms dark-teal/white-ink strobe flash!
+        let hovered = ui.is_enabled() && response.hovered();
+        let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
         let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("hov"),
-            response.hovered(),
-            0.20,
+            hovered,
+            theme::T_CONTROL,
         ));
         let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("prs"),
-            response.is_pointer_button_down_on(),
-            0.11,
+            pressed,
+            theme::T_PRESS,
         ));
-        let press_scale = 1.0 - 0.020 * prs_t;
+        let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
         let bg = theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hov_t);
         let fg = theme::ON_ACCENT;
         let start_idx = silk_press_start(ui);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-        let text_pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
+        let start_x = rect.center().x - content_w * 0.5;
+        let cx = start_x + icon_w * 0.5;
+        let cy = rect.center().y;
+        let plus_stroke = Stroke::new(1.45_f32, fg);
         ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
+            .line_segment([Pos2::new(cx - 4.5, cy), Pos2::new(cx + 4.5, cy)], plus_stroke);
+        ui.painter()
+            .line_segment([Pos2::new(cx, cy - 4.5), Pos2::new(cx, cy + 4.5)], plus_stroke);
+        if has_text {
+            let text_pos = egui::pos2(
+                start_x + icon_w + gap,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter()
+                .galley_with_override_text_color(text_pos, galley, fg);
+        }
         apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
-        if response.has_focus() {
+        if keyboard_focused(ui, &response) {
             ui.painter().rect_stroke(
-                rect.expand(2.0),
-                CornerRadius::same(theme::RADIUS_SM + 2),
+                rect.expand(1.0),
+                CornerRadius::same(theme::RADIUS_SM + 1),
                 Stroke::new(2.0_f32, theme::ACCENT),
                 StrokeKind::Inside,
             );
@@ -438,7 +482,7 @@ pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::PANEL_ELEVATED,
         theme::BUTTON_BG_HOVER,
         Stroke::new(1.0_f32, theme::BORDER_SOFT),
-        32.0,
+        theme::BTN_H,
         None,
     )
 }
@@ -484,7 +528,7 @@ pub fn ghost_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         Color32::TRANSPARENT,
         theme::BUTTON_BG,
         Stroke::NONE,
-        32.0,
+        theme::BTN_H,
         None,
     )
 }
@@ -523,7 +567,7 @@ pub fn danger_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         theme::tint(theme::RED, 0x1f),
         theme::tint(theme::RED, 0x38),
         Stroke::new(1.0_f32, theme::tint(theme::RED, 0x66)),
-        32.0,
+        theme::BTN_H,
         None,
     )
 }
@@ -567,43 +611,37 @@ fn pillar_tab_inner(
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-            response.id.with("hov"),
-            response.hovered() && !active,
-            0.20,
-        ));
-        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-            response.id.with("prs"),
-            response.is_pointer_button_down_on(),
-            0.11,
-        ));
-        let press_scale = 1.0 - 0.020 * prs_t;
+        let hovered = ui.is_enabled() && response.hovered() && !active;
+        let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
         let bg = if active {
-            theme::BUTTON_BG
+            if pressed {
+                theme::BUTTON_BG.gamma_multiply(0.90)
+            } else {
+                theme::BUTTON_BG
+            }
+        } else if pressed {
+            Color32::from_rgb(28, 28, 32)
         } else {
             Color32::TRANSPARENT
         };
         let fg = if active {
             theme::ACCENT
+        } else if hovered {
+            theme::TEXT
         } else {
-            theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
+            theme::TEXT_MUTED
         };
-        let icon_color = if active {
-            theme::ACCENT
-        } else {
-            theme::lerp_color(theme::TEXT_SOFT, theme::TEXT_MUTED, hover_t)
-        };
+        let icon_color = fg;
 
-        let start_idx = silk_press_start(ui);
         if active {
             ui.painter().rect_filled(
                 rect.translate(Vec2::new(0.0, 1.0)),
-                CornerRadius::same(5),
+                CornerRadius::same(theme::RADIUS_SM),
                 Color32::from_black_alpha(105),
             );
         }
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
         }
         let start_x = rect.center().x - content_w * 0.5;
         if let Some(icon) = icon {
@@ -618,12 +656,11 @@ fn pillar_tab_inner(
         let text_pos = egui::pos2(start_x + icon_gap, rect.center().y - galley.size().y * 0.5);
         ui.painter()
             .galley_with_override_text_color(text_pos, galley, fg);
-        apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
-        if response.has_focus() {
+        if keyboard_focused(ui, &response) {
             ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(theme::RADIUS_SM),
-                Stroke::new(1.0_f32, theme::ACCENT),
+                rect.expand(1.0),
+                CornerRadius::same(theme::RADIUS_SM + 1),
+                Stroke::new(2.0_f32, theme::ACCENT),
                 StrokeKind::Inside,
             );
         }
@@ -653,14 +690,14 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
     let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hov"),
         response.hovered(),
-        0.20,
+        theme::T_CONTROL,
     ));
     let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("prs"),
         response.is_pointer_button_down_on(),
-        0.11,
+        theme::T_PRESS,
     ));
-    let press_scale = 1.0 - 0.020 * prs_t;
+    let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let base_bg = if failed {
         theme::tint(theme::RED, 0x20)
     } else if active {
@@ -756,7 +793,7 @@ pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response
     let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hov"),
         enabled && response.hovered(),
-        0.20,
+        theme::T_CONTROL,
     ));
     if *checked {
         let fill = if enabled {
@@ -806,6 +843,325 @@ pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response
     }
 }
 
+/// Divided settings row matching TeacherPro's crisp Settings panel grammar.
+pub fn setting_row(
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    show_divider: bool,
+    control: impl FnOnce(&mut Ui),
+) {
+    let row_resp = ui.horizontal(|ui| {
+        let max_text_w = (ui.available_width() - 250.0).clamp(180.0, 520.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(max_text_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(theme::medium_text(title, theme::FONT_SMALL).color(theme::TEXT));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(desc)
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SOFT),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+    if show_divider {
+        ui.add_space(10.0);
+        let y = row_resp.response.rect.bottom() + 10.0;
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            y,
+            Stroke::new(1.0_f32, theme::BORDER),
+        );
+        ui.add_space(11.0);
+    }
+}
+
+/// 42x24 pill toggle switch matching the approved suite comparison spec.
+pub fn toggle_switch(ui: &mut Ui, value: &mut bool, accessible_label: &str) -> Response {
+    let size = Vec2::new(42.0, 24.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() && ui.is_enabled() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let on_t = theme::ease_out_smooth(ui.ctx().animate_bool_with_time(
+            response.id.with("on"),
+            *value,
+            theme::T_CONTROL,
+        ));
+        let off_bg = Color32::from_rgb(36, 36, 41); // #242429
+        let off_border = if response.hovered() && ui.is_enabled() {
+            Color32::from_rgb(113, 113, 122) // #71717a
+        } else {
+            Color32::from_rgb(82, 82, 91) // #52525b
+        };
+        let on_fill = if response.hovered() && ui.is_enabled() {
+            theme::ACCENT_HOVER
+        } else {
+            theme::ACCENT
+        };
+        let bg = theme::lerp_color(off_bg, on_fill, on_t);
+        let border = theme::lerp_color(off_border, on_fill, on_t);
+        let radius = CornerRadius::same(12);
+        ui.painter().rect_filled(rect, radius, bg);
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        let knob_x = rect.left() + 12.0 + on_t * 18.0;
+        let knob_center = Pos2::new(knob_x, rect.center().y);
+        ui.painter().circle_filled(
+            knob_center + Vec2::new(0.0, 1.0),
+            9.0,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+        );
+        ui.painter().circle_filled(knob_center, 9.0, theme::TEXT);
+        if keyboard_focused(ui, &response) {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(13),
+                Stroke::new(1.0_f32, theme::BG),
+                StrokeKind::Outside,
+            );
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::same(14),
+                Stroke::new(2.0_f32, theme::ACCENT),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, accessible_label)
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// 4px cyan-filled range slider with 16px white thumb and tabular pill readout.
+pub fn suite_slider_u32(
+    ui: &mut Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    unit: &str,
+) -> Response {
+    let min = *range.start() as f32;
+    let max = (*range.end() as f32).max(min + 1.0);
+    let track_w = 152.0_f32;
+    let total_w = track_w + 10.0 + 68.0;
+    let mut changed = false;
+
+    let inner = ui.allocate_ui_with_layout(
+        Vec2::new(total_w, 26.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let (rect, mut resp) =
+                ui.allocate_exact_size(Vec2::new(track_w, 20.0), Sense::click_and_drag());
+            let mut frac = ((*value as f32 - min) / (max - min)).clamp(0.0, 1.0);
+            if (resp.clicked() || resp.dragged())
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let next_frac = ((pos.x - rect.left() - 8.0) / (track_w - 16.0)).clamp(0.0, 1.0);
+                let raw = min + next_frac * (max - min);
+                let snapped = (raw / 10.0).round() * 10.0;
+                let next_val = snapped.clamp(min, max) as u32;
+                if next_val != *value {
+                    *value = next_val;
+                    changed = true;
+                    resp.mark_changed();
+                }
+                frac = ((*value as f32 - min) / (max - min)).clamp(0.0, 1.0);
+            }
+            if ui.is_rect_visible(rect) {
+                let cy = rect.center().y;
+                let track = egui::Rect::from_min_max(
+                    Pos2::new(rect.left() + 8.0, cy - 2.0),
+                    Pos2::new(rect.right() - 8.0, cy + 2.0),
+                );
+                ui.painter()
+                    .rect_filled(track, CornerRadius::same(2), theme::BORDER_SOFT);
+                let knob_x = track.left() + frac * track.width();
+                let filled = egui::Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y));
+                ui.painter()
+                    .rect_filled(filled, CornerRadius::same(2), theme::ACCENT);
+                ui.painter()
+                    .circle_filled(Pos2::new(knob_x, cy), 8.0, theme::TEXT);
+                if resp.has_focus() {
+                    ui.painter().circle_stroke(
+                        Pos2::new(knob_x, cy),
+                        10.0,
+                        Stroke::new(2.0_f32, theme::ACCENT),
+                    );
+                }
+            }
+            ui.add_space(10.0);
+            let readout = format!("{value} {unit}");
+            let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
+            let galley = ui.painter().layout_no_wrap(readout, font, theme::TEXT_SECONDARY);
+            let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(68.0, 24.0), Sense::hover());
+            ui.painter().rect_filled(
+                pill_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                theme::BUTTON_BG,
+            );
+            ui.painter().galley(
+                pill_rect.center() - galley.size() * 0.5,
+                galley,
+                theme::TEXT_SECONDARY,
+            );
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+        },
+    );
+    let mut resp = inner.inner;
+    if changed {
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// 4px cyan-filled float range slider with 16px white thumb and tabular pill readout.
+pub fn suite_slider_f32(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    fmt: impl Fn(f32) -> String,
+) -> Response {
+    let min = *range.start();
+    let max = (*range.end()).max(min + f32::EPSILON);
+    let step = step.max(0.001);
+    let track_w = 152.0_f32;
+    let pill_w = 56.0_f32;
+    let total_w = track_w + 10.0 + pill_w;
+    let mut changed = false;
+
+    let inner = ui.allocate_ui_with_layout(
+        Vec2::new(total_w, 26.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let (rect, mut resp) =
+                ui.allocate_exact_size(Vec2::new(track_w, 20.0), Sense::click_and_drag());
+            let mut frac = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+            if (resp.clicked() || resp.dragged())
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let next_frac = ((pos.x - rect.left() - 8.0) / (track_w - 16.0)).clamp(0.0, 1.0);
+                let raw = min + next_frac * (max - min);
+                let snapped = (raw / step).round() * step;
+                let next_val = snapped.clamp(min, max);
+                if (next_val - *value).abs() > f32::EPSILON {
+                    *value = next_val;
+                    changed = true;
+                    resp.mark_changed();
+                }
+                frac = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+            }
+            if ui.is_rect_visible(rect) {
+                let cy = rect.center().y;
+                let track = egui::Rect::from_min_max(
+                    Pos2::new(rect.left() + 8.0, cy - 2.0),
+                    Pos2::new(rect.right() - 8.0, cy + 2.0),
+                );
+                ui.painter()
+                    .rect_filled(track, CornerRadius::same(2), theme::BORDER_SOFT);
+                let knob_x = track.left() + frac * track.width();
+                let filled = egui::Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y));
+                ui.painter()
+                    .rect_filled(filled, CornerRadius::same(2), theme::ACCENT);
+                ui.painter()
+                    .circle_filled(Pos2::new(knob_x, cy), 8.0, theme::TEXT);
+                if resp.has_focus() {
+                    ui.painter().circle_stroke(
+                        Pos2::new(knob_x, cy),
+                        11.0,
+                        Stroke::new(2.0_f32, theme::ACCENT),
+                    );
+                }
+            }
+            ui.add_space(10.0);
+            let readout = fmt(*value);
+            let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
+            let galley = ui
+                .painter()
+                .layout_no_wrap(readout, font, theme::TEXT_SECONDARY);
+            let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(pill_w, 24.0), Sense::hover());
+            ui.painter().rect_filled(
+                pill_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                theme::BUTTON_BG,
+            );
+            ui.painter().galley(
+                pill_rect.center() - galley.size() * 0.5,
+                galley,
+                theme::TEXT_SECONDARY,
+            );
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+        },
+    );
+    let mut resp = inner.inner;
+    if changed {
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// Borderless Option C semantic chip for passage-kind filters in Search.
+pub fn kind_chip(
+    ui: &mut Ui,
+    selected: bool,
+    label: impl Into<String>,
+    fg: Color32,
+    bg: Color32,
+) -> Response {
+    let label = label.into();
+    let font = FontId::new(theme::FONT_CAPTION, theme::medium_family());
+    let probe = ui.painter().layout_no_wrap(label.clone(), font.clone(), fg);
+    let size = Vec2::new(probe.size().x + 20.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        response.id.with("hov"),
+        response.hovered(),
+        theme::T_CONTROL,
+    ));
+    let fill = if selected {
+        bg
+    } else {
+        theme::lerp_color(bg.gamma_multiply(0.82), bg, hover_t)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.5_f32, fg),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter()
+        .galley(rect.center() - probe.size() * 0.5, probe, fg);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::same(theme::RADIUS_SM + 1),
+            Stroke::new(2.0_f32, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Button, response.enabled(), selected, &label)
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// Compact 28×28 painted icon button with active state (reuses private 4-arg `paint_icon` + `Icon`).
 pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
@@ -814,34 +1170,35 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        let hovered = ui.is_enabled() && response.hovered();
+        let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
+        let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("hov"),
-            response.hovered() && !active,
-            0.20,
+            hovered,
+            theme::T_CONTROL,
         ));
         let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
             response.id.with("prs"),
-            response.is_pointer_button_down_on(),
-            0.11,
+            pressed,
+            theme::T_PRESS,
         ));
-        let press_scale = 1.0 - 0.020 * prs_t;
+        let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
         let bg = if active {
-            theme::ACCENT_SOFT
+            theme::tint(theme::ACCENT, 0x29)
         } else {
-            theme::lerp_color(Color32::TRANSPARENT, theme::BUTTON_BG_HOVER, hover_t)
+            theme::lerp_color(Color32::TRANSPARENT, theme::BUTTON_BG_HOVER, hov_t)
         };
         let fg = if active {
-            theme::ACCENT
+            theme::ACCENT_HOVER
         } else {
-            theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t)
+            theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hov_t)
         };
-
         let start_idx = silk_press_start(ui);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
         paint_icon(ui.painter(), rect.center(), icon, fg);
         apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
-        if response.has_focus() {
+        if keyboard_focused(ui, &response) {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(theme::RADIUS_SM),
@@ -868,57 +1225,44 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
     }
 
     let enabled = response.enabled();
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("hover"),
-        enabled && response.hovered() && !selected,
-        0.20,
-    ));
-    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("select"),
-        selected,
-        0.20,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("press"),
-        enabled && response.is_pointer_button_down_on(),
-        0.11,
-    ));
-    let press_scale = 1.0 - 0.020 * prs_t;
-
-    let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
-    let bg = theme::lerp_color(hover_bg, theme::ACCENT_FAINT, select_t);
-    let hover_border = theme::lerp_color(theme::BORDER, theme::BORDER_SOFT, hover_t);
-    let border = theme::lerp_color(hover_border, theme::ACCENT, select_t);
-    let text_color = theme::lerp_color(
-        theme::TEXT_MUTED,
-        if selected {
-            theme::ACCENT_HOVER
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    // Exact TeacherPro D3 Option A: borderless accent-tint toggle, 0ms crisp state swap, pure tonal press.
+    let bg = if selected {
+        if pressed {
+            theme::tint(theme::ACCENT, 0x36)
+        } else if hovered {
+            theme::tint(theme::ACCENT, 0x32)
         } else {
-            theme::TEXT
-        },
-        select_t.max(hover_t * 0.8),
-    );
+            theme::tint(theme::ACCENT, 0x29)
+        }
+    } else if pressed {
+        Color32::from_rgb(26, 26, 30)
+    } else if hovered {
+        theme::BUTTON_BG_HOVER
+    } else {
+        Color32::from_rgb(30, 30, 33)
+    };
+    let text_color = if selected {
+        theme::ACCENT
+    } else if hovered {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
 
-    let start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
 
     let galley = ui.painter().layout_no_wrap(label.clone(), font, text_color);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, text_color);
-    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
-    if response.has_focus() {
+    if keyboard_focused(ui, &response) {
         ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0_f32, theme::ACCENT),
+            rect.expand(1.0),
+            CornerRadius::same(theme::RADIUS_SM + 1),
+            Stroke::new(2.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1017,7 +1361,7 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::RADIUS_LG)
+        .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::same(theme::SPACE_LG as i8))
         .show(ui, |ui| {
             ui.vertical(|ui| add(ui));
@@ -1146,36 +1490,35 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
 pub fn pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 22.0);
+    let size = Vec2::new(galley.size().x + theme::TAG_PAD_X * 2.0, theme::TAG_H);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0_f32, theme::tint(fg, 0x38)),
-        StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
 
-/// Status pill with a crisp leading dot and 1px tinted border (Option A).
+/// Status tag — Option C (Quiet Borderless Tint · 6px radius · 24px height · 6px dot).
 pub fn status_pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 28.0, 22.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(99), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(99),
-        Stroke::new(1.0_f32, theme::tint(fg, 0x4d)),
-        StrokeKind::Inside,
+    let size = Vec2::new(
+        galley.size().x + theme::TAG_PAD_X * 2.0 + 12.0,
+        theme::TAG_H,
     );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter()
-        .circle_filled(Pos2::new(rect.left() + 10.0, rect.center().y), 3.0, fg);
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+    ui.painter().circle_filled(
+        Pos2::new(rect.left() + theme::TAG_PAD_X + 3.0, rect.center().y),
+        3.0,
+        fg,
+    );
     ui.painter().galley(
-        Pos2::new(rect.left() + 19.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(
+            rect.left() + theme::TAG_PAD_X + 12.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
         fg,
     );
@@ -1184,15 +1527,10 @@ pub fn status_pill(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
 pub fn badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(theme::FONT_MICRO, theme::medium_family());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 22.0);
+    let size = Vec2::new(galley.size().x + theme::TAG_PAD_X * 2.0, theme::TAG_H);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0_f32, theme::tint(fg, 0x2c)),
-        StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
 }
@@ -1268,14 +1606,14 @@ pub fn tinted_chip(
     let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         enabled && response.hovered(),
-        0.20,
+        theme::T_CONTROL,
     ));
     let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
         response.id.with("press"),
         enabled && response.is_pointer_button_down_on(),
-        0.11,
+        theme::T_PRESS,
     ));
-    let press_scale = 1.0 - 0.020 * prs_t;
+    let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let bg = theme::lerp_color(fill, hover_fill, hover_t);
     let fg_dim = fg;
     let start_idx = silk_press_start(ui);
@@ -1291,11 +1629,11 @@ pub fn tinted_chip(
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg_dim);
     apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
-    if response.has_focus() {
+    if keyboard_focused(ui, &response) {
         ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0_f32, theme::ACCENT),
+            rect.expand(1.0),
+            CornerRadius::same(theme::RADIUS_SM + 1),
+            Stroke::new(2.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1331,45 +1669,37 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
     let size = Vec2::new(content_w + 24.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("hover"),
-        response.hovered() && !selected,
-        0.20,
-    ));
-    let select_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("select"),
-        selected,
-        0.20,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("press"),
-        response.is_pointer_button_down_on(),
-        0.11,
-    ));
-    let press_scale = 1.0 - 0.020 * prs_t;
-
-    let start_idx = silk_press_start(ui);
-    if select_t > 0.01 {
+    let hovered = ui.is_enabled() && response.hovered() && !selected;
+    let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
+    if selected {
         ui.painter().rect_filled(
             rect.translate(Vec2::new(0.0, 1.0)),
-            CornerRadius::same(5),
-            Color32::from_black_alpha((105.0 * select_t).round() as u8),
+            CornerRadius::same(theme::RADIUS_SM),
+            Color32::from_black_alpha(105),
         );
-        let pill_bg = theme::lerp_color(Color32::TRANSPARENT, theme::BUTTON_BG, select_t);
+        let pill_bg = if pressed {
+            theme::BUTTON_BG.gamma_multiply(0.90)
+        } else {
+            theme::BUTTON_BG
+        };
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), pill_bg);
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), pill_bg);
+    } else if pressed {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Color32::from_rgb(28, 28, 32),
+        );
     }
 
-    let text_color = theme::lerp_color(
-        theme::lerp_color(theme::TEXT_MUTED, theme::TEXT, hover_t),
-        theme::ACCENT,
-        select_t,
-    );
-    let icon_color = theme::lerp_color(
-        theme::lerp_color(theme::TEXT_SOFT, theme::TEXT_MUTED, hover_t),
-        theme::ACCENT,
-        select_t,
-    );
+    let text_color = if selected {
+        theme::ACCENT
+    } else if hovered {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+    let icon_color = text_color;
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, text_color);
@@ -1388,13 +1718,12 @@ fn tab_inner(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Re
         galley,
         text_color,
     );
-    apply_silk_press_transform(ui, start_idx, rect.center(), press_scale);
 
-    if response.has_focus() {
+    if keyboard_focused(ui, &response) {
         ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0_f32, theme::ACCENT),
+            rect.expand(1.0),
+            CornerRadius::same(theme::RADIUS_SM + 1),
+            Stroke::new(2.0_f32, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -1448,7 +1777,7 @@ pub fn book_card_with_progress(
     lang: lore_core::UiLanguage,
     active_progress: Option<f32>,
 ) -> Response {
-    let (response, _, _) = book_card_inner(ui, book, selected, lang, active_progress, false);
+    let (response, _, _) = book_card_inner(ui, book, selected, lang, active_progress, false, None);
     response
 }
 
@@ -1461,11 +1790,86 @@ pub fn book_card_with_menu(
     selected: bool,
     lang: lore_core::UiLanguage,
     active_progress: Option<f32>,
+    cover: Option<&egui::TextureHandle>,
 ) -> (bool, BookCardAction) {
     let (response, action, blocked_click) =
-        book_card_inner(ui, book, selected, lang, active_progress, true);
+        book_card_inner(ui, book, selected, lang, active_progress, true, cover);
     let card_clicked = response.clicked() && !blocked_click;
     (card_clicked, action)
+}
+
+fn format_book_stats(
+    lang: crate::i18n::UiLanguage,
+    pages: u32,
+    passages: usize,
+    figures: usize,
+) -> String {
+    match lang {
+        crate::i18n::UiLanguage::De => {
+            let page_word = if pages == 1 { "Seite" } else { "Seiten" };
+            let passage_word = if passages == 1 { "Passage" } else { "Passagen" };
+            if figures > 0 {
+                format!("{pages} {page_word} · {passages} {passage_word} · {figures} Abb.")
+            } else {
+                format!("{pages} {page_word} · {passages} {passage_word}")
+            }
+        }
+        crate::i18n::UiLanguage::En => {
+            let page_word = if pages == 1 { "page" } else { "pages" };
+            let passage_word = if passages == 1 { "passage" } else { "passages" };
+            if figures > 0 {
+                format!("{pages} {page_word} · {passages} {passage_word} · {figures} fig.")
+            } else {
+                format!("{pages} {page_word} · {passages} {passage_word}")
+            }
+        }
+    }
+}
+
+fn paint_book_cover(
+    ui: &mut Ui,
+    cover_rect: egui::Rect,
+    cover: Option<&egui::TextureHandle>,
+) {
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    ui.painter()
+        .rect_filled(cover_rect, radius, theme::PANEL_ELEVATED);
+    if let Some(tex) = cover {
+        let tex_size = tex.size_vec2();
+        let target_aspect = cover_rect.width() / cover_rect.height().max(1.0);
+        let tex_aspect = tex_size.x / tex_size.y.max(1.0);
+        // Top-aligned aspect-fill so book cover titles are never clipped.
+        let uv = if tex_aspect > target_aspect {
+            let crop_w = target_aspect / tex_aspect;
+            let x0 = (1.0 - crop_w) * 0.5;
+            egui::Rect::from_min_max(Pos2::new(x0, 0.0), Pos2::new(x0 + crop_w, 1.0))
+        } else {
+            let crop_h = (tex_aspect / target_aspect).clamp(0.1, 1.0);
+            egui::Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, crop_h))
+        };
+        egui::Image::new(egui::load::SizedTexture::from_handle(tex))
+            .uv(uv)
+            .corner_radius(radius)
+            .paint_at(ui, cover_rect);
+    } else {
+        // Quiet placeholder lines while the preview decodes or if none exists yet.
+        let bar_x = cover_rect.left() + 9.0;
+        let bar_w = (cover_rect.width() - 18.0).max(12.0);
+        for (idx, frac) in [0.72_f32, 0.92, 0.56].iter().enumerate() {
+            let y = cover_rect.top() + 18.0 + idx as f32 * 9.0;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(Pos2::new(bar_x, y), Vec2::new(bar_w * frac, 3.0)),
+                CornerRadius::same(1),
+                theme::BORDER_HOVER,
+            );
+        }
+    }
+    ui.painter().rect_stroke(
+        cover_rect,
+        radius,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(26)),
+        StrokeKind::Inside,
+    );
 }
 
 fn book_card_inner(
@@ -1475,6 +1879,7 @@ fn book_card_inner(
     lang: lore_core::UiLanguage,
     active_progress: Option<f32>,
     show_menu: bool,
+    cover: Option<&egui::TextureHandle>,
 ) -> (Response, BookCardAction, bool) {
     let width = ui.available_width();
     let card_h = 160.0_f32;
@@ -1514,10 +1919,7 @@ fn book_card_inner(
     // Keep press feedback neutral (#474747) — no blue outline flash on click.
     let pressed_border = theme::lerp_color(hover_border, theme::BORDER_HOVER, prs_t);
     let border = theme::lerp_color(pressed_border, theme::ACCENT, select_t);
-    // Subtle, snappy Silk Press (0.7% max, no double-easing; resets cleanly on click).
-    let press_scale = 1.0 - 0.007 * prs_t;
 
-    let card_start_idx = silk_press_start(ui);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), bg);
     ui.painter().rect_stroke(
@@ -1531,6 +1933,15 @@ fn book_card_inner(
     let left = rect.left() + pad_x;
     let top = rect.top() + 14.0;
 
+    // Framed portrait PDF cover thumbnail matching FolioScan's Books cards.
+    let cover_w = 56.0_f32;
+    let cover_h = 78.0_f32;
+    let cover_rect = egui::Rect::from_min_size(Pos2::new(left, top), Vec2::new(cover_w, cover_h));
+    paint_book_cover(ui, cover_rect, cover);
+
+    let content_left = cover_rect.right() + 14.0;
+    let body_width = (rect.right() - pad_x - content_left).max(60.0);
+
     // Top row: format badge on the left, tinted dot status pill on the right.
     let format_label = format_badge_label(&book.source_file);
     let badge_galley = ui.painter().layout_no_wrap(
@@ -1539,24 +1950,21 @@ fn book_card_inner(
         theme::TEXT_MUTED,
     );
     let badge_rect = egui::Rect::from_min_size(
-        Pos2::new(left, top),
-        Vec2::new(badge_galley.size().x + 14.0, 21.0),
+        Pos2::new(content_left, top),
+        Vec2::new(badge_galley.size().x + theme::TAG_PAD_X * 2.0, theme::TAG_H),
     );
-    ui.painter()
-        .rect_filled(badge_rect, CornerRadius::same(5), theme::PANEL_ELEVATED);
-    ui.painter().rect_stroke(
+    ui.painter().rect_filled(
         badge_rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0_f32, theme::BORDER),
-        StrokeKind::Inside,
+        CornerRadius::same(theme::RADIUS_SM),
+        theme::BUTTON_BG,
     );
     ui.painter().galley(
         Pos2::new(
-            badge_rect.left() + 7.0,
+            badge_rect.left() + theme::TAG_PAD_X,
             badge_rect.center().y - badge_galley.size().y * 0.5,
         ),
         badge_galley,
-        theme::TEXT_MUTED,
+        theme::TEXT_SECONDARY,
     );
 
     let (status_fg, status_bg, status_text) = if let Some(progress) = active_progress {
@@ -1579,21 +1987,21 @@ fn book_card_inner(
         FontId::new(theme::FONT_MICRO, theme::medium_family()),
         status_fg,
     );
-    let pill_w = status_galley.size().x + 26.0;
+    let pill_w = status_galley.size().x + theme::TAG_PAD_X * 2.0 + 12.0;
     let pill_rect = egui::Rect::from_min_size(
         Pos2::new(rect.right() - pad_x - pill_w, top),
-        Vec2::new(pill_w, 21.0),
+        Vec2::new(pill_w, theme::TAG_H),
     );
     ui.painter()
-        .rect_filled(pill_rect, CornerRadius::same(99), status_bg);
+        .rect_filled(pill_rect, CornerRadius::same(theme::RADIUS_SM), status_bg);
     ui.painter().circle_filled(
-        Pos2::new(pill_rect.left() + 9.5, pill_rect.center().y),
+        Pos2::new(pill_rect.left() + theme::TAG_PAD_X + 3.0, pill_rect.center().y),
         3.0,
         status_fg,
     );
     ui.painter().galley(
         Pos2::new(
-            pill_rect.left() + 17.5,
+            pill_rect.left() + theme::TAG_PAD_X + 12.0,
             pill_rect.center().y - status_galley.size().y * 0.5,
         ),
         status_galley,
@@ -1601,7 +2009,6 @@ fn book_card_inner(
     );
 
     // Body: SemiBold 1-2 line title + quiet full-word stats directly underneath.
-    let body_width = (rect.width() - pad_x * 2.0).max(60.0);
     let title_font = FontId::new(theme::FONT_H2, theme::semibold_family());
     let line_h = ui
         .painter()
@@ -1635,41 +2042,20 @@ fn book_card_inner(
             }
         }
     }
-    let title_top = rect.top() + 48.0;
+    let title_top = top + theme::TAG_H + 8.0;
     let title_h = title_galley.size().y;
     ui.painter()
-        .galley(Pos2::new(left, title_top), title_galley, theme::TEXT);
+        .galley(Pos2::new(content_left, title_top), title_galley, theme::TEXT);
 
-    let stats = match lang {
-        crate::i18n::UiLanguage::De => {
-            if book.figure_count > 0 {
-                format!(
-                    "{} Seiten · {} Passagen · {} Abb.",
-                    book.page_count, book.chunk_count, book.figure_count
-                )
-            } else {
-                format!("{} Seiten · {} Passagen", book.page_count, book.chunk_count)
-            }
-        }
-        crate::i18n::UiLanguage::En => {
-            if book.figure_count > 0 {
-                format!(
-                    "{} pages · {} passages · {} fig.",
-                    book.page_count, book.chunk_count, book.figure_count
-                )
-            } else {
-                format!("{} pages · {} passages", book.page_count, book.chunk_count)
-            }
-        }
-    };
+    let stats = format_book_stats(lang, book.page_count, book.chunk_count, book.figure_count);
     let stats_galley = ui.painter().layout_no_wrap(
         truncate_to_width(&stats, body_width, theme::FONT_CAPTION),
         FontId::proportional(theme::FONT_CAPTION),
         theme::TEXT_MUTED,
     );
-    let stats_y = title_top + title_h + 6.0;
+    let stats_y = title_top + title_h + 5.0;
     ui.painter()
-        .galley(Pos2::new(left, stats_y), stats_galley, theme::TEXT_MUTED);
+        .galley(Pos2::new(content_left, stats_y), stats_galley, theme::TEXT_MUTED);
 
     // Footer: subject/grade/language micro-pills anchored cleanly near the bottom.
     let mut tags: Vec<String> = Vec::new();
@@ -1693,7 +2079,7 @@ fn book_card_inner(
     } else {
         rect.bottom() - 12.0
     };
-    let tag_y = footer_bottom - 20.0;
+    let tag_y = footer_bottom - theme::TAG_H;
     let divider_y = tag_y - 9.0;
     ui.painter().hline(
         (rect.left() + 1.0)..=(rect.right() - 1.0),
@@ -1710,26 +2096,26 @@ fn book_card_inner(
         let galley = ui
             .painter()
             .layout_no_wrap(tag, tag_font.clone(), theme::TEXT_MUTED);
-        let pill_w = galley.size().x + 14.0;
+        let pill_w = galley.size().x + theme::TAG_PAD_X * 2.0;
         if tag_x + pill_w > tag_limit {
             break;
         }
-        let pill_rect = egui::Rect::from_min_size(Pos2::new(tag_x, tag_y), Vec2::new(pill_w, 20.0));
-        ui.painter()
-            .rect_filled(pill_rect, CornerRadius::same(5), theme::PANEL_ELEVATED);
-        ui.painter().rect_stroke(
+        let pill_rect = egui::Rect::from_min_size(
+            Pos2::new(tag_x, tag_y),
+            Vec2::new(pill_w, theme::TAG_H),
+        );
+        ui.painter().rect_filled(
             pill_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0_f32, theme::BORDER),
-            StrokeKind::Inside,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::BUTTON_BG,
         );
         ui.painter().galley(
             Pos2::new(
-                pill_rect.left() + 7.0,
+                pill_rect.left() + theme::TAG_PAD_X,
                 pill_rect.center().y - galley.size().y * 0.5,
             ),
             galley,
-            theme::TEXT_MUTED,
+            theme::TEXT_SECONDARY,
         );
         tag_x = pill_rect.right() + 6.0;
     }
@@ -1737,7 +2123,7 @@ fn book_card_inner(
     if let Some(progress) = active_progress {
         let track = egui::Rect::from_min_size(
             Pos2::new(left, rect.bottom() - 12.0),
-            Vec2::new(body_width, 4.0),
+            Vec2::new((rect.width() - pad_x * 2.0).max(60.0), 4.0),
         );
         ui.painter()
             .rect_filled(track, CornerRadius::same(2), theme::PANEL_ELEVATED);
@@ -1750,8 +2136,6 @@ fn book_card_inner(
         }
     }
 
-    apply_silk_press_transform(ui, card_start_idx, rect.center(), press_scale);
-
     let mut action = BookCardAction::None;
     let mut blocked_click = false;
     if show_menu {
@@ -1759,7 +2143,7 @@ fn book_card_inner(
         let dots_rect = egui::Rect::from_min_size(
             Pos2::new(
                 rect.right() - pad_x + 4.0 - dots_size.x,
-                tag_y + 10.0 - dots_size.y * 0.5,
+                tag_y + theme::TAG_H * 0.5 - dots_size.y * 0.5,
             ),
             dots_size,
         );
@@ -1797,38 +2181,59 @@ fn book_card_inner(
         }
         egui::Popup::menu(&dots_resp).id(popup_id).show(|ui| {
             ui.set_min_width(184.0);
-            if ui.button(crate::i18n::t(lang, "Öffnen", "Open")).clicked() {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let menu_row = |ui: &mut Ui, label: &str, danger: bool| -> bool {
+                let w = ui.available_width().max(176.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+                if ui.is_rect_visible(rect) {
+                    if resp.hovered() {
+                        let bg = if danger {
+                            theme::tint(theme::RED, 0x24)
+                        } else {
+                            theme::BUTTON_BG_HOVER
+                        };
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
+                    }
+                    let fg = if danger { theme::RED } else { theme::TEXT };
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(),
+                        FontId::new(theme::FONT_SMALL, theme::medium_family()),
+                        fg,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        fg,
+                    );
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+            };
+            if menu_row(ui, crate::i18n::t(lang, "Öffnen", "Open"), false) {
                 action = BookCardAction::Open;
                 ui.close();
             }
-            if ui
-                .button(crate::i18n::t(lang, "Ordner öffnen", "Open folder"))
-                .clicked()
-            {
+            if menu_row(ui, crate::i18n::t(lang, "Ordner öffnen", "Open folder"), false) {
                 action = BookCardAction::OpenFolder;
                 ui.close();
             }
-            if ui
-                .button(crate::i18n::t(lang, "Neu extrahieren", "Re-extract"))
-                .clicked()
-            {
+            if menu_row(ui, crate::i18n::t(lang, "Neu extrahieren", "Re-extract"), false) {
                 action = BookCardAction::Reextract;
                 ui.close();
             }
-            if ui
-                .button(crate::i18n::t(lang, "Für KI exportieren", "Export for AI"))
-                .clicked()
-            {
+            if menu_row(ui, crate::i18n::t(lang, "Für KI exportieren", "Export for AI"), false) {
                 action = BookCardAction::Export;
                 ui.close();
             }
-            ui.separator();
-            if ui
-                .button(
-                    RichText::new(crate::i18n::t(lang, "Löschen…", "Delete…")).color(theme::RED),
-                )
-                .clicked()
-            {
+            ui.add_space(2.0);
+            let div_y = ui.cursor().top() + 1.0;
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                div_y,
+                Stroke::new(1.0_f32, theme::BORDER),
+            );
+            ui.add_space(5.0);
+            if menu_row(ui, crate::i18n::t(lang, "Löschen…", "Delete…"), true) {
                 action = BookCardAction::Delete;
                 ui.close();
             }
@@ -1875,7 +2280,7 @@ pub fn language_input(ui: &mut Ui, language: &mut String) {
     language_input_localized(ui, language, lore_core::UiLanguage::En);
 }
 
-/// Comfortable Precision Dark single-line text input with recessed slate well,
+/// Comfortable Charcoal Studio single-line text input with recessed slate well,
 /// muted placeholder text (avoiding global `override_text_color`), and crisp
 /// sky-blue focus ring painted after layout for zero-flicker transitions.
 pub fn input_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
@@ -2002,20 +2407,21 @@ fn paint_icon_sized(painter: &egui::Painter, center: Pos2, icon: Icon, color: Co
     let stroke = Stroke::new(sw, color);
     match icon {
         Icon::Library => {
-            // Clean 3-spine shelf icon matching the precision target chrome.
-            for (dx, top, rot) in [(-6.5, -7.0, 0.0), (-2.0, -7.5, 0.0), (2.2, -6.2, 1.8)] {
+            // Clean 3-spine shelf icon balanced to match Search & Review strokes.
+            let lib_stroke = Stroke::new((sw * 0.88).max(1.15), color);
+            for (dx, top, rot) in [(-6.5, -6.6, 0.0), (-2.0, -7.0, 0.0), (2.2, -5.8, 1.6)] {
                 painter.add(egui::Shape::line(
                     vec![
                         p(dx, top),
-                        p(dx + 3.2, top),
-                        p(dx + 3.2 + rot, 6.2),
-                        p(dx + rot, 6.2),
+                        p(dx + 3.0, top),
+                        p(dx + 3.0 + rot, 5.8),
+                        p(dx + rot, 5.8),
                         p(dx, top),
                     ],
-                    stroke,
+                    lib_stroke,
                 ));
             }
-            painter.line_segment([p(-8.8, 8.2), p(8.8, 8.2)], stroke);
+            painter.line_segment([p(-8.4, 7.6), p(8.4, 7.6)], lib_stroke);
         }
         Icon::Jobs => {
             let body = egui::Rect::from_center_size(center, Vec2::new(16.0 * s, 11.5 * s));
@@ -2068,25 +2474,38 @@ fn paint_icon_sized(painter: &egui::Painter, center: Pos2, icon: Icon, color: Co
             painter.circle_filled(p(4.8, -4.8), 1.6 * s, color);
         }
         Icon::Settings => {
-            // Sculpted 6-tooth Lucide-style gear cog (matches TeacherPro & Textbook Scanner).
-            let mut pts = Vec::with_capacity(24);
-            let outer_r = 7.9;
-            let inner_r = 5.6;
-            for i in 0..6 {
-                let base = (i as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_2;
-                let offsets = [
-                    (-0.22_f32, inner_r),
-                    (-0.14_f32, outer_r),
-                    (0.14_f32, outer_r),
-                    (0.22_f32, inner_r),
-                ];
-                for (da, r) in offsets {
-                    let a = base + da;
-                    pts.push(p(a.cos() * r, a.sin() * r));
-                }
-            }
-            painter.add(egui::Shape::closed_line(pts, stroke));
-            painter.circle_stroke(center, 2.35 * s, Stroke::new(sw * 0.95, color));
+            // Exact Lucide `settings` icon (viewBox="0 0 24 24", stroke-width="1.9", 16x16px)
+            // matching FolioScan, FilmLogPro, and TeacherPro.
+            const LUCIDE_SETTINGS: &[(f32, f32)] = &[
+                (0.22, -10.00), (-0.22, -10.00), (-0.99, -9.85), (-1.63, -9.41), (-2.07, -8.77), (-2.22, -8.00),
+                (-2.22, -7.82), (-2.29, -7.30), (-2.49, -6.82), (-2.81, -6.41), (-3.22, -6.09), (-3.65, -5.84),
+                (-4.13, -5.64), (-4.65, -5.57), (-5.17, -5.64), (-5.65, -5.84), (-5.80, -5.92), (-6.54, -6.17),
+                (-7.32, -6.12), (-8.02, -5.78), (-8.53, -5.19), (-8.75, -4.81), (-9.00, -4.07), (-8.95, -3.29),
+                (-8.61, -2.59), (-8.02, -2.08), (-7.87, -1.98), (-7.46, -1.66), (-7.14, -1.25), (-6.94, -0.77),
+                (-6.87, -0.26), (-6.87, 0.25), (-6.94, 0.77), (-7.14, 1.25), (-7.45, 1.67), (-7.87, 1.99),
+                (-8.02, 2.08), (-8.61, 2.59), (-8.95, 3.29), (-9.00, 4.07), (-8.75, 4.81), (-8.53, 5.19),
+                (-8.02, 5.78), (-7.32, 6.12), (-6.54, 6.17), (-5.80, 5.92), (-5.65, 5.84), (-5.17, 5.64),
+                (-4.65, 5.57), (-4.13, 5.64), (-3.65, 5.84), (-3.22, 6.09), (-2.81, 6.41), (-2.49, 6.82),
+                (-2.29, 7.30), (-2.22, 7.82), (-2.22, 8.00), (-2.07, 8.77), (-1.63, 9.41), (-0.99, 9.85),
+                (-0.22, 10.00), (0.22, 10.00), (0.99, 9.85), (1.63, 9.41), (2.07, 8.77), (2.22, 8.00),
+                (2.22, 7.82), (2.29, 7.30), (2.49, 6.82), (2.81, 6.41), (3.22, 6.09), (3.65, 5.84),
+                (4.13, 5.64), (4.65, 5.57), (5.17, 5.64), (5.65, 5.84), (5.80, 5.92), (6.54, 6.17),
+                (7.32, 6.12), (8.02, 5.78), (8.53, 5.19), (8.75, 4.80), (9.00, 4.06), (8.95, 3.28),
+                (8.61, 2.58), (8.02, 2.07), (7.87, 1.99), (7.45, 1.67), (7.14, 1.25), (6.94, 0.77),
+                (6.87, 0.25), (6.87, -0.25), (6.94, -0.77), (7.14, -1.25), (7.45, -1.67), (7.87, -1.99),
+                (8.02, -2.08), (8.61, -2.59), (8.95, -3.29), (9.00, -4.07), (8.75, -4.81), (8.53, -5.19),
+                (8.02, -5.78), (7.32, -6.12), (6.54, -6.17), (5.80, -5.92), (5.65, -5.84), (5.17, -5.64),
+                (4.65, -5.57), (4.13, -5.64), (3.65, -5.84), (3.22, -6.09), (2.81, -6.41), (2.49, -6.82),
+                (2.29, -7.30), (2.22, -7.82), (2.22, -8.00), (2.07, -8.77), (1.63, -9.41), (0.99, -9.85),
+            ];
+            let ls = (16.0_f32 / 24.0_f32) * (s / 0.92_f32);
+            let cog_stroke = Stroke::new(1.9_f32 * ls, color);
+            let pts: Vec<Pos2> = LUCIDE_SETTINGS
+                .iter()
+                .map(|&(x, y)| Pos2::new(center.x + x * ls, center.y + y * ls))
+                .collect();
+            painter.add(egui::Shape::closed_line(pts, cog_stroke));
+            painter.circle_stroke(center, 3.0_f32 * ls, cog_stroke);
         }
         Icon::Text => {
             let page = egui::Rect::from_min_max(p(-6.0, -7.6), p(6.0, 7.6));
@@ -2281,8 +2700,8 @@ pub fn highlighted_job(
     }
     let highlight = egui::TextFormat {
         font_id: FontId::new(size, theme::medium_family()),
-        color: theme::TEXT,
-        background: theme::tint(theme::ACCENT, 0x46),
+        color: Color32::from_rgb(0x7d, 0xd3, 0xfc),
+        background: theme::tint(theme::ACCENT, 0x29),
         ..Default::default()
     };
     let mut cursor = 0usize;

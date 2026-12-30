@@ -58,6 +58,7 @@ impl LoreApp {
 
         if !embedded {
             ui.horizontal(|ui| {
+                ui.add_space(-theme::BTN_PAD_X);
                 if widgets::ghost_button(ui, t(lang, "← Einstellungen", "← Settings")).clicked()
                 {
                     self.settings_section = SettingsSection::Models;
