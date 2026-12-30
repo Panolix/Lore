@@ -6,6 +6,19 @@ what was tried, the measured outcome, and what it implies. All experiments run
 on temporary vault copies; the real vault at
 `/Users/pano/ownCloud/Vaults/LoreVault` is never modified.
 
+## 2026-12-30 — Step 3: tree-guided section hints in `get_outline`
+
+**Status:** Go; additive deterministic metadata with zero LLM cost. Real vault untouched; no push.
+
+- `lore_core::outline_payload` (`crates/lore-core/src/lookup.rs`) now enriches each meta-outline section and each fallback chapter with:
+  - `page_range: {first, last}` — meta outline sections span from their heading page through the page before the next heading at the same or higher level (bounded by book/page chunk end); fallback chapters use min/max chunk pages.
+  - `kinds` — distinct chunk kinds present in the section, ordered by count desc then name (e.g. `["explanation", "exercise"]`).
+  - `exercise_count` — emitted only when greater than zero.
+  - `topics` — up to 4 distinct normalized `chunk.section` heading hints in reading order, each truncated to 80 characters, excluding a hint identical to the outline title.
+- Existing payload fields are unchanged (`level/title/page` for meta outlines; `level/title/pages/printed_pages` for fallback chapters), along with `book_slug`, `book`, `source_file`, `position_kind`, `count`, `position_range`, and `related_materials`.
+- Tests: three `lore-core` tests cover meta-outline metadata/nesting, fallback chapter metadata, and a synthetic 300-page textbook (60 sections, 300 chunks) asserting capped/truncated hints and a compact payload (<45 KB); `lore-cli` MCP `get_outline` test asserts the new fields on fallback chapters.
+- Verification: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (377 core, 91 app +1 ignored, 21 CLI, 53 extract +3 ignored, 15 infer), sidecar 180 tests OK (2 skipped), `scripts/test_eval_gate.py` + `test_mem_bench.py`, `check_release_consistency.py` (`v1.3.3`). Search/retrieval code untouched; Step 1 eval gates remain valid.
+
 ## 2026-12-30 — Step 2: born-digital table cross-check A/B (No-Go, deferred)
 
 **Status:** No-Go for a global `table_mode="fast"` switch and for a targeted PyMuPDF `find_tables()` fallback; no code change.

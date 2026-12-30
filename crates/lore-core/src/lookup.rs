@@ -557,6 +557,101 @@ pub fn source_position_range(vault: &Vault, slug: &str, page_count: u32) -> Opti
     (page_count > 0).then_some((1, page_count))
 }
 
+const OUTLINE_TOPIC_LIMIT: usize = 4;
+const OUTLINE_TOPIC_CHARS: usize = 80;
+
+struct OutlineEntry {
+    level: Option<u64>,
+    title: Option<String>,
+    page: Option<u64>,
+}
+
+fn normalized_section_hint(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&collapsed, OUTLINE_TOPIC_CHARS))
+    }
+}
+
+/// Deterministic, zero-LLM hints for one outline section: page range, chunk
+/// kinds present, exercise count (when nonzero), and a bounded list of distinct
+/// heading hints from `chunk.section`.
+fn outline_section_metadata(
+    chunks: &[&crate::Chunk],
+    title: Option<&str>,
+    page_span: Option<(u64, u64)>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut metadata = serde_json::Map::new();
+    let mut first_chunk_page = u32::MAX;
+    let mut last_chunk_page = 0u32;
+    let mut kind_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut exercises = 0u64;
+    let title_key = title.map(|value| value.trim().to_lowercase());
+    let mut seen_topics = std::collections::HashSet::new();
+    let mut topics = Vec::new();
+    for chunk in chunks {
+        for page in parse_chunk_pages(&chunk.pages) {
+            first_chunk_page = first_chunk_page.min(page);
+            last_chunk_page = last_chunk_page.max(page);
+        }
+        let kind = chunk.kind.trim();
+        if !kind.is_empty() {
+            *kind_counts.entry(kind.to_string()).or_default() += 1;
+            if kind == "exercise" {
+                exercises += 1;
+            }
+        }
+        if topics.len() < OUTLINE_TOPIC_LIMIT
+            && let Some(hint) = chunk.section.as_deref().and_then(normalized_section_hint)
+        {
+            let key = hint.to_lowercase();
+            if title_key.as_deref() != Some(key.as_str()) && seen_topics.insert(key) {
+                topics.push(hint);
+            }
+        }
+    }
+    let range = page_span.or_else(|| {
+        (last_chunk_page > 0).then_some((u64::from(first_chunk_page), u64::from(last_chunk_page)))
+    });
+    if let Some((first, last)) = range {
+        metadata.insert("page_range".into(), json!({ "first": first, "last": last }));
+    }
+    if !kind_counts.is_empty() {
+        let mut kinds: Vec<(String, usize)> = kind_counts.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        metadata.insert(
+            "kinds".into(),
+            json!(
+                kinds
+                    .iter()
+                    .map(|(kind, _)| kind.as_str())
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
+    if exercises > 0 {
+        metadata.insert("exercise_count".into(), json!(exercises));
+    }
+    if !topics.is_empty() {
+        metadata.insert("topics".into(), json!(topics));
+    }
+    metadata
+}
+
+fn insert_outline_metadata(
+    item: &mut serde_json::Value,
+    metadata: serde_json::Map<String, serde_json::Value>,
+) {
+    if let Some(object) = item.as_object_mut() {
+        for (key, value) in metadata {
+            object.insert(key, value);
+        }
+    }
+}
+
 pub fn outline_payload(
     vault: &Vault,
     store: &Store,
@@ -567,31 +662,83 @@ pub fn outline_payload(
     };
     let book_dir = vault.book_dir(&book.slug);
     let meta_path = book_dir.join("meta.json");
-    let mut outline = Vec::new();
+    let chunks = store.chunks(book.id)?;
+    let max_chunk_page = chunks
+        .iter()
+        .flat_map(|chunk| parse_chunk_pages(&chunk.pages))
+        .max()
+        .unwrap_or(0);
+    let mut outline_entries = Vec::new();
     if let Ok(text) = std::fs::read_to_string(&meta_path)
         && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text)
         && let Some(items) = meta.get("outline").and_then(|value| value.as_array())
     {
-        outline = items
+        outline_entries = items
             .iter()
-            .map(|item| {
-                json!({
-                    "level": item.get("level").and_then(|value| value.as_u64()),
-                    "title": item.get("title").and_then(|value| value.as_str()),
-                    "page": item.get("page").and_then(|value| value.as_u64()),
-                })
+            .map(|item| OutlineEntry {
+                level: item.get("level").and_then(|value| value.as_u64()),
+                title: item
+                    .get("title")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string),
+                page: item.get("page").and_then(|value| value.as_u64()),
             })
             .collect();
     }
 
-    if outline.is_empty() {
+    let mut outline = Vec::new();
+    if !outline_entries.is_empty() {
+        let last_page = u64::from(book.page_count.max(max_chunk_page));
+        for (index, entry) in outline_entries.iter().enumerate() {
+            let mut item = json!({
+                "level": entry.level,
+                "title": entry.title.clone(),
+                "page": entry.page,
+            });
+            if let Some(start) = entry.page {
+                let level = entry.level.unwrap_or(1);
+                let boundary = outline_entries[index + 1..]
+                    .iter()
+                    .find(|next| next.level.unwrap_or(1) <= level && next.page.is_some())
+                    .and_then(|next| next.page);
+                let end = boundary.map_or_else(
+                    || last_page.max(start),
+                    |page| page.saturating_sub(1).max(start),
+                );
+                let section_chunks: Vec<&crate::Chunk> = chunks
+                    .iter()
+                    .filter(|chunk| {
+                        parse_chunk_pages(&chunk.pages).iter().any(|&page| {
+                            let page = u64::from(page);
+                            page >= start && page <= end
+                        })
+                    })
+                    .collect();
+                let metadata = outline_section_metadata(
+                    &section_chunks,
+                    entry.title.as_deref(),
+                    Some((start, end)),
+                );
+                insert_outline_metadata(&mut item, metadata);
+            }
+            outline.push(item);
+        }
+    } else {
         for entry in store.distinct_chapters(book.id)? {
-            outline.push(json!({
+            let title = entry.chapter.clone();
+            let section_chunks: Vec<&crate::Chunk> = chunks
+                .iter()
+                .filter(|chunk| chunk.chapter.as_deref() == Some(title.as_str()))
+                .collect();
+            let mut item = json!({
                 "level": 1,
                 "title": entry.chapter,
                 "pages": entry.pages,
                 "printed_pages": entry.printed_pages,
-            }));
+            });
+            let metadata = outline_section_metadata(&section_chunks, Some(&title), None);
+            insert_outline_metadata(&mut item, metadata);
+            outline.push(item);
         }
     }
 
@@ -840,6 +987,212 @@ mod tests {
     fn truncation_is_character_safe() {
         assert_eq!(truncate_chars("abc", 5), "abc");
         assert_eq!(truncate_chars("abcdef", 3), "abc…");
+    }
+
+    fn outline_test_chunk(
+        id: &str,
+        chapter: Option<&str>,
+        section: Option<&str>,
+        pages: &str,
+        kind: &str,
+    ) -> crate::Chunk {
+        crate::Chunk {
+            chunk_id: id.into(),
+            chapter: chapter.map(str::to_string),
+            section: section.map(str::to_string),
+            pages: pages.into(),
+            kind: kind.into(),
+            tokens: 8,
+            text: format!("body {id}"),
+            text_hash: crate::content_hash(&format!("body {id}")),
+            printed_pages: None,
+            exercise_label: None,
+            solution_unit_id: None,
+            pipeline_version: "test".into(),
+            block_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn outline_payload_adds_deterministic_section_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mut book = crate::Book::new("history", "History", None, "History", None, "de", "sha");
+        book.page_count = 12;
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir("history");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        crate::write_book_file(&book_dir, &book, "test").unwrap();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            json!({
+                "outline": [
+                    {"level": 1, "title": "Chapter 1", "page": 1},
+                    {"level": 2, "title": "Lesson 1", "page": 2},
+                    {"level": 1, "title": "Chapter 2", "page": 8},
+                    {"level": 1, "title": "Appendix", "page": 11}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    outline_test_chunk("c1", Some("Chapter 1"), Some("Intro"), "2", "explanation"),
+                    outline_test_chunk(
+                        "c2",
+                        Some("Chapter 1"),
+                        Some("Exercises A"),
+                        "3-4",
+                        "exercise",
+                    ),
+                    outline_test_chunk(
+                        "c3",
+                        Some("Chapter 2"),
+                        Some("Chapter 2 detail"),
+                        "8",
+                        "explanation",
+                    ),
+                    outline_test_chunk("c4", Some("Chapter 2"), Some("Drill"), "9", "exercise"),
+                    outline_test_chunk("c5", Some("Appendix"), None, "12", "table"),
+                ],
+            )
+            .unwrap();
+
+        let payload = outline_payload(&vault, &store, "history").unwrap().unwrap();
+        assert_eq!(payload["count"], 4);
+        let chapter1 = &payload["outline"][0];
+        assert_eq!(chapter1["title"], "Chapter 1");
+        assert_eq!(chapter1["page"], 1);
+        assert_eq!(chapter1["page_range"], json!({"first": 1, "last": 7}));
+        assert_eq!(chapter1["kinds"], json!(["exercise", "explanation"]));
+        assert_eq!(chapter1["exercise_count"], 1);
+        assert_eq!(chapter1["topics"], json!(["Intro", "Exercises A"]));
+
+        let lesson = &payload["outline"][1];
+        assert_eq!(lesson["title"], "Lesson 1");
+        assert_eq!(lesson["page_range"], json!({"first": 2, "last": 7}));
+        assert_eq!(lesson["exercise_count"], 1);
+        assert_eq!(lesson["topics"], json!(["Intro", "Exercises A"]));
+
+        let chapter2 = &payload["outline"][2];
+        assert_eq!(chapter2["page_range"], json!({"first": 8, "last": 10}));
+        assert_eq!(chapter2["kinds"], json!(["exercise", "explanation"]));
+        assert_eq!(chapter2["topics"], json!(["Chapter 2 detail", "Drill"]));
+
+        let appendix = &payload["outline"][3];
+        assert_eq!(appendix["page_range"], json!({"first": 11, "last": 12}));
+        assert_eq!(appendix["kinds"], json!(["table"]));
+        assert!(appendix.get("exercise_count").is_none());
+        assert!(appendix.get("topics").is_none());
+    }
+
+    #[test]
+    fn outline_payload_fallback_chapters_include_section_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mut book = crate::Book::new("handout", "Handout", None, "English", None, "en", "sha");
+        book.page_count = 10;
+        let id = store.upsert_book(&book).unwrap();
+        store
+            .replace_chunks(
+                id,
+                &[
+                    outline_test_chunk("u1", Some("Unit 1"), Some("Start"), "1", "explanation"),
+                    outline_test_chunk("u2", Some("Unit 2"), Some("Middle"), "2", "explanation"),
+                    outline_test_chunk("u3", Some("Unit 1"), Some("Practice"), "3-4", "exercise"),
+                    outline_test_chunk("u4", Some("Unit 1"), Some("Practice"), "4", "exercise"),
+                ],
+            )
+            .unwrap();
+
+        let payload = outline_payload(&vault, &store, "handout").unwrap().unwrap();
+        assert_eq!(payload["count"], 2);
+        let unit1 = &payload["outline"][0];
+        assert_eq!(unit1["title"], "Unit 1");
+        assert_eq!(unit1["pages"], "1");
+        assert_eq!(unit1["page_range"], json!({"first": 1, "last": 4}));
+        assert_eq!(unit1["kinds"], json!(["exercise", "explanation"]));
+        assert_eq!(unit1["exercise_count"], 2);
+        assert_eq!(unit1["topics"], json!(["Start", "Practice"]));
+
+        let unit2 = &payload["outline"][1];
+        assert_eq!(unit2["title"], "Unit 2");
+        assert_eq!(unit2["pages"], "2");
+        assert_eq!(unit2["page_range"], json!({"first": 2, "last": 2}));
+        assert_eq!(unit2["kinds"], json!(["explanation"]));
+        assert!(unit2.get("exercise_count").is_none());
+        assert_eq!(unit2["topics"], json!(["Middle"]));
+    }
+
+    #[test]
+    fn outline_payload_stays_compact_for_300_page_textbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mut book = crate::Book::new("big", "Big Book", None, "History", None, "en", "sha");
+        book.page_count = 300;
+        let id = store.upsert_book(&book).unwrap();
+        let book_dir = vault.book_dir("big");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        crate::write_book_file(&book_dir, &book, "test").unwrap();
+        let outline: Vec<serde_json::Value> = (0..60)
+            .map(|section| {
+                json!({
+                    "level": 1,
+                    "title": format!("Section {}", section + 1),
+                    "page": section * 5 + 1,
+                })
+            })
+            .collect();
+        std::fs::write(
+            book_dir.join("meta.json"),
+            json!({ "outline": outline }).to_string(),
+        )
+        .unwrap();
+        let mut chunks = Vec::new();
+        for section in 0..60u32 {
+            for offset in 0..5u32 {
+                let id = format!("s{section}-{offset}");
+                let hint = format!(
+                    "Detailed subsection {}.{} about nineteenth century European history and industrial change",
+                    section + 1,
+                    offset + 1
+                );
+                chunks.push(outline_test_chunk(
+                    &id,
+                    Some("Big Book"),
+                    Some(&hint),
+                    &(section * 5 + offset + 1).to_string(),
+                    if offset % 2 == 0 {
+                        "explanation"
+                    } else {
+                        "exercise"
+                    },
+                ));
+            }
+        }
+        store.replace_chunks(id, &chunks).unwrap();
+
+        let payload = outline_payload(&vault, &store, "big").unwrap().unwrap();
+        assert_eq!(payload["count"], 60);
+        for item in payload["outline"].as_array().unwrap() {
+            let topics = item["topics"].as_array().unwrap();
+            assert_eq!(topics.len(), OUTLINE_TOPIC_LIMIT);
+            for topic in topics {
+                let topic = topic.as_str().unwrap();
+                assert!(topic.chars().count() <= OUTLINE_TOPIC_CHARS + 1);
+                assert!(topic.ends_with('…'));
+            }
+            assert_eq!(item["kinds"], json!(["explanation", "exercise"]));
+            assert_eq!(item["exercise_count"], 2);
+        }
+        let bytes = serde_json::to_vec(&payload).unwrap().len();
+        assert!(bytes < 45_000, "outline payload too large: {bytes} bytes");
     }
 
     fn chunk(

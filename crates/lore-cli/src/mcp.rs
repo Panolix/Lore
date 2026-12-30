@@ -1601,7 +1601,20 @@ mod tests {
         assert_eq!(outline["count"], 3);
         assert_eq!(outline["outline"][0]["title"], "Unit 1");
         assert_eq!(outline["outline"][0]["pages"], "1");
+        assert_eq!(
+            outline["outline"][0]["page_range"],
+            serde_json::json!({"first": 1, "last": 3})
+        );
+        assert_eq!(
+            outline["outline"][0]["kinds"],
+            serde_json::json!(["explanation"])
+        );
+        assert!(outline["outline"][0].get("exercise_count").is_none());
         assert_eq!(outline["outline"][1]["title"], "Unit 2");
+        assert_eq!(
+            outline["outline"][1]["page_range"],
+            serde_json::json!({"first": 2, "last": 2})
+        );
         assert_eq!(outline["outline"][2]["title"], "Unit 3");
 
         let related: serde_json::Value = serde_json::from_str(
