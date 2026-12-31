@@ -293,13 +293,20 @@ impl SearchFilters {
         self.book_ids.as_ref().is_some_and(Vec::is_empty)
     }
 
-    fn matches(&self, book_id: i64, kind: &str) -> bool {
+    fn matches(
+        &self,
+        book_id: i64,
+        kind: &str,
+        role: crate::structure::SectionRole,
+        keep_non_content: bool,
+    ) -> bool {
         self.book_id.is_none_or(|id| id == book_id)
             && self.kind.as_deref().is_none_or(|k| k == kind)
             && self
                 .book_ids
                 .as_ref()
                 .is_none_or(|ids| ids.contains(&book_id))
+            && (keep_non_content || !role.is_non_content())
     }
 }
 
@@ -414,10 +421,11 @@ const EMBEDDINGS_SCAN_QUERY: &str = r#"
       AND (?2 IS NULL OR e.book_id = ?2)
       AND (?3 IS NULL OR c.kind = ?3)
       AND (?4 IS NULL OR e.book_id IN (SELECT value FROM json_each(?4)))
+      AND (?5 != 0 OR {role} NOT IN ('front_matter', 'contents'))
 "#;
 
 const VECTOR_CACHE_QUERY: &str = r#"
-    SELECT e.chunk_id, e.book_id, c.kind, e.vector
+    SELECT e.chunk_id, e.book_id, c.kind, e.vector, {role} AS role
     FROM embeddings e
     JOIN chunks c ON c.chunk_id = e.chunk_id AND c.book_id = e.book_id
     JOIN books b ON b.id = e.book_id
@@ -432,6 +440,7 @@ struct CachedVector {
     chunk_id: String,
     book_id: i64,
     kind: String,
+    role: crate::structure::SectionRole,
     /// L2-normalized vector, or empty when the source vector had zero norm.
     unit_vector: Vec<f32>,
 }
@@ -505,6 +514,7 @@ impl VectorCache {
         self.populated = false;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn search_semantic(
         &mut self,
         store: &Store,
@@ -513,6 +523,7 @@ impl VectorCache {
         filters: &SearchFilters,
         query: &[f32],
         limit: usize,
+        keep_non_content: bool,
     ) -> Result<Vec<SearchHit>> {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
@@ -529,18 +540,30 @@ impl VectorCache {
                 .saturating_mul(query.len())
                 .saturating_mul(std::mem::size_of::<f32>());
             if estimated_bytes > MAX_VECTOR_CACHE_BYTES {
-                return store.search_semantic(model, filters, query, limit);
+                return store.search_semantic_with_role_filter(
+                    model,
+                    filters,
+                    query,
+                    limit,
+                    keep_non_content,
+                );
             }
             self.load(store, db_path, model, query.len(), signature)?;
         }
         if self.dim != query.len() {
-            return store.search_semantic(model, filters, query, limit);
+            return store.search_semantic_with_role_filter(
+                model,
+                filters,
+                query,
+                limit,
+                keep_non_content,
+            );
         }
 
         let query_unit = normalize_vector(query);
         let mut best: BinaryHeap<ScoredChunk> = BinaryHeap::new();
         for entry in &self.entries {
-            if !filters.matches(entry.book_id, &entry.kind) {
+            if !filters.matches(entry.book_id, &entry.kind, entry.role, keep_non_content) {
                 continue;
             }
             let score = if query_unit.is_empty() || entry.unit_vector.is_empty() {
@@ -576,9 +599,11 @@ impl VectorCache {
         expected_dim: usize,
         signature: VectorSignature,
     ) -> Result<()> {
-        let mut stmt = store
-            .conn
-            .prepare(&VECTOR_CACHE_QUERY.replace("{fresh}", store.embedding_fresh_condition()))?;
+        let mut stmt = store.conn.prepare(
+            &VECTOR_CACHE_QUERY
+                .replace("{fresh}", store.embedding_fresh_condition())
+                .replace("{role}", store.chunk_role_column()),
+        )?;
         let mut rows = stmt.query(params![model])?;
         let mut entries = Vec::with_capacity(signature.emb_count);
         let expected_bytes = expected_dim.saturating_mul(4);
@@ -593,10 +618,16 @@ impl VectorCache {
             if blob.len() != expected_bytes {
                 continue;
             }
+            let role_str: Option<String> = row.get(4)?;
+            let role = role_str
+                .as_deref()
+                .map(crate::structure::SectionRole::from_db)
+                .unwrap_or(crate::structure::SectionRole::Main);
             entries.push(CachedVector {
                 chunk_id: row.get(0)?,
                 book_id: row.get(1)?,
                 kind: row.get(2)?,
+                role,
                 unit_vector: normalize_blob(blob, expected_dim),
             });
         }

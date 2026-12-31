@@ -149,7 +149,7 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
     let chunks = store.chunks(id).map_err(|error| error.to_string())?;
     let detected_chapters = detected_chapters(&chunks);
     let path = vault.book_markdown(&book.slug);
-    let pages = if path.is_file() {
+    let mut pages = if path.is_file() {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let text = lore_core::textfix::normalize_fused_function_words(&text);
@@ -176,6 +176,62 @@ fn load_detail(vault: &Vault, store: &Store, id: i64, tab: DetailTab) -> Result<
         }
         pages.into_iter().collect()
     };
+    // Overlay current vision rescues and block corrections so Book Reader
+    // matches what lookup/MCP serve (book.md itself stays untouched).
+    let rescue_signatures = lore_core::rescue::page_signatures(&base);
+    let current_rescues: std::collections::HashMap<u32, String> =
+        lore_core::rescue::read_rescues(&base)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|record| {
+                !record.text.trim().is_empty()
+                    && lore_core::rescue::rescue_is_current(record, &rescue_signatures)
+            })
+            .map(|record| (record.page, record.text))
+            .collect();
+    if !current_rescues.is_empty() {
+        for (page, body) in &mut pages {
+            if let Some(rescued) = current_rescues.get(page) {
+                *body = rescued.clone();
+            }
+        }
+    }
+    let corrections_path = base.join("corrections.jsonl");
+    let blocks_path = base.join("blocks.jsonl");
+    if corrections_path.is_file()
+        && blocks_path.is_file()
+        && let Ok(corrections) = lore_core::load_corrections(&corrections_path)
+        && !corrections.is_empty()
+        && let Ok(mut block_pages) = lore_core::read_blocks(&blocks_path)
+    {
+        if !current_rescues.is_empty() {
+            lore_core::apply_rescued_pages(&base, &mut block_pages);
+        }
+        let report = lore_core::apply_corrections(&mut block_pages, &corrections);
+        if report.applied > 0 {
+            lore_core::textfix::normalize_pages(&mut block_pages);
+            let corrected: std::collections::HashMap<u32, String> = block_pages
+                .into_iter()
+                .map(|page_doc| {
+                    let joined = page_doc
+                        .blocks
+                        .into_iter()
+                        .map(|block| block.text.trim().to_string())
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    (page_doc.page, joined)
+                })
+                .collect();
+            for (page, body) in &mut pages {
+                if let Some(updated) = corrected.get(page)
+                    && !updated.is_empty()
+                {
+                    *body = updated.clone();
+                }
+            }
+        }
+    }
     let printed_pages = crate::app::read_printed_pages(&base).map_err(|error| error.to_string())?;
     let structure = lore_core::read_structure(&lore_core::structure_path(&base))
         .map_err(|error| format!("structure.json: {error}"))?
@@ -535,6 +591,7 @@ mod tests {
                 title: "Der Absolutismus".into(),
                 role: None,
             }],
+            max_page: None,
         };
         assert_eq!(
             first_content_page(&structure, &[], &[(1, "cover".into())]),

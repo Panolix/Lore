@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::vault::Vault;
 
 pub struct CatalogWriteGuard {
-    _file: std::fs::File,
+    _file: crate::vault::WriterGuard,
 }
 
 fn catalog_lock_path(vault: &Vault) -> std::path::PathBuf {
@@ -31,7 +31,11 @@ pub fn catalog_write_guard(vault: &Vault) -> Result<CatalogWriteGuard> {
         .open(path)?;
     for attempt in 0..20 {
         match file.try_lock() {
-            Ok(()) => return Ok(CatalogWriteGuard { _file: file }),
+            Ok(()) => {
+                return Ok(CatalogWriteGuard {
+                    _file: crate::vault::WriterGuard::from_file(file),
+                });
+            }
             Err(std::fs::TryLockError::WouldBlock) if attempt < 19 => {
                 std::thread::sleep(std::time::Duration::from_millis(5))
             }

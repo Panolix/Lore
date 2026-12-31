@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 
 use crate::runner::{PythonState, check_python, system_python_candidates};
 
-/// Pinned optional Docling version, kept in sync with `sidecar/pyproject.toml`
-/// and `scripts/install-docling.ps1`.
-pub const DOCLING_VERSION: &str = "2.159.1";
+/// Pinned optional Docling version, kept in sync with `sidecar/pyproject.toml`,
+/// `scripts/install-docling.ps1`, and `scripts/install-docling.sh`.
+pub const DOCLING_VERSION: &str = "2.159.2";
 
 const DEU_URL: &str = "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/deu.traineddata";
 const DEU_SHA256: &str = "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d";

@@ -17,6 +17,12 @@ pub struct WriterGuard {
     _file: File,
 }
 
+impl WriterGuard {
+    pub(crate) fn from_file(file: File) -> Self {
+        Self { _file: file }
+    }
+}
+
 impl Drop for WriterGuard {
     fn drop(&mut self) {
         // Release the advisory lock explicitly before closing the descriptor.

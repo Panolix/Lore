@@ -22,7 +22,7 @@ pub const CURRICULUM_SCHEMA_VERSION: u32 = 1;
 // Protects GUI review from its own background semantic-tag writer.
 static TAG_WRITES: Mutex<()> = Mutex::new(());
 struct TagWriteGuard {
-    _file: std::fs::File,
+    _file: crate::vault::WriterGuard,
     _process: MutexGuard<'static, ()>,
 }
 
@@ -63,7 +63,7 @@ fn tag_write_guard(vault: &Vault, slug: &str) -> Result<TagWriteGuard> {
         match file.try_lock() {
             Ok(()) => {
                 return Ok(TagWriteGuard {
-                    _file: file,
+                    _file: crate::vault::WriterGuard::from_file(file),
                     _process: process,
                 });
             }

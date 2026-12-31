@@ -849,7 +849,7 @@ pub enum ImportRecoveryAction {
     Keep,
 }
 
-fn import_lock(vault: &Vault) -> Result<std::fs::File> {
+fn import_lock(vault: &Vault) -> Result<crate::vault::WriterGuard> {
     std::fs::create_dir_all(vault.cache_dir())?;
     let path = vault.cache_dir().join("import.lock");
     let file = std::fs::File::options()
@@ -860,7 +860,7 @@ fn import_lock(vault: &Vault) -> Result<std::fs::File> {
         .open(path)?;
     file.try_lock()
         .map_err(|error| CoreError::msg(format!("another bundle import is active: {error}")))?;
-    Ok(file)
+    Ok(crate::vault::WriterGuard::from_file(file))
 }
 
 fn journal_path(staging: &Path) -> PathBuf {

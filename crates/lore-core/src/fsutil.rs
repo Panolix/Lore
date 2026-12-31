@@ -67,7 +67,10 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
                     last = Ok(());
                     break;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32 | 33)) =>
+                {
                     last = Err(error);
                 }
                 Err(error) => {

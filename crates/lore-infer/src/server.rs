@@ -1964,28 +1964,36 @@ pub fn default_llama_server() -> Option<PathBuf> {
         }
     }
 
+    let bundled = bundled_llama_server(name);
+
     // Runtimes installed from the Models screen (lore-core::runtime).
     if let Some(root) = user_runtime_root()
-        && let Some(path) = runtime_server_in(&root, name)
+        && let Some(path) = runtime_server_in(&root, name, bundled.as_deref())
     {
         return Some(path);
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cursor = exe.parent().map(Path::to_path_buf);
-        for _ in 0..4 {
-            let Some(dir) = cursor else { break };
-            let candidate = dir.join("tools").join("llama").join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            cursor = dir.parent().map(Path::to_path_buf);
-        }
+    if let Some(path) = bundled {
+        return Some(path);
     }
 
     // Deliberately no current-directory search: running `lore` inside an
     // untrusted folder must not execute that folder's binaries. Development
     // builds still find `tools/llama` through the executable's parents.
+    None
+}
+
+fn bundled_llama_server(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut cursor = exe.parent().map(Path::to_path_buf);
+    for _ in 0..4 {
+        let Some(dir) = cursor else { break };
+        let candidate = dir.join("tools").join("llama").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        cursor = dir.parent().map(Path::to_path_buf);
+    }
     None
 }
 
@@ -2038,13 +2046,27 @@ fn unsupported_macos_runtime(id: &str) -> bool {
     cfg!(target_os = "macos") && id.contains("macos-x64")
 }
 
-fn runtime_server_in(root: &Path, name: &str) -> Option<PathBuf> {
+fn is_bundled_runtime_id(id: &str, is_macos: bool, is_windows: bool) -> bool {
+    (is_macos && (id.contains("macos-arm64") || id.contains("metal")))
+        || (is_windows && id.ends_with("-cpu"))
+}
+
+fn runtime_server_in(root: &Path, name: &str, bundled: Option<&Path>) -> Option<PathBuf> {
     if let Ok(text) = std::fs::read_to_string(root.join("active")) {
         let id = text.trim();
         if !id.is_empty() && !unsupported_macos_runtime(id) {
             let candidate = root.join(id).join(name);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+            // On Windows (CPU) and macOS (Metal), activating the bundled runtime
+            // writes its ID to `active` even though the binary lives under
+            // `tools/llama` rather than `root`. Honor it instead of falling back
+            // to an installed CUDA build.
+            if is_bundled_runtime_id(id, cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+                && let Some(bundled) = bundled
+            {
+                return Some(bundled.to_path_buf());
             }
         }
     }
@@ -2146,15 +2168,37 @@ mod runtime_tests {
         }
 
         assert_eq!(
-            runtime_server_in(&root, server_file()).unwrap(),
+            runtime_server_in(&root, server_file(), None).unwrap(),
             root.join("llama-b199-cuda13").join(server_file())
         );
 
         std::fs::write(root.join("active"), "llama-b100-cpu").unwrap();
         assert_eq!(
-            runtime_server_in(&root, server_file()).unwrap(),
+            runtime_server_in(&root, server_file(), None).unwrap(),
             root.join("llama-b100-cpu").join(server_file())
         );
+
+        #[cfg(windows)]
+        {
+            let bundled = root.join("tools").join("llama").join(server_file());
+            std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+            std::fs::write(&bundled, b"stub").unwrap();
+            std::fs::write(root.join("active"), "llama-b13171-cpu").unwrap();
+            assert_eq!(
+                runtime_server_in(&root, server_file(), Some(&bundled)).unwrap(),
+                bundled
+            );
+        }
+
+        assert!(is_bundled_runtime_id(
+            "llama-b13171-macos-arm64",
+            true,
+            false
+        ));
+        assert!(is_bundled_runtime_id("llama-b13171-metal", true, false));
+        assert!(!is_bundled_runtime_id("llama-b300-macos-x64", true, false));
+        assert!(is_bundled_runtime_id("llama-b13171-cpu", false, true));
+        assert!(!is_bundled_runtime_id("llama-b13171-cuda13", false, true));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2172,15 +2216,26 @@ mod runtime_tests {
         }
 
         assert_eq!(
-            runtime_server_in(&root, server_file()).unwrap(),
+            runtime_server_in(&root, server_file(), None).unwrap(),
             root.join(native).join(server_file())
         );
 
         // A stale active pointer to a retired Intel runtime is ignored.
         std::fs::write(root.join("active"), retired).unwrap();
         assert_eq!(
-            runtime_server_in(&root, server_file()).unwrap(),
+            runtime_server_in(&root, server_file(), None).unwrap(),
             root.join(native).join(server_file())
+        );
+
+        // Activating the bundled Apple Silicon build selects tools/llama even
+        // when an older runtime is installed under user_runtime_root.
+        let bundled = root.join("tools").join("llama").join(server_file());
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"stub").unwrap();
+        std::fs::write(root.join("active"), "llama-b13171-macos-arm64").unwrap();
+        assert_eq!(
+            runtime_server_in(&root, server_file(), Some(&bundled)).unwrap(),
+            bundled
         );
 
         let _ = std::fs::remove_dir_all(&root);

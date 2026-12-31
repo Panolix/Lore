@@ -105,14 +105,18 @@ try {
     Remove-Item -Recurse -Force $pythonTemp
     $bundledPython = Join-Path $stage "python\python.exe"
 
-    $doclingMatch = Select-String -Path "sidecar\pyproject.toml" -Pattern 'docling==([0-9][0-9.]*)' |
-        Select-Object -First 1
-    if (-not $doclingMatch) { throw "could not read the pinned Docling version from sidecar\pyproject.toml" }
-    $doclingVersion = $doclingMatch.Matches[0].Groups[1].Value
     $bundleLock = "sidecar\requirements-bundle-win-x64.txt"
     if (-not (Test-Path $bundleLock)) { throw "missing pinned bundle lock $bundleLock" }
+    $doclingMatch = Select-String -Path $bundleLock -Pattern '^docling==([0-9][0-9.]*)' |
+        Select-Object -First 1
+    if (-not $doclingMatch) { throw "could not read the pinned Docling version from $bundleLock" }
+    $doclingVersion = $doclingMatch.Matches[0].Groups[1].Value
+    $pymupdfMatch = Select-String -Path $bundleLock -Pattern '^pymupdf==([0-9][0-9.]*)' |
+        Select-Object -First 1
+    if (-not $pymupdfMatch) { throw "could not read the pinned PyMuPDF version from $bundleLock" }
+    $pymupdfVersion = $pymupdfMatch.Matches[0].Groups[1].Value
     $env:PIP_CACHE_DIR = Join-Path $cacheDir "pip"
-    Write-Output "installing bundled Python packages from $bundleLock (PyMuPDF + Docling $doclingVersion) ..."
+    Write-Output "installing bundled Python packages from $bundleLock (PyMuPDF $pymupdfVersion + Docling $doclingVersion) ..."
     & $bundledPython -m pip install --disable-pip-version-check --no-input --progress-bar off `
         -r $bundleLock
     if ($LASTEXITCODE -ne 0) { throw "bundled Python pip install failed" }
@@ -184,7 +188,7 @@ try {
 Lore $Version - self-contained portable Windows build
 
 Bundled in this folder
-  - standalone Python 3.12.16 with PyMuPDF 2.2 and Docling $doclingVersion
+  - standalone Python 3.12.16 with PyMuPDF $pymupdfVersion and Docling $doclingVersion
   - Tesseract 5.5.3 with DLLs and Apache-2.0 tessdata (deu, eng, osd, configs)
   - llama.cpp b13171 CPU llama-server runtime under tools\llama
   - sidecar sources, scripts, docs, license texts and notices
@@ -220,8 +224,8 @@ Licensing
 Lore $Version - release licensing
 
 Lore's source code is licensed under CC BY-NC-SA 4.0 (see LICENSE).
-This prebuilt distribution bundles PyMuPDF 2.2, pymupdf-layout 2.2 and
-pymupdf4llm 2.2 (AGPL-3.0 or Artifex commercial) together with Docling,
+This prebuilt distribution bundles PyMuPDF $pymupdfVersion, pymupdf-layout $pymupdfVersion and
+pymupdf4llm $pymupdfVersion (AGPL-3.0 or Artifex commercial) together with Docling $doclingVersion,
 Python, Tesseract, llama.cpp and their dependencies. The combined work is
 distributed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 Full AGPL text: licenses\AGPL-3.0.txt

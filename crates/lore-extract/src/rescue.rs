@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::enrich::ModelClient;
 
-const RESCUE_BUDGET: Duration = Duration::from_secs(90);
-const RESCUE_ATTEMPT1_TIMEOUT: Duration = Duration::from_secs(45);
-const RESCUE_ATTEMPT2_TIMEOUT: Duration = Duration::from_secs(30);
+const RESCUE_BUDGET: Duration = Duration::from_secs(180);
+const RESCUE_ATTEMPT1_TIMEOUT: Duration = Duration::from_secs(120);
+const RESCUE_ATTEMPT2_TIMEOUT: Duration = Duration::from_secs(60);
 const RESCUE_MAX_TOKENS: u32 = 3072;
 const RESCUE_CROP_MAX_TOKENS: u32 = 1024;
 
@@ -710,7 +710,7 @@ mod tests {
                 Ok("Die Potsdamer Konferenz\n1945 trafen sich Truman, Churchill und Stalin in Potsdam.".to_string()),
             ])),
         };
-        let text = transcribe_page(&fake, b"not-a-png", "prompt", Duration::from_secs(90))
+        let text = transcribe_page(&fake, b"not-a-png", "prompt", RESCUE_BUDGET)
             .expect("second attempt should succeed");
         assert!(text.contains("Potsdamer"));
         let calls = fake.calls.borrow();

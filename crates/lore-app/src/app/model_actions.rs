@@ -794,12 +794,17 @@ impl LoreApp {
             );
             return;
         }
-        let Some(spec) = models::by_id(&self.vault_config.helper_model) else {
+        let spec = models::by_id(&self.vault_config.ocr_model)
+            .filter(|spec| {
+                spec.installed(&self.models_dir) && spec.mmproj_path(&self.models_dir).is_some()
+            })
+            .or_else(|| models::by_id(&self.vault_config.helper_model));
+        let Some(spec) = spec else {
             self.set_toast(
                 t(
                     lang,
-                    "Das gewählte Hilfsmodell ist nicht im Katalog",
-                    "Selected helper model is not in the catalog",
+                    "Das gewählte Hilfs- oder OCR-Modell ist nicht im Katalog",
+                    "Selected helper or OCR model is not in the catalog",
                 ),
                 true,
             );
@@ -895,6 +900,9 @@ impl LoreApp {
                     .map_err(|error| error.to_string())?;
                 let mut note = format!("page {page} repaired · {} units", rebuilt.chunks);
                 note.push_str(&i18n::correction_warning(lang, &rebuilt.report));
+                // Release the vision model before starting the embedding server
+                // so both large models never co-reside on constrained GPUs/RAM.
+                drop(server);
                 if let Some(embed) =
                     models::by_id(&embedding_id).filter(|spec| spec.installed(&models_dir))
                 {

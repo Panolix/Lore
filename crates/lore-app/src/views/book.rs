@@ -397,6 +397,9 @@ impl LoreApp {
 
         if detail.structure_save {
             detail.structure_save = false;
+            // Manual edits in the Structure tab are authoritative for the rest
+            // of the book; drop any auto-seeded partial-outline coverage cap.
+            detail.structure.max_page = None;
             let path = lore_core::structure_path(&self.vault.book_dir(&book.slug));
             let result =
                 lore_extract::pipeline::edit_and_rechunk(&self.vault, &self.store, book.id, |_| {

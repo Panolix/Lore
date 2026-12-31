@@ -164,7 +164,7 @@ pub fn recover_proposal(
     }
 }
 
-fn proposal_lock(vault: &Vault) -> Result<std::fs::File> {
+fn proposal_lock(vault: &Vault) -> Result<crate::vault::WriterGuard> {
     let path = vault.cache_dir().join("proposals.lock");
     std::fs::create_dir_all(vault.cache_dir())?;
     let file = std::fs::File::options()
@@ -176,7 +176,7 @@ fn proposal_lock(vault: &Vault) -> Result<std::fs::File> {
     file.try_lock().map_err(|error| {
         crate::CoreError::msg(format!("another proposal writer is active: {error}"))
     })?;
-    Ok(file)
+    Ok(crate::vault::WriterGuard::from_file(file))
 }
 
 /// Journal before applying, so a failure/crash cannot leave an applied proposal

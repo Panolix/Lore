@@ -1385,11 +1385,13 @@ def _render_pptx_with_libreoffice(source: Path, pages_dir: Path, max_pages: int)
         return 0
     with tempfile.TemporaryDirectory(prefix="lore-soffice-") as tmp:
         tmp_path = Path(tmp)
+        profile_dir = tmp_path / "lo-profile"
         command = [
             soffice,
             "--headless",
             "--norestore",
             "--nolockcheck",
+            f"-env:UserInstallation={profile_dir.as_uri()}",
             "--convert-to",
             "pdf",
             "--outdir",

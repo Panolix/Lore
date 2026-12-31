@@ -347,11 +347,30 @@ pub fn chunks_from_files_with_context(
         apply_outline(&entries, &mut chunks);
     }
 
+    let mut partial_outline_max: Option<u32> = None;
     let structure_path = crate::structure::structure_path(book_dir);
     if let Some(structure) = crate::structure::read_structure(&structure_path)? {
+        partial_outline_max = structure.max_page;
         crate::structure::apply(&structure, &mut chunks);
+    } else if let Ok(text) = std::fs::read_to_string(book_dir.join("meta.json"))
+        && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(total) = meta
+            .get("pages")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+        && let Some(outline) = meta.get("outline")
+        && let Ok(entries) = serde_json::from_value::<Vec<OutlineEntry>>(outline.clone())
+    {
+        let outline_max = entries
+            .iter()
+            .filter_map(OutlineEntry::positive_page)
+            .max()
+            .unwrap_or(0);
+        if outline_max > 0 && outline_max < total {
+            partial_outline_max = Some(outline_max);
+        }
     }
-    fill_missing_chapters_forward(&mut chunks);
+    fill_missing_chapters_forward(&mut chunks, partial_outline_max);
     let roles = crate::structure::chunk_roles(book_dir, &chunks, book_title, material_type);
     crate::structure::normalize_chunk_roles(&mut chunks, &roles);
     if freshly_chunked {
@@ -364,21 +383,38 @@ pub fn chunks_from_files_with_context(
 }
 
 /// Carry the last known chapter forward across passages that have no chapter
-/// heading of their own (common inside a unit whose subheadings were detected
-/// but whose chapter opener was missed or only partially bookmarked). Passages
-/// before the first known chapter stay `None`.
-fn fill_missing_chapters_forward(chunks: &mut [crate::chunk::Chunk]) {
-    let mut order: Vec<usize> = (0..chunks.len()).collect();
-    order.sort_by_key(|&index| {
-        chunks[index]
-            .pages
-            .split(['-', '–', '—'])
-            .next()
-            .and_then(|page| page.trim().parse::<u32>().ok())
-            .unwrap_or(u32::MAX)
-    });
+/// heading of their own. When `partial_outline_max` is set, never project a
+/// partial outline's last chapter across uncovered pages beyond that page;
+/// once a later heading sets a chapter, normal forward-fill resumes.
+fn fill_missing_chapters_forward(
+    chunks: &mut [crate::chunk::Chunk],
+    partial_outline_max: Option<u32>,
+) {
+    let mut order: Vec<(usize, u32)> = chunks
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let page = chunk
+                .pages
+                .split(['-', '–', '—'])
+                .next()
+                .and_then(|page| page.trim().parse::<u32>().ok())
+                .unwrap_or(u32::MAX);
+            (index, page)
+        })
+        .collect();
+    order.sort_by_key(|&(_, page)| page);
     let mut last: Option<String> = None;
-    for index in order {
+    let mut cleared_past_outline = false;
+    for (index, page) in order {
+        if let Some(max_page) = partial_outline_max
+            && !cleared_past_outline
+            && page > max_page
+            && page != u32::MAX
+        {
+            last = None;
+            cleared_past_outline = true;
+        }
         match chunks[index]
             .chapter
             .as_deref()
@@ -640,7 +676,7 @@ mod tests {
             chunk("40", None, Some("Part B"), "Continuation of unit 2"),
         ];
         apply_outline(&outline, &mut mixed);
-        fill_missing_chapters_forward(&mut mixed);
+        fill_missing_chapters_forward(&mut mixed, None);
         assert_eq!(mixed[0].chapter.as_deref(), Some("Unit 1: Who are you?"));
         assert_eq!(mixed[1].chapter.as_deref(), Some("Unit 1: Who are you?"));
         assert_eq!(mixed[2].chapter.as_deref(), Some("Unit 2: Stories"));

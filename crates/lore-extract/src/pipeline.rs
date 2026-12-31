@@ -423,6 +423,10 @@ pub fn ingest(
         stage: Stage::Extract,
     });
 
+    let checkpoint_path = vault
+        .cache_dir()
+        .join("checkpoints")
+        .join(format!("{sha}.json"));
     let options = ExtractOptions {
         title: Some(title.clone()),
         material_type: material_type.clone(),
@@ -438,6 +442,7 @@ pub fn ingest(
         table_mode: request.docling_table_mode.clone(),
         docling_ocr: request.docling_ocr.clone(),
         ocr_language: effective_ocr_language(request.ocr_language.as_deref()),
+        checkpoint: Some(checkpoint_path),
     };
 
     // Extraction writes into a private staging folder; the live book folder

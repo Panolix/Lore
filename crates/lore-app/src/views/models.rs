@@ -268,9 +268,6 @@ impl LoreApp {
         ui.add_space(4.0);
 
         for role in ModelRole::ALL {
-            if role == ModelRole::Ocr && !self.show_optional_models {
-                continue;
-            }
             let selected_id = models::selected(&self.vault_config, role);
             let visible: Vec<&'static ModelSpec> = models::catalog()
                 .iter()
@@ -282,6 +279,9 @@ impl LoreApp {
                         || selected_id == spec.id
                 })
                 .collect();
+            if role == ModelRole::Ocr && !self.show_optional_models && visible.is_empty() {
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n::model_role_label(lang, role))

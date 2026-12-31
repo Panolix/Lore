@@ -262,6 +262,10 @@ pub struct StructureFile {
     pub schema_version: u32,
     #[serde(default)]
     pub chapters: Vec<ChapterBoundary>,
+    /// Optional upper bound for auto-seeded partial PDF outlines so the last
+    /// bookmark is never projected onto pages the outline does not cover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_page: Option<u32>,
 }
 
 impl Default for StructureFile {
@@ -269,6 +273,7 @@ impl Default for StructureFile {
         Self {
             schema_version: STRUCTURE_SCHEMA_VERSION,
             chapters: Vec::new(),
+            max_page: None,
         }
     }
 }
@@ -295,6 +300,7 @@ pub fn write_structure(path: &Path, file: &StructureFile) -> Result<()> {
     let normalized = StructureFile {
         schema_version: STRUCTURE_SCHEMA_VERSION,
         chapters: normalized_chapters(&file.chapters),
+        max_page: file.max_page,
     };
     crate::fsutil::write_json_atomic(path, &normalized)
 }
@@ -320,8 +326,12 @@ fn normalized_chapters(chapters: &[ChapterBoundary]) -> Vec<ChapterBoundary> {
         .collect()
 }
 
-/// Last chapter boundary whose start page is at or before `page`.
+/// Last chapter boundary whose start page is at or before `page`, honoring
+/// `file.max_page` when an auto-seeded outline only covers part of the book.
 pub fn boundary_for_page(file: &StructureFile, page: u32) -> Option<&ChapterBoundary> {
+    if file.max_page.is_some_and(|max| page > max) {
+        return None;
+    }
     file.chapters
         .iter()
         .filter(|chapter| chapter.start_page <= page)
@@ -405,7 +415,32 @@ pub fn from_outline_entries(entries: &[OutlineEntry]) -> StructureFile {
     StructureFile {
         schema_version: STRUCTURE_SCHEMA_VERSION,
         chapters: normalized_chapters(&chapters),
+        max_page: None,
     }
+}
+
+/// Like [`from_outline_entries`], but records `max_page` when the outline
+/// stops before the end of a `page_count`-page book so partial bookmarks do
+/// not project the last chapter onto uncovered pages.
+pub fn from_outline_entries_for_page_count(
+    entries: &[OutlineEntry],
+    page_count: Option<u32>,
+) -> StructureFile {
+    let mut file = from_outline_entries(entries);
+    if !file.chapters.is_empty()
+        && let Some(total) = page_count
+        && total > 0
+    {
+        let outline_max = entries
+            .iter()
+            .filter_map(OutlineEntry::positive_page)
+            .max()
+            .unwrap_or(0);
+        if outline_max > 0 && outline_max < total {
+            file.max_page = Some(outline_max);
+        }
+    }
+    file
 }
 
 /// Seed `structure.json` from `meta.json`'s PDF outline when no manual
@@ -426,7 +461,11 @@ pub fn write_structure_from_outline_if_absent(book_dir: &Path) -> Result<bool> {
     };
     let entries: Vec<OutlineEntry> =
         serde_json::from_value(outline_val.clone()).unwrap_or_default();
-    let file = from_outline_entries(&entries);
+    let page_count = meta
+        .get("pages")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let file = from_outline_entries_for_page_count(&entries, page_count);
     if file.chapters.is_empty() {
         return Ok(false);
     }
@@ -530,18 +569,29 @@ pub fn chunk_roles(
             }
         }
     }
-    let chapters: Vec<ChapterBoundary> = if let Some(structure) = structure {
-        structure.chapters
+    let page_count = meta
+        .as_ref()
+        .and_then(|meta| meta.get("pages"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let (chapters, max_page): (Vec<ChapterBoundary>, Option<u32>) = if let Some(structure) =
+        structure
+    {
+        (structure.chapters, structure.max_page)
     } else {
         meta.as_ref()
             .and_then(|meta| meta.get("outline"))
             .and_then(|outline| serde_json::from_value::<Vec<OutlineEntry>>(outline.clone()).ok())
-            .map(|entries| from_outline_entries(&entries).chapters)
+            .map(|entries| {
+                let file = from_outline_entries_for_page_count(&entries, page_count);
+                (file.chapters, file.max_page)
+            })
             .unwrap_or_default()
     };
     let chapter_map = StructureFile {
         schema_version: STRUCTURE_SCHEMA_VERSION,
         chapters: chapters.clone(),
+        max_page,
     };
 
     // A root bookmark (the book title) followed later by chapter/unit
@@ -700,6 +750,7 @@ mod tests {
                     role: None,
                 },
             ],
+            max_page: None,
         };
         assert_eq!(chapter_for_page(&file, 11), Some("Front matter"));
         assert_eq!(chapter_for_page(&file, 12), Some("Unit 1"));
@@ -723,6 +774,7 @@ mod tests {
                     role: None,
                 },
             ],
+            max_page: None,
         };
         let mut chunks = vec![chunk("12-13"), chunk("14"), chunk("20-21")];
         apply(&file, &mut chunks);
@@ -772,6 +824,7 @@ mod tests {
                     role: None,
                 },
             ],
+            max_page: None,
         };
         let mut c1 = chunk("118");
         c1.section = Some("Part B".into());
@@ -816,6 +869,7 @@ mod tests {
                     role: None,
                 },
             ],
+            max_page: None,
         };
         let mut c1 = chunk("10");
         c1.section = Some("Part B".into());
@@ -928,6 +982,7 @@ mod tests {
                 title: "Teacher Custom".into(),
                 role: None,
             }],
+            max_page: None,
         };
         write_structure(&structure_path(dir.path()), &manual).unwrap();
         assert!(!write_structure_from_outline_if_absent(dir.path()).unwrap());
@@ -935,6 +990,34 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(kept.chapters[0].title, "Teacher Custom");
+    }
+
+    #[test]
+    fn partial_outline_caps_auto_seeded_structure() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meta.json"),
+            r#"{"pages":292,"outline":[
+                {"level":1,"title":"Cover","page":1},
+                {"level":1,"title":"Unit 1","page":10},
+                {"level":2,"title":"Lead-in","page":14}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(write_structure_from_outline_if_absent(dir.path()).unwrap());
+        let seeded = read_structure(&structure_path(dir.path()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seeded.max_page, Some(14));
+        assert_eq!(chapter_for_page(&seeded, 12), Some("Unit 1"));
+        assert_eq!(chapter_for_page(&seeded, 14), Some("Unit 1"));
+        assert_eq!(chapter_for_page(&seeded, 15), None);
+        assert_eq!(chapter_for_page(&seeded, 200), None);
+        let mut chunks = vec![chunk("12"), chunk("120")];
+        chunks[1].chapter = Some("Unit 4".into());
+        apply(&seeded, &mut chunks);
+        assert_eq!(chunks[0].chapter.as_deref(), Some("Unit 1"));
+        assert_eq!(chunks[1].chapter.as_deref(), Some("Unit 4"));
     }
 
     #[test]

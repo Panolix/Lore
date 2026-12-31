@@ -213,6 +213,7 @@ fn bundle_roundtrip_keeps_units_tags_and_extractor() {
                 title: "Kapitel 1".into(),
                 role: None,
             }],
+            max_page: None,
         },
     )
     .unwrap();

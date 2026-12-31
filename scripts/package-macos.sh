@@ -145,14 +145,19 @@ mv "$STAGE/python" "$APP/Contents/Resources/python"
 BUNDLED_PY="$APP/Contents/Resources/python/bin/python3"
 chmod +x "$BUNDLED_PY"
 
-DOCLING_VERSION="$(sed -n 's/.*docling==\([0-9][0-9.]*\).*/\1/p' "$ROOT/sidecar/pyproject.toml" | head -1)"
-if [ -z "$DOCLING_VERSION" ]; then
-    echo "Could not read the pinned Docling version from sidecar/pyproject.toml" >&2
-    exit 1
-fi
 BUNDLE_LOCK="$ROOT/sidecar/requirements-bundle-macos-arm64.txt"
 if [ ! -f "$BUNDLE_LOCK" ]; then
     echo "Missing pinned bundle lock: $BUNDLE_LOCK" >&2
+    exit 1
+fi
+DOCLING_VERSION="$(sed -n 's/^docling==\([0-9][0-9.]*\).*/\1/p' "$BUNDLE_LOCK" | head -1)"
+if [ -z "$DOCLING_VERSION" ]; then
+    echo "Could not read the pinned Docling version from $BUNDLE_LOCK" >&2
+    exit 1
+fi
+PYMUPDF_VERSION="$(sed -n 's/^pymupdf==\([0-9][0-9.]*\).*/\1/p' "$BUNDLE_LOCK" | head -1)"
+if [ -z "$PYMUPDF_VERSION" ]; then
+    echo "Could not read the pinned PyMuPDF version from $BUNDLE_LOCK" >&2
     exit 1
 fi
 echo "installing bundled Python packages from $(basename "$BUNDLE_LOCK") (PyMuPDF + Docling $DOCLING_VERSION) ..."
@@ -281,7 +286,7 @@ cat > "$STAGE/RUN-MACOS.txt" <<EOF
 Lore $VERSION - self-contained macOS (Apple Silicon) build
 
 Bundled inside Lore.app
-  - Python 3.12 ($PYTHON_TAG, python-build-standalone) with PyMuPDF 2.2 and Docling $DOCLING_VERSION
+  - Python 3.12 ($PYTHON_TAG, python-build-standalone) with PyMuPDF $PYMUPDF_VERSION and Docling $DOCLING_VERSION
   - Tesseract 5 with relocatable dylibs and Apache-2.0 tessdata (deu, eng, osd, configs)
   - llama.cpp b13171 Metal runtime (Apple Silicon / Accelerate)
   - sidecar sources, docs, license texts and notices
@@ -309,8 +314,8 @@ Notes
 
 Licensing
   Lore's source code is licensed under CC BY-NC-SA 4.0 (see LICENSE).
-  This prebuilt distribution bundles PyMuPDF 2.2, pymupdf-layout 2.2 and
-  pymupdf4llm 2.2 (AGPL-3.0 or Artifex commercial) together with Docling,
+  This prebuilt distribution bundles PyMuPDF $PYMUPDF_VERSION, pymupdf-layout $PYMUPDF_VERSION and
+  pymupdf4llm $PYMUPDF_VERSION (AGPL-3.0 or Artifex commercial) together with Docling $DOCLING_VERSION,
   Python, Tesseract, llama.cpp and their dependencies. The combined work is
   distributed under the GNU Affero General Public License v3.0 (AGPL-3.0).
   Full AGPL text: Lore.app/Contents/Resources/licenses/AGPL-3.0.txt

@@ -216,11 +216,12 @@ async fn real_main() -> CliResult {
                     Some(spec) => match lore_infer::default_llama_server() {
                         Some(binary) => {
                             eprintln!("embedding with {}…", spec.label);
-                            match LlamaServer::start(
+                            let options =
+                                crate::helpers::server_options(spec, Mode::Embedding, &models_dir);
+                            match LlamaServer::start_with_options(
                                 &binary,
                                 &spec.path(&models_dir),
-                                None,
-                                Mode::Embedding,
+                                &options,
                             ) {
                                 Ok(server) => {
                                     let book =
@@ -352,12 +353,11 @@ async fn real_main() -> CliResult {
                 (None, Some(query_kind)) => Some(query_kind),
                 (None, None) => None,
             };
-            let search_intent = if fields.role == Some(lore_core::structure::SectionRole::Solutions)
-            {
-                lore_core::query_fields::QueryIntent::Solution
-            } else {
-                lore_core::query_fields::query_intent(&query, kind.as_deref())
-            };
+            let search_intent = lore_core::query_fields::query_intent_with_role(
+                &query,
+                kind.as_deref(),
+                fields.role,
+            );
 
             let book_id = match &book {
                 Some(slug) => Some(
@@ -2850,6 +2850,29 @@ async fn real_main() -> CliResult {
                 .map(|meta| meta.len())
                 .sum();
 
+            let checkpoints_dir = vault.cache_dir().join("checkpoints");
+            let checkpoints: Vec<_> = std::fs::read_dir(&checkpoints_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_file())
+                .filter(|path| {
+                    // Leave checkpoints that an active extraction might still be updating.
+                    std::fs::metadata(path)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .map(|age| age.as_secs() > 24 * 60 * 60)
+                        .unwrap_or(true)
+                })
+                .collect();
+            let checkpoint_bytes: u64 = checkpoints
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|meta| meta.len())
+                .sum();
+
             println!(
                 "database     {} · {orphans} orphaned embedding(s)",
                 models::human_bytes(before)
@@ -2858,6 +2881,11 @@ async fn real_main() -> CliResult {
                 "downloads    {} partial file(s) · {}",
                 partials.len(),
                 models::human_bytes(partial_bytes)
+            );
+            println!(
+                "checkpoints  {} stale file(s) · {}",
+                checkpoints.len(),
+                models::human_bytes(checkpoint_bytes)
             );
 
             if dry_run {
@@ -2874,10 +2902,14 @@ async fn real_main() -> CliResult {
             for path in &partials {
                 let _ = std::fs::remove_file(path);
             }
+            for path in &checkpoints {
+                let _ = std::fs::remove_file(path);
+            }
 
             println!(
-                "removed      {removed} embedding(s) · {} partial file(s)",
-                partials.len()
+                "removed      {removed} embedding(s) · {} partial file(s) · {} checkpoint(s)",
+                partials.len(),
+                checkpoints.len()
             );
             println!(
                 "database     {} -> {}",

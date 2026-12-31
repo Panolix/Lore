@@ -7,8 +7,10 @@ Usage:
 Checked sources:
 - Cargo.toml `[workspace.package]` version
 - sidecar/pyproject.toml `[project]` version
+- sidecar/lore_extract/__init__.py `__version__`
 - installer/Lore.iss `AppVersion`
-- crates/lore-cli/src/mcp.rs `MCP_VERSION`
+- crates/lore-cli/src/mcp.rs `MCP_VERSION` and `#[tool_handler(version = ...)]`
+- Docling pin across sidecar/pyproject.toml, crates/lore-extract/src/setup.rs, scripts/install-docling.{ps1,sh}
 - docs/releases/v<version>.md exists
 - README.md advertises the current version and links its release notes
 - optional --tag (v<version>) matches the workspace version
@@ -61,6 +63,16 @@ def main() -> int:
                 f"sidecar/pyproject.toml version {py_version!r} != Cargo.toml {version!r}"
             )
 
+        init_py = (ROOT / "sidecar" / "lore_extract" / "__init__.py").read_text(
+            encoding="utf-8"
+        )
+        init_match = re.search(r'(?m)^__version__\s*=\s*"([^"]+)"', init_py)
+        init_version = init_match.group(1) if init_match else None
+        if init_version != version:
+            errors.append(
+                f"sidecar/lore_extract/__init__.py __version__ {init_version!r} != Cargo.toml {version!r}"
+            )
+
         iss = (ROOT / "installer" / "Lore.iss").read_text(encoding="utf-8-sig")
         iss_match = re.search(r'(?m)^\s*#define\s+AppVersion\s+"([^"]+)"', iss)
         iss_version = iss_match.group(1) if iss_match else None
@@ -79,6 +91,47 @@ def main() -> int:
         if mcp_version != version:
             errors.append(
                 f"crates/lore-cli/src/mcp.rs MCP_VERSION {mcp_version!r} != Cargo.toml {version!r}"
+            )
+        handler_match = re.search(
+            r'(?s)#\[tool_handler\([^]]*?version\s*=\s*"([^"]+)"', mcp
+        )
+        handler_version = handler_match.group(1) if handler_match else None
+        if handler_version != version:
+            errors.append(
+                f"crates/lore-cli/src/mcp.rs #[tool_handler(version)] {handler_version!r} != Cargo.toml {version!r}"
+            )
+
+        py_docling = re.search(r'docling==([0-9][0-9.]*)', pyproject)
+        expected_docling = py_docling.group(1) if py_docling else None
+        setup_rs = (ROOT / "crates" / "lore-extract" / "src" / "setup.rs").read_text(
+            encoding="utf-8"
+        )
+        setup_docling = re.search(
+            r'(?m)^\s*pub\s+const\s+DOCLING_VERSION\s*:\s*&str\s*=\s*"([^"]+)"',
+            setup_rs,
+        )
+        if not expected_docling or (setup_docling.group(1) if setup_docling else None) != expected_docling:
+            errors.append(
+                f"crates/lore-extract/src/setup.rs DOCLING_VERSION "
+                f"{(setup_docling.group(1) if setup_docling else None)!r} != sidecar/pyproject.toml {expected_docling!r}"
+            )
+        ps1_docling = re.search(
+            r"(?m)\$DoclingVersion\s*=\s*'([0-9][0-9.]*)'",
+            (ROOT / "scripts" / "install-docling.ps1").read_text(encoding="utf-8"),
+        )
+        if (ps1_docling.group(1) if ps1_docling else None) != expected_docling:
+            errors.append(
+                f"scripts/install-docling.ps1 DoclingVersion "
+                f"{(ps1_docling.group(1) if ps1_docling else None)!r} != sidecar/pyproject.toml {expected_docling!r}"
+            )
+        sh_docling = re.search(
+            r'(?m)^DOCLING_VERSION="([0-9][0-9.]*)"',
+            (ROOT / "scripts" / "install-docling.sh").read_text(encoding="utf-8"),
+        )
+        if (sh_docling.group(1) if sh_docling else None) != expected_docling:
+            errors.append(
+                f"scripts/install-docling.sh DOCLING_VERSION "
+                f"{(sh_docling.group(1) if sh_docling else None)!r} != sidecar/pyproject.toml {expected_docling!r}"
             )
 
         release_notes = ROOT / "docs" / "releases" / f"v{version}.md"

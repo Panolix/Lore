@@ -58,6 +58,9 @@ pub struct ExtractOptions {
     pub docling_ocr: String,
     /// Tesseract-style OCR language hint, for example `deu+eng`.
     pub ocr_language: String,
+    /// Persistent checkpoint file path stored outside the disposable staging
+    /// directory so interrupted or failed extractions can resume across retries.
+    pub checkpoint: Option<std::path::PathBuf>,
 }
 
 impl Default for ExtractOptions {
@@ -77,6 +80,7 @@ impl Default for ExtractOptions {
             table_mode: "accurate".to_string(),
             docling_ocr: "auto".to_string(),
             ocr_language: "deu+eng".to_string(),
+            checkpoint: None,
         }
     }
 }
@@ -347,6 +351,9 @@ for path in glob.glob(os.path.join(tempfile.gettempdir(), "lore-docling-daemon-*
         }
         if !opts.figures {
             command.arg("--no-figures");
+        }
+        if let Some(checkpoint) = &opts.checkpoint {
+            command.arg("--checkpoint").arg(checkpoint);
         }
 
         let mut child = command.spawn()?;

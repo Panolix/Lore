@@ -1280,7 +1280,7 @@ impl LoreApp {
                 Ok(InspectionOutput::Detail(mut detail))
                     if self.selected == Some(detail.book_id) =>
                 {
-                    if let Some((target_id, page)) = self.pending_detail_page
+                    let explicit_page = if let Some((target_id, page)) = self.pending_detail_page
                         && target_id == detail.book_id
                     {
                         self.pending_detail_page = None;
@@ -1288,12 +1288,54 @@ impl LoreApp {
                         if detail.pages.iter().any(|(position, _)| *position == page) {
                             detail.page = page;
                         }
-                    }
-                    if let Some((target_id, tab, open_figure)) = self.pending_detail_target.take()
+                        true
+                    } else {
+                        false
+                    };
+                    let explicit_tab = if let Some((target_id, tab, open_figure)) =
+                        self.pending_detail_target.take()
                         && target_id == detail.book_id
                     {
                         detail.tab = tab;
                         detail.open_figure = open_figure;
+                        true
+                    } else {
+                        false
+                    };
+                    // Preserve active unsaved drafts when refreshing the same
+                    // material in place after a background job or review write.
+                    if let Some(prev) = self.detail.take()
+                        && prev.book_id == detail.book_id
+                    {
+                        if !explicit_tab && !explicit_page {
+                            detail.tab = prev.tab;
+                        }
+                        if !explicit_page
+                            && detail
+                                .pages
+                                .iter()
+                                .any(|(position, _)| *position == prev.page)
+                        {
+                            detail.page = prev.page;
+                        }
+                        if prev.figure_editing {
+                            detail.figure_editing = true;
+                            detail.figure_draft = prev.figure_draft;
+                            detail.open_figure = prev.open_figure;
+                        }
+                        if prev.summary_editing.is_some() {
+                            detail.summary_editing = prev.summary_editing;
+                            detail.summary_draft = prev.summary_draft;
+                        }
+                        if prev.editing {
+                            detail.editing = true;
+                            detail.title = prev.title;
+                            detail.subject = prev.subject;
+                            detail.grade = prev.grade;
+                            detail.language = prev.language;
+                            detail.material_type = prev.material_type;
+                            detail.tags = prev.tags;
+                        }
                     }
                     self.detail = Some(*detail);
                     #[cfg(debug_assertions)]
@@ -1809,7 +1851,9 @@ impl LoreApp {
 
         if reload {
             self.reload();
-            if let Some(id) = self.selected {
+            if self.detail_pending.is_none()
+                && let Some(id) = self.selected
+            {
                 self.select(id);
             }
         }

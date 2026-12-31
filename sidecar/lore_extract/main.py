@@ -8,6 +8,8 @@ Speaks JSONL on stdout, writes files, keeps no state.
 
 from __future__ import annotations
 
+from . import __version__
+
 import argparse
 import csv
 import difflib
@@ -2012,7 +2014,8 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
     render_pages: list[tuple[int, int]] = []
     # Resumable page-batch checkpointing for long scans (ROADMAP Priority 5):
     # keyed by PDF fingerprint + extraction args so a stale checkpoint is ignored.
-    ckpt_path = out / "extract-checkpoint.json"
+    explicit_ckpt = getattr(args, "checkpoint", None)
+    ckpt_path = Path(explicit_ckpt) if explicit_ckpt else (out / "extract-checkpoint.json")
     pdf_stat = pdf.stat()
     ckpt_key = {
         "pdf_name": pdf.name,
@@ -2023,8 +2026,14 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
         "ocr": bool(args.ocr),
         "ocr_language": ocr_language,
         "ocr_dpi": int(args.ocr_dpi),
+        "ocr_confidence": bool(args.ocr_confidence),
+        "ocr_psm": int(getattr(args, "ocr_psm", 0) or 0),
+        "deskew": os.environ.get("LORE_ENABLE_DESKEW", ""),
+        "disable_orientation": os.environ.get("LORE_DISABLE_ORIENTATION_PREFLIGHT", ""),
+        "sidecar_version": __version__,
     }
     ckpt_pages: dict[int, dict] = {}
+    ckpt_sizes: list[float] = []
     if ckpt_path.is_file():
         try:
             saved = json.loads(ckpt_path.read_text(encoding="utf-8"))
@@ -2033,10 +2042,15 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
                     pno = int(entry.get("page", 0))
                     if first_page <= pno <= last_page:
                         ckpt_pages[pno] = entry
+                if isinstance(saved.get("sizes"), list):
+                    ckpt_sizes = [float(s) for s in saved["sizes"] if isinstance(s, (int, float))]
                 if ckpt_pages:
                     log(f"resuming extraction from checkpoint ({len(ckpt_pages)}/{pages_total} pages)")
         except Exception:
             ckpt_pages = {}
+            ckpt_sizes = []
+    if ckpt_sizes:
+        all_sizes.extend(ckpt_sizes)
 
     for index, page in enumerate(doc, start=1):
         if index < first_page or index > last_page:
@@ -2131,9 +2145,13 @@ def _extract(args, pdf: Path, out: Path, doc, started: float) -> int:
 
         if len(pages) % 10 == 0 or index == last_page:
             try:
-                tmp_ckpt = out / ".extract-checkpoint.tmp"
+                ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_ckpt = ckpt_path.parent / f".{ckpt_path.name}.{os.getpid()}.tmp"
                 tmp_ckpt.write_text(
-                    json.dumps({"key": ckpt_key, "pages": pages}, ensure_ascii=False),
+                    json.dumps(
+                        {"key": ckpt_key, "pages": pages, "sizes": all_sizes},
+                        ensure_ascii=False,
+                    ),
                     encoding="utf-8",
                 )
                 tmp_ckpt.replace(ckpt_path)
@@ -4978,6 +4996,11 @@ def build_parser() -> argparse.ArgumentParser:
     extract = sub.add_parser("extract", help="extract a PDF into a book folder")
     extract.add_argument("--source", "--pdf", dest="source", required=True)
     extract.add_argument("--out", required=True)
+    extract.add_argument(
+        "--checkpoint",
+        default=None,
+        help="persistent checkpoint JSON path outside the staging folder",
+    )
     extract.add_argument(
         "--title", default=None, help="display title for book.md and meta.json"
     )

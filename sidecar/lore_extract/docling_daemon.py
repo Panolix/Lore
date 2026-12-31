@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import gc
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -38,7 +39,7 @@ INFO_VERSION = 1
 DEFAULT_IDLE_SECONDS = 600.0
 DEFAULT_RELEASE_SECONDS = 120.0
 CLIENT_TIMEOUT_SECONDS = 120.0
-LOCK_STALE_SECONDS = 15.0
+LOCK_STALE_SECONDS = 35.0
 ENV_PREFIXES = ("LORE_DOCLING_", "DOCLING_", "TESSDATA_PREFIX", "OMP_NUM_THREADS")
 
 
@@ -217,23 +218,10 @@ def _ensure_daemon(
     existing = _read_info(info_file, signature)
     if existing is not None:
         return existing
-    stale = None
-    try:
-        raw = json.loads(info_file.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and raw.get("version") == INFO_VERSION:
-            stale = raw
-    except (OSError, ValueError):
-        pass
-    if stale is not None:
-        _shutdown_stale(stale)
-        try:
-            info_file.unlink()
-        except OSError:
-            pass
 
     lock_file = lock_path(interpreter)
     acquired = False
-    deadline = time.monotonic() + 20.0
+    deadline = time.monotonic() + 25.0
     while time.monotonic() < deadline:
         try:
             fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -267,8 +255,21 @@ def _ensure_daemon(
         existing = _read_info(info_file, signature)
         if existing is not None:
             return existing
+        stale = None
+        try:
+            raw = json.loads(info_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("version") == INFO_VERSION:
+                stale = raw
+        except (OSError, ValueError):
+            pass
+        if stale is not None:
+            _shutdown_stale(stale)
+            try:
+                info_file.unlink()
+            except OSError:
+                pass
         _spawn_daemon(interpreter, env, info_file)
-        start_deadline = time.monotonic() + 20.0
+        start_deadline = time.monotonic() + 25.0
         while time.monotonic() < start_deadline:
             existing = _read_info(info_file, signature)
             if existing is not None:
@@ -506,13 +507,32 @@ class DoclingDaemon:
             "interpreter": sys.executable,
             "started": self.started,
         }
-        tmp = self.info_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.info_file)
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.info_file.stem}.",
+            suffix=".tmp",
+            dir=str(self.info_file.parent),
+        )
+        tmp = Path(tmp_name)
         try:
-            os.chmod(self.info_file, 0o600)
-        except OSError:
-            pass
+            if os.name != "nt":
+                try:
+                    os.fchmod(tmp_fd, 0o600)
+                except OSError:
+                    pass
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
+            os.replace(tmp, self.info_file)
+        except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        if os.name != "nt":
+            try:
+                os.chmod(self.info_file, 0o600)
+            except OSError:
+                pass
 
     def _remove_info(self) -> None:
         try:
@@ -644,7 +664,11 @@ class DoclingDaemon:
             except ValueError:
                 send({"type": "error", "message": "invalid request JSON"})
                 return
-            if not isinstance(request, dict) or request.get("token") != self.token:
+            req_token = request.get("token") if isinstance(request, dict) else None
+            if (
+                not isinstance(req_token, str)
+                or not hmac.compare_digest(req_token, self.token)
+            ):
                 send({"type": "error", "message": "unauthorized"})
                 return
             if request.get("action") == "shutdown":

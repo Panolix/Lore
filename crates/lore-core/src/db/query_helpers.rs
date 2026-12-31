@@ -715,9 +715,7 @@ pub(super) fn fuse_hybrid_results_with_intent(
     include_non_content: bool,
     intent: crate::query_fields::QueryIntent,
 ) -> Result<Vec<SearchHit>> {
-    let keep_non_content = include_non_content
-        || crate::ranking::is_reference_query(query)
-        || intent == crate::query_fields::QueryIntent::Solution;
+    let keep_non_content = include_non_content || crate::ranking::is_reference_query(query);
     if semantic.is_empty() && (keep_non_content || keyword.is_empty()) {
         keyword.truncate(limit);
         return Ok(keyword);

@@ -1407,7 +1407,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             vault.book_markdown("de"),
-            "<!-- page:1 -->\nraw garbled ocr\n<!-- page:2 -->\nOriginal sentence\n",
+            "<!-- lore:page 1 -->\nraw garbled ocr\n<!-- lore:page 2 -->\nOriginal sentence\n",
         )
         .unwrap();
         let sig1 = crate::rescue::page_signature(&book_dir, 1).unwrap();

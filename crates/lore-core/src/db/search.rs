@@ -373,6 +373,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    #[cfg(test)]
     pub(super) fn search_semantic(
         &self,
         model: &str,
@@ -380,20 +381,40 @@ impl Store {
         query: &[f32],
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        self.search_semantic_with_role_filter(
+            model,
+            filters,
+            query,
+            limit,
+            filters.include_non_content,
+        )
+    }
+
+    pub(super) fn search_semantic_with_role_filter(
+        &self,
+        model: &str,
+        filters: &SearchFilters,
+        query: &[f32],
+        limit: usize,
+        keep_non_content: bool,
+    ) -> Result<Vec<SearchHit>> {
         if limit == 0 || filters.is_empty_book_set() {
             return Ok(Vec::new());
         }
         let norm_a_sq: f32 = query.iter().map(|v| v * v).sum();
         // Pass 1: scan only (chunk_id, vector) to avoid reading chunk text/metadata
         // for rows that do not make the top-K heap.
-        let mut stmt = self
-            .conn
-            .prepare(&EMBEDDINGS_SCAN_QUERY.replace("{fresh}", self.embedding_fresh_condition()))?;
+        let mut stmt = self.conn.prepare(
+            &EMBEDDINGS_SCAN_QUERY
+                .replace("{fresh}", self.embedding_fresh_condition())
+                .replace("{role}", self.chunk_role_column()),
+        )?;
         let mut rows = stmt.query(params![
             model,
             filters.book_id,
             filters.kind,
-            filters.book_ids_json()?
+            filters.book_ids_json()?,
+            i64::from(keep_non_content),
         ])?;
         let mut best: BinaryHeap<ScoredChunk> = BinaryHeap::new();
         while let Some(row) = rows.next()? {
@@ -521,8 +542,18 @@ impl Store {
             return Ok(keyword);
         };
 
-        let semantic =
-            cache.search_semantic(self, db_path, model, filters, query_vector, candidates)?;
+        let intent = crate::query_fields::query_intent(query, filters.kind.as_deref());
+        let keep_non_content =
+            filters.include_non_content || crate::ranking::is_reference_query(query);
+        let semantic = cache.search_semantic(
+            self,
+            db_path,
+            model,
+            filters,
+            query_vector,
+            candidates,
+            keep_non_content,
+        )?;
         fuse_hybrid_results_with_intent(
             query,
             keyword,
@@ -531,7 +562,7 @@ impl Store {
             limit,
             MIN_HYBRID_DENSE_SIMILARITY,
             filters.include_non_content,
-            crate::query_fields::query_intent(query, filters.kind.as_deref()),
+            intent,
         )
     }
 
@@ -557,7 +588,16 @@ impl Store {
             return Ok(keyword);
         };
 
-        let semantic = self.search_semantic(model, filters, query_vector, candidates)?;
+        let intent = crate::query_fields::query_intent(query, filters.kind.as_deref());
+        let keep_non_content =
+            filters.include_non_content || crate::ranking::is_reference_query(query);
+        let semantic = self.search_semantic_with_role_filter(
+            model,
+            filters,
+            query_vector,
+            candidates,
+            keep_non_content,
+        )?;
         fuse_hybrid_results_with_intent(
             query,
             keyword,
@@ -566,7 +606,7 @@ impl Store {
             limit,
             dense_floor,
             filters.include_non_content,
-            crate::query_fields::query_intent(query, filters.kind.as_deref()),
+            intent,
         )
     }
 

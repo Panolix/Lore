@@ -27,9 +27,23 @@ pub enum QueryIntent {
     Solution,
 }
 
-/// Choose a task-specific query instruction from an explicit `kind` filter or
-/// common exercise/answer-key wording. Document embeddings stay unchanged.
+/// Choose a task-specific query instruction from an explicit `kind` filter,
+/// optional `role` filter, or common exercise/answer-key wording. Document
+/// embeddings stay unchanged.
 pub fn query_intent(query: &str, kind: Option<&str>) -> QueryIntent {
+    query_intent_with_role(query, kind, None)
+}
+
+/// Like [`query_intent`], but treats `role:solutions` as `QueryIntent::Solution`
+/// so embedding, hybrid fusion, and reranking agree on solution queries.
+pub fn query_intent_with_role(
+    query: &str,
+    kind: Option<&str>,
+    role: Option<SectionRole>,
+) -> QueryIntent {
+    if role == Some(SectionRole::Solutions) {
+        return QueryIntent::Solution;
+    }
     if let Some(kind) = kind {
         match kind.trim().to_ascii_lowercase().as_str() {
             "solution" | "solutions" => return QueryIntent::Solution,
