@@ -156,53 +156,21 @@ pub fn ease_out_smooth(t: f32) -> f32 {
     cubic_bezier(t, 0.2, 0.0, 0.0, 1.0)
 }
 
-#[derive(Clone, Copy)]
-struct DirectionalAnim {
-    target: bool,
-    start_val: f32,
-    start_time: f64,
-    current_val: f32,
-    generation: u64,
-}
-
-fn anim_gen_id() -> egui::Id {
-    egui::Id::new("lore-directional-anim-gen")
-}
-
-/// Invalidate all active directional transitions (paired with `ctx.clear_animations()`
-/// on route switches so leaving a screen never replays a stale hover or press).
+/// Invalidate all active animations on route switches so leaving a screen
+/// never replays a stale hover or press state.
 pub fn clear_animations(ctx: &egui::Context) {
     ctx.clear_animations();
-    ctx.data_mut(|d| {
-        let id = anim_gen_id();
-        let next = d.get_temp::<u64>(id).unwrap_or(0).wrapping_add(1);
-        d.insert_temp(id, next);
-    });
 }
 
-/// Immediately snap a single directional transition to `value`.
+/// Immediately snap a single boolean animation to `value`.
 pub fn reset_directional(ctx: &egui::Context, id: egui::Id, value: bool) {
-    let now = ctx.input(|i| i.time);
-    let generation = ctx.data(|d| d.get_temp::<u64>(anim_gen_id()).unwrap_or(0));
-    let v = if value { 1.0 } else { 0.0 };
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            id,
-            DirectionalAnim {
-                target: value,
-                start_val: v,
-                start_time: now,
-                current_val: v,
-                generation,
-            },
-        );
-    });
+    ctx.animate_bool_with_time(id, value, 0.0);
 }
 
-/// CSS-style directional boolean transition: whenever `target` flips, restarts
-/// `easing` from the current value so BOTH enter and leave ease out immediately
-/// (unlike `ease_out(ctx.animate_bool_with_time(...))`, which reverses into ease-in
-/// on hover-out and feels sticky).
+/// CSS-style directional boolean transition backed by `egui`'s built-in
+/// `animate_bool_with_time_and_easing`: advances immediately on the toggle
+/// frame using `stable_dt` (no dead Frame 0) and flips `easing` when returning
+/// to `false` so both enter and leave ease out smoothly.
 pub fn animate_directional(
     ctx: &egui::Context,
     id: egui::Id,
@@ -210,55 +178,7 @@ pub fn animate_directional(
     duration: f32,
     easing: fn(f32) -> f32,
 ) -> f32 {
-    let now = ctx.input(|i| i.time);
-    let generation = ctx.data(|d| d.get_temp::<u64>(anim_gen_id()).unwrap_or(0));
-    let end_val = if target { 1.0 } else { 0.0 };
-
-    if duration <= 0.0 {
-        reset_directional(ctx, id, target);
-        return end_val;
-    }
-
-    let (val, animating) = ctx.data_mut(|d| {
-        let mut state = match d.get_temp::<DirectionalAnim>(id) {
-            Some(prev) if prev.generation == generation => prev,
-            _ => {
-                let fresh = DirectionalAnim {
-                    target,
-                    start_val: end_val,
-                    start_time: now,
-                    current_val: end_val,
-                    generation,
-                };
-                d.insert_temp(id, fresh);
-                return (end_val, false);
-            }
-        };
-
-        if state.target != target {
-            state.target = target;
-            state.start_val = state.current_val;
-            state.start_time = now;
-        }
-
-        let elapsed = (now - state.start_time).max(0.0) as f32;
-        if elapsed >= duration {
-            state.current_val = end_val;
-            d.insert_temp(id, state);
-            (end_val, false)
-        } else {
-            let p = easing(elapsed / duration);
-            let next = state.start_val + (end_val - state.start_val) * p;
-            state.current_val = next;
-            d.insert_temp(id, state);
-            (next, true)
-        }
-    });
-
-    if animating {
-        ctx.request_repaint();
-    }
-    val
+    ctx.animate_bool_with_time_and_easing(id, target, duration, easing)
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -474,17 +394,26 @@ mod tests {
 
         // First seen settled at false.
         assert_eq!(step(0.0, false), 0.0);
-        // Hover in: half-way through 100ms ease-out should be well past 0.5.
-        assert_eq!(step(0.01, true), 0.0);
+        // Hover in: advances immediately on the toggle frame (no dead Frame 0),
+        // and half-way through 100ms ease-out should be well past 0.5.
+        let in_start = step(0.01, true);
+        assert!(
+            in_start > 0.0,
+            "expected immediate movement on toggle frame, got {in_start}"
+        );
         let in_mid = step(0.06, true);
         assert!(in_mid > 0.65, "expected fast hover-in, got {in_mid}");
-        assert_eq!(step(0.11, true), 1.0);
+        assert_eq!(step(0.15, true), 1.0);
 
-        // Hover out: half-way through 100ms ease-out should have dropped below 0.35
-        // (no sticky plateau like reversed ease-out).
-        assert_eq!(step(0.20, false), 1.0);
+        // Hover out: advances immediately on leave and drops below 0.35 half-way
+        // through 100ms (no sticky plateau like reversed ease-out).
+        let out_start = step(0.20, false);
+        assert!(
+            out_start < 1.0,
+            "expected immediate drop on hover-out frame, got {out_start}"
+        );
         let out_mid = step(0.25, false);
         assert!(out_mid < 0.35, "expected fast hover-out, got {out_mid}");
-        assert_eq!(step(0.30, false), 0.0);
+        assert_eq!(step(0.35, false), 0.0);
     }
 }

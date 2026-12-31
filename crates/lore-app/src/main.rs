@@ -176,6 +176,12 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport,
         renderer,
+        // Avoid queueing 2+ frames in the DX12/Vulkan swapchain so hover and
+        // press feedback track the cursor immediately on high-refresh displays.
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         ..Default::default()
     };
 

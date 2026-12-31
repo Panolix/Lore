@@ -558,7 +558,7 @@ pub fn secondary_button(ui: &mut Ui, label: impl Into<String>) -> Response {
         &label.into(),
         theme::TEXT,
         theme::TEXT,
-        theme::PANEL_ELEVATED,
+        theme::BUTTON_BG,
         theme::BUTTON_BG_HOVER,
         Stroke::new(1.0_f32, theme::BORDER_SOFT),
         theme::BTN_H,
