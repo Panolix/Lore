@@ -2144,9 +2144,13 @@ fn figure_card(
         .response;
 
     let response = response.interact(Sense::click());
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let hover_t = theme::animate_directional(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        theme::T_HOVER,
+        theme::ease_out_css,
+    );
     if hover_t > 0.01 {
         let hover_stroke = theme::lerp_color(theme::BORDER, theme::ACCENT, hover_t * 0.75);
         ui.painter().rect_stroke(

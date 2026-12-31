@@ -172,16 +172,22 @@ fn paint_button_weighted(
     let enabled = response.enabled();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+    // Match FolioScan's `.btn` transitions: 100ms ease-out hover, 90ms ease-out press,
+    // restarting ease-out on both enter and leave so hover never feels sticky.
+    let hov_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("hover"),
         hovered,
-        theme::T_CONTROL,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        theme::T_HOVER,
+        theme::ease_out_css,
+    );
+    let prs_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("press"),
         pressed,
         theme::T_PRESS,
-    ));
+        theme::ease_out_css,
+    );
     let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let mut bg = theme::lerp_color(fill, hover_fill, hov_t);
     let mut text_color = theme::lerp_color(fg, hover_fg, hov_t);
@@ -402,11 +408,13 @@ pub fn menu_item(ui: &mut Ui, label: &str, danger: bool, enabled: bool) -> Respo
     });
     if ui.is_rect_visible(rect) {
         let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
-        let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        let hover_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("hov"),
             hovered,
-            0.06,
-        ));
+            theme::T_HOVER,
+            theme::ease_out_css,
+        );
         let hover_bg = if danger {
             theme::tint(theme::RED, 0x24)
         } else {
@@ -489,16 +497,20 @@ pub fn topbar_primary_button(ui: &mut Ui, label: &str) -> Response {
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
         let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
-        let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        let hov_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("hov"),
             hovered,
-            theme::T_CONTROL,
-        ));
-        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            theme::T_HOVER,
+            theme::ease_out_css,
+        );
+        let prs_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("prs"),
             pressed,
             theme::T_PRESS,
-        ));
+            theme::ease_out_css,
+        );
         let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
         let bg = theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hov_t);
         let fg = theme::ON_ACCENT;
@@ -755,16 +767,20 @@ pub fn jobs_chip(ui: &mut Ui, active: bool, running: bool, failed: bool, label: 
         return response;
     }
 
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+    let hover_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("hov"),
         response.hovered(),
-        theme::T_CONTROL,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        theme::T_HOVER,
+        theme::ease_out_css,
+    );
+    let prs_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("prs"),
         response.is_pointer_button_down_on(),
         theme::T_PRESS,
-    ));
+        theme::ease_out_css,
+    );
     let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let base_bg = if failed {
         theme::tint(theme::RED, 0x20)
@@ -858,11 +874,13 @@ pub fn custom_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response
         Pos2::new(rect.left(), rect.center().y - box_sz * 0.5),
         Vec2::splat(box_sz),
     );
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+    let hover_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("hov"),
         enabled && response.hovered(),
-        theme::T_CONTROL,
-    ));
+        theme::T_HOVER,
+        theme::ease_out_css,
+    );
     if *checked {
         let fill = if enabled {
             theme::lerp_color(theme::ACCENT, theme::ACCENT_HOVER, hover_t)
@@ -960,11 +978,13 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, accessible_label: &str) -> R
         response.mark_changed();
     }
     if ui.is_rect_visible(rect) {
-        let on_t = theme::ease_out_smooth(ui.ctx().animate_bool_with_time(
+        let on_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("on"),
             *value,
             theme::T_CONTROL,
-        ));
+            theme::ease_out_smooth,
+        );
         let off_bg = Color32::from_rgb(36, 36, 41); // #242429
         let off_border = if response.hovered() && ui.is_enabled() {
             Color32::from_rgb(113, 113, 122) // #71717a
@@ -1307,26 +1327,34 @@ impl SuiteCombo {
             let hovered = enabled && response.hovered();
             let focused = enabled && keyboard_focused(ui, &response);
 
-            let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            let hov_t = theme::animate_directional(
+                ui.ctx(),
                 button_id.with("hov"),
                 hovered,
-                0.12,
-            ));
-            let open_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                theme::T_COMBO,
+                theme::ease_out_css,
+            );
+            let open_t = theme::animate_directional(
+                ui.ctx(),
                 button_id.with("open"),
                 is_open,
-                0.12,
-            ));
-            let open_color_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                theme::T_COMBO,
+                theme::ease_out_css,
+            );
+            let open_color_t = theme::animate_directional(
+                ui.ctx(),
                 button_id.with("open_c"),
                 is_open || focused,
-                0.09,
-            ));
-            let chev_color_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+                theme::T_COMBO_COLOR,
+                theme::ease_out_css,
+            );
+            let chev_color_t = theme::animate_directional(
+                ui.ctx(),
                 button_id.with("chev_c"),
                 is_open,
-                0.09,
-            ));
+                theme::T_COMBO_COLOR,
+                theme::ease_out_css,
+            );
 
             let mut bg = theme::BUTTON_BG;
             let resting_border =
@@ -1445,11 +1473,13 @@ pub fn combo_option(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Re
         return response;
     }
     let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+    let hover_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("hov"),
         hovered,
-        0.06,
-    ));
+        theme::T_COMBO_OPTION,
+        theme::ease_out_css,
+    );
     let selected_bg = theme::tint(theme::ACCENT, 0x29);
     let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
     let fill = if selected {
@@ -1502,11 +1532,7 @@ pub fn kind_chip(
     }
     let enabled = response.enabled();
     let hovered = enabled && response.hovered();
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
-        response.id.with("hov"),
-        hovered,
-        theme::T_CONTROL,
-    ));
+    let hover_t: f32 = if hovered { 1.0 } else { 0.0 };
     // Resting chips keep their full tint; hovering lifts the tint slightly
     // without dipping dark first.
     let hover_fill = if bg.a() < 255 {
@@ -1551,16 +1577,20 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
         let pressed = ui.is_enabled() && response.is_pointer_button_down_on();
-        let hov_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        let hov_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("hov"),
             hovered,
-            theme::T_CONTROL,
-        ));
-        let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+            theme::T_HOVER,
+            theme::ease_out_css,
+        );
+        let prs_t = theme::animate_directional(
+            ui.ctx(),
             response.id.with("prs"),
             pressed,
             theme::T_PRESS,
-        ));
+            theme::ease_out_css,
+        );
         let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
         let bg = if active {
             theme::tint(theme::ACCENT, 0x29)
@@ -1982,16 +2012,20 @@ pub fn tinted_chip(
         return response;
     }
     let enabled = response.enabled();
-    let hover_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+    let hover_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("hover"),
         enabled && response.hovered(),
-        theme::T_CONTROL,
-    ));
-    let prs_t = theme::ease_out_calm(ui.ctx().animate_bool_with_time(
+        theme::T_HOVER,
+        theme::ease_out_css,
+    );
+    let prs_t = theme::animate_directional(
+        ui.ctx(),
         response.id.with("press"),
         enabled && response.is_pointer_button_down_on(),
         theme::T_PRESS,
-    ));
+        theme::ease_out_css,
+    );
     let press_scale = 1.0 - theme::PRESS_DELTA * prs_t;
     let bg = theme::lerp_color(fill, hover_fill, hover_t);
     let fg_dim = fg;
@@ -2267,25 +2301,34 @@ fn book_card_inner(
     // Reset stale animation state immediately on click so backing out of a book
     // never replays a frozen hover/press animation.
     let (hover_t, prs_t) = if response.clicked() {
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), false, 0.0);
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("press"), false, 0.0);
+        theme::reset_directional(ui.ctx(), response.id.with("hover"), false);
+        theme::reset_directional(ui.ctx(), response.id.with("press"), false);
         (0.0, 0.0)
     } else {
         (
-            ui.ctx()
-                .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12),
-            ui.ctx().animate_bool_with_time(
+            theme::animate_directional(
+                ui.ctx(),
+                response.id.with("hover"),
+                response.hovered(),
+                theme::T_HOVER,
+                theme::ease_out_css,
+            ),
+            theme::animate_directional(
+                ui.ctx(),
                 response.id.with("press"),
                 response.is_pointer_button_down_on(),
-                0.06,
+                theme::T_PRESS,
+                theme::ease_out_css,
             ),
         )
     };
-    let select_t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("select"), selected, 0.14);
+    let select_t = theme::animate_directional(
+        ui.ctx(),
+        response.id.with("select"),
+        selected,
+        0.14,
+        theme::ease_out_css,
+    );
 
     let hover_bg = theme::lerp_color(theme::PANEL, theme::PANEL_ELEVATED, hover_t);
     let pressed_bg = theme::lerp_color(hover_bg, theme::BUTTON_BG, prs_t);

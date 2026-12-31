@@ -2892,7 +2892,7 @@ impl eframe::App for LoreApp {
         // Never let a press/hover animation frozen during navigation replay
         // when the user quickly backs out of a book or switches tabs.
         if (self.screen, self.selected) != route_before {
-            ctx.clear_animations();
+            theme::clear_animations(ctx);
         }
         // Save scale once after pointer release (or a keyboard edit), not on
         // every drag frame. Other machine settings are left intact.

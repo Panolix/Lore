@@ -88,9 +88,14 @@ pub const TAG_PAD_X: f32 = 9.0;
 pub const BTN_H: f32 = 28.0;
 pub const BTN_PAD_X: f32 = 12.0;
 
-/// Ultra-Soft Calm Studio motion tokens (suite parity).
+/// FolioScan-parity motion tokens (all hover/press/toggle animations use
+/// directional curves that restart ease-out on both enter and leave).
 pub const T_CONTROL: f32 = 0.20;
-pub const T_PRESS: f32 = 0.11;
+pub const T_HOVER: f32 = 0.10;
+pub const T_PRESS: f32 = 0.09;
+pub const T_COMBO: f32 = 0.12;
+pub const T_COMBO_COLOR: f32 = 0.09;
+pub const T_COMBO_OPTION: f32 = 0.06;
 pub const PRESS_DELTA: f32 = 0.020; // scale 0.98 (GPU-locked uniform press)
 
 /// A translucent tint of `color`, used for status backgrounds.
@@ -120,16 +125,11 @@ pub fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Smooth 200ms toggle curve matching CSS `cubic-bezier(0.2, 0.0, 0.0, 1.0)`.
-pub fn ease_out_smooth(t: f32) -> f32 {
+fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let x = t.clamp(0.0, 1.0);
     if x <= 0.0 || x >= 1.0 {
         return x;
     }
-    const X1: f32 = 0.2;
-    const Y1: f32 = 0.0;
-    const X2: f32 = 0.0;
-    const Y2: f32 = 1.0;
     let bezier = |u: f32, p1: f32, p2: f32| -> f32 {
         let inv = 1.0 - u;
         3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
@@ -137,39 +137,128 @@ pub fn ease_out_smooth(t: f32) -> f32 {
     let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
     for _ in 0..14 {
         let mid = 0.5 * (lo + hi);
-        if bezier(mid, X1, X2) < x {
+        if bezier(mid, x1, x2) < x {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    bezier(0.5 * (lo + hi), Y1, Y2)
+    bezier(0.5 * (lo + hi), y1, y2)
 }
 
-/// Exact Calm Studio curve matching CSS `cubic-bezier(0.22, 1.0, 0.36, 1.0)`.
-pub fn ease_out_calm(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    if x <= 0.0 || x >= 1.0 {
-        return x;
+/// Standard CSS `ease-out` (`cubic-bezier(0.0, 0.0, 0.58, 1.0)`), matching FolioScan.
+pub fn ease_out_css(t: f32) -> f32 {
+    cubic_bezier(t, 0.0, 0.0, 0.58, 1.0)
+}
+
+/// Smooth 200ms toggle curve matching CSS `cubic-bezier(0.2, 0.0, 0.0, 1.0)`.
+pub fn ease_out_smooth(t: f32) -> f32 {
+    cubic_bezier(t, 0.2, 0.0, 0.0, 1.0)
+}
+
+#[derive(Clone, Copy)]
+struct DirectionalAnim {
+    target: bool,
+    start_val: f32,
+    start_time: f64,
+    current_val: f32,
+    generation: u64,
+}
+
+fn anim_gen_id() -> egui::Id {
+    egui::Id::new("lore-directional-anim-gen")
+}
+
+/// Invalidate all active directional transitions (paired with `ctx.clear_animations()`
+/// on route switches so leaving a screen never replays a stale hover or press).
+pub fn clear_animations(ctx: &egui::Context) {
+    ctx.clear_animations();
+    ctx.data_mut(|d| {
+        let id = anim_gen_id();
+        let next = d.get_temp::<u64>(id).unwrap_or(0).wrapping_add(1);
+        d.insert_temp(id, next);
+    });
+}
+
+/// Immediately snap a single directional transition to `value`.
+pub fn reset_directional(ctx: &egui::Context, id: egui::Id, value: bool) {
+    let now = ctx.input(|i| i.time);
+    let generation = ctx.data(|d| d.get_temp::<u64>(anim_gen_id()).unwrap_or(0));
+    let v = if value { 1.0 } else { 0.0 };
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            DirectionalAnim {
+                target: value,
+                start_val: v,
+                start_time: now,
+                current_val: v,
+                generation,
+            },
+        );
+    });
+}
+
+/// CSS-style directional boolean transition: whenever `target` flips, restarts
+/// `easing` from the current value so BOTH enter and leave ease out immediately
+/// (unlike `ease_out(ctx.animate_bool_with_time(...))`, which reverses into ease-in
+/// on hover-out and feels sticky).
+pub fn animate_directional(
+    ctx: &egui::Context,
+    id: egui::Id,
+    target: bool,
+    duration: f32,
+    easing: fn(f32) -> f32,
+) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let generation = ctx.data(|d| d.get_temp::<u64>(anim_gen_id()).unwrap_or(0));
+    let end_val = if target { 1.0 } else { 0.0 };
+
+    if duration <= 0.0 {
+        reset_directional(ctx, id, target);
+        return end_val;
     }
-    const X1: f32 = 0.22;
-    const Y1: f32 = 1.0;
-    const X2: f32 = 0.36;
-    const Y2: f32 = 1.0;
-    let bezier = |u: f32, p1: f32, p2: f32| -> f32 {
-        let inv = 1.0 - u;
-        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
-    };
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..14 {
-        let mid = 0.5 * (lo + hi);
-        if bezier(mid, X1, X2) < x {
-            lo = mid;
-        } else {
-            hi = mid;
+
+    let (val, animating) = ctx.data_mut(|d| {
+        let mut state = match d.get_temp::<DirectionalAnim>(id) {
+            Some(prev) if prev.generation == generation => prev,
+            _ => {
+                let fresh = DirectionalAnim {
+                    target,
+                    start_val: end_val,
+                    start_time: now,
+                    current_val: end_val,
+                    generation,
+                };
+                d.insert_temp(id, fresh);
+                return (end_val, false);
+            }
+        };
+
+        if state.target != target {
+            state.target = target;
+            state.start_val = state.current_val;
+            state.start_time = now;
         }
+
+        let elapsed = (now - state.start_time).max(0.0) as f32;
+        if elapsed >= duration {
+            state.current_val = end_val;
+            d.insert_temp(id, state);
+            (end_val, false)
+        } else {
+            let p = easing(elapsed / duration);
+            let next = state.start_val + (end_val - state.start_val) * p;
+            state.current_val = next;
+            d.insert_temp(id, state);
+            (next, true)
+        }
+    });
+
+    if animating {
+        ctx.request_repaint();
     }
-    bezier(0.5 * (lo + hi), Y1, Y2)
+    val
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -365,5 +454,37 @@ mod tests {
         assert!(mid.g() >= from.g() && mid.g() <= to.g());
         assert!(mid.b() >= from.b() && mid.b() <= to.b());
         assert!(mid.a() >= from.a() && mid.a() <= to.a());
+    }
+
+    #[test]
+    fn animate_directional_eases_out_on_both_enter_and_leave() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("test-directional-hover");
+        let step = |time: f64, target: bool| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut val = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                val = animate_directional(ctx, id, target, T_HOVER, ease_out_css);
+            });
+            val
+        };
+
+        // First seen settled at false.
+        assert_eq!(step(0.0, false), 0.0);
+        // Hover in: half-way through 100ms ease-out should be well past 0.5.
+        assert_eq!(step(0.01, true), 0.0);
+        let in_mid = step(0.06, true);
+        assert!(in_mid > 0.65, "expected fast hover-in, got {in_mid}");
+        assert_eq!(step(0.11, true), 1.0);
+
+        // Hover out: half-way through 100ms ease-out should have dropped below 0.35
+        // (no sticky plateau like reversed ease-out).
+        assert_eq!(step(0.20, false), 1.0);
+        let out_mid = step(0.25, false);
+        assert!(out_mid < 0.35, "expected fast hover-out, got {out_mid}");
+        assert_eq!(step(0.30, false), 0.0);
     }
 }
