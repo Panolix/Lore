@@ -17,6 +17,18 @@ pub struct WriterGuard {
     _file: File,
 }
 
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        // Release the advisory lock explicitly before closing the descriptor.
+        // On Unix an `flock` lock belongs to the open file description, and a
+        // child process spawned by another thread inherits a copy of every open
+        // descriptor until it execs. Closing our handle alone leaves the lock
+        // held by that copy for that window; unlocking through our handle
+        // releases the lock for every copy immediately.
+        let _ = self._file.unlock();
+    }
+}
+
 /// A vault is a plain folder. Everything derived lives in `.lore/` and is disposable.
 #[derive(Debug, Clone)]
 pub struct Vault {
@@ -144,10 +156,13 @@ impl Vault {
         let file = self.lock_file("writer.lock")?;
         file.try_lock_shared()
             .map_err(|err| crate::CoreError::msg(format!("vault is busy: {err}")))?;
+        // Hold the shared lock in a guard so the error path also unlocks
+        // explicitly when the busy book lock cannot be taken.
+        let writer = WriterGuard { _file: file };
         let book = self.try_lock_book(slug)?.ok_or_else(|| {
             crate::CoreError::msg(format!("another Lore job is already processing '{slug}'"))
         })?;
-        Ok((WriterGuard { _file: file }, book))
+        Ok((writer, book))
     }
 
     /// Serialise work on one book folder. Returns `Ok(None)` when another
@@ -527,6 +542,21 @@ mod tests {
         assert!(vault.try_lock_book("math").unwrap().is_some());
         drop(first);
         assert!(vault.try_lock_book("history").unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_writer_guard_unlocks_even_while_a_duplicated_descriptor_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path().join("vault")).unwrap();
+        let guard = vault.try_lock_book("history").unwrap().unwrap();
+        // A forked child inherits a copy of the lock descriptor until it execs.
+        // Both descriptors share one open file description, so closing ours
+        // alone would leave the inherited copy holding the lock.
+        let inherited = guard._file.try_clone().unwrap();
+        drop(guard);
+        assert!(vault.try_lock_book("history").unwrap().is_some());
+        drop(inherited);
     }
 
     #[test]
