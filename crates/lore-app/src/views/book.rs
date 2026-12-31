@@ -960,7 +960,13 @@ fn text_tab(
         }
         if has_page_image {
             ui.add_space(4.0);
-            if widgets::chip(ui, scan_open, t(lang, "Quellbild", "Source image")).clicked() {
+            let label = t(lang, "Quellbild", "Source image");
+            let resp = if scan_open {
+                widgets::accent_soft_button(ui, label)
+            } else {
+                widgets::secondary_button(ui, label)
+            };
+            if resp.clicked() {
                 *toggle_open = true;
             }
         }

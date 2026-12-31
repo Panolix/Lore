@@ -17,7 +17,7 @@ pub const TEXT: Color32 = Color32::from_rgb(245, 245, 245); // #f5f5f5
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(217, 217, 217); // #d9d9d9
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(179, 179, 179); // #b3b3b3
 pub const TEXT_SOFT: Color32 = Color32::from_rgb(148, 148, 148); // #949494
-pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 165);
+pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 5, 6, 180);
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 174, 230); // #38aee6
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(86, 190, 238); // #56beee (TeacherPro v4 parity)
@@ -95,7 +95,6 @@ pub const T_HOVER: f32 = 0.10;
 pub const T_PRESS: f32 = 0.09;
 pub const T_COMBO: f32 = 0.12;
 pub const T_COMBO_COLOR: f32 = 0.09;
-pub const T_COMBO_OPTION: f32 = 0.06;
 pub const PRESS_DELTA: f32 = 0.020; // scale 0.98 (GPU-locked uniform press)
 
 /// A translucent tint of `color`, used for status backgrounds.

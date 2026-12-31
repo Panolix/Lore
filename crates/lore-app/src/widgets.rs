@@ -408,25 +408,22 @@ pub fn menu_item(ui: &mut Ui, label: &str, danger: bool, enabled: bool) -> Respo
     });
     if ui.is_rect_visible(rect) {
         let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
-        let hover_t = theme::animate_directional(
-            ui.ctx(),
-            response.id.with("hov"),
-            hovered,
-            theme::T_HOVER,
-            theme::ease_out_css,
-        );
+        // Instant 0ms hover parity with TeacherPro & FolioScan menus.
         let hover_bg = if danger {
             theme::tint(theme::RED, 0x24)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+            theme::BUTTON_BG_HOVER
         };
-        let fill = theme::lerp_color(Color32::TRANSPARENT, hover_bg, hover_t);
-        if fill.a() > 0 {
+        if hovered {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), hover_bg);
         }
         let text_color = if enabled && !danger {
-            theme::lerp_color(theme::TEXT_SECONDARY, Color32::WHITE, hover_t)
+            if hovered {
+                theme::TEXT
+            } else {
+                theme::TEXT_SECONDARY
+            }
         } else {
             fg
         };
@@ -985,11 +982,11 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, accessible_label: &str) -> R
             theme::T_CONTROL,
             theme::ease_out_smooth,
         );
-        let off_bg = Color32::from_rgb(36, 36, 41); // #242429
+        let off_bg = theme::BUTTON_BG; // #262626 pure neutral charcoal
         let off_border = if response.hovered() && ui.is_enabled() {
-            Color32::from_rgb(113, 113, 122) // #71717a
+            theme::INPUT_BORDER // #636363
         } else {
-            Color32::from_rgb(82, 82, 91) // #52525b
+            theme::BORDER_HOVER // #474747
         };
         let on_fill = if response.hovered() && ui.is_enabled() {
             theme::ACCENT_HOVER
@@ -1473,24 +1470,25 @@ pub fn combo_option(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Re
         return response;
     }
     let hovered = enabled && (response.hovered() || keyboard_focused(ui, &response));
-    let hover_t = theme::animate_directional(
-        ui.ctx(),
-        response.id.with("hov"),
-        hovered,
-        theme::T_COMBO_OPTION,
-        theme::ease_out_css,
-    );
+    // Instant 0ms hover parity with TeacherPro & FolioScan dropdown options.
     let selected_bg = theme::tint(theme::ACCENT, 0x29);
-    let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
     let fill = if selected {
-        theme::lerp_color(selected_bg, theme::tint(theme::ACCENT, 0x3b), hover_t)
+        if hovered {
+            theme::tint(theme::ACCENT, 0x3b)
+        } else {
+            selected_bg
+        }
+    } else if hovered {
+        theme::BUTTON_BG_HOVER
     } else {
-        theme::lerp_color(Color32::TRANSPARENT, hover_bg, hover_t)
+        Color32::TRANSPARENT
     };
     let fg = if selected {
         theme::ACCENT
+    } else if hovered {
+        theme::TEXT
     } else {
-        theme::lerp_color(theme::TEXT_SECONDARY, Color32::WHITE, hover_t)
+        theme::TEXT_SECONDARY
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
@@ -1646,11 +1644,11 @@ pub fn chip(ui: &mut Ui, selected: bool, label: impl Into<String>) -> Response {
             theme::tint(theme::ACCENT, 0x29)
         }
     } else if pressed {
-        Color32::from_rgb(26, 26, 30)
+        theme::PANEL // #1a1a1a pure neutral charcoal
     } else if hovered {
         theme::BUTTON_BG_HOVER
     } else {
-        Color32::from_rgb(30, 30, 33)
+        theme::BUTTON_BG // #262626 pure neutral charcoal
     };
     let text_color = if selected {
         theme::ACCENT
