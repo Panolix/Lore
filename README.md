@@ -23,7 +23,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
   <img src="docs/screenshots/library.webp" width="880" alt="Lore Library view showing six demo teaching materials with subject, grade and status tags">
 </p>
 
-**Library** — every material appears as a cover card with page and passage counts, a Ready status pill, colour-coded subject, grade and language tags, and a quick-actions menu.
+**Library** — every material appears as a cover card with page and passage counts, a Ready status pill, subject, grade and language tags, and a quick-actions menu.
 
 <table align="center">
   <tr>
@@ -33,7 +33,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
       <sub>Keyword + semantic search with reranking: hit cards show the source material, page position and match strength, while the reading pane keeps the full passage and citation at hand.</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/book-detail.webp" alt="Lore book detail view showing page thumbnails and extracted text for Macbeth: Power and Ambition" width="100%"><br>
+      <img src="docs/screenshots/book-detail.webp" alt="Lore book detail view showing the original source page beside extracted OCR text for Macbeth: Power and Ambition" width="100%"><br>
       <b>Book detail &amp; page reader</b><br>
       <sub>Read pages beside the original <b>Source image</b>, browse extracted text and figures, review summaries, and edit chapter boundaries in the <b>Structure</b> tab.</sub>
     </td>
