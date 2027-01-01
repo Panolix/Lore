@@ -20,8 +20,33 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/library.png" width="880" alt="Lore Library view showing six demo teaching materials with subject, grade and status tags">
+  <img src="docs/screenshots/library.webp" width="880" alt="Lore Library view showing six demo teaching materials with subject, grade and status tags">
 </p>
+
+**Library** — every material appears as a cover card with page and passage counts, a Ready status pill, and colour-coded subject, grade and language tags.
+
+<table align="center">
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/search.webp" alt="Lore search results for ambition with source snippets and the selected passage" width="100%"><br>
+      <b>Search &amp; citations</b><br>
+      <sub>Keyword + semantic search with reranking: hit cards show the source material, page position and match strength, while the reading pane keeps the full passage and citation at hand.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/book-detail.webp" alt="Lore book detail view showing page thumbnails and extracted text for Macbeth: Power and Ambition" width="100%"><br>
+      <b>Book detail &amp; page reader</b><br>
+      <sub>Inspect a material's pages, extracted text, figures and structure, with the original page image beside the searchable text.</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/catalog.webp" width="720" alt="Lore catalog view grouping chapters from six demo materials by subject and grade">
+</p>
+
+**Cross-book catalog** — group chapters from every material into one browsable catalog by subject and grade, with page ranges and optional topic summaries.
+
+*(Screenshots use a fictional demo library of six original teaching materials.)*
 
 ## What it does
 
