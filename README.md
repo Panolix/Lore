@@ -23,7 +23,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
   <img src="docs/screenshots/library.webp" width="880" alt="Lore Library view showing six demo teaching materials with subject, grade and status tags">
 </p>
 
-**Library** — every material appears as a cover card with page and passage counts, a Ready status pill, and colour-coded subject, grade and language tags.
+**Library** — every material appears as a cover card with page and passage counts, a Ready status pill, colour-coded subject, grade and language tags, and a quick-actions menu.
 
 <table align="center">
   <tr>
@@ -35,7 +35,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
     <td align="center" width="50%">
       <img src="docs/screenshots/book-detail.webp" alt="Lore book detail view showing page thumbnails and extracted text for Macbeth: Power and Ambition" width="100%"><br>
       <b>Book detail &amp; page reader</b><br>
-      <sub>Inspect a material's pages, extracted text, figures and structure, with the original page image beside the searchable text.</sub>
+      <sub>Read pages beside the original <b>Source image</b>, browse extracted text and figures, review summaries, and edit chapter boundaries in the <b>Structure</b> tab.</sub>
     </td>
   </tr>
 </table>
@@ -50,14 +50,16 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 ## What it does
 
-- **Native desktop app.** Library browsing (Option A cover cards with quick-actions menu), page reader, search, review queue, catalog, health, jobs, models and settings in a Rust/egui window matching the Charcoal Studio suite UI (FolioScan & TeacherPro).
+- **Native desktop app.** English/German interface with cover-card Library, quick-actions menu, full-text/semantic Search, Book view, review queue, cross-book Catalog, Health, Jobs, Models and Settings, in a Rust/egui window matching the Charcoal Studio suite UI (FolioScan & TeacherPro).
+- **Book reader, structure and review.** Open any material to read pages beside the original **Source image**, browse extracted text and figures, review summaries, tags and metadata suggestions, and edit chapter boundaries in the **Structure** tab. Source overlays reflect current rescue and correction data, and saved corrections keep embeddings in sync.
 - **PDF, Office and image import.** PDF/text extraction with Docling or PyMuPDF + Tesseract, plus native DOCX, PPTX and PNG/JPEG/TIFF/BMP import through Docling, and optional **FolioScan** sidecar handoff (accepts both `folioscan` and legacy `textbook-scanner` producers). Original formats and table structure are preserved.
 - **Citable retrieval.** Content-addressed passages with citations that distinguish PDF pages, Word sections, slides and images; exercise labels, deterministic outline section hints (`get_outline`) and solution links when detected; source media (figures, tables, captions, numbered cues and photo credits) delivered with context.
-- **Search and organization.** Keyword or hybrid retrieval, optional reranking with out-of-domain abstention, fielded query tokens (`kind:`, `role:`, `page:`), spread/page bundles, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles. Material-type-aware unit classification (textbook, worksheet, answer key, slides), canonical section roles, title-aware ranking for natural-language questions, acronym/compound expansion, and omission of front-matter/table-of-contents noise (and student loan-form data) from ordinary agent searches.
+- **Search and organization.** Keyword or hybrid retrieval, optional reranking with out-of-domain abstention, fielded query tokens (`kind:`, `role:`, `page:`), spread/page bundles, filters for subject, grade, material type, curriculum nodes and book, virtual subject/grade categories, and export of subject/grade-scoped bundles. Material-type-aware unit classification (textbook, worksheet, answer key, slides), canonical section roles, title-aware ranking for natural-language questions, acronym/compound expansion, and omission of front-matter, table-of-contents and form noise from ordinary agent searches.
+- **Cross-book catalog.** Group chapters from every material into one browsable catalog by subject and grade, with page ranges and optional topic summaries.
 - **OCR rescue & grounded enrichment.** **PaddleOCR-VL 1.8 BF16** default rescue OCR (with PaddleOCR-VL 1.6 Q8 selectable), **formula-loss rescue** enabled by default, OCR-only triage signals for degraded scans, grounded **Inventory / Visible text / Search use** figure descriptions, and reviewable tags, captions and summaries. Corrections and vector text hashes prevent stale embeddings.
 - **Local models.** Optional embedding, reranker, rescue OCR and enrichment models run through llama.cpp with a **hardware-adaptive router memory budget** (`Auto` / `Custom` / `Unlimited`, or `LORE_ROUTER_MEMORY_BUDGET_MB`). An in-app runtime installer handles pinned CUDA 13, CUDA 12 and CPU builds on Windows and Metal builds on macOS (Apple Silicon only; Intel Macs are not supported) with resumable verified downloads.
 - **Read-only CLI and MCP.** Scriptable JSON commands and a stdio MCP server for lesson-planning agents, with the same filters and citation guarantees.
-- **Backups and safety.** Checksummed export/import, manifest-verified backups, journaled proposal decisions, path-confined vault storage and explicit recovery for interrupted operations.
+- **Backups and safety.** Checksummed export/import, manifest-verified backups, journaled proposal decisions, path-confined vault storage, persistent extraction checkpoints and explicit recovery for interrupted operations.
 
 ## Requirements
 
