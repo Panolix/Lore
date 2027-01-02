@@ -2654,13 +2654,7 @@ fn book_card_inner(
                     Stroke::new(1.0_f32, theme::BORDER),
                 );
                 ui.add_space(5.0);
-                if menu_item(
-                    ui,
-                    crate::i18n::t(lang, "Löschen…", "Delete…"),
-                    true,
-                    true,
-                )
-                .clicked()
+                if menu_item(ui, crate::i18n::t(lang, "Löschen…", "Delete…"), true, true).clicked()
                 {
                     action = BookCardAction::Delete;
                     ui.close();
