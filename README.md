@@ -15,7 +15,7 @@ Local files are the master copy and SQLite is a rebuildable cache. No account, c
 
 **[Download the latest release](https://github.com/Panolix/Lore/releases/latest)**
 
-**Current release: v1.5.4** — [release notes](docs/releases/v1.5.4.md)
+**Current release: v1.5.5** — [release notes](docs/releases/v1.5.5.md)
 
 ## Screenshots
 
@@ -150,7 +150,7 @@ Benchmarks: `scripts/extraction_benchmark.py` (Docling/PyMuPDF/OCR A/B over PDF 
 
 - [Product overview](docs/PRODUCT.md) · [Formats and citations](docs/FORMATS.md) · [MCP](docs/MCP.md) · [Models](docs/MODELS.md) · [Media](docs/MEDIA.md)
 - [Architecture](docs/ARCHITECTURE.md) · [OCR tuning](docs/OCR_TUNING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Model upgrade audit 2026-12-30](docs/MODEL_UPGRADE_AUDIT_2026-12-30.md) · [Figure grounding](docs/FIGURE_GROUNDING_2026-12-30.md) · [Sealed holdout](docs/SEALED_HOLDOUT_2026-12-30.md) · [Reranker cascade](docs/RERANKER_CASCADE_2026-12-30.md) · [Quality audit 2026-12-28](docs/QUALITY_AUDIT_2026-12-28.md) · [Release process](docs/RELEASE.md) · [Licensing](docs/LICENSING.md) · [History](docs/HISTORY.md)
-- [Release notes v1.5.4](docs/releases/v1.5.4.md) · [Release notes v1.5.3](docs/releases/v1.5.3.md) · [Release notes v1.5.2](docs/releases/v1.5.2.md) · [Release notes v1.5.1](docs/releases/v1.5.1.md) · [Release notes v1.5.0](docs/releases/v1.5.0.md) · [Release notes v1.4.2](docs/releases/v1.4.2.md) · [Release notes v1.4.1](docs/releases/v1.4.1.md) · [Release notes v1.4.0](docs/releases/v1.4.0.md)
+- [Release notes v1.5.5](docs/releases/v1.5.5.md) · [Release notes v1.5.4](docs/releases/v1.5.4.md) · [Release notes v1.5.3](docs/releases/v1.5.3.md) · [Release notes v1.5.2](docs/releases/v1.5.2.md) · [Release notes v1.5.1](docs/releases/v1.5.1.md) · [Release notes v1.5.0](docs/releases/v1.5.0.md) · [Release notes v1.4.2](docs/releases/v1.4.2.md) · [Release notes v1.4.1](docs/releases/v1.4.1.md) · [Release notes v1.4.0](docs/releases/v1.4.0.md)
 - [Future improvement roadmap](docs/ROADMAP.md)
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
 

@@ -2609,61 +2609,40 @@ fn book_card_inner(
             .show(|ui| {
                 ui.set_min_width(184.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let menu_row = |ui: &mut Ui, label: &str, danger: bool| -> bool {
-                    let w = ui.available_width().max(176.0);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
-                    if ui.is_rect_visible(rect) {
-                        if resp.hovered() {
-                            let bg = if danger {
-                                theme::tint(theme::RED, 0x24)
-                            } else {
-                                theme::BUTTON_BG_HOVER
-                            };
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(theme::RADIUS_SM),
-                                bg,
-                            );
-                        }
-                        let fg = if danger { theme::RED } else { theme::TEXT };
-                        let galley = ui.painter().layout_no_wrap(
-                            label.to_string(),
-                            FontId::new(theme::FONT_SMALL, theme::medium_family()),
-                            fg,
-                        );
-                        ui.painter().galley(
-                            Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
-                            galley,
-                            fg,
-                        );
-                    }
-                    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-                };
-                if menu_row(ui, crate::i18n::t(lang, "Öffnen", "Open"), false) {
+                if menu_item(ui, crate::i18n::t(lang, "Öffnen", "Open"), false, true).clicked() {
                     action = BookCardAction::Open;
                     ui.close();
                 }
-                if menu_row(
+                if menu_item(
                     ui,
                     crate::i18n::t(lang, "Ordner öffnen", "Open folder"),
                     false,
-                ) {
+                    true,
+                )
+                .clicked()
+                {
                     action = BookCardAction::OpenFolder;
                     ui.close();
                 }
-                if menu_row(
+                if menu_item(
                     ui,
                     crate::i18n::t(lang, "Neu extrahieren", "Re-extract"),
                     false,
-                ) {
+                    true,
+                )
+                .clicked()
+                {
                     action = BookCardAction::Reextract;
                     ui.close();
                 }
-                if menu_row(
+                if menu_item(
                     ui,
                     crate::i18n::t(lang, "Für KI exportieren", "Export for AI"),
                     false,
-                ) {
+                    true,
+                )
+                .clicked()
+                {
                     action = BookCardAction::Export;
                     ui.close();
                 }
@@ -2675,7 +2654,14 @@ fn book_card_inner(
                     Stroke::new(1.0_f32, theme::BORDER),
                 );
                 ui.add_space(5.0);
-                if menu_row(ui, crate::i18n::t(lang, "Löschen…", "Delete…"), true) {
+                if menu_item(
+                    ui,
+                    crate::i18n::t(lang, "Löschen…", "Delete…"),
+                    true,
+                    true,
+                )
+                .clicked()
+                {
                     action = BookCardAction::Delete;
                     ui.close();
                 }

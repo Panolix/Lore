@@ -2665,7 +2665,8 @@ impl LoreApp {
         if jobs {
             self.navigate(Screen::Jobs);
         }
-        if escape {
+        let popup_open = ctx.memory(|m| m.any_popup_open());
+        if escape && !popup_open {
             let mut consumed = false;
             if let Some(detail) = &mut self.detail {
                 if detail.open_figure.take().is_some() {
@@ -2733,7 +2734,11 @@ impl LoreApp {
                 .as_ref()
                 .is_none_or(|d| !d.editing && d.open_figure.is_none());
 
-        if self.screen == Screen::Library && !ctx.wants_keyboard_input() && no_modal_open {
+        if self.screen == Screen::Library
+            && !ctx.wants_keyboard_input()
+            && no_modal_open
+            && !popup_open
+        {
             let (up, down, left, right) = ctx.input(|input| {
                 (
                     input.key_pressed(Key::ArrowUp),
