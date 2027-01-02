@@ -2665,7 +2665,7 @@ impl LoreApp {
         if jobs {
             self.navigate(Screen::Jobs);
         }
-        let popup_open = ctx.memory(|m| m.any_popup_open());
+        let popup_open = egui::Popup::is_any_open(ctx);
         if escape && !popup_open {
             let mut consumed = false;
             if let Some(detail) = &mut self.detail {
